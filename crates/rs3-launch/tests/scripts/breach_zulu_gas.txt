@@ -1,0 +1,17 @@
+# Banking House: Breach, Gas & Clear on Zulu. F2 setup, J charge kit, H tear gas kit (second AI member),
+# U (next order on Zulu), M (Breach, Gas & Clear): the charge is placed, the team waits; Y (GoCodeZulu)
+# 50 s after the order: detonation, gas, Clear.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1526 key 0x48 down   # H: tear gas kit
+1529 key 0x48 up
+1540 key 0x55 down   # U: next order on Zulu
+1543 key 0x55 up
+1560 key 0x4D down   # M: Breach, Gas & Clear
+1563 key 0x4D up
+2160 key 0x59 down   # Y: GoCodeZulu
+2163 key 0x59 up
+3000 quit

@@ -1,0 +1,6 @@
+# Banking House: the gear rose opened with F8 (SmartGearRose) and let go with nothing highlighted. It logs its
+# labels when it opens.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x77 down
+1700 key 0x77 up
+1800 quit

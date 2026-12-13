@@ -1,0 +1,27 @@
+# Our bank-hole start on the play profile (fix pass 6): the self-kit twice (the second as a kept mission's next test
+# runs it, the shotgun from the first in his hands), the player's weapon probed after each; then the terrorists removed
+# with the tracker probe in the same frame, and ten seconds of play after it (our crash came within one).
+10 map Bank plan {PLAN}
+1700 key 0x45 down   # E: CmdTestGodAmmo_EX
+1703 key 0x45 up
+1800 key 0x45 down   # E again (the pawn can come late)
+1803 key 0x45 up
+1900 key 0x45 down   # E again
+1903 key 0x45 up
+1950 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1953 key 0x52 up
+2100 key 0x50 down   # P: CmdBreachGunProbe_EX (the shotgun raised)
+2103 key 0x50 up
+2110 key 0x52 down   # R: the self-kit again, as isl-hole-far runs it
+2113 key 0x52 up
+2300 key 0x50 down   # P: the player's weapon after the second self-kit
+2303 key 0x50 up
+2390 key 0x42 down   # B: CmdTestKillBloodOn_EX (the pack ships it off)
+2393 key 0x42 up
+2400 key 0x54 down   # T: CmdTestNoTerro_EX
+2400 key 0x55 down   # U: CmdTestTrackProbe_EX in the same frame
+2403 key 0x54 up
+2403 key 0x55 up
+2520 key 0x50 down   # P: probe again after the removal
+2523 key 0x50 up
+2530 quit

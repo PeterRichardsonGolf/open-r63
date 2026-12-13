@@ -1,0 +1,9 @@
+# Our Island_Night plan (a Rainbow team with the pack's AI), started without the
+# menus, under the Community Edition layers. Once the team is up the controller is passed to the
+# next team member (`NextMember`, the operator switch key) twice: a possession of an AI operator
+# whose gun is already up. The hide flag of the hip reticle and the new body's position are
+# watched for the next seconds.
+10 map Island_Night plan Island Estate Night/Terrorist Hunt/thubt.pln
+2700 console NextMember
+3500 console NextMember
+4600 quit

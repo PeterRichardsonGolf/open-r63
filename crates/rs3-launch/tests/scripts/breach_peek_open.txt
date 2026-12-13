@@ -1,0 +1,10 @@
+# Banking House: the open-door Peek & Clear. F2 setup, NumPad9 opens the door (stock), NumPad5
+# (CmdPeekClearOpen_EX): the front man goes beside the latch jamb, looks round the frame, then the team clears.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1530 key 0x69 down   # NumPad9: the door opened (stock)
+1533 key 0x69 up
+1560 key 0x65 down   # NumPad5: Peek & Clear at the open door
+1563 key 0x65 up
+2600 quit

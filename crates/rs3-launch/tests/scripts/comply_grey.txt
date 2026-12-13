@@ -1,0 +1,15 @@
+# Fix pass 2, M2 (game_smart_comply.rs): the Comply row greyed (no key bound, or the rule off). Banking House at the
+# fixed 12 fps. F9 the Dynamic Ops HUD stand-in; F11 the nearest terrorist ahead, F7 the cascade and 2 (Comply) in
+# one frame (the team shoots a terrorist in sight at once); Escape closes the cascade.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x78 down   # F9: the probe HUD (Dynamic Ops on)
+1503 key 0x78 up
+1520 key 0x7a down   # F11: a terrorist ahead
+1520 key 0x76 down   # F7: the cascade, the same frame
+1520 key 0x32 down   # 2: Comply, the same frame
+1523 key 0x7a up
+1523 key 0x76 up
+1523 key 0x32 up
+1530 key 0x1B down   # Escape
+1533 key 0x1B up
+1600 quit

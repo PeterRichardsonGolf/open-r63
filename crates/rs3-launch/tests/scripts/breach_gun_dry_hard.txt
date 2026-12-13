@@ -1,0 +1,15 @@
+# Review M1: the breaching shotgun with one shell and none spare (NumPad7) on a door that swings toward the team,
+# locked with a lock no shell takes and no zone parts (NumPad1, CmdLockDoorHard_EX): the shell does not break it,
+# the gun is dry, no other carrier: the order fails out of ammo, the door stays shut and locked.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup toward
+1503 key 0x47 up
+1510 key 0x61 down   # NumPad1: the hard lock
+1513 key 0x61 up
+1520 key 0x63 down   # NumPad3: the breaching shotgun
+1523 key 0x63 up
+1530 key 0x67 down   # NumPad7: one shell, none spare
+1533 key 0x67 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+3000 quit

@@ -1,0 +1,41 @@
+# The stock keys that keep their key (game_smart_keys_kept.rs): SmartTarget installed, no page
+# up, Banking House at the fixed 12 fps. NumPad7 = CmdTeamProbe_EX. Stock binds: 8 TeamsStatus, N SkipDestination,
+# End NextMember, Home PreviousMember, G ToggleMap, H ToggleAllTeamsHold, R ToggleTeamHold, 7 OperativeSelector.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x67 down   # probe 1
+1503 key 0x67 up
+1510 key 0x38 down   # 8: Teams Status
+1513 key 0x38 up
+1540 key 0x4E down   # N: Next Waypoint
+1543 key 0x4E up
+1560 key 0x67 down   # probe 2: the plan moved on
+1563 key 0x67 up
+1580 key 0x23 down   # End: next member
+1583 key 0x23 up
+1600 key 0x67 down   # probe 3: another pawn
+1603 key 0x67 up
+1620 key 0x24 down   # Home: back
+1623 key 0x24 up
+1640 key 0x67 down   # probe 4
+1643 key 0x67 up
+1660 key 0x52 down   # R: the player's team holds
+1663 key 0x52 up
+1680 key 0x67 down   # probe 5
+1683 key 0x67 up
+1700 key 0x52 down   # R: follows again
+1703 key 0x52 up
+1720 key 0x48 down   # H: every team holds
+1723 key 0x48 up
+1740 key 0x67 down   # probe 6
+1743 key 0x67 up
+1760 key 0x48 down   # H: released
+1763 key 0x48 up
+1780 key 0x47 down   # G: the map
+1783 key 0x47 up
+1790 key 0x67 down   # probe 7: map=1 (if the probe runs over the map)
+1793 key 0x67 up
+1800 key 0x47 down   # G: the map closes
+1803 key 0x47 up
+1830 key 0x37 down   # 7 held: the operative menu
+1850 key 0x37 up
+1900 quit

@@ -1,0 +1,4 @@
+# The main menu, left running while the pack's optics catalog patches every weapon description
+# (it queues them in the menu and patches two a frame). `game_gadget_hide` reads the gear lists
+# on the way.
+3600 quit

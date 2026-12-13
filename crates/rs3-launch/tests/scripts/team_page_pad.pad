@@ -1,0 +1,31 @@
+# The TEAM page on the pad (game_smart_team_page.rs), frames as team_page_pad.txt (12 fps).
+1500 btn rb down     # RB held past 0.4 s: the TEAM page
+1510 btn rb up
+1530 btn right down  # D-pad right x2: the Gold chip
+1532 btn right up
+1540 btn right down
+1542 btn right up
+1550 btn x down      # X: Gold unticked
+1552 btn x up
+1570 btn a down      # A: line 1 (Search) for Red and Green: Green
+1572 btn a up
+1600 btn rb down     # RB held: the page again
+1610 btn rb up
+1630 btn down down   # D-pad down x3: line 4 (Regroup / Fall In)
+1632 btn down up
+1640 btn down down
+1642 btn down up
+1650 btn down down
+1652 btn down up
+1660 trig l 1        # LT: the line queued on Zulu
+1663 trig l 0
+1700 btn rb down     # RB held: the page
+1710 btn rb up
+1730 btn rb down     # RB tap: the stock Zulu, the page stays
+1732 btn rb up
+1760 btn b down      # B: close
+1762 btn b up
+1800 touch l 0.5 0.1 # the left pad: the TEAM page
+1812 touch l lift
+1850 btn b down      # B: close (it stayed up after the lift)
+1852 btn b up

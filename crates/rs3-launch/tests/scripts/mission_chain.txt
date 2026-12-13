@@ -1,0 +1,11 @@
+# Four missions back to back in one process with the game's own maps and plan: Penthouse,
+# Garage, Penthouse, Garage, each left through the menus' own path (R6Console.LeaveR6Game, with
+# the cleanup between missions). The leave needs about 1200 frames to reach the menus.
+0 map Penthouse plan Penthouse/Terrorist Hunt/PEN_TERRORIST_ACTION.pln
+1500 leave
+2700 map Garage game hunt
+4200 leave
+5400 map Penthouse game hunt
+6900 leave
+8100 map Garage game hunt
+9600 quit

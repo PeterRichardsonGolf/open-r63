@@ -1,0 +1,14 @@
+# Banking House: Shotgun, Flash & Clear on an unlocked door. F2 setup, L twice (shotgun), K flashbang kit,
+# P (Shotgun, Flash & Clear).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4C down   # L: pistol out
+1523 key 0x4C up
+1526 key 0x4B down   # K: flashbang kit
+1529 key 0x4B up
+1560 key 0x4C down   # L: the shotgun
+1563 key 0x4C up
+1600 key 0x50 down   # P: Shotgun, Flash & Clear
+1603 key 0x50 up
+2700 quit

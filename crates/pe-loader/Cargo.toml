@@ -1,0 +1,13 @@
+[package]
+name = "pe-loader"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Maps 32-bit PE images into guest memory: sections, relocations, exports, imports"
+
+[dependencies]
+guest-mem = { path = "../guest-mem" }
+thiserror.workspace = true
+object = { version = "0.36", default-features = false, features = ["read_core", "pe", "std"] }

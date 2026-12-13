@@ -1,0 +1,40 @@
+# Fix pass 6 (shot latch and two holes appeared on isl-hole-near): Island_Dawn door 13's latch shot from the
+# face it swings away from, as the play session did; the leaf swings open, is brought back to 60 degrees by its own open, and the
+# player, where he shot from, aims at the latch where the leaf has it now: a frame with our hole decals, then one two
+# frames later without them (the weapon's sway and the light move little in two frames).
+10 map Island_Dawn plan {PLAN}
+1470 key 0x45 down   # E: CmdTestGodAmmo_EX
+1473 key 0x45 up
+1570 key 0x45 down   # E again
+1573 key 0x45 up
+1670 key 0x45 down   # E again
+1673 key 0x45 up
+1680 key 0x59 down   # Y: CmdZoneSafe_EX
+1683 key 0x59 up
+1690 key 0x66 down   # NumPad6: the team holds
+1693 key 0x66 up
+1700 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1703 key 0x52 up
+1800 key 0x51 down   # Q: Island door 13
+1803 key 0x51 up
+1806 key 0x73 down   # F4: the latch
+1809 key 0x73 up
+1812 key 0x2D down   # Insert: away face
+1815 key 0x2D up
+1824 key 0x78 down   # F9: aim
+1827 key 0x78 up
+1840 key 0x65 down   # NumPad5: fire
+1843 key 0x65 up
+1880 key 0x76 down   # F7: the leaf brought to 60 degrees by its own open
+1883 key 0x76 up
+1910 key 0x78 down   # F9: aim at the latch where the leaf has it now
+1913 key 0x78 up
+1922 key 0x23 down   # End: door state
+1925 key 0x23 up
+1926 key 0x4A down   # J: census
+1929 key 0x4A up
+1930 shot swung
+1931 key 0x60 down   # NumPad0: our parts and holes removed
+1932 key 0x60 up
+1933 shot swung_base
+1960 quit

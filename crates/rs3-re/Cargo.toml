@@ -1,0 +1,13 @@
+[package]
+name = "rs3-re"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Recovers Raven Shield 1.60 native function indices from the engine DLLs"
+
+[dependencies]
+thiserror.workspace = true
+object = { version = "0.36", default-features = false, features = ["read_core", "pe", "std"] }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder"] }

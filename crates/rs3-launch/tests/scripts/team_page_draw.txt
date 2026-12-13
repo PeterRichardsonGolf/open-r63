@@ -1,0 +1,13 @@
+# The TEAM page's look at 1920x1080 (game_smart_team_page.rs): = opens it (all ticked), 6 opens
+# ROE / Speed (its caption above the column), Escape closes. Shots: `team-closed`, `team-root`, `team-roe`.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 shot team-closed
+1720 key 0xBB down   # =: the TEAM page
+1723 key 0xBB up
+1750 shot team-root
+1770 key 0x36 down   # 6: ROE / Speed >>
+1773 key 0x36 up
+1800 shot team-roe
+1830 key 0x1B down
+1833 key 0x1B up
+1900 quit

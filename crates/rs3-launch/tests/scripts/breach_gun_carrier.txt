@@ -1,0 +1,18 @@
+# The first AI member gets a pump shotgun as his primary (L twice), the second the breaching shotgun
+# (NumPad6): the order's shooter is the second. Then Hold (Home) cancels it after the first shell.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1510 key 0x4F down   # O: lock
+1513 key 0x4F up
+1520 key 0x4C down   # L: pistol out
+1523 key 0x4C up
+1560 key 0x4C down   # L: the shotgun
+1563 key 0x4C up
+1570 key 0x66 down   # NumPad6: the breaching shotgun to the second AI member
+1573 key 0x66 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+1880 key 0x24 down   # Home: Hold (cancels the order)
+1883 key 0x24 up
+2300 quit

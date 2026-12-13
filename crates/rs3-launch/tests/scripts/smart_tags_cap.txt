@@ -1,0 +1,10 @@
+# Banking House: K = DebugTagAll_EX tags every live terrorist in turn until the team's cap is reached; a
+# second press takes them off again. (Test helper: a real tag is LB on a terrorist.)
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x4b down
+1503 key 0x4b up
+1560 key 0x42 down
+1563 key 0x42 up
+1620 key 0x4b down
+1623 key 0x4b up
+1700 quit

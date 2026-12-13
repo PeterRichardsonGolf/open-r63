@@ -1,0 +1,17 @@
+# Play bugs A and B (12-03 play): a non-Zulu Breach & Clear must never show the Zulu go code, and a setter left at
+# his own charge is moved out of its blast before it goes. F2 setup, J charge kit, Insert watches the go code during
+# the placement, Delete keeps the setter 57 uu from his charge once it is set, F3 (Breach & Clear); V probes at the end.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1530 key 0x2D down   # Insert: go code watch
+1533 key 0x2D up
+1540 key 0x2E down   # Delete: the setter stays at his charge
+1543 key 0x2E up
+1560 key 0x72 down   # F3: Breach & Clear
+1563 key 0x72 up
+2500 key 0x56 down   # V: probe
+2503 key 0x56 up
+2700 quit

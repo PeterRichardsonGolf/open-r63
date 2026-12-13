@@ -1,0 +1,15 @@
+# Search order across the in-mission restart: Banking House, three terrorists left, Search, then the
+# menu's restart while it runs, then Search carefully on the new level state, then Stop search.
+# Keys: F5 SearchTest_EX, F6 SearchRestart_EX, I Search_EX, O SearchCareful_EX, P SearchStop_EX.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x74 down   # F5: three terrorists left
+1503 key 0x74 up
+1545 key 0x49 down   # I: Search
+1548 key 0x49 up
+1900 key 0x75 down   # F6: restart the action while the teams search
+1903 key 0x75 up
+2700 key 0x4f down   # O: Search carefully after the restart
+2703 key 0x4f up
+3000 key 0x50 down   # P: Stop search (before the Banking House fight can end the mission, ~frame 3190)
+3003 key 0x50 up
+3600 quit

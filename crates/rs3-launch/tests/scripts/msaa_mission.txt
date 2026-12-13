@@ -1,0 +1,10 @@
+# Training > Room Clearing 1 with the mission mode at 1920x1080 (the menu path is
+# reticle_training.txt's): a shot of the scene, then night vision (a render-to-texture effect that
+# EnhancedRS3's D3D9 MSAA once broke) and a shot of it.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1300 shot scene
+1400 console ToggleNightVision
+1500 shot nv
+1510 quit

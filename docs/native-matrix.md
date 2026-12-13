@@ -1,0 +1,43 @@
+# Native execution: the feature matrix in both modes
+
+Step 2's gate: every row passes in headless game tests with the JIT and natively.
+The tests are the normal suite's; only the backend differs:
+
+- JIT: `tools/test-jit.sh -p rs3-launch` (`RS3_EXEC=jit`; until 2026-12-09 the default, now the default only off
+  Linux x86-64, so plain `cargo test` there runs natively, falling back to the JIT only if the machine refuses).
+- Native: `tools/test-native.sh -p rs3-launch` (`RS3_EXEC=native`, and `RS3_EXEC_REQUIRE=1` so a refused native
+  start fails instead of passing on the JIT).
+
+Both runs use the normal suite's smart-target env (`RS3_SMART_TARGET_LAYER`, `RS3_REQUIRE_SMARTTARGET=1`).
+
+| Row | Tests | JIT | Native |
+|---|---|---|---|
+| Boot to menu, Training | `game_native_boot`, `game_launch`, `game_mission` | green | green |
+| Embassy, Oil Refinery + SupplyDrop, ECT AI (`ECTFix`), Iron Wrath | `game_map_start`, `game_ladder_team`, `game_search*`, `game_modprofile`, `game_cqb_entry`, `game_mod_maps` | green | green |
+| Pad (XInput, DualSense, Steam Controller), M&K, every rose, D-pad holds, the map | `game_menu_pad`, `game_smart_cmd_wheel*`, `game_smart_gear_rose`, `game_smart_roe`, `game_smart_cmds`, `game_smart_cmd_list*`, `game_smart_cmd_fixes` | green | green (`game_smart_cmd_fixes`: see notes) |
+| Smart target, aim assist, optics, FOV, reticle, HUD fit, pick adjust, visible terrorist, obscam, crouch test, gadget hide, class defaults | `game_smart_*`, `game_aim_lock`, `game_center_optics`, `game_reticle*`, `game_observer_cam`, `game_gadget_hide`, `game_tango`, `game_holo_window`, `game_heat_vision`, `reachable_crouch` | green except `game_smart_stack_check` (both modes) | green except `game_smart_stack_check` (fails under the JIT too, see notes) |
+| Search order, mission leak, menu cap, render-hud list (F12), marks, input record and replay | `game_search*`, `game_mission_leak`, `game_render`, `game_devenv`, `game_watch` | green | green |
+| Audio (dsound/EAX), video (media), the F10 panel | `game_devenv`, `game_engine_stats`, `backend_pick` (F10 backend line) | green | green |
+| Settings and profile ini | `game_modprofile`, `game_launch` | green | green |
+| Every other game test (fidelity row) | the rest of `crates/rs3-launch/tests/game_*.rs` | green (`game_breach` 42/42) | green (`game_breach` 42/42) |
+
+Runs (test machine, 2026-12-05/06; native runs n1 to n4 on the branch's code as it reached each fix, the last of each
+binary on d9f5655f or later):
+- Native: every rs3-launch test binary but `game_breach` green, plus `RS3_NATIVE_CPUID=patch` `game_native_boot`
+  (17 `cpuid` sites patched in 6 modules, boot and mission). `game_smart_cmd_fixes` and `game_smart_pick` failed
+  once in n3 (the player shot in scene 2; another operative in the sampled ray) and passed on the rerun: both run
+  on the host clock with no fixed seed, so their scenes scatter run to run in either mode.
+- JIT (j2, every binary but `game_breach`, code d9f5655f): 92 binaries green. `game_observer_cam` failed once
+  (the helmet camera never reached) and passed on the rerun; `game_smart_pick` failed in 2 of 3 JIT runs and 1 of
+  2 native runs: it is flaky in both modes, not a backend difference.
+- `game_smart_stack_check::the_team_holds_after_the_check_and_a_second_tap_does_not_send_open_and_clear` fails in
+  both modes on this branch (the second check is a crack, not the heartbeat sensor): not a backend difference.
+
+Native fixes the matrix needed (each with a synthetic test): the millisecond clock (`timeGetTime`,
+`GetTickCount`) natively through the host, not the `rdtsc` stub; the hang watchdog's allowance per frame;
+`game_hle` asserting the native port set.
+- `game_breach`: JIT 42/42 (15,203 s). Native 42/42: 35 on d9f5655f, then the 7 the watchdog had stopped (Core's
+  calibration under the virtual clock) on 244fbf43.
+- Not rerun on the final head (244fbf43): the native fixed-rate binaries other than those 7 (`game_ladder_team`,
+  `game_search*`, `game_smart_tags`, `game_smart_voice`, 35 breach tests) passed on d9f5655f, before the native
+  clock stub; play-clock runs are unaffected by it.

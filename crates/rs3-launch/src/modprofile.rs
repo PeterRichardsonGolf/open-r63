@@ -1,0 +1,281 @@
+//! Launch profiles: a named set of mod layers, a mod keyword and a private overlay.
+//! Profile files are JSON at `<data>/mod-profiles/<name>.json`.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModProfile {
+    pub name: String,
+    /// `[Core.System] CurrentMod` value, the `.mod` file's m_szKeyword (e.g. "SupplyDrop").
+    pub mod_keyword: String,
+    /// Layer names under `<data>/mods/`, lowest priority first.
+    pub layers: Vec<String>,
+    /// Weapon attachment description classes the gear menus must not offer (see
+    /// `crate::gadget_hide`), with or without their package: `LegacyDescHolo`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_gadgets: Vec<String>,
+}
+
+pub struct Resolved {
+    pub layers: Vec<PathBuf>,
+    pub overlay: PathBuf,
+    pub mod_keyword: String,
+    pub hidden_gadgets: Vec<String>,
+}
+
+/// Accepts a name that is exactly one normal path component: no separators, no `.` or `..`,
+/// not absolute, not empty. Profile and layer names become path components under the data
+/// folder, so anything else could reach outside it.
+pub(crate) fn valid_name(name: &str) -> Result<(), String> {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(n)), None) if n == name && !name.contains('\\') => Ok(()),
+        _ => Err(format!("invalid name {name:?}")),
+    }
+}
+
+fn profile_path(data: &Path, name: &str) -> PathBuf {
+    data.join("mod-profiles").join(format!("{name}.json"))
+}
+
+impl ModProfile {
+    pub fn vanilla() -> Self {
+        Self {
+            name: "vanilla".into(),
+            mod_keyword: "RavenShield".into(),
+            layers: Vec::new(),
+            hidden_gadgets: Vec::new(),
+        }
+    }
+
+    pub fn load(data: &Path, name: &str) -> Result<Self, String> {
+        if name == "vanilla" {
+            return Ok(Self::vanilla());
+        }
+        valid_name(name).map_err(|e| format!("profile {e}"))?;
+        let path = profile_path(data, name);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read profile {}: {e}", path.display()))?;
+        let p: Self = serde_json::from_str(&text)
+            .map_err(|e| format!("bad profile {}: {e}", path.display()))?;
+        if p.name != name {
+            return Err(format!(
+                "profile {name}: file {} says its name is {:?}",
+                path.display(),
+                p.name
+            ));
+        }
+        Ok(p)
+    }
+
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        valid_name(&self.name)
+            .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let path = profile_path(data, &self.name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, text)
+    }
+
+    pub fn list(data: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(data.join("mod-profiles"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension()? != "json" {
+                    return None;
+                }
+                let n = p.file_stem()?.to_str()?.to_string();
+                (n != "vanilla").then_some(n)
+            })
+            .collect();
+        names.sort();
+        names.insert(0, "vanilla".into());
+        names
+    }
+
+    /// The layer folders under `<data>/mods/`, checked to exist. Touches nothing.
+    pub fn resolve_layers(&self, data: &Path) -> Result<Vec<PathBuf>, String> {
+        valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
+        let mut layers = Vec::new();
+        for l in &self.layers {
+            valid_name(l).map_err(|e| format!("profile {}: layer {e}", self.name))?;
+            let p = data.join("mods").join(l);
+            if !p.is_dir() {
+                return Err(format!("profile {}: layer {l} missing at {}", self.name, p.display()));
+            }
+            layers.push(p);
+        }
+        Ok(layers)
+    }
+
+    /// This profile's private overlay folder under `data` (vanilla keeps the plain `overlay`).
+    pub fn overlay_dir(&self, data: &Path) -> PathBuf {
+        if self.name == "vanilla" {
+            data.join("overlay")
+        } else {
+            data.join("overlays").join(&self.name)
+        }
+    }
+
+    pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
+        valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
+        let layers = self.resolve_layers(data)?;
+        let vanilla_overlay = data.join("overlay");
+        let overlay = if self.name == "vanilla" {
+            vanilla_overlay
+        } else {
+            let own = data.join("overlays").join(&self.name);
+            let rel = Path::new("Save").join("Profiles").join("user.ini");
+            let (src, dst) = (vanilla_overlay.join(&rel), own.join(&rel));
+            if src.is_file() && !dst.exists() {
+                let io = |e: std::io::Error| format!("seeding {}: {e}", dst.display());
+                std::fs::create_dir_all(dst.parent().unwrap()).map_err(io)?;
+                std::fs::copy(&src, &dst).map_err(io)?;
+            }
+            own
+        };
+        Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rs3-modprofile-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn vanilla_needs_no_file_and_uses_the_player_overlay() {
+        let d = tmp("vanilla");
+        let r = ModProfile::load(&d, "vanilla").unwrap().resolve(&d).unwrap();
+        assert_eq!(r.overlay, d.join("overlay"));
+        assert!(r.layers.is_empty());
+        assert_eq!(r.mod_keyword, "RavenShield");
+    }
+
+    #[test]
+    fn a_saved_profile_round_trips() {
+        let d = tmp("roundtrip");
+        let p = ModProfile {
+            name: "supplydrop".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["ce-base".into(), "supplydrop".into()],
+            hidden_gadgets: Vec::new(),
+        };
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
+        assert_eq!(ModProfile::list(&d), vec!["vanilla", "supplydrop"]);
+    }
+
+    #[test]
+    fn hidden_gadgets_round_trip_and_an_old_profile_without_them_still_loads() {
+        let d = tmp("hidden");
+        let mut p = prof("pack", &[]);
+        p.hidden_gadgets = vec!["optics20_d.LegacyDescHolo".into(), "LegacyDescHoloS".into()];
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+        assert_eq!(p.resolve(&d).unwrap().hidden_gadgets, p.hidden_gadgets);
+        let old = r#"{"name": "old", "mod_keyword": "X", "layers": []}"#;
+        fs::write(d.join("mod-profiles/old.json"), old).unwrap();
+        assert!(ModProfile::load(&d, "old").unwrap().hidden_gadgets.is_empty());
+    }
+
+    #[test]
+    fn a_missing_layer_is_an_error() {
+        let d = tmp("missing");
+        let p = ModProfile {
+            name: "x".into(),
+            mod_keyword: "X".into(),
+            layers: vec!["ce-base".into()],
+            hidden_gadgets: Vec::new(),
+        };
+        let e = p.resolve(&d).err().unwrap();
+        assert!(e.contains("ce-base"), "{e}");
+        assert!(e.contains(&d.join("mods").join("ce-base").display().to_string()), "{e}");
+    }
+
+    #[test]
+    fn a_new_profile_starts_with_the_vanilla_user_ini_once() {
+        let d = tmp("userini");
+        let van = d.join("overlay/Save/Profiles");
+        fs::create_dir_all(&van).unwrap();
+        fs::write(van.join("user.ini"), "A").unwrap();
+        let p = ModProfile {
+            name: "supplydrop".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec![],
+            hidden_gadgets: Vec::new(),
+        };
+        let r = p.resolve(&d).unwrap();
+        let own = r.overlay.join("Save/Profiles/user.ini");
+        assert_eq!(r.overlay, d.join("overlays/supplydrop"));
+        assert_eq!(fs::read_to_string(&own).unwrap(), "A");
+        fs::write(&own, "B").unwrap();
+        fs::write(van.join("user.ini"), "C").unwrap();
+        p.resolve(&d).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "B");
+    }
+
+    fn prof(name: &str, layers: &[&str]) -> ModProfile {
+        ModProfile {
+            name: name.into(),
+            mod_keyword: "X".into(),
+            layers: layers.iter().map(|l| l.to_string()).collect(),
+            hidden_gadgets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_separator_or_dotdot_is_rejected_everywhere() {
+        let d = tmp("badname");
+        for bad in ["a/b", "a\\b", "..", "../x", "/abs", "", "."] {
+            assert!(ModProfile::load(&d, bad).is_err(), "load {bad:?}");
+            assert!(prof(bad, &[]).save(&d).is_err(), "save {bad:?}");
+            assert!(prof(bad, &[]).resolve(&d).is_err(), "resolve {bad:?}");
+        }
+        assert!(!d.join("mod-profiles").exists(), "nothing written");
+        let ok = prof("v1..2", &[]);
+        ok.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "v1..2").unwrap(), ok);
+        assert!(ok.resolve(&d).is_ok());
+    }
+
+    #[test]
+    fn save_rejects_a_bad_layer_name() {
+        let d = tmp("savelayer");
+        assert!(prof("p", &["../x"]).save(&d).is_err());
+        assert!(!d.join("mod-profiles").exists());
+    }
+
+    #[test]
+    fn an_absolute_or_dotted_layer_is_rejected() {
+        let d = tmp("badlayer");
+        for bad in ["/etc", "..", "../x", "a/b", ""] {
+            let e = prof("p", &[bad]).resolve(&d).err().expect(bad);
+            assert!(e.contains("invalid"), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_file_whose_name_field_differs_is_rejected() {
+        let d = tmp("mismatch");
+        fs::create_dir_all(d.join("mod-profiles")).unwrap();
+        let other = serde_json::to_string(&prof("other", &[])).unwrap();
+        fs::write(d.join("mod-profiles/p.json"), other).unwrap();
+        let e = ModProfile::load(&d, "p").err().unwrap();
+        assert!(e.contains("other"), "{e}");
+    }
+}

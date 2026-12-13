@@ -1,0 +1,21 @@
+# Review I1/I3: a player's team order stops a running breach. F2 setup, J charge kit, F3 Breach & Clear; 6 s later,
+# in the placement (the setter now walks out of the blast at once, so the charge goes off about 8.5 s in), the cascade (F7) Team >> (9) Hold (5): the breach is cancelled, the hold runs, no detonation follows;
+# V probes the members (no one left in the charge or lock-pick states, no detonator in hand).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x72 down   # F3: Breach & Clear
+1563 key 0x72 up
+1608 key 0x76 down   # F7: the list
+1611 key 0x76 up
+1620 key 0x39 down   # 9: Team >>
+1623 key 0x39 up
+1632 key 0x35 down   # 5: Hold (the commanded team)
+1635 key 0x35 up
+1800 key 0x56 down   # V: probe
+1803 key 0x56 up
+2100 key 0x56 down   # V: probe again
+2103 key 0x56 up
+2200 quit

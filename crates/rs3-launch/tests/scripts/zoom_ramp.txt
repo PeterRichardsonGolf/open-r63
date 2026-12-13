@@ -1,0 +1,9 @@
+# Training > Room Clearing 1 (armed with the MP5A4) with the mission mode at 1920x1080 (the menu
+# path is reticle_training.txt's). Zoom in once the map is up, then out again: the zoom ramp's
+# FovAngle is sampled every frame by the test. Frames are counted at the run's fixed rate.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1400 console Zoom
+1700 console Zoom
+1900 quit

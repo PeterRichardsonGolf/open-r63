@@ -1,0 +1,14 @@
+# Play item 10 (12-03): Stack & Check at a trapped door. F2 faces a closed door, NumPad6 puts Terrorism's door trap
+# on it, and the team has 20 s to come up; the list's Investigate >> Stack & Check (7, 1).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup at the nearest closed door
+1503 key 0x71 up
+1510 key 0x66 down   # NumPad6: the trap
+1513 key 0x66 up
+1740 key 0x76 down   # F7: the list
+1743 key 0x76 up
+1756 key 0x33 down   # 3: Investigate >>
+1759 key 0x33 up
+1772 key 0x31 down   # 1: Stack & Check
+1775 key 0x31 up
+2100 quit

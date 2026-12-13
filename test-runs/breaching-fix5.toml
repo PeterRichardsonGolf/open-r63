@@ -1,0 +1,114 @@
+# Shotgun breaching, the fixes after the first two test rounds (hole decal, hinge zones): the second test list.
+# Every test starts with CmdTestGodAmmo_EX (the player and his team in god mode, SET not toggled; terrorists stay
+# mortal; every weapon of the team kept full, the breaching shotgun's slot too; the mission cannot end) and, where you
+# shoot, CmdKitBreachGunSelf_EX (the breaching shotgun in your hands: a test run has no gear room). The scenes where you
+# shoot by hand are set up by aids; the card says what to shoot.
+# Rev 4 (fix pass 6): the terrorists' removal no longer crashes the CE camera mod, the self-kit keeps the breaching
+# shotgun of the last test in your hands instead of destroying it there, and the latch hole stays at the latch when the
+# door swings.
+id = "breaching-fix5"
+feature = "Breaching fixes: hole decal, hinge zones, falling door, team orders"
+profile = "overhaul"
+
+[[test]]
+id = "isl-hole-near"
+rev = 4
+title = "Latch hole on Island_Dawn, near"
+check = ["God mode and ammo are on; shoot the latch once", "ONE dark round hole, at the latch; none elsewhere", "No wash, no box; it stays on the latch as the door swings"]
+map = "Island_Dawn"
+plan = "Island Estate 2/Terrorist Hunt/IL2_TERRORIST_ACTION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneIslandHole_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceAway_EX", "wait 1", "aid CmdZoneAim_EX"]
+shows = ["[ZoneTest] god player=True", "[ZoneTest] island_hole door="]
+
+[[test]]
+id = "isl-hole-far"
+rev = 4
+title = "Latch hole on Island_Dawn, from far"
+check = ["The breaching shotgun comes up in hand; shoot the latch", "One dark round hole, at the latch only", "No white wash, not a square patch"]
+map = "Island_Dawn"
+plan = "Island Estate 2/Terrorist Hunt/IL2_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneIslandHole_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceFar_EX", "wait 1", "aid CmdZoneAim_EX"]
+keep_mission = true
+shows = ["[ZoneTest] island_hole door="]
+
+[[test]]
+id = "isl-hole-other-face"
+rev = 4
+title = "Latch hole on Island_Dawn, other face"
+check = ["The breaching shotgun comes up in hand; shoot the latch", "One dark round hole on this face, at the latch", "No white wash on the leaf"]
+map = "Island_Dawn"
+plan = "Island Estate 2/Terrorist Hunt/IL2_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneIslandHole_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceToward_EX", "wait 1", "aid CmdZoneAim_EX"]
+keep_mission = true
+shows = ["[ZoneTest] island_hole door="]
+
+[[test]]
+id = "bank-hole"
+rev = 4
+title = "Latch hole on Banking House"
+check = ["The game keeps running after the start (no crash)", "One shell opens the door; one round hole stays at the latch", "No white wash, no black box on the leaf"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneDoor_EX", "aid CmdLockDoor_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceAway_EX", "wait 1", "aid CmdZoneAim_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "swung-leaf"
+rev = 4
+title = "The hole on a swung leaf"
+check = ["God mode and ammo are on; shoot the latch", "Walk round to the open leaf: the hole is on it", "The hole turned with the leaf, no white wash"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneDoor_EX", "aid CmdLockDoor_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceAway_EX", "wait 1", "aid CmdZoneAim_EX"]
+keep_mission = true
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "hinges-away"
+rev = 4
+title = "Latch, then both hinges, door swings away"
+check = ["God mode and ammo are on; shoot latch, top hinge, bottom", "Each zone takes its shell, even after the swing", "The third shell drops the door flat"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneDoor_EX", "aid CmdLockDoor_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceAway_EX", "wait 1", "aid CmdZoneAim_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "hinges-toward"
+rev = 4
+title = "Latch, then both hinges, door swings toward"
+check = ["God mode and ammo are on; shoot latch, top hinge, bottom", "The latch unlocks the door; each hinge takes a shell", "The third shell drops the door flat"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdKitBreachGunSelf_EX", "wait 3", "aid CmdZoneDoor_EX", "aid CmdZoneDoor_EX", "aid CmdLockDoor_EX", "aid CmdZoneNext_EX", "wait 1", "aid CmdZoneFaceToward_EX", "wait 1", "aid CmdZoneAim_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "fall-flat"
+rev = 1
+title = "The door falls flat"
+check = ["God mode and ammo are on; the door drops", "The whole door lands flat, no planks", "You can walk over it"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdZoneDoor_EX", "aid CmdZoneNext_EX", "aid CmdZoneFaceAway_EX", "wait 2", "aid CmdZoneDropNow_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "team-toward"
+rev = 1
+title = "Team breach: shotgun on a door toward you"
+check = ["God mode and ammo are on; one shell on the latch", "The next man pulls the door open", "He puts the gun away; the team goes in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdBreachSetupToward_EX", "wait 1", "aid CmdLockDoor_EX", "aid CmdKitBreachGun_EX", "wait 1", "aid CmdShotgunClear_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "team-away"
+rev = 1
+title = "Team breach: shotgun on a door away from you"
+check = ["God mode and ammo are on; one shell on the latch", "The shell swings the door open", "He puts the gun away; the team goes in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdBreachSetup_EX", "wait 1", "aid CmdLockDoor_EX", "aid CmdKitBreachGun_EX", "wait 1", "aid CmdShotgunClear_EX"]
+shows = ["[ZoneTest] god player=True"]

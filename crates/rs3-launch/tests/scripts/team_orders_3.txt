@@ -1,0 +1,27 @@
+# TEAM page orders III (game_smart_team_orders.rs), Banking House at the fixed 12 fps. F9 = CmdTeamOrder_EX,
+# NumPad7 = CmdTeamProbe_EX, F11 = CmdTeamKill_EX (slot 2), F12 = CmdTeamZuluArm_EX, F8 = CmdTeamPlanArm_EX, Comma =
+# the stock Zulu (GoCodeZulu). Plan: 7033:4, 7001:6:z, 7033:2.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x7b down   # F12: every team waits on Zulu
+1503 key 0x7b up
+1510 key 0x77 down   # F8: every team's plan waits on Zulu
+1513 key 0x77 up
+1520 key 0x78 down   # 7033:4 Zulu, Gold only
+1523 key 0x78 up
+1540 key 0x67 down   # probe 1: zulu_wait and plan_zulu 1,1,0
+1543 key 0x67 up
+1600 key 0xbc down   # Comma: the stock Zulu releases the rest
+1603 key 0xbc up
+1700 key 0x78 down   # 7001:6:z Search, Green and Gold, queued on Zulu
+1703 key 0x78 up
+1760 key 0x78 down   # 7033:2 Zulu, Green: the queued Search goes out for Green only
+1763 key 0x78 up
+1820 key 0x7a down   # F11: Gold dies
+1823 key 0x7a up
+1840 key 0xbc down   # Comma: Gold's share is dropped, nothing fires
+1843 key 0xbc up
+1880 key 0xbc down   # Comma again: nothing
+1883 key 0xbc up
+1900 key 0x67 down   # probe 2: the queue is empty
+1903 key 0x67 up
+2000 quit

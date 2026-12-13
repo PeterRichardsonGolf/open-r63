@@ -1,0 +1,16 @@
+[package]
+name = "dsound"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "DirectSound 8 and EAX for translated guest code: host COM objects over a Rust mixer"
+
+[dependencies]
+x86-jit = { path = "../x86-jit" }
+win-api = { path = "../win-api" }
+guest-mem = { path = "../guest-mem" }
+cpal = "0.18.2"
+
+[dev-dependencies]

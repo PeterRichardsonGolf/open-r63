@@ -1,0 +1,14 @@
+# Review I10: the player switches team while his team's Breach runs. F2 setup, J charge kit, F5 (Breach); T
+# (NextTeam_EX) 8 s later, in the placement; V probes the drawn status line after the order ends.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x74 down   # F5: Breach
+1563 key 0x74 up
+1656 key 0x54 down   # T: next team
+1659 key 0x54 up
+2300 key 0x56 down   # V: probe
+2303 key 0x56 up
+2400 quit

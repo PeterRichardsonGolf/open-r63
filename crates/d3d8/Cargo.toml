@@ -1,0 +1,21 @@
+[package]
+name = "d3d8"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Direct3D 8 for translated guest code: host COM objects over a pluggable renderer"
+
+[dependencies]
+x86-jit = { path = "../x86-jit" }
+win-api = { path = "../win-api" }
+guest-mem = { path = "../guest-mem" }
+wgpu = "30.0.2"
+pollster = "1.0.3"
+raw-window-handle = "0.6"
+png = "0.18.1"
+serde_json = "1"
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

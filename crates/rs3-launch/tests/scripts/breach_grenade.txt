@@ -1,0 +1,10 @@
+# Banking House: On My Grenade. F2 setup, F9 (On My Grenade): the opener cracks the door 45 deg and the team
+# waits; N (the player's flashbang through the gap, test scaffolding) 20 s later; the team floods on its bang.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1560 key 0x78 down   # F9: On My Grenade
+1563 key 0x78 up
+1800 key 0x4E down   # N: the player's grenade
+1803 key 0x4E up
+2800 quit

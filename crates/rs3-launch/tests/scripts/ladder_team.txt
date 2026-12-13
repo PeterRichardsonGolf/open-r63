@@ -1,0 +1,20 @@
+# An AI-led ECT team on Embassy's long ladder, ordered to search as it starts to climb. Keys: F5 SearchTest_EX,
+# F8 SearchLadder_EX (six presses: the order-on-climb mode), I Search_EX. Red (the player's) holds at its
+# insertion point; green walks to the foot of the ladder and climbs it.
+10 map Embassy plan @PLAN@
+190 key 0x74 down   # F5: three terrorists left
+193 key 0x74 up
+200 key 0x77 down
+203 key 0x77 up
+210 key 0x77 down
+213 key 0x77 up
+220 key 0x77 down
+223 key 0x77 up
+230 key 0x77 down
+233 key 0x77 up
+240 key 0x77 down
+243 key 0x77 up
+250 key 0x77 down
+253 key 0x77 up
+3200 quit
+

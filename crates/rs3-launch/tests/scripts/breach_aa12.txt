@@ -1,0 +1,14 @@
+# Play bug 8 (12-03): SupplyDrop's AA-12 on a locked door. F2 setup, O locks the door, NumPad4 twice gives the first
+# AI member the AA-12 (pistol out, then the swap), F4 (Shotgun & Clear).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1510 key 0x4F down   # O: lock the door
+1513 key 0x4F up
+1520 key 0x64 down   # NumPad4: pistol out
+1523 key 0x64 up
+1560 key 0x64 down   # NumPad4: the AA-12
+1563 key 0x64 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+2700 quit

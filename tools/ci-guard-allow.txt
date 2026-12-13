@@ -1,0 +1,32 @@
+# Files exempt from tools/ci-guard.py. One path or glob per line; `*` stays inside one path segment.
+# Every entry is our own or permissively licensed bytes. Keep entries narrow and say why.
+
+# Synthetic package headers (fuzz regression seeds for ue-package): they start with the package magic.
+crates/ue-package/tests/fuzz_seeds/cyclic.bin
+crates/ue-package/tests/fuzz_seeds/lying_array.bin
+crates/ue-package/tests/fuzz_seeds/past_end.bin
+crates/ue-package/tests/fuzz_seeds/short_frame.bin
+
+# Linker test DLLs built from the .c files beside them (build.sh), so the tests need no MinGW.
+crates/x86-jit/tests/fixtures/link/a.dll
+crates/x86-jit/tests/fixtures/link/b.dll
+crates/x86-jit/tests/fixtures/link/b_v1.dll
+crates/x86-jit/tests/fixtures/link/c.dll
+crates/x86-jit/tests/fixtures/link/fwd.dll
+
+# SMAA's precomputed area and search tables (MIT, see SMAA-LICENSE.txt beside them).
+crates/d3d8/src/gpu/smaa_area.bin
+crates/d3d8/src/gpu/smaa_search.bin
+
+# Our own UnrealScript packages, compiled from mods-src. By name only, so no other .u can ride along;
+# tools/prebuilt-digest.py --check pins their bytes, so a swapped package fails CI.
+data/prebuilt/SmartTarget.u
+data/prebuilt/ECTFix.u
+
+# SmartTarget's own strings: the source and the copy that ships beside the package.
+data/prebuilt/SmartTarget.int
+mods-src/smart-target/SmartTarget.int
+
+# Generated facts tables (names, indices, RVAs, counts): over the size limit.
+data/exports-1.60.csv
+data/functions-1.60.csv

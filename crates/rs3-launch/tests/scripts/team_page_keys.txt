@@ -1,0 +1,132 @@
+# The RB TEAM page on its keys (game_smart_team_page.rs), Banking House at the fixed 12 fps.
+# = (0xBB) SmartGoRose: the TEAM page; F7 the cascade; F1-F4 the chips; Left/Right + Enter the chip focus;
+# NumPad7 the probe; F11 Gold dies a second later; F12 every team waits on Zulu; O SelectTeam2_EX (Green's
+# operators); Comma the stock Zulu; PageUp / PageDown the stock team switch. Pages (one `list open` / `team open` each):
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # P0: =, the TEAM page, all ticked
+1503 key 0xBB up
+1510 key 0x73 down   # F4: ALL off
+1513 key 0x73 up
+1516 key 0x72 down   # F3: Gold
+1519 key 0x72 up
+1522 key 0x31 down   # 1: Search, Gold only
+1525 key 0x31 up
+1560 key 0xBB down   # P0b: =, then 3: Stop Search, Gold (a search holds its team on Assault, so P1's Recon
+1563 key 0xBB up     # would only be saved for the search's end)
+1566 key 0x33 down
+1569 key 0x33 up
+1600 key 0xBB down   # P1
+1603 key 0xBB up
+1606 key 0x36 down   # 6: ROE / Speed >>
+1609 key 0x36 up
+1612 key 0x33 down   # 3: Recon (the page stays)
+1615 key 0x33 up
+1618 key 0x08 down   # Backspace: back
+1621 key 0x08 up
+1624 key 0x1B down   # Escape: close
+1627 key 0x1B up
+1640 key 0x67 down   # probe 1: Gold on Recon
+1643 key 0x67 up
+1700 key 0x7B down   # F12: every team waits on Zulu
+1703 key 0x7B up
+1706 key 0xBB down   # P2
+1709 key 0xBB up
+1712 key 0x37 down   # 7: Go Code >>
+1715 key 0x37 up
+1718 key 0x34 down   # 4: Zulu, Gold only
+1721 key 0x34 up
+1740 key 0x67 down   # probe 2: Red and Green still wait
+1743 key 0x67 up
+1760 key 0xBB down   # P3
+1763 key 0xBB up
+1766 key 0x73 down   # F4: all ticked
+1769 key 0x73 up
+1772 key 0x39 down   # 9: Snipers >>
+1775 key 0x39 up
+1778 key 0x32 down   # 2: Free Fire, every team (stays)
+1781 key 0x32 up
+1784 key 0x73 down   # F4: none
+1787 key 0x73 up
+1790 key 0x72 down   # F3: Gold
+1793 key 0x72 up
+1796 key 0x31 down   # 1: Hold Fire, Gold (stays)
+1799 key 0x31 up
+1802 key 0x1B down
+1805 key 0x1B up
+1810 key 0x67 down   # probe 3: Gold holds fire
+1813 key 0x67 up
+1820 key 0xBB down   # P4
+1823 key 0xBB up
+1826 key 0x27 down   # Right
+1829 key 0x27 up
+1832 key 0x27 down   # Right: chip 2 (Gold)
+1835 key 0x27 up
+1838 key 0x0D down   # Enter: Gold off
+1841 key 0x0D up
+1844 key 0x25 down   # Left: chip 1 (Green)
+1847 key 0x25 up
+1850 key 0x0D down   # Enter: Green on
+1853 key 0x0D up
+1856 key 0x73 down   # F4: all
+1859 key 0x73 up
+1862 button 1 down   # right click on the focused line (1 Search): queued on Zulu
+1865 button 1 up
+1900 key 0x7B down   # F12
+1903 key 0x7B up
+1906 key 0xBB down   # P5
+1909 key 0xBB up
+1912 key 0xBC down   # Comma: the stock Zulu, the page stays
+1915 key 0xBC up
+1930 key 0x1B down
+1933 key 0x1B up
+1940 key 0x67 down   # probe 4: nobody waits (after the close: a test key does not pass a page that is up)
+1943 key 0x67 up
+1960 key 0xBB down   # P6
+1963 key 0xBB up
+1966 key 0x70 down   # F1: Red off
+1969 key 0x70 up
+1972 key 0x76 down   # F7: switch to the cascade
+1975 key 0x76 up
+1990 key 0xBB down   # =: switch back, the ticks kept
+1993 key 0xBB up
+2000 key 0xBB down   # =: close
+2003 key 0xBB up
+2020 key 0xBB down   # P8
+2023 key 0xBB up
+2026 key 0x73 down   # F4: all
+2029 key 0x73 up
+2032 key 0x21 down   # PageUp: the player takes the next team
+2035 key 0x21 up
+2060 key 0x31 down   # 1: Search, the other two
+2063 key 0x31 up
+2080 key 0x22 down   # PageDown: back to Red
+2083 key 0x22 up
+2100 key 0x4F down   # O: Green's operators selected
+2103 key 0x4F up
+2110 key 0xBB down   # P9: SEL
+2113 key 0xBB up
+2116 key 0x35 down   # 5: Hold (the selection)
+2119 key 0x35 up
+2140 key 0xBB down   # P10
+2143 key 0xBB up
+2146 key 0x27 down   # Right x4: the SEL chip
+2149 key 0x27 up
+2152 key 0x27 down
+2155 key 0x27 up
+2158 key 0x27 down
+2161 key 0x27 up
+2164 key 0x27 down
+2167 key 0x27 up
+2170 key 0x0D down   # Enter: the selection cleared
+2173 key 0x0D up
+2176 key 0x31 down   # 1: Search, the ticks again
+2179 key 0x31 up
+2196 key 0x7A down   # F11: Gold dies 1 s later, under the page (a test key does not pass a page that is up)
+2199 key 0x7A up
+2200 key 0xBB down   # P11
+2203 key 0xBB up
+2220 key 0x31 down   # 1: Search, Green only
+2223 key 0x31 up
+2240 key 0x67 down   # probe 5
+2243 key 0x67 up
+2300 quit

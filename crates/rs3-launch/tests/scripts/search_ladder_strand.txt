@@ -1,0 +1,16 @@
+# Search order, a member is sent to FollowLeader as he begins a climb (what a new order does to him). Keys: F8 SearchLadder_EX (each press arms the next mode: 1 cut and switch, 2 watch,
+# 3 cut, 4 team probe, 5 strand), I Search_EX. Banking House, Red and Gold AI-led, all terrorists left.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1400 key 0x77 down
+1403 key 0x77 up
+1410 key 0x77 down
+1413 key 0x77 up
+1420 key 0x77 down
+1423 key 0x77 up
+1430 key 0x77 down
+1433 key 0x77 up
+1440 key 0x77 down
+1443 key 0x77 up
+1545 key 0x49 down
+1548 key 0x49 up
+2800 quit

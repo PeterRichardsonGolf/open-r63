@@ -1,0 +1,10 @@
+# Search order, only watched while a member is on a ladder. Keys: F8 SearchLadder_EX (each press arms the next mode: 1 cut and switch, 2 watch,
+# 3 cut, 4 team probe, 5 strand), I Search_EX. Banking House, Red and Gold AI-led, all terrorists left.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1400 key 0x77 down
+1403 key 0x77 up
+1410 key 0x77 down
+1413 key 0x77 up
+1545 key 0x49 down
+1548 key 0x49 up
+2800 quit

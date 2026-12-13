@@ -1,0 +1,10 @@
+# Banking House: the team rose opened with F7 (SmartTeamRose) on the floor, the left sector picked with a
+# flick (dx -40, what the pad sends for the left entry) and the key let go (ROE cycles), then opened again
+# to show the new value (the rose logs its labels when it opens).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 key 0x76 down
+1720 delta -40 0
+1740 key 0x76 up
+1900 key 0x76 down
+1920 key 0x76 up
+2100 quit

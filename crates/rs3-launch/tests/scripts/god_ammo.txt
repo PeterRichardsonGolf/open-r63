@@ -1,0 +1,23 @@
+# The test list's first step (CmdTestGodAmmo_EX, E) and the breaching shotgun into the player's hands (CmdKitBreachGunSelf_EX, R):
+# the log shows the player's and the team's god mode, the shotgun in slot 4 with its first-person hands, a walk without an
+# Accessed None and the shot. E is pressed three times: the pawn can come late on a loaded box.
+10 map Bank plan {PLAN}
+1500 key 0x45 down   # E: CmdTestGodAmmo_EX
+1503 key 0x45 up
+1600 key 0x45 down
+1603 key 0x45 up
+1700 key 0x45 down
+1703 key 0x45 up
+1740 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1743 key 0x52 up
+1800 key 0x57 down   # W: walk (R6Weapons.PawnIsMoving read a None m_FPHands before the fix)
+1830 key 0x57 up
+1880 key 0x65 down   # NumPad5: fire the breaching shotgun (the raise is long done)
+1883 key 0x65 up
+1888 key 0x67 down   # NumPad7: where the pellets went
+1891 key 0x67 up
+1950 key 0x54 down   # T: CmdTestNoTerro_EX (the terrorists removed)
+1953 key 0x54 up
+2000 key 0x4E down   # N: NextMember_EX (the player becomes another team member)
+2003 key 0x4E up
+2200 quit

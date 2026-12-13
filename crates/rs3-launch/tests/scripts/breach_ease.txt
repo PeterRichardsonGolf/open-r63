@@ -1,0 +1,19 @@
+# Banking House, gadgets stripped (B): no breach charge, no shotgun. F2
+# (CmdBreachSetup_EX) faces the nearest closed door and stands the player aside; F3 (Breach & Clear) and F4
+# (Shotgun & Clear) are refused for want of gear; F7 (Peek): the team moves back from the doorway, the
+# opener walks beside the latch jamb, cracks the door, looks and closes it; F6 (Ease Open), 50 s later:
+# the opener eases the same door open. 12 fps.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x42 down   # B: strip the team's gadgets (the default kit has a breaching charge)
+1523 key 0x42 up
+1530 key 0x72 down   # F3: Breach & Clear (refused)
+1533 key 0x72 up
+1540 key 0x73 down   # F4: Shotgun & Clear (refused)
+1543 key 0x73 up
+1560 key 0x76 down   # F7: Peek
+1563 key 0x76 up
+2160 key 0x75 down   # F6: Ease Open
+2163 key 0x75 up
+2700 quit

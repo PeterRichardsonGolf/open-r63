@@ -1,0 +1,83 @@
+# Fast orders (Fast v1): an order given with Fast keeps the team running to the order's real end, through every way an
+# order is given (the tap with Run held, the command list with Fast armed, the pad's L3), and nowhere else. One card per
+# play check. Every test starts with CmdTestGodAmmo_EX (you and your team cannot be hurt, weapons
+# stay full, the mission cannot end). The pace cards remove the terrorists (CmdTestNoTerro_EX) on Oil Refinery, where
+# the team walks far enough to see the pace; the combat card keeps them. The no-ECT card cannot be played here: a list
+# has one profile and no launch profile has the smart-target layer without ECT (see its first check line).
+id = "fast-v1"
+feature = "Fast orders: the team runs to the end of a Fast order"
+profile = "overhaul"
+
+[[test]]
+id = "shift-run"
+rev = 1
+title = "Fast with Shift (Run)"
+check = ["Hold Shift and tap the order: the team runs there", "Tap without Shift: the team walks", "List: Shift arms Fast; the order you pick runs"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX"]
+shows = ["[ZoneTest] god player=True", "[ZoneTest] noterro removed="]
+
+[[test]]
+id = "pad"
+rev = 1
+title = "Fast on the pad (LB tap, L3)"
+check = ["L3, then LB tap: the team runs to the spot", "LB list: L3 arms Fast; the order you pick runs", "LB tap alone: the team walks"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX"]
+keep_mission = true
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "combat"
+rev = 1
+title = "Fast into a fight"
+check = ["Fast-order the team toward the terrorists", "On contact they stop to aim and fire", "Once clear they run on to the spot"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX"]
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "ladder-wounded"
+rev = 1
+title = "Fast over a ladder"
+check = ["Fast-order the team to a spot up or down a ladder", "They climb at the normal speed, no stall", "Wounded pace is not staged here (god mode is on)"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX"]
+keep_mission = true
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "fast-then-search"
+rev = 1
+title = "Fast, then Search"
+check = ["Give a Fast order, then a Search order", "The search walks at its own slow pace", "Nobody runs during the sweep"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX"]
+keep_mission = true
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "no-ect"
+rev = 1
+title = "Fast without ECT (not playable here)"
+check = ["Needs a run without ECT (no such profile): SKIP", "Without ECT a Fast order goes at normal pace", "and the log says Fast was dropped"]
+map = "Oil_Refinery"
+plan = "Oil Refinery/Terrorist Hunt/OIL_TERRORIST_ACTION.pln"
+steps = ["wait 1", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX"]
+keep_mission = true
+shows = ["[ZoneTest] god player=True"]
+
+[[test]]
+id = "fast-breach"
+rev = 1
+title = "Fast breach (charge)"
+check = ["At the door: list, Shift, Breach Charge & Clear", "The team runs in; the charge goes on, no pause", "The door blows and the team goes in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdTestGodAmmo_EX", "aid CmdTestNoTerro_EX", "aid CmdBreachSetup_EX", "wait 1", "aid CmdKitCharge_EX"]
+shows = ["[ZoneTest] god player=True"]

@@ -1,0 +1,75 @@
+name: Bug report
+description: Something in Open-R63 does not work, or works differently from the original game.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do **not** attach game files or mod files: we never need them, and we cannot accept them. Screenshots are welcome. We don't help with unofficial copies of the game.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead. If the original game does the same, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The map, game mode and what you did, step by step.
+      placeholder: |
+        1. rs3 play --profile <name>
+        2. Terrorist Hunt on Embassy
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux (x86-64 PC)
+        - Steam Deck
+        - Windows
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform-details
+    attributes:
+      label: Platform details
+      description: Distribution, GPU and driver, and the commit you built (`git rev-parse --short HEAD`).
+  - type: input
+    id: game-version
+    attributes:
+      label: Game version
+      description: Open-R63 supports the Steam Rainbow Six 3 Gold release, 1.60 build 412.
+      value: 1.60 build 412
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Mods and profile
+      description: The profile you played (`rs3 mods list` shows them), the mods in it, and whether the SmartTarget or ECTFix layers are added. Write "vanilla" for none.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Session log and crash report
+      description: |
+        Each run writes a folder under `~/.local/share/rs3/sessions/<id>/` (the newest is linked as `current`). Attach its `game-log.txt` and, after a crash, `crash.txt` and `crash.png`.
+
+        **Before you attach anything, remove personal paths and names** (your home folder, your user name). Logs can contain them.
+      placeholder: Drag the files here, or paste the relevant lines.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I play with my own copy of Rainbow Six 3 Gold.
+          required: true
+        - label: I attached no game or mod files, and I removed personal paths from the logs.
+          required: true

@@ -1,0 +1,20 @@
+# Banking House, 800x600 view, mouse deltas calibrated on the Red team's tags (1.6 px per raw unit; Red 1
+# stands 232 px left of the centre and its chest 22 px under the crosshair line).
+# F5 = SmartCommand (an LB tap / the mouse button), F4 = SmartAim (what the pad presses at the LB tap).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+# Aim at Red 1 and send the command: Red 1 is picked.
+1500 delta -48 0
+1503 delta -48 0
+1506 delta -48 0
+1509 delta 0 14
+1540 key 0x74 down
+1543 key 0x74 up
+# Aim at Red 2, sample the aim (F4), turn away at once, then send the command: the sample picks Red 2.
+1600 delta -14 14
+1640 key 0x73 down
+1641 key 0x73 up
+1642 delta 150 0
+1643 delta 0 -50
+1645 key 0x74 down
+1648 key 0x74 up
+1700 quit

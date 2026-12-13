@@ -1,0 +1,12 @@
+# Banking House: Breach, Flash & Clear. F2 setup, J charge kit (first AI member), K flashbang kit (second),
+# I (Breach, Flash & Clear): breach, the flash thrown through the opening, the stock Clear on the bang.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1526 key 0x4B down   # K: flashbang kit
+1529 key 0x4B up
+1560 key 0x49 down   # I: Breach, Flash & Clear (F10 is a system key)
+1563 key 0x49 up
+2700 quit

@@ -1,0 +1,110 @@
+# Banking House at 1920x1080: the LB cascade on the team key (F7, SmartTeamRose; the pad's LB hold).
+# F6 (CmdFaceDoor_EX) puts the player in front of the nearest closed door; F8 (CmdFaceMember_EX) brings a
+# member of the player's team in front of him; NumPad1 (CmdKitStripCharges_EX) takes the team's breach
+# charges. Digits (0x30-0x39) go to the deepest column, Backspace (0x08) goes back, Escape (0x1B) closes.
+# Mouse travel moves the cursor (+Y down); a left click fires the focused line, a right click the same on
+# Zulu. Scenes (one `list open` each):
+#  0 floor: open, Escape;  1 door: 3, Backspace, Escape;  2 door: hover down then up, click (Stack Up);
+#  3 door: F7, F7;  4 door: 3, 0 (back), 0 (exit);  5 door (charges taken first): 5, 2 (greyed), Escape;
+#  6 door: a held 5 (5 down, 5 repeat, 5 up), 5 again (greyed 5.5), 5 down, Escape;  7 door: reopened
+#  with the 5 release lost, 5 (HOT again), Escape;  8 member: F7, End (the player takes him), Escape;
+#  9 door: 4, right click (Open & Clear on Zulu), Comma (Zulu);  10 another door: 5, 1, 4 (Smoke).
+# Shots: `list-floor`, `closed`, `list-door`, `list-sub`, `cascade-hot` (HOT open, its line 1 focused).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 key 0x76 down   # F7 on the floor at the start
+1703 key 0x76 up
+1730 shot list-floor
+1740 key 0x1B down   # Escape: closes (the in-game menu stays shut)
+1743 key 0x1B up
+1800 key 0x75 down   # F6: face the nearest closed door
+1803 key 0x75 up
+1840 shot closed
+1860 key 0x76 down   # F7: the door cascade (it stays open after the key goes up)
+1863 key 0x76 up
+1880 shot list-door
+1900 key 0x33 down   # 3: Investigate >>
+1903 key 0x33 up
+1920 shot list-sub
+1940 key 0x08 down   # Backspace: back
+1943 key 0x08 up
+1960 key 0x1B down   # Escape: close, nothing sent
+1963 key 0x1B up
+2000 key 0x75 down
+2003 key 0x75 up
+2060 key 0x76 down
+2063 key 0x76 up
+2080 delta 0 40      # the cursor from line 1 down onto line 2 ...
+2090 delta 0 -40     # ... and back up onto line 1 (Stack Up)
+2100 button 0 down   # click: the focused line
+2103 button 0 up
+2300 key 0x75 down
+2303 key 0x75 up
+2360 key 0x76 down   # F7: open
+2363 key 0x76 up
+2380 key 0x76 down   # F7 again: close
+2383 key 0x76 up
+2420 key 0x76 down   # scene 4
+2423 key 0x76 up
+2440 key 0x33 down   # 3: Investigate >>
+2443 key 0x33 up
+2460 key 0x30 down   # 0: back (root 0 reads BACK with a submenu open)
+2463 key 0x30 up
+2480 key 0x30 down   # 0: exit
+2483 key 0x30 up
+2500 key 0x61 down   # NumPad1: the team's breach charges taken (grenades stay)
+2503 key 0x61 up
+2520 key 0x76 down   # scene 5
+2523 key 0x76 up
+2540 key 0x35 down   # 5: HOT >>
+2543 key 0x35 up
+2552 shot cascade-hot
+2560 key 0x32 down   # 2: Breach Charge & Clear, greyed (no charge after NumPad1)
+2563 key 0x32 up
+2580 key 0x1B down
+2583 key 0x1B up
+2620 key 0x76 down   # scene 6
+2623 key 0x76 up
+2640 key 0x35 down   # 5 down: HOT >>
+2650 key 0x35 down   # 5 again before its release (a repeat): ignored
+2660 key 0x35 up
+2680 key 0x35 down   # 5 again: HOT's 5 (Breach Charge, greyed)
+2683 key 0x35 up
+2700 key 0x35 down   # 5 down ...
+2710 key 0x1B down   # ... Escape closes
+2713 key 0x1B up
+2720 key 0x76 down   # scene 7: F7 reopens
+2723 key 0x76 up
+2730 key 0x35 up     # the lost release
+2740 key 0x35 down   # 5: HOT >> (a lost release never blocks)
+2743 key 0x35 up
+2760 key 0x1B down
+2763 key 0x1B up
+2820 key 0x77 down   # F8: a member of the player's team in front of him
+2820 key 0x76 down   # scene 8: the member cascade, the same frame (a member walks off the crosshair)
+2823 key 0x77 up
+2823 key 0x76 up
+2840 key 0x23 down   # End: the player takes the next member (the one aimed at)
+2843 key 0x23 up
+2880 key 0x1B down
+2883 key 0x1B up
+2900 key 0x75 down
+2903 key 0x75 up
+2940 key 0x76 down   # scene 9
+2943 key 0x76 up
+2960 key 0x34 down   # 4: Covert >>
+2963 key 0x34 up
+2980 button 1 down   # right click: Open & Clear, on Zulu
+2983 button 1 up
+3020 key 0xBC down   # Comma: Zulu
+3023 key 0xBC up
+3300 key 0x75 down   # another closed door
+3303 key 0x75 up
+3340 key 0x76 down   # scene 10
+3343 key 0x76 up
+3360 key 0x35 down   # 5: HOT >>
+3363 key 0x35 up
+3380 key 0x31 down   # 1: Open, Grenade & Clear >>
+3383 key 0x31 up
+3400 key 0x34 down   # 4: Smoke (Bank's team carries smoke only)
+3403 key 0x34 up
+3700 quit

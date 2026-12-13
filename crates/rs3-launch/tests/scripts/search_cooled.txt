@@ -1,0 +1,10 @@
+# Search order, every sector left on cool-down (green team is holding on search and
+# there is 3 terrorists left): Banking House, Search, then SearchCoolAll_EX puts every uncleared sector on its
+# stall cool-down. A team with nothing it may pick must not stand idle: it starts the revisit pass.
+#  I Search_EX   K SearchCoolAll_EX
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x49 down   # I: Search (builds the sectors, the teams pick)
+1503 key 0x49 up
+1560 key 0x4b down   # K: every uncleared sector cools down
+1563 key 0x4b up
+2600 quit

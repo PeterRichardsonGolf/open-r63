@@ -1,0 +1,28 @@
+# Play bug 2026-12-05: Shotgun & Clear with the breaching shotgun on a locked door that swings toward the team; the
+# player takes over the shooter {WHAT} (the armed aid), then the weapon probe, key 2, probe, key 1, probe.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1490 key 0x14 down   # CapsLock: CmdZoneSafe_EX (no terrorist sees the player, god)
+1493 key 0x14 up
+1500 key 0x47 down   # G: setup toward
+1503 key 0x47 up
+1510 key 0x4F down   # O: lock
+1513 key 0x4F up
+1520 key 0x63 down   # NumPad3: the breaching shotgun
+1523 key 0x63 up
+1530 key {ARM} down   # arm the possession
+1533 key {ARM} up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+2490 key 0x14 down   # CapsLock: again, on the pawn he took over
+2493 key 0x14 up
+2500 key 0x22 down   # PageDown: weapon probe (settled after the possession)
+2503 key 0x22 up
+2510 key 0x32 down   # 2: the pistol
+2513 key 0x32 up
+2650 key 0x22 down   # probe
+2653 key 0x22 up
+2660 key 0x31 down   # 1: the primary
+2663 key 0x31 up
+2800 key 0x22 down   # probe
+2803 key 0x22 up
+2900 quit

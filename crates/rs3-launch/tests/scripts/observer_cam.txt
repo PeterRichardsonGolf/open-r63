@@ -1,0 +1,20 @@
+# Training as Terrorist Hunt, started as an observer (no menus), under the Community Edition
+# layers. Left mouse cycles the observer cameras: native first person (start), native 3rd person
+# fixed (1), native 3rd person free (2), the mod's free camera (3), the helmet camera (4), the
+# gun camera (5), then back to native first person (6). Each stage lasts 250 frames.
+0 map Training observer plan (MP) Training/Terrorist Hunt/TRN_TERRORIST_ACTION.pln
+2000 button 0 down
+2004 button 0 up
+2250 button 0 down
+2254 button 0 up
+2500 button 0 down
+2504 button 0 up
+2750 button 0 down
+2754 button 0 up
+3000 button 0 down
+3004 button 0 up
+3250 button 0 down
+3254 button 0 up
+3500 button 0 down
+3504 button 0 up
+3750 quit

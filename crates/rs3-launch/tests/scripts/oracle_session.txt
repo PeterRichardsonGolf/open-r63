@@ -1,0 +1,15 @@
+# Our oracle session, windowed 640x480: main menu -> Options -> Graphics ->
+# tick Animated Geometry -> Return -> close the window. Coordinates are from the oracle shots;
+# each shot puts the cursor where the oracle's was.
+100 move 190 232
+150 shot main_menu            # oracle #2
+160 click 550 323             # OPTIONS
+220 move 313 303
+260 shot options_game         # oracle #7
+270 click 50 128              # GRAPHICS
+330 move 40 128
+370 shot graphics             # oracle #9
+380 click 572 322             # Animated Geometry
+480 shot graphics_animated    # oracle #15
+490 click 43 437              # RETURN
+560 quit

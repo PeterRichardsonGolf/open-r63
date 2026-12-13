@@ -1,0 +1,19 @@
+# A mission started without the menus (the `map` step: the menu's own planning load, then Go), as
+# our sessions and the bench scenes do it, then the same map opened again (a retry). The
+# first mission's roses stay in the interaction master; the controller they were made for is
+# freed and the collector clears their reference, and the second load's planning gets keys and
+# mouse moves before any new roses are installed.
+10 map Penthouse plan Penthouse/Mission/PEN_MISSION.pln
+1500 console open Penthouse
+1900 move 300 200
+1910 move 340 220
+1950 key 0x12 down 0x38
+1960 key 0x12 up 0x38
+2000 key 0x57 down 0x11
+2010 key 0x57 up 0x11
+2100 move 200 300
+2150 key 0x12 down 0x38
+2160 key 0x12 up 0x38
+2200 key 0x57 down 0x11
+2210 key 0x57 up 0x11
+2600 quit

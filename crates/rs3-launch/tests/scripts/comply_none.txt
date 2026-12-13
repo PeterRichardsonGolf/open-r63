@@ -1,0 +1,7 @@
+# Comply without a Dynamic Ops HUD: refused.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1520 key 0x66 down   # NumPad6: Comply ordered, no HUD
+1523 key 0x66 up
+1526 key 0x1B down
+1529 key 0x1B up
+1600 quit

@@ -1,0 +1,19 @@
+# Traps (game_smart_stack_check.rs), Banking House at the fixed 12 fps. F6 faces the nearest closed door,
+# F8 (CmdTrapPlace_EX) puts a test trap at it, F9 (CmdTrapCheck_EX) is the cascade's Check for Traps,
+# F11 (CmdTrapDefuse_EX) its Defuse Trap, NumPad7 the probe (trapdoor=).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x75 down   # F6: face the door
+1503 key 0x75 up
+1520 key 0x77 down   # F8: a trap at it
+1523 key 0x77 up
+1540 key 0x67 down   # probe 1: nothing remembered yet
+1543 key 0x67 up
+1560 key 0x78 down   # F9: Check for Traps (stack, then the scan only)
+1563 key 0x78 up
+1800 key 0x67 down   # probe 2: the trapped door is remembered
+1803 key 0x67 up
+1820 key 0x7a down   # F11: Defuse Trap
+1823 key 0x7a up
+2300 key 0x67 down   # probe 3: the trap is gone, the row reverts
+2303 key 0x67 up
+2400 quit

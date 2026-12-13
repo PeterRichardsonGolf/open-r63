@@ -1,0 +1,10 @@
+# Shotgun & Clear with the breaching shotgun on an unlocked door that swings toward the team (G setup, no lock).
+# The latch is blown on unlocked doors too, then the next man pulls.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup toward
+1503 key 0x47 up
+1520 key 0x63 down   # NumPad3: the breaching shotgun
+1523 key 0x63 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+3100 quit

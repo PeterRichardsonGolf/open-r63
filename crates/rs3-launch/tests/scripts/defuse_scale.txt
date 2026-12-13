@@ -1,0 +1,8 @@
+# The pad's Wire Defusal legend against the screen height (game_smart_defuse_scale.rs): a shot before it, then
+# F8 (CmdDefuseLegend_EX, a test aid that draws the legend without a defusal panel) and a shot with it up.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1690 shot before
+1700 key 0x77 down   # F8: the legend
+1703 key 0x77 up
+1730 shot legend
+1760 quit

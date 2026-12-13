@@ -1,0 +1,9 @@
+# Banking House with Twi's console as the player console: select Red (J), hold it (K), dump (B).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x4A down
+1503 key 0x4A up
+1540 key 0x4B down
+1543 key 0x4B up
+1600 key 0x42 down
+1602 key 0x42 up
+1650 quit

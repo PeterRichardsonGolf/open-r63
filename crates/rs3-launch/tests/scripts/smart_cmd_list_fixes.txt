@@ -1,0 +1,40 @@
+# Banking House, the command list's final-review fixes, four scenes on the floor at the start:
+# 1. the pad hint key (NumPad3, SmartPadHint) pressed while the list is up still reaches the mod: Escape
+#    in a submenu then goes back (the pad's B), and closes once the hint is let go;
+# 2. the fire button held when the list opens: its release still reaches the game (bFire drops), read by
+#    CmdFireState_EX (F8; F10 is the launcher's) after the list closes;
+# 3. a click with the cursor moved off the panel fires nothing;
+# 4. Action held when the list opens: the hold is dropped (no stock team rose over the list).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 key 0x76 down   # F7: the list
+1703 key 0x76 up
+1720 key 0x63 down   # NumPad3 held: the pad is in use
+1740 key 0x37 down   # 7: Search >>
+1743 key 0x37 up
+1760 key 0x1B down   # Escape with the pad: back
+1763 key 0x1B up
+1780 key 0x63 up     # the pad hint let go
+1800 key 0x1B down   # Escape with the keyboard: close
+1803 key 0x1B up
+1900 button 0 down   # fire held
+1910 key 0x76 down   # F7: the list opens over the held fire
+1913 key 0x76 up
+1930 button 0 up     # fire let go while the list is up
+1950 key 0x1B down
+1953 key 0x1B up
+1980 key 0x77 down   # F8: CmdFireState_EX
+1983 key 0x77 up
+2100 key 0x76 down
+2103 key 0x76 up
+2120 delta -1500 0   # the cursor far off the panel, to the left
+2140 button 0 down   # a click there: nothing
+2143 button 0 up
+2160 key 0x1B down
+2163 key 0x1B up
+2300 key 0x20 down   # Action held
+2303 key 0x76 down   # F7: the list opens during the hold
+2306 key 0x76 up
+2380 key 0x20 up     # Action let go well past the 0.4 s rose time
+2400 key 0x1B down
+2403 key 0x1B up
+2600 quit

@@ -1,0 +1,12 @@
+# Shotgun & Clear with the breaching shotgun (first AI member, item slot 4, NumPad3) on a locked door that
+# swings away from the team (F2 setup): the latch zone, the door pushed open, the flood, the gun put away.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1510 key 0x4F down   # O: lock
+1513 key 0x4F up
+1520 key 0x63 down   # NumPad3: the breaching shotgun to the first AI member
+1523 key 0x63 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+2900 quit

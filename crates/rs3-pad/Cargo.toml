@@ -1,0 +1,19 @@
+[package]
+name = "rs3-pad"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Steam Controller to keyboard and mouse input: pure mapping logic, plus an optional SDL3 reader"
+
+[features]
+# The SDL3 polling layer. The mapping logic never needs it.
+sdl = ["dep:sdl3", "dep:sdl3-sys"]
+
+[dependencies]
+sdl3 = { version = "0.22.1", optional = true }
+sdl3-sys = { version = "0.7.3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

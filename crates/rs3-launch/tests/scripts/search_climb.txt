@@ -1,0 +1,10 @@
+# Search order and a climbing flag left set with nobody on a ladder. Keys: F5 SearchTest_EX,
+# F8 SearchClimbFlag_EX, I Search_EX. Banking House, three terrorists left, Red and Gold searching.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x74 down   # F5: three terrorists left
+1503 key 0x74 up
+1545 key 0x49 down   # I: Search
+1548 key 0x49 up
+1700 key 0x77 down   # F8: set every AI team's climbing flag
+1703 key 0x77 up
+2600 quit

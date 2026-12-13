@@ -1,0 +1,3 @@
+# The main menu after the intro: a shot of the back buffer, whose size is what the game renders at.
+400 shot menu
+410 quit

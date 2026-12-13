@@ -1,0 +1,5 @@
+# The widescreen HUD (game_hud_wide.rs): Banking House, the player's team at the insertion point,
+# one frame of the in-mission HUD. Fixed 12 fps.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1560 shot hud
+1580 quit

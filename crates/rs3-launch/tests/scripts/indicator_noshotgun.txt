@@ -1,0 +1,18 @@
+# The door zone indicator without a shotgun: the plan's own kit (a rifle in hand), aimed at the latch of Bank's
+# panelled front door from 150 uu for 150 frames. Script profiler on: the indicator's query must never run.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1460 key 0x66 down   # NumPad6: the team holds
+1463 key 0x66 up
+1470 key 0x59 down   # Y: CmdZoneSafe_EX
+1473 key 0x59 up
+1580 key 0x59 down   # Y: CmdZoneSafe_EX
+1583 key 0x59 up
+1600 key 0x71 down   # F2: the next door model (CmdZoneDoor_EX)
+1603 key 0x71 up
+1608 key 0x73 down   # F4: the next zone (the latch)
+1611 key 0x73 up
+1614 key 0x74 down   # F5: front face, 150 uu
+1617 key 0x74 up
+1618 key 0x78 down   # F9: re-aim from the eye as drawn now
+1621 key 0x78 up
+1770 quit

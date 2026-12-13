@@ -1,0 +1,59 @@
+# TEAM page orders II (game_smart_team_orders.rs), Banking House at the fixed 12 fps. F9 = CmdTeamOrder_EX,
+# NumPad7 = CmdTeamProbe_EX. Plan: 7012:6, 7010:4, 7011:4, 7012:4, 7020:4, 7021:4, 7022:4, 7001:4, 7011:4,
+# 7003:4, 7051:7, 7050:4, 7052:4, 7053:4, 7030:4, 7031:1, 7032:2, 7042:0.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x78 down   # 7012:6 Recon, Green and Gold
+1503 key 0x78 up
+1520 key 0x67 down   # probe 1
+1523 key 0x67 up
+1560 key 0x78 down   # 7010:4 Assault, Gold
+1563 key 0x78 up
+1570 key 0x67 down   # probe 2
+1573 key 0x67 up
+1600 key 0x78 down   # 7011:4 Infiltrate
+1603 key 0x78 up
+1610 key 0x67 down   # probe 3
+1613 key 0x67 up
+1640 key 0x78 down   # 7012:4 Recon
+1643 key 0x78 up
+1650 key 0x67 down   # probe 4
+1653 key 0x67 up
+1680 key 0x78 down   # 7020:4 Blitz
+1683 key 0x78 up
+1690 key 0x67 down   # probe 5
+1693 key 0x67 up
+1720 key 0x78 down   # 7021:4 Normal
+1723 key 0x78 up
+1730 key 0x67 down   # probe 6
+1733 key 0x67 up
+1760 key 0x78 down   # 7022:4 Cautious
+1763 key 0x78 up
+1770 key 0x67 down   # probe 7
+1773 key 0x67 up
+1800 key 0x78 down   # 7001:4 Search, Gold (the search forces Assault)
+1803 key 0x78 up
+1860 key 0x78 down   # 7011:4 Infiltrate during the search: kept for its end
+1863 key 0x78 up
+1900 key 0x78 down   # 7003:4 Stop Search, Gold: roe_restored=1
+1903 key 0x78 up
+1940 key 0x78 down   # 7051:7 Free Fire, every team
+1943 key 0x78 up
+1950 key 0x78 down   # 7050:4 Hold Fire, Gold
+1953 key 0x78 up
+1960 key 0x67 down   # probe 8
+1963 key 0x67 up
+2000 key 0x78 down   # 7052:4 Snipers Set Up, Gold
+2003 key 0x78 up
+2060 key 0x78 down   # 7053:4 Snipers Stand Down, Gold
+2063 key 0x78 up
+2100 key 0x78 down   # 7030:4 Go Alpha (global)
+2103 key 0x78 up
+2120 key 0x78 down   # 7031:1 Go Bravo (global)
+2123 key 0x78 up
+2140 key 0x78 down   # 7032:2 Go Charlie (global)
+2143 key 0x78 up
+2200 key 0x78 down   # 7042:0 Switch to Team: Gold
+2203 key 0x78 up
+2240 key 0x67 down   # probe 9
+2243 key 0x67 up
+2300 quit

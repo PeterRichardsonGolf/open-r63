@@ -1,0 +1,25 @@
+# Search order teardown: what a search leaves behind when it ends. Keys: F8 SearchLadder_EX (four presses
+# arm the team probe), F5 SearchTest_EX (three terrorists left, so the mission lasts), I Search_EX, P SearchStop_EX, F7 SearchClimbFlag_EX, N NextTeam_EX.
+# Banking House, Red and Gold AI-led, all terrorists left.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1400 key 0x77 down
+1403 key 0x77 up
+1410 key 0x77 down
+1413 key 0x77 up
+1420 key 0x77 down
+1423 key 0x77 up
+1430 key 0x77 down
+1433 key 0x77 up
+1450 key 0x74 down   # F5: three terrorists left
+1453 key 0x74 up
+1545 key 0x49 down   # I: Search
+1548 key 0x49 up
+2000 key 0x50 down   # P: Search stop: both teams' searches end (cancelled)
+2003 key 0x50 up
+2100 key 0x49 down   # I: Search again
+2103 key 0x49 up
+2300 key 0x76 down   # F7: every AI team's climbing flag set, nobody on a ladder
+2303 key 0x76 up
+2306 key 0x4e down   # N: NextTeam_EX: the player takes over the next team, its search is retired
+2309 key 0x4e up
+2800 quit

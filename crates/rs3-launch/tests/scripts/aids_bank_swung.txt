@@ -1,0 +1,58 @@
+# Fix round 1 (review): our bank-hole / swung-leaf / hinges-away scene on Banking House (god and ammo, the
+# terrorists removed, the self-kit, the test door locked, its latch from the away face), the latch shot, the door left
+# to settle where the shell pushed it; the player on each face of the leaf as it stands, aimed at the latch: a frame
+# with our hole decals and one two frames later without them, and a mark.
+10 map Bank plan {PLAN}
+1700 key 0x45 down   # E: CmdTestGodAmmo_EX
+1703 key 0x45 up
+1800 key 0x45 down   # E again
+1803 key 0x45 up
+1900 key 0x45 down   # E again
+1903 key 0x45 up
+1950 key 0x54 down   # T: CmdTestNoTerro_EX
+1953 key 0x54 up
+1960 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1963 key 0x52 up
+1966 key 0x66 down   # NumPad6: the team holds (no teammate walks through the frames)
+1969 key 0x66 up
+2000 key 0x71 down   # F2: CmdZoneDoor_EX
+2003 key 0x71 up
+2006 key 0x4C down   # L: CmdLockDoor_EX
+2009 key 0x4C up
+2012 key 0x73 down   # F4: the latch
+2015 key 0x73 up
+2018 key 0x2D down   # Insert: away face
+2021 key 0x2D up
+2030 key 0x78 down   # F9: aim
+2033 key 0x78 up
+2046 key 0x65 down   # NumPad5: fire
+2049 key 0x65 up
+2100 key 0x23 down   # End: door state
+2103 key 0x23 up
+2106 key 0x74 down   # F5: the front face of the leaf as it stands now
+2109 key 0x74 up
+2118 key 0x78 down   # F9: aim at the latch
+2121 key 0x78 up
+2146 shot front_with   # the view settled (the camera mod eases it)
+2147 key 0x48 down   # H: our holes off
+2148 key 0x48 up
+2149 shot front_without
+2151 key 0x48 down   # H: our holes back
+2152 key 0x48 up
+2154 key 0x7B down   # F12: a mark of the front face (the decal's texture matrices)
+2157 key 0x7B up
+2166 key 0x75 down   # F6: the back face of the leaf as it stands now
+2169 key 0x75 up
+2178 key 0x78 down   # F9: aim at the latch
+2181 key 0x78 up
+2206 shot back_with   # the view settled (the camera mod eases it)
+2207 key 0x48 down   # H: our holes off
+2208 key 0x48 up
+2209 shot back_without
+2211 key 0x48 down   # H: our holes back
+2212 key 0x48 up
+2214 key 0x7B down   # F12: a mark of the back face (the decal's texture matrices)
+2217 key 0x7B up
+2226 key 0x4A down   # J: census
+2229 key 0x4A up
+2250 quit

@@ -1,0 +1,13 @@
+# Fast v1 (game_fast_orders.rs): F2 setup (the nearest closed door, Bank door 93; the team stays where it
+# started), F7 the list at the door, Shift arms Fast, 1 fires Stack Up: the team runs to the door's stack point and
+# holds; the Fast token ends when it has.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1560 key 0x76 down   # F7: the list
+1563 key 0x76 up
+1580 key 0x10 down   # Shift: Fast (FAST)
+1583 key 0x10 up     # (FAST)
+1600 key 0x31 down   # 1: Stack Up
+1603 key 0x31 up
+1900 quit

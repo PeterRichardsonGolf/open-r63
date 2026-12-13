@@ -1,0 +1,15 @@
+# Review I4: re-issuing a breach after the charge is on the door uses that charge. F2 setup, J charge kit, U, F3
+# (Breach & Clear on Zulu): placed, waiting; F3 again 30 s later (no Zulu): the first order is cancelled and the
+# second detonates the placed charge (no new placement), then floods.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1540 key 0x55 down   # U: next order on Zulu
+1543 key 0x55 up
+1560 key 0x72 down   # F3: Breach & Clear (Zulu)
+1563 key 0x72 up
+1920 key 0x72 down   # F3: Breach & Clear again
+1923 key 0x72 up
+2700 quit

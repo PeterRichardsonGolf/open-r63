@@ -1,0 +1,29 @@
+# Play bug 9 (12-03): a shotgun order that fails, then a charge order with the same carrier; then a stuck step.
+# F2 setup, J charge kit and L twice (shotgun) for the first AI member, K flashbang for the second, NumPad1 locks the
+# door past any shotgun, F4 (Shotgun & Clear) runs out of shells; I (Breach Charge, Flash & Clear) must place,
+# detonate and go in. Then G faces another door (one that swings toward the team), NumPad2 freezes the next order's
+# approach and F7 (Peek): its watchdog ends it.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1510 key 0x4A down   # J: breaching charge kit
+1513 key 0x4A up
+1516 key 0x4B down   # K: flashbang kit
+1519 key 0x4B up
+1522 key 0x4C down   # L: pistol out
+1525 key 0x4C up
+1562 key 0x4C down   # L: the shotgun
+1565 key 0x4C up
+1570 key 0x61 down   # NumPad1: a lock no shotgun takes
+1573 key 0x61 up
+1600 key 0x73 down   # F4: Shotgun & Clear (fails)
+1603 key 0x73 up
+1840 key 0x49 down   # I: Breach Charge, Flash & Clear
+1843 key 0x49 up
+2380 key 0x47 down   # G: another closed door
+2383 key 0x47 up
+2400 key 0x62 down   # NumPad2: freeze the next approach
+2403 key 0x62 up
+2410 key 0x76 down   # F7: Peek
+2413 key 0x76 up
+2900 quit

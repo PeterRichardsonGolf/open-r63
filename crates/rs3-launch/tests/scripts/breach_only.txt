@@ -1,0 +1,9 @@
+# Banking House: Breach (no entry). F2 setup, J charge kit, F5 (Breach): placed, detonated, the team holds.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x74 down   # F5: Breach
+1563 key 0x74 up
+2400 quit

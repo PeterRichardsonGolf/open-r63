@@ -1,0 +1,7 @@
+# Training > Room Clearing 1 with the game's EAX box ticked in the overlay's user.ini (the menu
+# path is reticle_training.txt's). The test reads the EAX status and the last seconds of the mix
+# at the end.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1800 quit

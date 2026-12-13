@@ -1,0 +1,54 @@
+# The merged door orders (breach slice A) on Banking House, one order a test. Each scene: the test
+# aids face the nearest closed door, stand you aside and give the team the kit; the last aid gives
+# the order (the card says SETTING UP until then). Watch the team, then give your verdict.
+id = "breach-slice-a"
+feature = "Door orders (breach slice A)"
+profile = "overhaul"
+
+[[test]]
+id = "breach-clear"
+title = "Breach and Clear"
+check = ["A member walks to the door and places a charge", "The team waits back from the door until it blows", "The team clears the room after the blast"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdKitCharge_EX", "wait 1", "aid CmdBreachClear_EX"]
+
+[[test]]
+id = "breach-flash"
+title = "Breach, Flash and Clear"
+check = ["The charge blows the door", "A flashbang goes in through the opening", "The team goes in on the bang"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdKitCharge_EX", "aid CmdKitFlash_EX", "wait 1", "aid CmdBreachFlash_EX"]
+
+[[test]]
+id = "shotgun-clear"
+title = "Shotgun and Clear"
+check = ["A member takes out the lock with a shotgun", "The team clears the room after the shot"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdKitShotgun_EX", "wait 1", "aid CmdKitShotgun_EX", "wait 1", "aid CmdShotgunClear_EX"]
+
+[[test]]
+id = "peek"
+title = "Peek"
+check = ["The opener cracks the door, looks in and closes it", "Nobody stands in the doorway while he looks"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdPeek_EX"]
+
+[[test]]
+id = "ease-open"
+title = "Ease open"
+check = ["The opener eases the door open slowly", "The team does not rush in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdEaseOpen_EX"]
+
+[[test]]
+id = "on-my-grenade"
+title = "On my grenade"
+check = ["The opener cracks the door and the team waits", "A flashbang goes in through the gap", "The team goes in on the bang, not before"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdOnMyGrenade_EX", "wait 8", "aid CmdPlayerThrow_EX"]

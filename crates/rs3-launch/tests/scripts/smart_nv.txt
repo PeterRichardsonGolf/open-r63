@@ -1,0 +1,23 @@
+# Banking House on the GPU with the smart-target layer: key 5 (ToggleNightVision) as a one-frame tap, as the
+# pad sends it. a = before, b = night vision on, c = off again, d = on with the pad hint key (NumPad3) held,
+# e = on with the shift key (NumPad2) held too.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 shot a
+1510 key 0x35 down
+1511 key 0x35 up
+1580 shot b
+1590 key 0x35 down
+1591 key 0x35 up
+1660 shot c
+1700 key 0x63 down
+1720 key 0x35 down
+1721 key 0x35 up
+1790 shot d
+1800 key 0x35 down
+1801 key 0x35 up
+1860 shot c2
+1870 key 0x62 down
+1890 key 0x35 down
+1891 key 0x35 up
+1960 shot e
+2000 quit

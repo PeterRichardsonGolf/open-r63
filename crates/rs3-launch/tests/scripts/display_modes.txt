@@ -1,0 +1,21 @@
+# Main menu -> Options -> Graphics (640x480 headless) -> open the Video Resolution combo, then
+# scroll its list to the end. Coordinates are from a shot of the Graphics page.
+100 move 190 232
+160 click 550 323             # OPTIONS
+270 click 50 128              # GRAPHICS
+340 move 520 113
+370 shot closed
+380 click 592 113             # the Video Resolution combo
+440 shot open
+450 move 520 200              # over the list
+460 wheel -3
+470 wheel -3
+480 wheel -3
+490 wheel -3
+500 wheel -3
+510 wheel -3
+520 wheel -3
+530 wheel -3
+540 wheel -3
+580 shot scrolled
+620 quit

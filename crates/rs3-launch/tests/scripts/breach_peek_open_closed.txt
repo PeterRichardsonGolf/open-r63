@@ -1,0 +1,7 @@
+# The open-door Peek & Clear at a closed door is refused (door_closed).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1560 key 0x65 down   # NumPad5: Peek & Clear (open door) at the closed door
+1563 key 0x65 up
+1700 quit

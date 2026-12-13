@@ -1,0 +1,70 @@
+# Banking House: the squad commands, bound to spare keys by Twi's names in the overlay's profile
+# (see game_smart_cmds.rs for the bindings). One mission run, many commands, one log line each.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x4a down   # J: select team 2 (Red)
+1503 key 0x4a up
+1545 key 0x42 down   # B: debug
+1548 key 0x42 up
+1590 key 0x4b down   # K: hold the group
+1593 key 0x4b up
+1635 key 0x42 down   # B: debug
+1638 key 0x42 up
+1680 key 0x4b down   # K: follow
+1683 key 0x4b up
+1725 key 0x42 down   # B: debug
+1728 key 0x42 up
+1770 key 0x5a down   # Z: clear
+1773 key 0x5a up
+1815 key 0x42 down   # B: debug
+1818 key 0x42 up
+1860 key 0x4c down   # L: next 1
+1863 key 0x4c up
+1905 key 0x4c down   # L: next 2
+1908 key 0x4c up
+1950 key 0x4c down   # L: next 3
+1953 key 0x4c up
+1995 key 0x4c down   # L: next 4
+1998 key 0x4c up
+2040 key 0x42 down   # B: debug: one Red follower
+2043 key 0x42 up
+2085 key 0x4d down   # M: move the one Red follower
+2088 key 0x4d up
+2130 key 0x42 down   # B: debug: its team is held
+2133 key 0x42 up
+2175 key 0x4e down   # N: cover
+2178 key 0x4e up
+2220 key 0x56 down   # V: select team 3 (Gold)
+2223 key 0x56 up
+2265 key 0x42 down   # B: debug
+2268 key 0x42 up
+2310 key 0x43 down   # C: snipers free: stand down
+2313 key 0x43 up
+2355 key 0x42 down   # B: debug
+2358 key 0x42 up
+2400 key 0x43 down   # C: snipers free again: set up
+2403 key 0x43 up
+2445 key 0x42 down   # B: debug
+2448 key 0x42 up
+2490 key 0x58 down   # X: NoHUD off
+2493 key 0x58 up
+2535 key 0x58 down   # X: NoHUD on
+2538 key 0x58 up
+2580 key 0x5a down   # Z: clear
+2583 key 0x5a up
+2625 key 0x4b down   # K: hold the team (no selection)
+2628 key 0x4b up
+2670 key 0x4b down   # K: follow
+2673 key 0x4b up
+2715 key 0x4d down   # M: team move
+2718 key 0x4d up
+2760 key 0x4e down   # N: team cover
+2763 key 0x4e up
+2805 key 0x47 down   # G: Action_EX
+2808 key 0x47 up
+2850 key 0x55 down   # U: SnipersTag with nothing aimed
+2853 key 0x55 up
+2895 key 0x54 down   # T: NextMember
+2898 key 0x54 up
+2940 key 0x52 down   # R: NextTeam
+2943 key 0x52 up
+3045 quit

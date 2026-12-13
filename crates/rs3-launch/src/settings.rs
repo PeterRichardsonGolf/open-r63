@@ -1,0 +1,821 @@
+//! Client settings: `settings.toml` in the player's data folder (the root that also holds
+//! `mods/`, `sessions/` and `mod-profiles/`).
+//!
+//! The file is flat `key = value` lines (a TOML subset: `#` comments, integers, booleans).
+//! Missing keys take their defaults, an unknown key or a bad value warns and is skipped, and an
+//! environment variable (`RS3_<KEY>`, upper case) overrides the file. The effective settings
+//! are logged at start and sit in the session's `start` event.
+//!
+//! The principle: faithful by default. Visual-only options (anisotropic filtering) default on;
+//! anything that changes the game's behaviour or look defaults off or neutral. The exception is
+//! `hud_fit_weapon_name`, on by default by our choice (2026-11-27): it only changes a
+//! weapon name the original would wrap onto the ammo count. A profile's pack can also set a
+//! default (`pack_grade`, `pack_smaa`, `pack_widescreen_reticle`): what the pack's own install runs.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+/// File name inside the data folder.
+pub const FILE: &str = "settings.toml";
+
+/// How the host window opens (`display_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Borderless fullscreen on the monitor (F11 / Alt+Enter toggles).
+    Borderless,
+    /// A window at the game's resolution.
+    Windowed,
+}
+
+/// What size the game renders at (`render_size`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderSize {
+    /// The game's own resolution (its ini and menu).
+    Game,
+    /// The host window's size, whatever the game asks (EnhancedRS3's borderless mode).
+    Native,
+}
+
+impl DisplayMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            DisplayMode::Borderless => "borderless",
+            DisplayMode::Windowed => "windowed",
+        }
+    }
+}
+
+impl RenderSize {
+    pub fn name(self) -> &'static str {
+        match self {
+            RenderSize::Game => "game",
+            RenderSize::Native => "native",
+        }
+    }
+}
+
+/// The effective client settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// Forced anisotropic filtering, 0 to 16. 0 and 1 leave the game's own request alone.
+    pub anisotropy: u32,
+    /// Frame-rate cap in frames per second (0: off, at least 10 otherwise).
+    pub fps_limit: u32,
+    /// Frame-rate cap while a menu is up (0: off, at least 10 otherwise). The lower of this and
+    /// `fps_limit` applies there. On by default (60): uncapped menus run at hundreds of frames
+    /// a second and only heat the machine.
+    pub menu_fps_limit: u32,
+    /// Skip the startup logos and the intro movie.
+    pub skip_intros: bool,
+    /// Image brightness as a percentage (100: neutral), 0 to 300.
+    pub brightness: u32,
+    /// Image contrast as a percentage (100: neutral), 0 to 300.
+    pub contrast: u32,
+    /// Colour saturation as a percentage (100: neutral, 0: grayscale), 0 to 300.
+    pub saturation: u32,
+    /// Horizontal field of view in degrees (0: the game's or the mod's own value, otherwise
+    /// 65 to 140). Zoom and scopes stay relative to it.
+    pub fov: u32,
+    /// How the pad's command roses are held: `hold` (open while the button is held, release
+    /// fires) or `toggle` (opens on the hold and stays open; confirm, cancel or press again).
+    pub rose_mode: rs3_pad::mapper::RoseMode,
+    /// SMAA antialiasing of each finished frame (luma edges, EnhancedRS3's settings). Off for
+    /// vanilla; a profile whose pack's `EnhancedRS3.ini` turns it on takes that as the default.
+    pub smaa: bool,
+    /// Draw a weapon name too wide for the HUD's weapon panel in the 12pt HUD font instead of
+    /// wrapping it onto the ammo count (`RS3_HUD_FIT_NAME` also overrides it).
+    pub hud_fit_weapon_name: bool,
+    /// Scale the hip reticle with the HUD (viewport height / 480), as the Community Edition's
+    /// EnhancedRS3 does. Off for vanilla; a profile whose pack ships `EnhancedRS3.ini` takes
+    /// it on as the default.
+    pub widescreen_reticle: bool,
+    /// Draw the optic overlays (scope, thermal, device) and the night-vision cone on the screen
+    /// centre, as the Community Edition's EnhancedRS3 does with `CenterOptics = 1`. Off for
+    /// vanilla; a profile whose pack ships `EnhancedRS3.ini` takes the ini's value as the default.
+    pub center_optics: bool,
+    /// The widescreen HUD (`hudwide`, a port of EnhancedRS3's): the in-mission HUD keeps its
+    /// 640x480 proportions at any aspect ratio, with scaled sharp text and clean tile edges.
+    pub widescreen_hud: bool,
+    /// The HUD's size in percent of the 640x480 proportion (`hud_scale = 1.0` in the file is
+    /// 100), 50 to 150.
+    pub hud_scale_pct: u32,
+    /// The widest aspect the HUD's left and right blocks spread to, in thousandths
+    /// (`hud_max_aspect = 1.778` in the file is 1778); 0: the whole screen.
+    pub hud_max_aspect_milli: u32,
+    /// Twi's Tango AI (a Community Edition mod): the chance, in percent, that a terrorist of
+    /// that difficulty tries to suicide bomb the team. `None` leaves the pack's own value (8,
+    /// 26 and 44). A profile whose layers have no `system/TangoAI.ini` ignores it.
+    pub tango_suicide: [Option<u8>; 3],
+    /// The multiplier on physical mouse motion while playing, in thousandths
+    /// (`look_sensitivity = 1.0` in the file is 1000), 100 to 10000. EnhancedRS3's
+    /// `LookSensitivity`; on top of the game's own slider. The pad is never scaled.
+    pub look_sensitivity_milli: u32,
+    /// The same while a menu is up (EnhancedRS3's `CursorSensitivity`).
+    pub cursor_sensitivity_milli: u32,
+    /// The weapon zoom ramps at `zoom_rate` degrees a second at any frame rate above 30 fps
+    /// (EnhancedRS3's ZoomRamp); off is the stock ramp, which snaps at high frame rates.
+    pub zoom_ramp: bool,
+    /// Degrees a second for `zoom_ramp`, 60 to 2000 (210: EnhancedRS3's, the stock feel at 30 fps).
+    pub zoom_rate: u32,
+    /// The crosshair while zoomed: 0 stock (drawn over the optic), 1 without the centre dot,
+    /// 2 hidden (EnhancedRS3's `HideCrosshairWhenZoomed`).
+    pub hide_crosshair_zoomed: u8,
+    /// The player's own shadow stays after a pause or a restart (EnhancedRS3's OwnShadow).
+    pub own_shadow: bool,
+    /// Multisample antialiasing of the 3D scene: 0 (off), 2, 4 or 8 samples, the most the GPU
+    /// has up to that (EnhancedRS3's `MSAA`).
+    pub msaa: u8,
+    /// Pawn shadow texture size: 128 (stock), 256, 512 or 1024 (EnhancedRS3's `ShadowResolution`;
+    /// 2048 waits until memory with many pawns is measured).
+    pub shadow_resolution: u32,
+    /// A larger shadow is also sharper (true), or keeps the stock softness (EnhancedRS3's
+    /// `ShadowDetail`).
+    pub shadow_detail: bool,
+    /// We offer EAX to the game (the EAX 3 reverb in our audio layer); the game's own EAX box
+    /// still decides. False greys the box, as a card without EAX would.
+    pub eax: bool,
+    /// `display_mode`: borderless (default) or windowed.
+    pub display_mode: DisplayMode,
+    /// `render_size`: game (default) or native.
+    pub render_size: RenderSize,
+    /// `fps_limit = auto` (or EnhancedRS3's -1): the monitor's refresh rate minus 3.
+    pub fps_limit_auto: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            anisotropy: 16,
+            fps_limit: 0,
+            menu_fps_limit: 60,
+            skip_intros: false,
+            brightness: 100,
+            contrast: 100,
+            saturation: 100,
+            fov: 0,
+            rose_mode: rs3_pad::mapper::RoseMode::Hold,
+            smaa: false,
+            hud_fit_weapon_name: true,
+            // On with the widescreen HUD (as EnhancedRS3 does).
+            widescreen_reticle: true,
+            center_optics: false,
+            widescreen_hud: true,
+            hud_scale_pct: 100,
+            hud_max_aspect_milli: 1778,
+            // Our choice (2026-11-28): the pack's 26% and 44% are too lethal for a stack.
+            tango_suicide: [Some(3), Some(5), Some(10)],
+            look_sensitivity_milli: 1000,
+            cursor_sensitivity_milli: 1000,
+            zoom_ramp: true,
+            zoom_rate: 210,
+            hide_crosshair_zoomed: 0,
+            // Off for now: the reproduce step found the renderer never
+            // queues the own pawn, before or after a pause.
+            own_shadow: false,
+            msaa: 0,
+            shadow_resolution: 128,
+            shadow_detail: true,
+            eax: true,
+            display_mode: DisplayMode::Borderless,
+            render_size: RenderSize::Game,
+            fps_limit_auto: false,
+        }
+    }
+}
+
+/// `hud_scale` in percent and `hud_max_aspect` in thousandths: the least and the most.
+const HUD_SCALE_PCT: (u32, u32) = (50, 150);
+const HUD_ASPECT_MILLI: (u32, u32) = (1333, 4000);
+
+/// The lowest frame-rate cap taken as meant.
+const MIN_FPS_LIMIT: u32 = 10;
+
+/// Every key, in the order the log and the docs list them.
+const KEYS: [&str; 31] = [
+    "anisotropy",
+    "fps_limit",
+    "menu_fps_limit",
+    "skip_intros",
+    "brightness",
+    "contrast",
+    "saturation",
+    "fov",
+    "rose_mode",
+    "smaa",
+    "hud_fit_weapon_name",
+    "widescreen_reticle",
+    "center_optics",
+    "widescreen_hud",
+    "hud_scale",
+    "hud_max_aspect",
+    "tango_suicide_recruit",
+    "tango_suicide_veteran",
+    "tango_suicide_elite",
+    "look_sensitivity",
+    "cursor_sensitivity",
+    "zoom_ramp",
+    "zoom_rate",
+    "hide_crosshair_zoomed",
+    "own_shadow",
+    "msaa",
+    "shadow_resolution",
+    "shadow_detail",
+    "eax",
+    "display_mode",
+    "render_size",
+];
+
+/// The largest `shadow_resolution` taken for now.
+const SHADOW_MAX: u32 = 1024;
+
+/// A pack's `MSAA` as EnhancedRS3 takes it: the largest count of 8, 4, 2 not above it, else off.
+fn msaa_count(n: u32) -> u8 {
+    [8u8, 4, 2].into_iter().find(|&c| u32::from(c) <= n).unwrap_or(0)
+}
+
+/// `look_sensitivity` and `cursor_sensitivity` in thousandths: the least and the most.
+const SENSITIVITY_MILLI: (u32, u32) = (100, 10_000);
+/// `zoom_rate` in degrees a second: the least and the most.
+const ZOOM_RATE: (u32, u32) = (60, 2000);
+
+/// Short environment names some keys also take (applied after the key's own `RS3_<KEY>`).
+const ENV_ALIASES: [(&str, &str); 1] = [("hud_fit_weapon_name", "RS3_HUD_FIT_NAME")];
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    /// Sets `key` from text. `Err` is the warning to show (the setting is left as it was).
+    fn set(&mut self, key: &str, value: &str) -> Result<Option<String>, String> {
+        let num = |max: u32| -> Result<(u32, Option<String>), String> {
+            let n: u32 = value
+                .parse()
+                .map_err(|_| format!("{key} = {value:?} is not a whole number; ignored"))?;
+            Ok(if n > max {
+                (max, Some(format!("{key} = {n} is above {max}; using {max}")))
+            } else {
+                (n, None)
+            })
+        };
+        match key {
+            "anisotropy" => {
+                let (n, w) = num(16)?;
+                self.anisotropy = n;
+                Ok(w)
+            }
+            "fps_limit" if value.eq_ignore_ascii_case("auto") || value.trim() == "-1" => {
+                self.fps_limit = 0;
+                self.fps_limit_auto = true;
+                Ok(None)
+            }
+            "display_mode" => {
+                self.display_mode = match value.to_ascii_lowercase().as_str() {
+                    "borderless" => DisplayMode::Borderless,
+                    "windowed" => DisplayMode::Windowed,
+                    _ => return Err(format!("{key} = {value:?} is not borderless or windowed; ignored")),
+                };
+                Ok(None)
+            }
+            "render_size" => {
+                self.render_size = match value.to_ascii_lowercase().as_str() {
+                    "game" => RenderSize::Game,
+                    "native" => RenderSize::Native,
+                    _ => return Err(format!("{key} = {value:?} is not game or native; ignored")),
+                };
+                Ok(None)
+            }
+            "fps_limit" | "menu_fps_limit" => {
+                let (n, w) = num(1000)?;
+                if key == "fps_limit" {
+                    self.fps_limit_auto = false;
+                }
+                let slot = if key == "fps_limit" { &mut self.fps_limit } else { &mut self.menu_fps_limit };
+                if n != 0 && n < MIN_FPS_LIMIT {
+                    *slot = MIN_FPS_LIMIT;
+                    return Ok(Some(format!(
+                        "{key} = {n} is below {MIN_FPS_LIMIT}; using {MIN_FPS_LIMIT} (0 turns the limit off)"
+                    )));
+                }
+                *slot = n;
+                Ok(w)
+            }
+            "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
+            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" => {
+                let on = parse_bool(value)
+                    .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
+                match key {
+                    "smaa" => self.smaa = on,
+                    "skip_intros" => self.skip_intros = on,
+                    "widescreen_reticle" => self.widescreen_reticle = on,
+                    "center_optics" => self.center_optics = on,
+                    "widescreen_hud" => self.widescreen_hud = on,
+                    "zoom_ramp" => self.zoom_ramp = on,
+                    "own_shadow" => self.own_shadow = on,
+                    "shadow_detail" => self.shadow_detail = on,
+                    "eax" => self.eax = on,
+                    _ => self.hud_fit_weapon_name = on,
+                }
+                Ok(None)
+            }
+            "brightness" | "contrast" | "saturation" => {
+                let (n, w) = num(300)?;
+                match key {
+                    "brightness" => self.brightness = n,
+                    "contrast" => self.contrast = n,
+                    _ => self.saturation = n,
+                }
+                Ok(w)
+            }
+            "hud_scale" | "hud_max_aspect" => {
+                let v: f32 = value
+                    .parse()
+                    .ok()
+                    .filter(|v: &f32| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| format!("{key} = {value:?} is not a number; ignored"))?;
+                if key == "hud_scale" {
+                    let pct = (v * 100.0).round() as u32;
+                    self.hud_scale_pct = pct.clamp(HUD_SCALE_PCT.0, HUD_SCALE_PCT.1);
+                    return Ok((self.hud_scale_pct != pct).then(|| {
+                        format!("{key} = {value} is outside 0.5 to 1.5; using {}", self.hud_scale())
+                    }));
+                }
+                // 0 turns the ultrawide rule off; otherwise no narrower than 4:3.
+                let milli = (v * 1000.0).round() as u32;
+                self.hud_max_aspect_milli = if milli == 0 { 0 } else { milli.clamp(HUD_ASPECT_MILLI.0, HUD_ASPECT_MILLI.1) };
+                Ok((self.hud_max_aspect_milli != milli)
+                    .then(|| format!("{key} = {value} is outside 1.333 to 4; using {}", self.hud_max_aspect())))
+            }
+            "look_sensitivity" | "cursor_sensitivity" => {
+                let v: f64 = value
+                    .parse()
+                    .ok()
+                    .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| format!("{key} = {value:?} is not a number; ignored"))?;
+                let milli = (v * 1000.0).round().min(f64::from(u32::MAX)) as u32;
+                let got = milli.clamp(SENSITIVITY_MILLI.0, SENSITIVITY_MILLI.1);
+                *if key == "look_sensitivity" { &mut self.look_sensitivity_milli } else { &mut self.cursor_sensitivity_milli } = got;
+                Ok((got != milli).then(|| format!("{key} = {value} is outside 0.1 to 10; using {}", f64::from(got) / 1000.0)))
+            }
+            "msaa" => {
+                let (n, _) = num(u32::MAX)?;
+                self.msaa = match n {
+                    0 | 1 => 0,
+                    2 | 4 | 8 => n as u8,
+                    _ => return Err(format!("{key} = {n} is not 0, 2, 4 or 8; ignored")),
+                };
+                Ok(None)
+            }
+            "shadow_resolution" => {
+                let (n, _) = num(u32::MAX)?;
+                if !(128..=2048).contains(&n) || !n.is_power_of_two() {
+                    return Err(format!("{key} = {n} is not 128, 256, 512 or 1024; ignored"));
+                }
+                self.shadow_resolution = n.min(SHADOW_MAX);
+                Ok((n > SHADOW_MAX).then(|| format!("{key} = {n}: capped at {SHADOW_MAX} for now")))
+            }
+            "zoom_rate" => {
+                let (n, _) = num(u32::MAX)?;
+                self.zoom_rate = n.clamp(ZOOM_RATE.0, ZOOM_RATE.1);
+                Ok((self.zoom_rate != n)
+                    .then(|| format!("{key} = {n} is outside {} to {}; using {}", ZOOM_RATE.0, ZOOM_RATE.1, self.zoom_rate)))
+            }
+            "hide_crosshair_zoomed" => {
+                let (n, _) = num(u32::MAX)?;
+                if n > 2 {
+                    return Err(format!("{key} = {n} is not 0, 1 or 2; ignored"));
+                }
+                self.hide_crosshair_zoomed = n as u8;
+                Ok(None)
+            }
+            "fov" => {
+                let (n, _) = num(u32::MAX)?;
+                let (lo, hi) = (crate::fov::MIN_DEGREES, crate::fov::MAX_DEGREES);
+                self.fov = if n == 0 { 0 } else { n.clamp(lo, hi) };
+                Ok((n != 0 && self.fov != n)
+                    .then(|| format!("{key} = {n} is outside {lo} to {hi}; using {}", self.fov)))
+            }
+            "tango_suicide_recruit" | "tango_suicide_veteran" | "tango_suicide_elite" => {
+                let tier = ["recruit", "veteran", "elite"].iter().position(|t| key.ends_with(t)).unwrap_or(0);
+                if value.eq_ignore_ascii_case("shipped") {
+                    self.tango_suicide[tier] = None;
+                    return Ok(None);
+                }
+                let (n, w) = num(100)?;
+                self.tango_suicide[tier] = Some(n as u8);
+                Ok(w)
+            }
+            "rose_mode" => {
+                self.rose_mode = rs3_pad::mapper::RoseMode::parse(value)
+                    .ok_or_else(|| format!("{key} = {value:?} is not hold or toggle; ignored"))?;
+                Ok(None)
+            }
+            _ => Err(format!("unknown setting {key:?}; ignored")),
+        }
+    }
+
+    /// The settings with `RS3_<KEY>` environment variables applied over them, and the warnings.
+    pub fn with_env(mut self, env: impl Fn(&str) -> Option<String>) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let vars = KEYS
+            .iter()
+            .map(|key| (*key, format!("RS3_{}", key.to_ascii_uppercase())))
+            .chain(ENV_ALIASES.iter().map(|(key, var)| (*key, (*var).to_owned())));
+        for (key, var) in vars {
+            if let Some(v) = env(&var).filter(|v| !v.is_empty()) {
+                match self.set(key, &v) {
+                    Ok(Some(w)) | Err(w) => warnings.push(format!("{var}: {w}")),
+                    Ok(None) => {}
+                }
+            }
+        }
+        (self, warnings)
+    }
+
+    /// `hud_scale` as a factor (1.0: the 640x480 proportion).
+    pub fn hud_scale(&self) -> f32 {
+        self.hud_scale_pct as f32 / 100.0
+    }
+
+    /// The frame cap in force: `fps_limit`, or with `fps_limit = auto` the monitor's refresh rate
+    /// (`refresh_millihz`) less 3 fps (EnhancedRS3's -1), at least the lowest cap. No rate known:
+    /// no cap, and the warning to log.
+    pub fn resolve_fps_limit(&self, refresh_millihz: Option<u32>) -> (u32, Option<String>) {
+        if !self.fps_limit_auto {
+            return (self.fps_limit, None);
+        }
+        match refresh_millihz.filter(|&r| r > 0) {
+            Some(r) => (((r + 500) / 1000).saturating_sub(3).max(MIN_FPS_LIMIT), None),
+            None => (0, Some("fps_limit = auto: the monitor's refresh rate is not known; no cap".into())),
+        }
+    }
+
+    /// `look_sensitivity` as a factor.
+    pub fn look_sensitivity(&self) -> f64 {
+        f64::from(self.look_sensitivity_milli) / 1000.0
+    }
+
+    /// `cursor_sensitivity` as a factor.
+    pub fn cursor_sensitivity(&self) -> f64 {
+        f64::from(self.cursor_sensitivity_milli) / 1000.0
+    }
+
+    /// Whether the hip reticle is scaled: `widescreen_reticle`, and only with the widescreen
+    /// HUD (EnhancedRS3 has no reticle scaling without its widescreen HUD).
+    pub fn reticle_scales(&self) -> bool {
+        self.widescreen_reticle && self.widescreen_hud
+    }
+
+    /// `hud_max_aspect` as a ratio (0: the whole screen).
+    pub fn hud_max_aspect(&self) -> f32 {
+        self.hud_max_aspect_milli as f32 / 1000.0
+    }
+
+    /// Which movies to skip: `(all, only the startup ones)`. `env_skip` is `RS3_SKIP_MOVIES`
+    /// (`1` skips every movie, `startup` only the logos and intro) and wins over the file;
+    /// `movies_env` is whether `RS3_MOVIES` is set. Headless runs skip every movie unless
+    /// asked not to.
+    pub fn movie_skip(
+        &self,
+        env_skip: Option<&str>,
+        headless: bool,
+        movies_env: bool,
+    ) -> (bool, bool) {
+        let startup = env_skip == Some("startup") || (env_skip.is_none() && self.skip_intros);
+        let all = (env_skip.is_some() && env_skip != Some("startup"))
+            || (headless && env_skip.is_none() && !movies_env);
+        (all, startup)
+    }
+
+    /// The settings as the session's `start` event holds them.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "anisotropy": self.anisotropy,
+            "fps_limit": self.fps_limit,
+            "menu_fps_limit": self.menu_fps_limit,
+            "skip_intros": self.skip_intros,
+            "brightness": self.brightness,
+            "contrast": self.contrast,
+            "saturation": self.saturation,
+            "fov": self.fov,
+            "rose_mode": self.rose_mode.name(),
+            "smaa": self.smaa,
+            "hud_fit_weapon_name": self.hud_fit_weapon_name,
+            "widescreen_reticle": self.widescreen_reticle,
+            "center_optics": self.center_optics,
+            "widescreen_hud": self.widescreen_hud,
+            "hud_scale": self.hud_scale(),
+            "hud_max_aspect": self.hud_max_aspect(),
+            "tango_suicide": self.tango_suicide,
+            "look_sensitivity": self.look_sensitivity(),
+            "cursor_sensitivity": self.cursor_sensitivity(),
+            "zoom_ramp": self.zoom_ramp,
+            "zoom_rate": self.zoom_rate,
+            "hide_crosshair_zoomed": self.hide_crosshair_zoomed,
+            "own_shadow": self.own_shadow,
+            "msaa": self.msaa,
+            "shadow_resolution": self.shadow_resolution,
+            "shadow_detail": self.shadow_detail,
+            "eax": self.eax,
+            "display_mode": self.display_mode.name(),
+            "render_size": self.render_size.name(),
+            "fps_limit_auto": self.fps_limit_auto,
+        })
+    }
+
+    /// One log line: `anisotropy=16 fps_limit=0 ...`.
+    pub fn summary(&self) -> String {
+        format!(
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={}",
+            self.anisotropy,
+            self.fps_limit,
+            self.menu_fps_limit,
+            self.skip_intros,
+            self.brightness,
+            self.contrast,
+            self.saturation,
+            self.fov,
+            self.rose_mode.name(),
+            self.smaa,
+            self.hud_fit_weapon_name,
+            self.widescreen_reticle,
+            self.center_optics,
+            self.widescreen_hud,
+            self.hud_scale(),
+            self.hud_max_aspect(),
+            self.tango_suicide,
+            self.look_sensitivity(),
+            self.cursor_sensitivity(),
+            self.zoom_ramp,
+            self.zoom_rate,
+            self.hide_crosshair_zoomed,
+            self.own_shadow,
+            self.msaa,
+            self.shadow_resolution,
+            self.shadow_detail,
+            self.eax,
+            self.display_mode.name(),
+            self.render_size.name(),
+            self.fps_limit_auto
+        )
+    }
+}
+
+/// Reads settings text over the defaults. Returns the settings and the warnings (unknown keys,
+/// bad values, out-of-range values).
+pub fn parse(text: &str) -> (Settings, Vec<String>) {
+    parse_over(Settings::default(), text)
+}
+
+/// [`parse`] over `base` instead of the defaults: keys the text does not set keep `base`.
+pub fn parse_over(base: Settings, text: &str) -> (Settings, Vec<String>) {
+    let mut s = base;
+    let mut warnings = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            warnings.push(format!("line {}: {line:?} is not key = value; ignored", n + 1));
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim().trim_matches('"'));
+        match s.set(k, v) {
+            Ok(Some(w)) | Err(w) => warnings.push(format!("line {}: {w}", n + 1)),
+            Ok(None) => {}
+        }
+    }
+    (s, warnings)
+}
+
+/// What [`load`] found.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub settings: Settings,
+    pub warnings: Vec<String>,
+    /// A `settings.toml` was there (else all defaults and the environment).
+    pub from_file: bool,
+}
+
+/// The effective settings: `<data_dir>/settings.toml` (missing: defaults), then the
+/// environment over it.
+pub fn load(data_dir: &Path, env: impl Fn(&str) -> Option<String>) -> Loaded {
+    load_over(data_dir, Settings::default(), env)
+}
+
+/// [`load`] with `base` as the defaults (a profile's own defaults, such as its pack's colour
+/// grade). The file, then the environment, win over `base`.
+pub fn load_over(
+    data_dir: &Path,
+    base: Settings,
+    env: impl Fn(&str) -> Option<String>,
+) -> Loaded {
+    let path = data_dir.join(FILE);
+    let (base, mut warnings, from_file) = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let (s, w) = parse_over(base, &text);
+            (s, w, true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (base, vec![], false),
+        Err(e) => (
+            base,
+            vec![format!("{}: {e}; using defaults", path.display())],
+            false,
+        ),
+    };
+    let (settings, env_warnings) = base.with_env(env);
+    warnings.extend(env_warnings);
+    Loaded {
+        settings,
+        warnings,
+        from_file,
+    }
+}
+
+/// The colour grade a profile's layers intend: the `[Color]` section (`Brightness`, `Contrast`,
+/// `Saturation`, percentages) of the pack's `system/plugins/EnhancedRS3.ini`, as
+/// `(brightness, contrast, saturation)`. A later layer's ini wins; `None` when no layer has one
+/// (vanilla and plain mods stay neutral). Missing keys read 100, as the pack's own loader does.
+/// The last layer that has an ini decides the whole grade: its missing keys read 100 and the
+/// earlier layers' values are not merged in.
+pub fn pack_grade(layers: &[std::path::PathBuf]) -> Option<(u32, u32, u32)> {
+    layers.iter().rev().find_map(|l| {
+        let ini = find_ci(l, &["system", "plugins", "enhancedrs3.ini"])?;
+        let text = std::fs::read(ini).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let mut inside = false;
+        let mut seen = false;
+        let mut g = (100, 100, 100);
+        for raw in text.lines() {
+            let line = raw.split("//").next().unwrap_or("").trim().trim_start_matches('\u{feff}');
+            if line.starts_with('[') {
+                inside = line.eq_ignore_ascii_case("[Color]");
+                seen |= inside;
+            } else if inside && let Some((k, v)) = line.split_once('=') {
+                let Ok(n) = v.trim().parse::<u32>() else { continue };
+                let n = n.min(300);
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "brightness" => g.0 = n,
+                    "contrast" => g.1 = n,
+                    "saturation" => g.2 = n,
+                    _ => {}
+                }
+            }
+        }
+        seen.then_some(g)
+    })
+}
+
+/// Whether a profile's layers intend SMAA: `SMAA` in the `[Graphics]` section of the pack's
+/// `system/plugins/EnhancedRS3.ini`, read the way the pack's `d3d8.dll` reads it (a missing key
+/// or an empty value is on, a non-zero number is on, text that is not a number is 0). The last
+/// layer that has the ini decides; `None` when no layer has one (vanilla and plain mods).
+pub fn pack_smaa(layers: &[std::path::PathBuf]) -> Option<bool> {
+    let ini = layers
+        .iter()
+        .rev()
+        .find_map(|l| find_ci(l, &["system", "plugins", "enhancedrs3.ini"]))?;
+    let text = std::fs::read(ini).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let mut inside = false;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.starts_with('[') {
+            inside = line.split(']').next().is_some_and(|s| s[1..].trim().eq_ignore_ascii_case("graphics"));
+        } else if inside
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case("smaa")
+        {
+            // An empty value reads as missing (the pack's GetPrivateProfileString returns
+            // nothing and its default, 1, stands). Otherwise the leading integer, as `wcstol`
+            // takes it: optional sign, then digits.
+            let v = v.trim();
+            if v.is_empty() {
+                return Some(true);
+            }
+            let digits: String = v
+                .char_indices()
+                .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))
+                .map(|(_, c)| c)
+                .collect();
+            return Some(digits.trim_start_matches(['-', '+']).chars().any(|c| c != '0'));
+        }
+    }
+    Some(true)
+}
+
+/// The widescreen reticle's default from the profile's layers: on when a layer ships the pack's
+/// `system/plugins/EnhancedRS3.ini` (EnhancedRS3 1.5 has no key for it: it is always on), `None`
+/// when no layer does (vanilla and plain mods).
+pub fn pack_widescreen_reticle(layers: &[std::path::PathBuf]) -> Option<bool> {
+    layers
+        .iter()
+        .any(|l| find_ci(l, &["system", "plugins", "enhancedrs3.ini"]).is_some())
+        .then_some(true)
+}
+
+/// Whether a profile's layers intend CenterOptics: `CenterOptics` in the `[HUD]` section of the
+/// pack's `system/plugins/EnhancedRS3.ini`, read as EnhancedRS3's own loader does (text after
+/// `//` is a comment; `1` or `true` is on, `0` or `false` is off, anything else, and a missing
+/// key, keeps its default, which is on). The last layer that has the ini decides; `None` when no
+/// layer has one (vanilla and plain mods).
+pub fn pack_center_optics(layers: &[std::path::PathBuf]) -> Option<bool> {
+    let ini = layers
+        .iter()
+        .rev()
+        .find_map(|l| find_ci(l, &["system", "plugins", "enhancedrs3.ini"]))?;
+    let text = std::fs::read(ini).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let mut inside = false;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.starts_with('[') {
+            inside = line.split(']').next().is_some_and(|s| s[1..].trim().eq_ignore_ascii_case("hud"));
+        } else if inside
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case("centeroptics")
+        {
+            let v = v.split("//").next().unwrap_or("").trim().to_ascii_lowercase();
+            return Some(!matches!(v.as_str(), "0" | "false"));
+        }
+    }
+    Some(true)
+}
+
+/// The value of `key` in `[section]` of the last layer's pack `system/plugins/EnhancedRS3.ini`,
+/// read as EnhancedRS3's loader does (a BOM and text after `//` ignored, names case-insensitive):
+/// `Some(None)` when that ini has no such key, `None` when no layer has the ini.
+fn pack_ini_value(layers: &[std::path::PathBuf], section: &str, key: &str) -> Option<Option<String>> {
+    let ini = layers
+        .iter()
+        .rev()
+        .find_map(|l| find_ci(l, &["system", "plugins", "enhancedrs3.ini"]))?;
+    let text = std::fs::read(ini).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let mut inside = false;
+    for raw in text.lines() {
+        let line = raw.split("//").next().unwrap_or("").trim().trim_start_matches('\u{feff}');
+        if line.starts_with('[') {
+            inside = line.split(']').next().is_some_and(|s| s[1..].trim().eq_ignore_ascii_case(section));
+        } else if inside
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case(key)
+        {
+            return Some(Some(v.trim().to_owned()));
+        }
+    }
+    Some(None)
+}
+
+/// The pack's `LookSensitivity` and `CursorSensitivity` (`[Input]`), in thousandths: EnhancedRS3's
+/// 1.0 for a missing or unreadable key; `None` when no layer ships the ini.
+pub fn pack_sensitivity(layers: &[std::path::PathBuf]) -> Option<(u32, u32)> {
+    let read = |key: &str| -> Option<u32> {
+        let v = pack_ini_value(layers, "input", key)?;
+        let milli = v
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map_or(1000, |v| ((v * 1000.0).round() as u32).clamp(SENSITIVITY_MILLI.0, SENSITIVITY_MILLI.1));
+        Some(milli)
+    };
+    Some((read("LookSensitivity")?, read("CursorSensitivity")?))
+}
+
+/// The pack's `HideCrosshairWhenZoomed` (`[HUD]`): 0, 1 or 2; 0 for a missing or unreadable
+/// key; `None` when no layer ships the ini.
+pub fn pack_hide_crosshair(layers: &[std::path::PathBuf]) -> Option<u8> {
+    let v = pack_ini_value(layers, "hud", "HideCrosshairWhenZoomed")?;
+    Some(v.and_then(|v| v.parse::<u8>().ok()).filter(|&n| n <= 2).unwrap_or(0))
+}
+
+/// The pack's `[Graphics]` `MSAA`, `ShadowResolution`, `ShadowDetail`, as defaults: EnhancedRS3's
+/// 0, 128 and 1 for a missing or unreadable key; a resolution that is not a power of two from 128
+/// reads 128, and above the cap the cap. `None` when no layer ships the ini.
+pub fn pack_graphics(layers: &[std::path::PathBuf]) -> Option<(u8, u32, bool)> {
+    let num = |key: &str| -> Option<Option<u32>> {
+        Some(pack_ini_value(layers, "graphics", key)?.and_then(|v| v.parse::<u32>().ok()))
+    };
+    let msaa = msaa_count(num("MSAA")?.unwrap_or(0));
+    let res = num("ShadowResolution")?
+        .filter(|n| *n >= 128 && n.is_power_of_two())
+        .map_or(128, |n| n.min(SHADOW_MAX));
+    let detail = num("ShadowDetail")?.is_none_or(|n| n != 0);
+    Some((msaa, res, detail))
+}
+
+/// `root` joined with `parts`, each matched case-insensitively (the pack is Windows-cased).
+fn find_ci(root: &Path, parts: &[&str]) -> Option<std::path::PathBuf> {
+    let mut cur = root.to_path_buf();
+    for part in parts {
+        cur = std::fs::read_dir(&cur).ok()?.flatten().map(|e| e.path()).find(|p| {
+            p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(part))
+        })?;
+    }
+    Some(cur)
+}

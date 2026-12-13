@@ -1,0 +1,13 @@
+# Fix pass 2, I3 (game_smart_team_page.rs): a game window menu over a page. Banking House at the fixed 12 fps, the
+# menu spy on. = the TEAM page (line 1 Search focused); Insert is bound to the stock OperativeSelector (its window
+# shows while the key is held, no pause: 1.60 R6MenuInGameRootWindow); a left click with the window up.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # =: the TEAM page
+1503 key 0xBB up
+1509 key 0x2D down   # Insert held: the operative selector's window
+1520 button 0 down   # left click with the window up
+1523 button 0 up
+1530 key 0x2D up     # Insert let go: the window goes
+1540 key 0x67 down   # probe 1
+1543 key 0x67 up
+1580 quit

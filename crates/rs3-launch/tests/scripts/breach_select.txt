@@ -1,0 +1,14 @@
+# The player's team (Red) runs Breach Charge; T switches to the next team 4 s in (Red is now
+# AI-led and its runner goes on); O (SelectTeam1_EX) selects Red 2 s later: Red's breach ends, nothing goes off.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x74 down   # F5: Breach Charge
+1563 key 0x74 up
+1608 key 0x54 down   # T: next team
+1611 key 0x54 up
+1632 key 0x4F down   # O: Select Team 1 (Red)
+1635 key 0x4F up
+1900 quit

@@ -1,0 +1,27 @@
+# SPIKE (2026-12-03): Banking House, the wheel's Open, Grenade & Clear as the CQB entry (crack, peek, throw
+# through the crack, flood). F8 (CqbPlantThreat_EX) arms a terrorist planted in sight of the crack; F6
+# (CmdFaceDoor_EX) faces the nearest closed door; S backs the player off the door node so he is not in the
+# throw; F7 (SmartCmdWheel, the old team key) opens the wheel, left points at Open, Grenade & Clear, the click fires it (the
+# default kit's one grenade type fires directly). Shots through the sequence.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1490 key 0x77 down   # F8: plant a threat at the crack
+1493 key 0x77 up
+1500 key 0x75 down   # F6: face the nearest closed door
+1503 key 0x75 up
+1506 key 0x53 down   # S: back off the door node
+1530 key 0x53 up
+1560 key 0x76 down   # F7: the wheel
+1580 delta -80 0     # left: Open, Grenade & Clear
+1600 button 0 down   # click: fires the one carried grenade type
+1603 button 0 up
+1620 key 0x76 up
+1640 key 0x41 down   # A: the player sidesteps out of the throw line (he is not part of the stack)
+1690 key 0x41 up
+1800 shot cqb_a
+1900 shot cqb_b
+2000 shot cqb_c
+2100 shot cqb_d
+2200 shot cqb_e
+2350 shot cqb_f
+2500 shot cqb_g
+3000 quit

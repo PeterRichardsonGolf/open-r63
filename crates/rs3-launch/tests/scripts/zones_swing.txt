@@ -1,0 +1,87 @@
+# Door zones, fix pass 4 (play mark 0002): latch first, then top and bottom hinge, on a door that swings away from the
+# shooter and one that swings toward him; each shot is aimed again at where the part is now.
+# Door zones: the zone rule with the player's stock M1 (from the test's plan). Each scene starts with a
+# NumPad8 marker the aid logs as `[ZoneTest] scene <name>`; End logs the test door's state (deg, lock, parts, burst
+# effects near the parts, the zones gone).
+10 map Bank plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX (god, the mission never ends)
+1473 key 0x59 up
+1580 key 0x59 down   # Y: again, in case the pawn came late
+1583 key 0x59 up
+1460 key 0x66 down   # NumPad6: the team holds
+1463 key 0x66 up
+1600 key 0x68 down   # NumPad8: next scene marker
+1603 key 0x68 up
+1606 key 0x71 down   # F2: door model
+1609 key 0x71 up
+1612 key 0x4F down   # O: ordinary lock
+1615 key 0x4F up
+1618 key 0x73 down   # F4: latch
+1621 key 0x73 up
+1624 key 0x2D down   # Insert: away face
+1627 key 0x2D up
+1630 key 0x78 down   # F9: aim
+1633 key 0x78 up
+1636 key 0x65 down   # NumPad5: fire
+1639 key 0x65 up
+1642 key 0x67 down   # NumPad7: pellets
+1645 key 0x67 up
+1672 key 0x23 down   # End: state
+1675 key 0x23 up
+1702 key 0x73 down   # F4: top hinge
+1705 key 0x73 up
+1714 key 0x78 down   # F9: aim
+1717 key 0x78 up
+1720 key 0x65 down   # NumPad5: fire
+1723 key 0x65 up
+1726 key 0x67 down   # NumPad7: pellets
+1729 key 0x67 up
+1756 key 0x73 down   # F4: bottom hinge
+1759 key 0x73 up
+1768 key 0x78 down   # F9: aim
+1771 key 0x78 up
+1774 key 0x65 down   # NumPad5: fire
+1777 key 0x65 up
+1780 key 0x67 down   # NumPad7: pellets
+1783 key 0x67 up
+1810 key 0x23 down   # End: state
+1813 key 0x23 up
+1846 key 0x68 down   # NumPad8: next scene marker (latch_toward)
+1849 key 0x68 up
+1852 key 0x71 down   # F2: door model
+1855 key 0x71 up
+1858 key 0x4F down   # O: ordinary lock
+1861 key 0x4F up
+1864 key 0x73 down   # F4: latch
+1867 key 0x73 up
+1870 key 0x2E down   # Delete: toward face
+1873 key 0x2E up
+1876 key 0x78 down   # F9: aim
+1879 key 0x78 up
+1882 key 0x65 down   # NumPad5: fire
+1885 key 0x65 up
+1888 key 0x67 down   # NumPad7: pellets
+1891 key 0x67 up
+1918 key 0x23 down   # End: state
+1921 key 0x23 up
+1948 key 0x73 down   # F4: top hinge
+1951 key 0x73 up
+1960 key 0x78 down   # F9: aim
+1963 key 0x78 up
+1966 key 0x65 down   # NumPad5: fire
+1969 key 0x65 up
+1972 key 0x67 down   # NumPad7: pellets
+1975 key 0x67 up
+2002 key 0x73 down   # F4: bottom hinge
+2005 key 0x73 up
+2014 key 0x78 down   # F9: aim
+2017 key 0x78 up
+2020 key 0x65 down   # NumPad5: fire
+2023 key 0x65 up
+2026 key 0x67 down   # NumPad7: pellets
+2029 key 0x67 up
+2056 key 0x23 down   # End: state
+2059 key 0x23 up
+2092 key 0x68 down   # NumPad8: next scene marker (hinges)
+2095 key 0x68 up
+2128 quit

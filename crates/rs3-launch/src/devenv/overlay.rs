@@ -1,0 +1,116 @@
+//! The F10 dev overlay: a text panel drawn by the host over the game's image in the window
+//! (never into the game's back buffer, so screenshots and marks don't include it).
+
+use font8x8::UnicodeFonts;
+
+use super::frames::FrameStats;
+use crate::Image;
+
+const BG: [u8; 4] = [0, 0, 0, 160];
+const FG: [u8; 4] = [255, 255, 255, 255];
+
+/// `lines` in an 8x8 font scaled by `scale`, with one glyph of padding all round, on a
+/// translucent black panel. Characters outside ASCII are drawn as `?`.
+pub fn render(lines: &[String], scale: u32) -> Image {
+    let scale = scale.max(1);
+    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u32;
+    let (w, h) = ((cols + 2) * 8 * scale, (lines.len() as u32 + 2) * 8 * scale);
+    let mut rgba: Vec<u8> = BG.iter().copied().cycle().take((w * h * 4) as usize).collect();
+    for (row, line) in lines.iter().enumerate() {
+        draw_text(&mut rgba, w, 8 * scale, (row as u32 + 1) * 8 * scale, line, scale, FG);
+    }
+    Image { w, h, rgba }
+}
+
+/// Draws `text` in the 8x8 font scaled by `scale` with its top-left corner at pixel (`x`, `y`) of an
+/// RGBA image `w` pixels wide. Characters outside ASCII are drawn as `?`; pixels outside the image
+/// are left out.
+pub(crate) fn draw_text(rgba: &mut [u8], w: u32, x: u32, y: u32, text: &str, scale: u32, fg: [u8; 4]) {
+    for (col, c) in text.chars().enumerate() {
+        let c = if c.is_ascii() { c } else { '?' };
+        let Some(glyph) = font8x8::BASIC_FONTS.get(c) else {
+            continue;
+        };
+        for (gy, bits) in glyph.iter().enumerate() {
+            for gx in 0..8 {
+                if bits & (1 << gx) == 0 {
+                    continue;
+                }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = x + col as u32 * 8 * scale + gx * scale + sx;
+                        let py = y + gy as u32 * scale + sy;
+                        let i = ((py * w + px) * 4) as usize;
+                        if px < w && i + 4 <= rgba.len() {
+                            rgba[i..i + 4].copy_from_slice(&fg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The largest scale (2 on tall windows, else 1) at which `lines` fit the host window.
+pub fn scale_for(lines: &[String], host: (u32, u32)) -> u32 {
+    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u32;
+    let fits = |s: u32| (cols + 2) * 8 * s <= host.0 && (lines.len() as u32 + 2) * 8 * s <= host.1;
+    if host.1 >= 900 && fits(2) { 2 } else { 1 }
+}
+
+/// The panel's SMAA line: on or off, the frames it ran on, and its GPU time when measured
+/// (`RS3_SMAA_TIMING=1`).
+pub fn smaa_line() -> String {
+    let (timed, ns, max) = d3d8::tuning::smaa_gpu_ns();
+    let on = if d3d8::tuning::smaa() { "on" } else { "off" };
+    let frames = d3d8::tuning::smaa_frames();
+    if timed > 0 {
+        format!(
+            "smaa: {on}, {frames} frames, gpu {:.2} ms mean {:.2} max",
+            ns as f64 / timed as f64 / 1e6,
+            max as f64 / 1e6
+        )
+    } else {
+        format!("smaa: {on}, {frames} frames")
+    }
+}
+
+/// The panel's text.
+pub fn lines(
+    stats: &FrameStats,
+    audio: &dsound::Stats,
+    latency_ms: f64,
+    pad: &str,
+    hud: &str,
+    last_mark: Option<u32>,
+) -> Vec<String> {
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let p = &stats.mean;
+    vec![
+        format!(
+            "{:5.1} fps  frame p50 {:.1} p95 {:.1} max {:.1} ms",
+            stats.fps, stats.p50_ms, stats.p95_ms, stats.max_ms
+        ),
+        format!(
+            "game {:.1}  present {:.1}  jit {:.1}  timers {:.1}  threads {:.1}  audio {:.1}  limit {:.1} ms",
+            ms(p.game),
+            ms(p.present),
+            ms(p.jit),
+            ms(p.timers),
+            ms(p.threads),
+            ms(p.audio),
+            ms(p.limit)
+        ),
+        format!(
+            "audio: {} gaps, {} underrun frames, latency {:.0} ms, peak {:.2}",
+            audio.dropouts, audio.underruns, latency_ms, audio.peak
+        ),
+        format!("pad: {pad}"),
+        smaa_line(),
+        hud.to_owned(),
+        match last_mark {
+            Some(n) => format!("last mark: {n:04}  (F12 marks, F10 hides)"),
+            None => "F12 marks, F10 hides".into(),
+        },
+    ]
+}

@@ -1,0 +1,96 @@
+# Door fall, with real shells (the player's M1 from the plan): the panelled door from the side it swings
+# away from, the oval-glass door from the side it swings toward; hinges first, then the latch (the third hit drops
+# it). Then an in-mission restart. NumPad9 (CmdZoneSceneFall_EX) logs the scene markers; F (CmdZoneFallProbe_EX)
+# the door's state.
+10 map Bank plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX (god, the mission never ends)
+1473 key 0x59 up
+1580 key 0x59 down   # Y: again, in case the pawn came late
+1583 key 0x59 up
+1460 key 0x66 down   # NumPad6: the team holds
+1463 key 0x66 up
+1600 key 0x69 down   # scene fall_front
+1603 key 0x69 up
+1606 key 0x71 down   # F2
+1609 key 0x71 up
+1612 key 0x73 down   # F4
+1615 key 0x73 up
+1618 key 0x73 down   # F4
+1621 key 0x73 up
+1624 key 0x2D down   # away
+1627 key 0x2D up
+1628 key 0x78 down   # F9
+1631 key 0x78 up
+1632 key 0x65 down   # fire
+1635 key 0x65 up
+1638 key 0x67 down   # pellets
+1641 key 0x67 up
+1668 key 0x73 down   # F4
+1671 key 0x73 up
+1674 key 0x2D down   # away
+1677 key 0x2D up
+1678 key 0x78 down   # F9
+1681 key 0x78 up
+1682 key 0x65 down   # fire
+1685 key 0x65 up
+1688 key 0x67 down   # pellets
+1691 key 0x67 up
+1718 key 0x73 down   # F4
+1721 key 0x73 up
+1724 key 0x2D down   # away
+1727 key 0x2D up
+1728 key 0x78 down   # F9
+1731 key 0x78 up
+1732 key 0x65 down   # fire
+1735 key 0x65 up
+1738 key 0x67 down   # pellets
+1741 key 0x67 up
+1780 key 0x46 down   # fallprobe
+1783 key 0x46 up
+1786 key 0x69 down   # scene fall_back
+1789 key 0x69 up
+1792 key 0x71 down   # F2
+1795 key 0x71 up
+1798 key 0x73 down   # F4
+1801 key 0x73 up
+1804 key 0x73 down   # F4
+1807 key 0x73 up
+1810 key 0x2E down   # toward
+1813 key 0x2E up
+1814 key 0x78 down   # F9
+1817 key 0x78 up
+1818 key 0x65 down   # fire
+1821 key 0x65 up
+1824 key 0x67 down   # pellets
+1827 key 0x67 up
+1854 key 0x73 down   # F4
+1857 key 0x73 up
+1860 key 0x2E down   # toward
+1863 key 0x2E up
+1864 key 0x78 down   # F9
+1867 key 0x78 up
+1868 key 0x65 down   # fire
+1871 key 0x65 up
+1874 key 0x67 down   # pellets
+1877 key 0x67 up
+1904 key 0x73 down   # F4
+1907 key 0x73 up
+1910 key 0x2E down   # toward
+1913 key 0x2E up
+1914 key 0x78 down   # F9
+1917 key 0x78 up
+1918 key 0x65 down   # fire
+1921 key 0x65 up
+1924 key 0x67 down   # pellets
+1927 key 0x67 up
+1966 key 0x46 down   # fallprobe
+1969 key 0x46 up
+1972 key 0x69 down   # scene restart
+1975 key 0x69 up
+1978 key 0x4C down   # L: SearchRestart_EX, the in-mission restart
+1981 key 0x4C up
+2338 key 0x46 down   # fallprobe
+2341 key 0x46 up
+2344 key 0x69 down   # scene end
+2347 key 0x69 up
+2370 quit

@@ -1,0 +1,21 @@
+# Fast v1 (game_fast_orders.rs): a Fast Breach Charge & Clear queued on Zulu by a right click. F2 setup (the
+# nearest closed door, Bank door 93), J a breaching charge, F7 the list at the door, Shift arms Fast, 5 opens HOT, Down
+# moves to line 2, the right click queues it. The order waits 20 s (240 frames at 12 fps) for the go code; Y gives it.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x76 down   # F7: the list at the door
+1563 key 0x76 up
+1570 key 0x10 down   # Shift: Fast
+1573 key 0x10 up
+1580 key 0x35 down   # 5: HOT >>
+1583 key 0x35 up
+1590 key 0x28 down   # Down: line 2, Breach Charge & Clear
+1593 key 0x28 up
+1600 button 1 down   # the right click: on Zulu
+1603 button 1 up
+2100 key 0x59 down   # Y: the Zulu go code (500 frames, 40 s, after the order)
+2103 key 0x59 up
+3600 quit

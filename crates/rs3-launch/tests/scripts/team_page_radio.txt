@@ -1,0 +1,14 @@
+# Fix pass 2, M1 (game_smart_team_page.rs): ECT's Radio Silence on TEAM > 6 ROE / Speed > 9, stock (greyed) and with
+# ECT (a toggle; the page stays). Banking House at the fixed 12 fps. = the TEAM page.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # =: the TEAM page
+1503 key 0xBB up
+1506 key 0x36 down   # 6: ROE / Speed >>
+1509 key 0x36 up
+1512 key 0x39 down   # 9: Radio Silence (on)
+1515 key 0x39 up
+1521 key 0x39 down   # 9: Radio Silence (off)
+1524 key 0x39 up
+1530 key 0x1B down   # Escape
+1533 key 0x1B up
+1560 quit

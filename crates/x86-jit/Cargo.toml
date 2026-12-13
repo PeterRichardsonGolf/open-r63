@@ -1,0 +1,22 @@
+[package]
+name = "x86-jit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Translates 32-bit x86 guest code to native host code with Cranelift"
+
+[dependencies]
+guest-mem = { path = "../guest-mem" }
+pe-loader = { path = "../pe-loader" }
+thiserror.workspace = true
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
+cranelift-codegen = "0.136"
+cranelift-frontend = "0.136"
+libc = "0.2"
+cranelift-native = "0.136"
+
+[dev-dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
+win-api = { path = "../win-api" }

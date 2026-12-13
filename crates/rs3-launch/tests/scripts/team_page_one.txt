@@ -1,0 +1,19 @@
+# The TEAM page opens for a player whose own team has no other
+# member. Banking House at the fixed 12 fps. PageUp the stock "next team"; NumPad7 the probe; F11
+# CmdTeamKillSoon_EX (team slot 2 dies a second later; the aid spares the player's pawn); = the TEAM page.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x21 down   # PageUp: Green
+1503 key 0x21 up
+1540 key 0x21 down   # PageUp: Gold
+1543 key 0x21 up
+1580 key 0x67 down   # probe 1: the player leads Gold
+1583 key 0x67 up
+1590 key 0x7A down   # F11: Gold's other members die
+1593 key 0x7A up
+1640 key 0x67 down   # probe 2
+1643 key 0x67 up
+1650 key 0xBB down   # the TEAM page for a team of one
+1653 key 0xBB up
+1662 key 0x1B down
+1665 key 0x1B up
+1690 quit

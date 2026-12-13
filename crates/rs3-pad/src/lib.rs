@@ -1,0 +1,50 @@
+//! Steam Controller (2026) support: the pad becomes a host-side keyboard and mouse.
+//!
+//! Everything except [`sdl`] is pure arithmetic with no device access, so it is unit-tested
+//! without hardware. [`mapper::Mapper`] turns one frame of [`mapper::PadState`] into [`Out`]
+//! events, which the launcher converts to the window layer's host events.
+
+pub mod detect;
+pub mod dpad;
+pub mod ds5;
+pub mod gyro;
+pub mod keys;
+pub mod layout;
+pub mod lizard;
+pub mod mapper;
+pub mod rose;
+pub mod script;
+pub mod swipe;
+pub mod math;
+pub mod telemetry;
+pub mod trackpad;
+
+#[cfg(feature = "sdl")]
+pub mod sdl;
+
+pub use keys::Key;
+pub use mapper::{Mapper, PadState};
+
+/// One input event for the game, in the same terms as the window layer's host events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Out {
+    Key {
+        vk: u8,
+        scan: u16,
+        down: bool,
+    },
+    /// 0 left, 1 right, 2 middle.
+    MouseButton {
+        button: u8,
+        down: bool,
+    },
+    /// Relative mouse counts.
+    MouseDelta {
+        dx: i32,
+        dy: i32,
+    },
+    /// Mouse wheel, in Windows units (120 per notch; positive is up).
+    Wheel {
+        delta: i32,
+    },
+}

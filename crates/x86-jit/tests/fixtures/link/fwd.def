@@ -1,0 +1,3 @@
+LIBRARY fwd.dll
+EXPORTS
+mul_fwd = b.mul

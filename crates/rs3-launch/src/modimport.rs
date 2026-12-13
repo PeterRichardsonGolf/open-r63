@@ -1,0 +1,981 @@
+//! `rs3 mods import`: turns a Community Edition pack (and optionally ECT) into mod layers
+//! under `<data>/mods/` plus one launch profile per mod. Planning (`plan_import`) only reads
+//! file names and `.mod` text; `import_pack` executes a plan by copying.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::modprofile::{ModProfile, valid_name};
+
+/// What an import produced.
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub layers: Vec<String>,
+    pub profiles: Vec<String>,
+    pub skipped: Vec<PathBuf>,
+    /// Pack files left out because the game already has a file at that path.
+    pub vanilla_dropped: usize,
+}
+
+/// One file to copy: `src` into the layer at the layer-relative path `rel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanFile {
+    pub src: PathBuf,
+    pub rel: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct PlannedLayer {
+    pub name: String,
+    pub files: Vec<PlanFile>,
+    dirs: HashMap<String, String>,
+    seen: HashSet<String>,
+}
+
+impl PlannedLayer {
+    fn new(name: &str) -> Self {
+        Self { name: name.into(), files: Vec::new(), dirs: HashMap::new(), seen: HashSet::new() }
+    }
+
+    /// Adds a file. Directory spellings merge case-insensitively into the first one seen;
+    /// a file whose path collides case-insensitively with an earlier one goes to `skipped`.
+    fn add(&mut self, src: &Path, rel: &Path, skipped: &mut Vec<PathBuf>) {
+        let comps: Vec<String> =
+            rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let mut out = PathBuf::new();
+        let mut key = String::new();
+        for (i, c) in comps.iter().enumerate() {
+            key.push('/');
+            key.push_str(&c.to_ascii_lowercase());
+            if i + 1 == comps.len() {
+                if !self.seen.insert(key.clone()) {
+                    skipped.push(src.to_path_buf());
+                    return;
+                }
+                out.push(c);
+            } else {
+                out.push(self.dirs.entry(key.clone()).or_insert_with(|| c.clone()));
+            }
+        }
+        self.files.push(PlanFile { src: src.to_path_buf(), rel: out });
+    }
+}
+
+#[derive(Debug)]
+pub struct ImportPlan {
+    pub layers: Vec<PlannedLayer>,
+    pub profiles: Vec<ModProfile>,
+    pub skipped: Vec<PathBuf>,
+    pub vanilla_dropped: usize,
+}
+
+/// The profile of the pack's `SupplyDrop.mod`: blueq's guide calls the pack "the Overhaul
+/// Mod" (the single-player overhaul), so players look for that name.
+pub const OVERHAUL: &str = "overhaul";
+
+const PROXY_DLLS: [&str; 8] =
+    ["d3d8", "d3dimm", "ddraw", "dinput8", "dsound", "dsoal-aldrv", "winmm", "wsock32"];
+/// The pack's DARE audio chain: `SNDDSound3DDLL_ret.dll` is a forwarding proxy over
+/// `R6MenuSong_DARE.dll`, which forwards to `R6DeathCam_DARE.dll` (Steam's own sound DLL under
+/// another name). The proxy replaces a vanilla DLL and the other two have no package, so the
+/// changed-DLL and unpaired-DLL rules would drop them; they only work as a set.
+const DARE_CHAIN: [&str; 3] = ["snddsound3ddll_ret", "r6menusong_dare", "r6deathcam_dare"];
+const PACKAGE_EXTS: [&str; 5] = ["u", "utx", "uax", "usx", "ukx"];
+const NEVER_COPIED: [&str; 4] = ["asi", "exe", "bak", "log"];
+
+/// Both files have the same contents (an unreadable one counts as different).
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    match (len(a), len(b)) {
+        (Some(x), Some(y)) if x == y => {}
+        _ => return false,
+    }
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+fn lower_ext(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn lower_stem(p: &Path) -> String {
+    p.file_stem().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn lower_components(rel: &Path) -> Vec<String> {
+    rel.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect()
+}
+
+fn rel_key(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// All files under `root` as (relative, absolute), in a deterministic (name-sorted) walk.
+/// Symlinks are not followed and not returned.
+fn walk(root: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    fn go(dir: &Path, rel: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let r = rel.join(e.file_name());
+            let ty = e.file_type().map_err(|e2| format!("{}: {e2}", e.path().display()))?;
+            if ty.is_dir() {
+                go(&e.path(), &r, out)?;
+            } else if ty.is_file() {
+                out.push((r, e.path()));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    go(root, Path::new(""), &mut out)?;
+    Ok(out)
+}
+
+struct ModInfo {
+    keyword: String,
+    /// Lowercased folder names under `Mods/` named by `m_aExtraPaths=..\mods\<F>\...`.
+    extra_folders: Vec<String>,
+    /// Lowercased `m_aDescriptionPackage` values.
+    description_packages: Vec<String>,
+    /// `m_aExtraModMaps` keywords, in file order.
+    extra_mod_maps: Vec<String>,
+}
+
+/// Reads a `.mod` file: `m_szKeyword` (any key case; value trimmed, quotes stripped, empty or
+/// missing means the file stem), extra-path folders and description packages.
+fn parse_mod(path: &Path) -> Result<ModInfo, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut keyword = None;
+    let mut extra_folders = Vec::new();
+    let mut description_packages = Vec::new();
+    let mut extra_mod_maps = Vec::new();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches('"').trim());
+        match k.as_str() {
+            "m_szkeyword" if keyword.is_none() && !v.is_empty() => keyword = Some(v.to_string()),
+            "m_aextrapaths" => {
+                let v = v.replace('\\', "/").to_ascii_lowercase();
+                let mut parts = v.split('/').filter(|p| !p.is_empty() && *p != "..");
+                if parts.next() == Some("mods")
+                    && let Some(folder) = parts.next()
+                    && !folder.contains('*')
+                {
+                    extra_folders.push(folder.to_string());
+                }
+            }
+            "m_aextramodmaps" if !v.is_empty() => extra_mod_maps.push(v.to_string()),
+            "m_adescriptionpackage" if !v.is_empty() => {
+                description_packages.push(v.to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+    let keyword = keyword.unwrap_or_else(|| {
+        path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    });
+    Ok(ModInfo { keyword, extra_folders, description_packages, extra_mod_maps })
+}
+
+/// Decides which source file goes to which layer-relative path, which profiles to write
+/// and which files to leave out. Reads file names and `.mod` text only.
+pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<ImportPlan, String> {
+    let canon = |p: &Path| p.canonicalize().map_err(|e| format!("{}: {e}", p.display()));
+    let (cg, cp) = (canon(game)?, canon(pack)?);
+    if cg.starts_with(&cp) || cp.starts_with(&cg) {
+        return Err(format!("game folder {} is the pack, inside it, or contains it", game.display()));
+    }
+    let vanilla: HashMap<String, PathBuf> =
+        walk(game)?.into_iter().map(|(r, a)| (rel_key(&r), a)).collect();
+    if !vanilla.contains_key("system/core.u") {
+        return Err(format!("{} is not a game folder: no system/Core.u", game.display()));
+    }
+    let mut vanilla_dropped = 0;
+    let files = walk(pack)?;
+    // Script packages the game or the pack's base `system/` already provides.
+    let sys_pkgs: HashSet<String> = vanilla
+        .keys()
+        .cloned()
+        .chain(files.iter().map(|(r, _)| rel_key(r)))
+        .filter_map(|k| {
+            let (dir, name) = k.split_once('/')?;
+            let name = name.strip_suffix(".u")?;
+            (dir == "system" && !name.contains('/')).then(|| name.to_string())
+        })
+        .collect();
+    let paired: HashSet<String> = files
+        .iter()
+        .filter(|(r, _)| PACKAGE_EXTS.contains(&lower_ext(r).as_str()))
+        .map(|(r, _)| lower_stem(r))
+        .collect();
+
+    let mut skipped = Vec::new();
+    let mut base = PlannedLayer::new("ce-base");
+    // (stem, `.mod` file, its rel path, parsed contents)
+    let mut mods: Vec<(String, PathBuf, PathBuf, ModInfo)> = Vec::new();
+    let mut mod_dir_files: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    let ext_skipped = |rel: &Path| {
+        let ext = lower_ext(rel);
+        NEVER_COPIED.contains(&ext.as_str())
+            || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
+    };
+
+    let add_base = |rel: &Path,
+                    abs: &PathBuf,
+                    base: &mut PlannedLayer,
+                    skipped: &mut Vec<PathBuf>,
+                    dropped: &mut usize| {
+        if ext_skipped(rel) {
+            skipped.push(abs.clone());
+            return;
+        }
+        // A file at a vanilla path: an identical copy is left out (counted); a changed one is
+        // the pack's own version (textures, sounds, scripts, R6ClassDefines.ini) and goes in,
+        // except a changed DLL, which is listed (R6GameService.dll: decided with online play).
+        let dare = lower_ext(rel) == "dll"
+            && lower_components(rel).len() == 2
+            && lower_components(rel)[0] == "system"
+            && DARE_CHAIN.contains(&lower_stem(rel).as_str());
+        if dare {
+            base.add(abs, rel, skipped);
+            return;
+        }
+        if let Some(orig) = vanilla.get(&rel_key(rel)) {
+            if same_bytes(abs, orig) {
+                *dropped += 1;
+            } else if lower_ext(rel) == "dll" {
+                skipped.push(abs.clone());
+            } else {
+                base.add(abs, rel, skipped);
+            }
+            return;
+        }
+        if lower_ext(rel) == "dll" && !paired.contains(&lower_stem(rel)) {
+            skipped.push(abs.clone());
+            return;
+        }
+        base.add(abs, rel, skipped);
+    };
+
+    for (rel, abs) in &files {
+        let top = rel.components().next().unwrap().as_os_str().to_string_lossy().to_ascii_lowercase();
+        let depth = rel.components().count();
+        match top.as_str() {
+            // The pack's plans are content; its profiles (user.ini) would replace the player's.
+            "save" if depth > 2 && lower_components(rel)[1] == "plan" => {
+                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped);
+            }
+            "save" | "song-tool" => {}
+            "mods" if depth == 1 => skipped.push(abs.clone()),
+            // Custom operatives: base files, new to vanilla only (like any other base path).
+            "mods" if depth > 2 && lower_components(rel)[1] == "newoperative" => {
+                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped);
+            }
+            "mods" if depth == 2 => {
+                let name = rel.file_name().unwrap().to_string_lossy().to_ascii_lowercase();
+                if name.ends_with(".mod") {
+                    // The pack's own list for the vanilla mod (OpenRVS beacon and server,
+                    // OpenRenderFix, BloodSplats, SFXMOD, RealSmoke, TangoAI, headmic). No
+                    // profile starts it with `ce-base` layered: each profile that layers
+                    // `ce-base` starts another mod keyword (SupplyDrop and the rest have
+                    // their own lists), and `ect` brings its own. Only a vanilla-plus-pack
+                    // profile would load it, and it names `R6headmic`, which the pack no
+                    // longer ships.
+                    if name == "ravenshield.mod" {
+                        skipped.push(abs.clone());
+                        continue;
+                    }
+                    let info = parse_mod(abs)?;
+                    let stem = lower_stem(rel);
+                    if stem.is_empty() || stem == "vanilla" {
+                        if stem == "vanilla" {
+                            return Err(format!("{} would shadow the vanilla profile", abs.display()));
+                        }
+                        skipped.push(abs.clone());
+                        continue;
+                    }
+                    mods.push((stem, abs.clone(), rel.clone(), info));
+                } else if name.ends_with(".mod.disabled") || ext_skipped(rel) {
+                    skipped.push(abs.clone());
+                } else {
+                    base.add(abs, rel, &mut skipped);
+                }
+            }
+            "mods" => mod_dir_files.push((rel.clone(), abs.clone())),
+            _ => add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped),
+        }
+    }
+
+    let mut layers = vec![base];
+    let mut profiles = Vec::new();
+    let mut claimed: HashSet<String> = HashSet::new();
+    for (stem, mod_abs, mod_rel, info) in &mods {
+        let kw = &info.keyword;
+        valid_name(stem)?;
+        if layers.iter().any(|l| &l.name == stem) {
+            return Err(format!("two mods map to layer {stem}"));
+        }
+        let mut layer = PlannedLayer::new(stem);
+        layer.add(mod_abs, mod_rel, &mut skipped);
+        let mut wanted: HashSet<String> = info.extra_folders.iter().cloned().collect();
+        wanted.insert(kw.to_ascii_lowercase());
+        let have = |pkg: &str, folders: &HashSet<String>| {
+            sys_pkgs.contains(pkg)
+                || mod_dir_files.iter().any(|(rel, _)| {
+                    let c = lower_components(rel);
+                    c.len() == 4 && c[2] == "system" && folders.contains(&c[1]) && lower_stem(rel) == pkg
+                })
+        };
+        let own = wanted.clone();
+        for pkg in &info.description_packages {
+            if have(pkg, &own) {
+                continue;
+            }
+            for (rel, _) in &mod_dir_files {
+                let c = lower_components(rel);
+                if c.len() == 4
+                    && c[2] == "system"
+                    && Path::new(&c[3]).extension().is_some_and(|e| e == "u")
+                    && &lower_stem(rel) == pkg
+                {
+                    wanted.insert(c[1].clone());
+                }
+            }
+        }
+        for (rel, abs) in &mod_dir_files {
+            let folder = rel.components().nth(1).unwrap().as_os_str().to_string_lossy();
+            let folder = folder.to_ascii_lowercase();
+            if !wanted.contains(&folder) {
+                continue;
+            }
+            claimed.insert(folder);
+            if ext_skipped(rel) {
+                skipped.push(abs.clone());
+            } else {
+                layer.add(abs, rel, &mut skipped);
+            }
+        }
+        layers.push(layer);
+        let mut chain = vec!["ce-base".to_string()];
+        for want in &info.extra_mod_maps {
+            let w = want.to_ascii_lowercase();
+            let hit = mods.iter().find(|(st, _, _, i)| *st == w && i.keyword.eq_ignore_ascii_case(want));
+            match hit {
+                Some((st, ..)) if st != stem => chain.push(st.clone()),
+                Some(_) => {}
+                None => {
+                    return Err(format!(
+                        "{}: m_aExtraModMaps={want} but no {want}.mod with that keyword",
+                        mod_abs.display()
+                    ));
+                }
+            }
+        }
+        chain.push(stem.clone());
+        let name = if stem == "supplydrop" { OVERHAUL.to_string() } else { stem.clone() };
+        if profiles.iter().any(|p: &ModProfile| p.name == name) {
+            return Err(format!("two mods map to profile {name}"));
+        }
+        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new() });
+    }
+    // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
+    // original install has them and enabled mods read them at run time (Supply Drops' PMC
+    // Command bootstrap reads `Mods/PMCCommand`, Zombie Extraction loads its textures).
+    for (rel, abs) in &mod_dir_files {
+        let folder = rel.components().nth(1).unwrap().as_os_str().to_string_lossy();
+        if claimed.contains(&folder.to_ascii_lowercase()) {
+            continue;
+        }
+        if ext_skipped(rel) {
+            skipped.push(abs.clone());
+        } else {
+            layers[0].add(abs, rel, &mut skipped);
+        }
+    }
+
+    if let Some(ect) = ect {
+        if layers.iter().any(|l| l.name == "ect") {
+            return Err("a pack mod maps to layer ect, which is the ECT layer's name".into());
+        }
+        let src = ect.join("StandaloneFiles").join("VanillaVersion");
+        let mut layer = PlannedLayer::new("ect");
+        for (rel, abs) in walk(&src)? {
+            if ext_skipped(&rel) {
+                skipped.push(abs);
+            } else {
+                layer.add(&abs, &rel, &mut skipped);
+            }
+        }
+        layers.push(layer);
+        profiles.push(ModProfile {
+            name: "ect".into(),
+            mod_keyword: "RavenShield".into(),
+            layers: vec!["ect".into()],
+            hidden_gadgets: Vec::new(),
+        });
+    }
+    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped })
+}
+
+fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
+    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let tmp = mods_dir.join(format!(".{}.importing", layer.name));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let filled = (|| {
+        std::fs::create_dir_all(&tmp).map_err(|e| io(&tmp, e))?;
+        for f in &layer.files {
+            let dst = tmp.join(&f.rel);
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
+            }
+            std::fs::copy(&f.src, &dst).map_err(|e| io(&f.src, e))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = filled {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    let dest = mods_dir.join(&layer.name);
+    let old = mods_dir.join(format!(".{}.old", layer.name));
+    let _ = std::fs::remove_dir_all(&old);
+    let had_old = dest.exists();
+    if had_old {
+        std::fs::rename(&dest, &old).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            io(&dest, e)
+        })?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        if had_old {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(io(&dest, e));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Copies the planned layers into `<data>/mods/` and writes the profiles.
+/// An existing layer is replaced only after its new copy is complete.
+pub fn import_pack(
+    pack: &Path,
+    game: &Path,
+    data: &Path,
+    ect: Option<&Path>,
+) -> Result<ImportReport, String> {
+    let plan = plan_import(pack, game, ect)?;
+    let mods_dir = data.join("mods");
+    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
+    for l in &plan.layers {
+        copy_layer(l, &mods_dir)?;
+    }
+    for p in &plan.profiles {
+        p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
+    }
+    Ok(ImportReport {
+        layers: plan.layers.iter().map(|l| l.name.clone()).collect(),
+        profiles: plan.profiles.iter().map(|p| p.name.clone()).collect(),
+        skipped: plan.skipped,
+        vanilla_dropped: plan.vanilla_dropped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rs3-modimport-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn game_dir(tag: &str) -> PathBuf {
+        let d = tmp(tag);
+        put(&d, "System/Core.u", "core");
+        d
+    }
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    fn layer<'a>(plan: &'a ImportPlan, name: &str) -> &'a PlannedLayer {
+        plan.layers.iter().find(|l| l.name == name).unwrap_or_else(|| panic!("no layer {name}"))
+    }
+
+    fn rels(l: &PlannedLayer) -> Vec<String> {
+        let mut v: Vec<String> =
+            l.files.iter().map(|f| f.rel.to_string_lossy().replace('\\', "/")).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn base_files_new_or_changed_go_to_ce_base_and_identical_copies_do_not() {
+        let (pack, game, data) = (tmp("b-pack"), game_dir("b-game"), tmp("b-data"));
+        put(&game, "System/Vanilla.ini", "v");
+        put(&pack, "system/vanilla.INI", "override");
+        put(&game, "Sounds/Same.uax", "same");
+        put(&pack, "sounds/same.uax", "same");
+        put(&pack, "system/New.u", "n");
+        put(&pack, "Mods/Extra.game", "g");
+        put(&pack, "Save/Profiles/user.ini", "s");
+        put(&pack, "Song-Tool/t.txt", "t");
+        let r = import_pack(&pack, &game, &data, None).unwrap();
+        assert_eq!(r.layers, ["ce-base"]);
+        let base = data.join("mods/ce-base");
+        assert!(base.join("system/New.u").is_file());
+        assert!(base.join("Mods/Extra.game").is_file());
+        assert_eq!(fs::read_to_string(base.join("system/vanilla.INI")).unwrap(), "override");
+        assert!(!base.join("sounds").exists(), "an identical copy of a vanilla file is left out");
+        assert!(!base.join("Save/Profiles").exists() && !base.join("Song-Tool").exists());
+    }
+
+    #[test]
+    fn pack_plans_go_to_ce_base_but_its_profiles_do_not() {
+        // The pack ships 409 planning files (custom maps, DLC); the player's own plans and
+        // profiles live in the overlay, which wins over a same-named pack plan.
+        let (pack, game, data) = (tmp("plan-pack"), game_dir("plan-game"), tmp("plan-data"));
+        put(&game, "Save/Plan/Embassy/Mission/Same.pln", "same");
+        put(&pack, "Save/Plan/Embassy/Mission/Same.pln", "same");
+        put(&pack, "Save/Plan/Custom Map/Mission/New.pln", "new");
+        put(&pack, "Save/Profiles/user.ini", "s");
+        import_pack(&pack, &game, &data, None).unwrap();
+        let base = data.join("mods/ce-base");
+        assert!(base.join("Save/Plan/Custom Map/Mission/New.pln").is_file());
+        assert!(!base.join("Save/Plan/Embassy").exists(), "an identical vanilla plan is left out");
+        assert!(!base.join("Save/Profiles").exists());
+    }
+
+    #[test]
+    fn the_supply_drop_mod_is_the_overhaul_profile() {
+        // blueq's guide installs the pack as "the Overhaul Mod": its SupplyDrop.mod (with ECT
+        // built in) is the profile players mean, so it gets that name; its layer keeps the mod's.
+        let (pack, game) = (tmp("o-pack"), game_dir("o-game"));
+        put(&pack, "Mods/SupplyDrop.mod", "m_szKeyword=SupplyDrop\n");
+        put(&pack, "Mods/SupplyDrop/System/a.u", "a");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let names: Vec<&str> = plan.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["overhaul"]);
+        assert_eq!(plan.profiles[0].layers, ["ce-base", "supplydrop"]);
+        assert_eq!(plan.profiles[0].mod_keyword, "SupplyDrop");
+    }
+
+    #[test]
+    fn a_changed_vanilla_dll_is_skipped_and_reported() {
+        // The pack's patched R6GameService.dll: whether pack profiles run it is decided with
+        // online play (M6), so the import leaves it out and lists it.
+        let (pack, game) = (tmp("gs-pack"), game_dir("gs-game"));
+        put(&game, "System/R6GameService.dll", "vanilla");
+        put(&game, "System/R6GameService.u", "pkg");
+        put(&pack, "system/R6GameService.dll", "patched");
+        put(&pack, "system/R6GameService.u", "pkg");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert!(rels(layer(&plan, "ce-base")).is_empty());
+        assert!(plan.skipped.iter().any(|p| p.ends_with("system/R6GameService.dll")));
+        assert_eq!(plan.vanilla_dropped, 1, "the identical .u is counted, not copied");
+    }
+
+    #[test]
+    fn the_dare_chain_dlls_go_to_ce_base_together() {
+        // The proxy changes a vanilla DLL and its two targets have no package: all three are
+        // wanted, and only under system/.
+        let (pack, game) = (tmp("dare-pack"), game_dir("dare-game"));
+        put(&game, "System/SNDDSound3DDLL_ret.dll", "steam");
+        put(&pack, "system/SNDDSound3DDLL_ret.dll", "proxy");
+        put(&pack, "system/R6MenuSong_DARE.dll", "menu");
+        put(&pack, "system/R6DeathCam_DARE.dll", "death");
+        put(&pack, "other/R6DeathCam_DARE.dll", "elsewhere");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(
+            rels(layer(&plan, "ce-base")),
+            [
+                "system/R6DeathCam_DARE.dll",
+                "system/R6MenuSong_DARE.dll",
+                "system/SNDDSound3DDLL_ret.dll"
+            ]
+        );
+        assert!(plan.skipped.iter().any(|p| p.ends_with("other/R6DeathCam_DARE.dll")));
+    }
+
+    #[test]
+    fn class_defines_is_the_one_intended_override() {
+        let (pack, game) = (tmp("c-pack"), game_dir("c-game"));
+        put(&game, "System/R6ClassDefines.ini", "v");
+        put(&pack, "system/R6ClassDefines.ini", "openrvs");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["system/R6ClassDefines.ini"]);
+    }
+
+    #[test]
+    fn proxy_and_asi_files_are_skipped_and_reported() {
+        let (pack, game) = (tmp("p-pack"), game_dir("p-game"));
+        for f in [
+            "system/D3D8.dll",
+            "system/DSOAL-aldrv.DLL",
+            "system/dinput8.dll",
+            "system/x.asi",
+            "y.exe",
+            "system/z.bak",
+            "system/w.log",
+            "system/Lone.dll",
+        ] {
+            put(&pack, f, "x");
+        }
+        put(&pack, "system/Pair.dll", "d");
+        put(&pack, "system/PAIR.u", "u");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["system/PAIR.u", "system/Pair.dll"]);
+        assert_eq!(plan.skipped.len(), 8, "{:?}", plan.skipped);
+        for name in ["D3D8.dll", "DSOAL-aldrv.DLL", "x.asi", "Lone.dll", "y.exe"] {
+            assert!(plan.skipped.iter().any(|p| p.ends_with(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn each_enabled_mod_gets_a_layer_and_a_profile() {
+        let (pack, game, data) = (tmp("m-pack"), game_dir("m-game"), tmp("m-data"));
+        put(&pack, "Mods/X.mod", "[Engine.R6Mod]\n m_szKeyWord = \"X\" \n");
+        put(&pack, "Mods/X/System/a.u", "a");
+        put(&pack, "Mods/X/System/hook.dll", "mod code");
+        put(&pack, "Mods/X2.mod", "m_szKeyword=X\n");
+        put(&pack, "Mods/Y.mod.disabled", "m_szKeyword=Y\n");
+        put(&pack, "Mods/Y/b.u", "b");
+        put(&pack, "Mods/RavenShield.mod", "m_szKeyword=RavenShield\n");
+        put(&pack, "Mods/NewOperative/c.u", "c");
+        let r = import_pack(&pack, &game, &data, None).unwrap();
+        assert_eq!(r.layers, ["ce-base", "x", "x2"]);
+        assert_eq!(r.profiles, ["x", "x2"]);
+        for l in ["x", "x2"] {
+            assert!(data.join("mods").join(l).join("Mods/X/System/a.u").is_file());
+            assert!(data.join("mods").join(l).join("Mods/X/System/hook.dll").is_file());
+        }
+        assert!(data.join("mods/x/Mods/X.mod").is_file());
+        assert!(!data.join("mods/x/Mods/X2.mod").exists());
+        assert!(!data.join("mods/y").exists());
+        let p = ModProfile::load(&data, "x").unwrap();
+        assert_eq!(p.mod_keyword, "X");
+        assert_eq!(p.layers, ["ce-base", "x"]);
+        assert!(!data.join("mods/x/Mods/Y").exists());
+        // NewOperative holds custom operatives: new files go to ce-base like any base file.
+        assert!(data.join("mods/ce-base/Mods/NewOperative/c.u").is_file());
+    }
+
+    /// The pack keeps the folders of mods it ships disabled, and enabled mods read them at run
+    /// time (Supply Drops' PMC Command bootstrap reads `Mods/PMCCommand`; the Zombie Extraction
+    /// game type loads `Mods/ZombieExpedition/Textures`). The original install has them, so
+    /// ce-base does too; the `.mod.disabled` file itself stays out.
+    #[test]
+    fn folders_no_enabled_mod_claims_go_to_ce_base() {
+        let (pack, game, data) = (tmp("u-pack"), game_dir("u-game"), tmp("u-data"));
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&pack, "Mods/X/System/a.u", "a");
+        put(&pack, "Mods/Y.mod.disabled", "m_szKeyword=Y\n");
+        put(&pack, "Mods/Y/Maps/Bank.ini", "y");
+        put(&pack, "Mods/Z/Textures/z.utx", "z");
+        import_pack(&pack, &game, &data, None).unwrap();
+        assert!(data.join("mods/ce-base/Mods/Y/Maps/Bank.ini").is_file());
+        assert!(data.join("mods/ce-base/Mods/Z/Textures/z.utx").is_file());
+        assert!(!data.join("mods/ce-base/Mods/Y.mod.disabled").exists());
+        assert!(!data.join("mods/x/Mods/Y").exists());
+        assert!(!data.join("mods/ce-base/Mods/X").exists(), "a claimed folder stays in its layer");
+    }
+
+    #[test]
+    fn extra_mod_maps_add_the_named_mods_layers_to_the_profile() {
+        let (pack, game) = (tmp("em-pack"), game_dir("em-game"));
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\nm_aExtraModMaps=Y\nm_aextramodmaps=W\n");
+        put(&pack, "Mods/Y.mod", "m_szKeyword=Y\n");
+        put(&pack, "Mods/Y2.mod", "m_szKeyword=Y\n");
+        put(&pack, "Mods/W.mod", "m_szKeyword=W\n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let p = plan.profiles.iter().find(|p| p.name == "x").unwrap();
+        assert_eq!(p.layers, ["ce-base", "y", "w", "x"]);
+        let y = plan.profiles.iter().find(|p| p.name == "y").unwrap();
+        assert_eq!(y.layers, ["ce-base", "y"]);
+    }
+
+    #[test]
+    fn an_extra_mod_map_with_no_matching_mod_is_an_error() {
+        let (pack, game) = (tmp("en-pack"), game_dir("en-game"));
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\nm_aExtraModMaps=Nope\n");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(e.contains("Nope"), "{e}");
+    }
+
+    #[test]
+    fn new_operative_files_follow_the_base_rule() {
+        let (pack, game) = (tmp("no-pack"), game_dir("no-game"));
+        put(&game, "Mods/NewOperative/vanilla.u", "v");
+        put(&pack, "Mods/newoperative/Vanilla.u", "v");
+        put(&pack, "Mods/NewOperative/custom.u", "c");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/NewOperative/custom.u"]);
+        assert_eq!(plan.vanilla_dropped, 1);
+    }
+
+    #[test]
+    fn empty_keyword_falls_back_to_the_file_stem() {
+        let (pack, game) = (tmp("k-pack"), game_dir("k-game"));
+        put(&pack, "Mods/Zed.mod", "m_szKeyword=  \n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(plan.profiles[0].mod_keyword, "Zed");
+    }
+
+    #[test]
+    fn ect_becomes_its_own_vanilla_profile() {
+        let (pack, game, data, ect) = (tmp("e-pack"), game_dir("e-game"), tmp("e-data"), tmp("e-ect"));
+        put(&ect, "StandaloneFiles/VanillaVersion/Mods/RavenShield.mod", "m");
+        put(&ect, "StandaloneFiles/VanillaVersion/Textures/ECT_Main.utx", "t");
+        put(&ect, "readme.txt", "r");
+        let r = import_pack(&pack, &game, &data, Some(&ect)).unwrap();
+        assert_eq!(r.layers, ["ce-base", "ect"]);
+        assert!(data.join("mods/ect/Mods/RavenShield.mod").is_file());
+        assert!(data.join("mods/ect/Textures/ECT_Main.utx").is_file());
+        assert!(!data.join("mods/ect/readme.txt").exists());
+        let p = ModProfile::load(&data, "ect").unwrap();
+        assert_eq!((p.mod_keyword.as_str(), p.layers), ("RavenShield", vec!["ect".to_string()]));
+    }
+
+    #[test]
+    fn case_only_duplicate_dirs_merge_into_one() {
+        let (pack, game) = (tmp("d-pack"), game_dir("d-game"));
+        put(&pack, "Textures/a.utx", "1");
+        put(&pack, "textures/b.utx", "2");
+        put(&pack, "textures/A.utx", "3");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["Textures/a.utx", "Textures/b.utx"]);
+        assert_eq!(plan.skipped.len(), 1);
+        assert!(plan.skipped[0].ends_with("textures/A.utx"));
+    }
+
+    #[test]
+    fn reimport_replaces_a_layer() {
+        let (pack, game, data) = (tmp("r-pack"), game_dir("r-game"), tmp("r-data"));
+        put(&pack, "system/New.u", "n");
+        put(&data, "mods/ce-base/stale.txt", "old");
+        import_pack(&pack, &game, &data, None).unwrap();
+        assert!(!data.join("mods/ce-base/stale.txt").exists());
+        assert!(data.join("mods/ce-base/system/New.u").is_file());
+    }
+
+    #[test]
+    fn extra_paths_and_description_packages_pull_in_other_mod_folders() {
+        let (pack, game) = (tmp("x-pack"), game_dir("x-game"));
+        put(
+            &pack,
+            "Mods/Z.mod",
+            "m_szKeyword=Z\nm_aExtraPaths=..\\MODS\\SupplyDrop\\guns\\*.utx\nm_aextrapaths=..\\mods\\Other\\System\\*.u\nm_aDescriptionPackage=DescPkg\n",
+        );
+        put(&pack, "Mods/Z/own.u", "z");
+        put(&pack, "Mods/supplydrop/guns/a.utx", "a");
+        put(&pack, "Mods/supplydrop/System/b.u", "b");
+        put(&pack, "Mods/Other/System/o.u", "o");
+        put(&pack, "Mods/Holder/System/DescPkg.u", "d");
+        put(&pack, "Mods/Unused/c.u", "c");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(
+            rels(layer(&plan, "z")),
+            [
+                "Mods/Holder/System/DescPkg.u",
+                "Mods/Other/System/o.u",
+                "Mods/Z.mod",
+                "Mods/Z/own.u",
+                "Mods/supplydrop/System/b.u",
+                "Mods/supplydrop/guns/a.utx",
+            ]
+        );
+        // A folder no mod claims is a base file now (see folders_no_enabled_mod_claims_go_to_ce_base).
+        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+        assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/Unused/c.u"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_leaves_the_old_layer_and_no_temp_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (pack, game, data) = (tmp("f-pack"), game_dir("f-game"), tmp("f-data"));
+        put(&pack, "system/A.u", "a");
+        put(&pack, "system/B.u", "b");
+        put(&data, "mods/ce-base/old.txt", "old");
+        fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o000)).unwrap();
+        let e = import_pack(&pack, &game, &data, None);
+        fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(e.is_err());
+        assert!(data.join("mods/ce-base/old.txt").is_file());
+        assert!(!data.join("mods/.ce-base.importing").exists());
+        assert!(!data.join("mods/.ce-base.old").exists());
+    }
+
+    #[test]
+    fn a_game_dir_without_core_u_is_rejected() {
+        let (pack, game) = (tmp("g-pack"), tmp("g-game"));
+        put(&game, "System/Other.u", "x");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(e.contains("Core.u"), "{e}");
+    }
+
+    #[test]
+    fn a_game_dir_inside_the_pack_is_rejected() {
+        let pack = tmp("i-pack");
+        let game = pack.join("inner");
+        put(&game, "system/Core.u", "x");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(e.contains("inside"), "{e}");
+        let e = plan_import(&pack, &pack, None).unwrap_err();
+        assert!(e.contains("inside"), "{e}");
+    }
+
+    #[test]
+    fn ect_clashing_with_a_pack_layer_is_an_error() {
+        let (pack, game, ect) = (tmp("n-pack"), game_dir("n-game"), tmp("n-ect"));
+        put(&pack, "Mods/Ect.mod", "m_szKeyword=Ect\n");
+        put(&ect, "StandaloneFiles/VanillaVersion/Mods/RavenShield.mod", "m");
+        let e = plan_import(&pack, &game, Some(&ect)).unwrap_err();
+        assert!(e.contains("ect"), "{e}");
+    }
+
+    #[test]
+    fn a_mod_named_vanilla_is_rejected() {
+        let (pack, game) = (tmp("v-pack"), game_dir("v-game"));
+        put(&pack, "Mods/Vanilla.mod", "m_szKeyword=V\n");
+        assert!(plan_import(&pack, &game, None).unwrap_err().contains("vanilla"));
+    }
+
+    #[test]
+    fn a_plain_file_named_mods_does_not_panic() {
+        let (pack, game) = (tmp("w-pack"), game_dir("w-game"));
+        put(&pack, "Mods", "not a dir");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(plan.skipped.len(), 1);
+    }
+
+    #[test]
+    fn description_packages_are_pulled_only_when_missing() {
+        let (pack, game) = (tmp("q-pack"), game_dir("q-game"));
+        put(&game, "System/InGame.u", "g");
+        put(
+            &pack,
+            "Mods/Q.mod",
+            "m_szKeyword=Q\nm_aExtraPaths=..\\mods\\Ext\\system\\*.u\nm_aDescriptionPackage=InBase\nm_aDescriptionPackage=InGame\nm_aDescriptionPackage=InOwn\nm_aDescriptionPackage=InExtra\nm_aDescriptionPackage=Needed\n",
+        );
+        put(&pack, "system/inbase.u", "b");
+        put(&pack, "Mods/Q/System/InOwn.u", "o");
+        put(&pack, "Mods/Ext/system/InExtra.u", "e");
+        put(&pack, "Mods/H4/System/InExtra.u", "x");
+        put(&pack, "Mods/H1/System/InBase.u", "x");
+        put(&pack, "Mods/H2/System/InGame.u", "x");
+        put(&pack, "Mods/H3/System/Needed.u", "n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let q = rels(layer(&plan, "q"));
+        assert!(q.iter().any(|r| r.starts_with("Mods/H3/")), "{q:?}");
+        assert!(q.iter().any(|r| r.starts_with("Mods/Ext/")));
+        for no in ["Mods/H1/", "Mods/H2/", "Mods/H4/"] {
+            assert!(!q.iter().any(|r| r.starts_with(no)), "{no} pulled: {q:?}");
+        }
+    }
+
+    #[test]
+    fn a_pack_inside_the_game_dir_is_rejected() {
+        let game = game_dir("s-game");
+        let pack = game.join("pack");
+        put(&pack, "system/x.u", "x");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(e.contains("inside"), "{e}");
+    }
+
+    /// Reads names and `.mod` text only; copies nothing.
+    #[test]
+    #[ignore = "needs the real game, pack and ECT folders"]
+    fn real_pack_plan() {
+        if std::env::var_os("RS3_SKIP_GAME_TESTS").is_some_and(|v| v == "1") {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let env = |k: &str, d: &str| {
+            std::env::var_os(k).map_or_else(|| root.join(d), PathBuf::from)
+        };
+        let game = env("RS3_GAME_DIR", "game");
+        let pack = env("RS3_PACK_DIR", "mods/community-edition/Rainbow Six 3 Community Edition");
+        let ect = env("RS3_ECT_DIR", "mods/ect-2.074");
+        if !game.is_dir() || !pack.is_dir() || !ect.is_dir() {
+            eprintln!("real_pack_plan: paths missing, skipped");
+            return;
+        }
+        let plan = plan_import(&pack, &game, Some(&ect)).unwrap();
+        for l in &plan.layers {
+            println!("layer {:14} {} files", l.name, l.files.len());
+        }
+        println!("profiles: {:?}", plan.profiles.iter().map(|p| (&p.name, &p.mod_keyword)).collect::<Vec<_>>());
+        println!("skipped: {}", plan.skipped.len());
+        let names: Vec<&str> = plan.layers.iter().map(|l| l.name.as_str()).collect();
+        for want in ["ce-base", "supplydrop", "athenasword", "ironwrath", "zombies", "merc2", "modu", "ect"] {
+            assert!(names.contains(&want), "missing layer {want}: {names:?}");
+        }
+        assert!(!names.iter().any(|n| n.contains("disabled")), "{names:?}");
+        let base = rels(layer(&plan, "ce-base"));
+        for want in [
+            "system/R6ClassDefines.ini",
+            "system/OpenRVS.u",
+            "system/R6IntelTask.dll",
+            "system/SNDDSound3DDLL_ret.dll",
+            "system/R6MenuSong_DARE.dll",
+            "system/R6DeathCam_DARE.dll",
+        ] {
+            assert!(
+                base.iter().any(|r| r.eq_ignore_ascii_case(want)),
+                "ce-base lacks {want}"
+            );
+        }
+        let sd = plan.profiles.iter().find(|p| p.name == "overhaul").unwrap();
+        assert_eq!(sd.layers, ["ce-base", "ironwrath", "athenasword", "supplydrop"]);
+        // The pack's own versions of vanilla files (HD textures, weapon sounds and scripts).
+        for want in ["textures/R61stWeapons_T.utx", "system/R6Weapons.u", "sounds/high/Assault_AK47.SB0"] {
+            assert!(base.iter().any(|r| r.eq_ignore_ascii_case(want)), "ce-base lacks {want}");
+        }
+        assert!(base.iter().any(|r| r.starts_with("Mods/NewOperative/")), "no NewOperative in ce-base");
+        for (layer_name, no) in [("athenasword", "Mods/Merc2/"), ("ironwrath2", "Mods/AthenaSword/")] {
+            assert!(
+                !rels(layer(&plan, layer_name)).iter().any(|r| r.starts_with(no)),
+                "{layer_name} pulled {no}"
+            );
+        }
+        for (layer_name, want) in [("zombies", "Mods/SupplyDrop/guns/"), ("supplydrop", "Mods/RandomOps/System/")] {
+            assert!(
+                rels(layer(&plan, layer_name))
+                    .iter()
+                    .any(|r| r.to_ascii_lowercase().starts_with(&want.to_ascii_lowercase())),
+                "{layer_name} lacks {want}"
+            );
+        }
+        println!("vanilla overrides dropped: {}", plan.vanilla_dropped);
+        for l in &plan.layers {
+            for f in &l.files {
+                let stem = lower_stem(&f.rel);
+                assert!(
+                    !(lower_ext(&f.rel) == "dll" && PROXY_DLLS.contains(&stem.as_str())),
+                    "proxy dll in plan: {:?}",
+                    f.rel
+                );
+            }
+        }
+    }
+}

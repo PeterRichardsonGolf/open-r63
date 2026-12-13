@@ -1,0 +1,43 @@
+# Shotgun breaching on Banking House. The team scenes use the
+# test aids: the first AI member gets the breaching shotgun, the last aid gives Shotgun & Clear. The fall scenes drop
+# the door as three zone hits would. A test run loads the plan without the gear room, so the scenes where you shoot
+# the zones yourself are played by hand instead.
+id = "breaching"
+feature = "Shotgun breaching (zones, falling door, breaching shotgun)"
+profile = "overhaul"
+
+[[test]]
+id = "team-gun-toward"
+title = "Breaching shotgun on a door that opens toward you"
+check = ["He shoots the latch once, no hinges", "The next man pulls the door open", "He puts the gun away; the team goes in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetupToward_EX", "wait 1", "aid CmdLockDoor_EX", "aid CmdKitBreachGun_EX", "wait 1", "aid CmdShotgunClear_EX"]
+
+[[test]]
+id = "team-gun-away"
+title = "Breaching shotgun on a door that opens away"
+check = ["One shell on the latch swings the door open", "He puts the gun away; the team goes in"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdBreachSetup_EX", "wait 1", "aid CmdLockDoor_EX", "aid CmdKitBreachGun_EX", "wait 1", "aid CmdShotgunClear_EX"]
+
+[[test]]
+id = "fall-front"
+title = "The panelled door falls away from you"
+check = ["The whole door falls flat, no planks", "No blast, no explosion sound", "You can walk over it"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdZoneDoor_EX", "aid CmdZoneNext_EX", "aid CmdZoneFaceAway_EX", "wait 2", "aid CmdZoneDropNow_EX"]
+
+[[test]]
+id = "fall-open"
+title = "An open door falls from where it stands"
+check = ["The door swings partly open first", "It falls from there, not from the frame"]
+map = "Bank"
+plan = "Banking House/Mission/BNK_MISSION.pln"
+steps = ["wait 2", "aid CmdZoneDoor_EX", "aid CmdZoneNext_EX", "aid CmdZoneFaceAway_EX", "aid CmdZoneSwing_EX", "wait 4", "aid CmdZoneDropNow_EX"]
+
+# Manual only (a test list, fix pass 4; no scripted test can run it): play the Bank with the SupplyDrop layers but
+# WITHOUT the smart-target layer. Shoot a door's lock part with a shotgun: the pack's own lock part must still unlock the
+# door (no zone lines, no hole, no breaching gun). The automated test only proves the pack's parts are present then.

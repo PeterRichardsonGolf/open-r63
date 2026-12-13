@@ -1,0 +1,22 @@
+# Play bug (12-03 play, overhaul overlay: the mod comes in through OpenRVS, no SmartTargetRoot): Escape in the command
+# list must stay the list's. F2 faces a closed door, F7 opens the list, 3 opens Open >>, Escape goes back, Escape
+# closes (presses 30 frames apart, as our pad B, with the pad hint held so Escape is the pad's B); then F7 again
+# and Escape at the top level. No pause menu.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup at the nearest closed door
+1503 key 0x71 up
+1530 key 0x63 down   # NumPad3 (SmartPadHint): the pad is in use, held through the scene
+1540 key 0x76 down   # F7: the list
+1543 key 0x76 up
+1560 key 0x33 down   # 3: Investigate >>
+1563 key 0x33 up
+1580 key 0x1B down   # Escape: back
+1583 key 0x1B up
+1613 key 0x1B down   # Escape: close
+1616 key 0x1B up
+1660 key 0x76 down   # F7: the list again
+1663 key 0x76 up
+1690 key 0x1B down   # Escape at the top level: close
+1693 key 0x1B up
+1720 key 0x63 up
+1800 quit

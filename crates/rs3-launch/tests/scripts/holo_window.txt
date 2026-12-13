@@ -1,0 +1,12 @@
+# Our Island_Night plan (the Eotech 2018 on the MP5SD5 in the kit), started without the
+# menus, then hip, aimed down the sights (right mouse held), and released. `game_holo_window`
+# runs it at several settings and measures where the sight's window and the holo ring are.
+10 map Island_Night plan Island Estate Night/Terrorist Hunt/thubt.pln
+2600 console GodAll
+2700 shot hip
+2750 button 1 down
+2900 shot ads_a
+2960 shot ads_b
+3020 shot ads_c
+3040 button 1 up
+3100 quit

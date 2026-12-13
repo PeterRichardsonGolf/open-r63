@@ -1,0 +1,142 @@
+id	home	where	path	label	source	test
+V1	RB	team	7.1	Alpha	inventory	game_smart_team_orders.rs::alpha_bravo_charlie_are_the_global_go_codes
+V2	RB	team	7.2	Bravo	inventory	game_smart_team_orders.rs::alpha_bravo_charlie_are_the_global_go_codes
+V3	RB	team	7.3	Charlie	inventory	game_smart_team_orders.rs::alpha_bravo_charlie_are_the_global_go_codes
+V4	RB	team	7.4	Zulu	inventory	game_smart_team_orders.rs::zulu_releases_only_the_ticked_teams
+V4	KEY	Comma / RB tap	-	stock Zulu, all teams	inventory	game_smart_team_page.rs::the_zulu_key_with_the_page_up_is_the_stock_zulu
+V5	RB	team	5	Hold	inventory	game_smart_team_orders.rs::a_mixed_set_toggles_hold_and_follow
+V5	KEY	R / D-down tap	-	toggle team hold	spec:RB TEAM page	game_smart_keys_kept.rs::team_hold_still_holds
+V6	RB	team	5	Hold	spec:RB TEAM page	game_smart_team_orders.rs::hold_then_resume_plan_on_an_ai_team
+V6	KEY	H	-	toggle all teams hold	spec:rulings 4	game_smart_keys_kept.rs::all_teams_hold_still_holds
+V7	RB	team	4	Regroup / Fall In	inventory	game_smart_team_orders.rs::regroup_brings_the_players_team_in
+V7	LB	closed-door	9.4	Regroup / Fall In	inventory	game_smart_team_orders.rs::regroup_brings_the_players_team_in
+V7	KEY	F5 / LB tap (nothing aimed)	-	Fall In	spec:Goals 1	game_smart_nil.rs::the_spy_sees_the_teams_voices_and_both_kinds_of_order_were_sent
+V8	RB	team	6.1	Assault	inventory	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+V8	RB	team	6.2	Infiltrate	inventory	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+V8	RB	team	6.3	Recon	inventory	game_smart_team_orders.rs::recon_reaches_the_ticked_teams_only
+V8	KEY	F / NumPad4 / D-up tap	-	cycle the player team ROE	spec:RB TEAM page	game_smart_roe.rs::the_roe_key_cycles_roe_and_captions_it
+V9	RB	team	9.1	Hold Fire	spec:RB TEAM page	game_smart_team_orders.rs::hold_fire_is_per_team
+V9	RB	team	9.2	Free Fire	spec:RB TEAM page	game_smart_team_orders.rs::hold_fire_is_per_team
+V9	KEY	T / D-left tap	-	toggle sniper control, all teams	inventory	rs3-pad/src/dpad.rs::left_and_right_tap_on_release_and_hold_for_the_team_switch
+V10	KEY	8 / pad status	-	teams status report	spec:RB TEAM page	game_smart_keys_kept.rs::teams_status_still_reports
+V11	KEY	N / D-right tap	-	next waypoint	spec:RB TEAM page	game_smart_keys_kept.rs::next_waypoint_still_skips
+V12	RB	team	8.2	Green	inventory	game_smart_team_orders.rs::switch_to_team_takes_control_and_holds_both
+V12	KEY	PageUp / D-pad right hold	-	next team	spec:Other inputs	rs3-pad/src/mapper.rs::d_pad_left_and_right_held_switch_team
+V13	RB	team	8.3	Gold	inventory	game_smart_team_orders.rs::switch_to_team_takes_control_and_holds_both
+V13	KEY	PageDown / D-pad left hold	-	previous team	spec:Other inputs	rs3-pad/src/mapper.rs::d_pad_left_and_right_held_switch_team
+V14	KEY	7 held / pad operative	-	operative menu	inventory	game_smart_keys_kept.rs::the_operative_menu_still_opens
+V15	KEY	End / RGrip2	-	next member	inventory	game_smart_keys_kept.rs::member_switch_still_switches
+V16	KEY	Home / LGrip2	-	previous member	inventory	game_smart_keys_kept.rs::member_switch_still_switches
+V17	RB	team	6.5	Blitz	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+V17	RB	team	6.6	Normal	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+V17	RB	team	6.7	Cautious	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+V18	KEY	G / D-down hold	-	toggle map	inventory	game_smart_keys_kept.rs::the_map_still_opens
+V19	KEY	F5 / LB tap; Space / pad A	-	the target default order	spec:Goals 1	game_smart_stack_check.rs::a_tap_on_a_door_stacks_then_cracks_it_and_counts_contacts
+V20	KEY	RMB / LT on an LB row	-	queue the order on Zulu	spec:Look	game_smart_cmd_list_flow.rs::rmb_queues_the_door_order_on_zulu
+V20	KEY	RMB / LT on a TEAM line	-	queue the line on Zulu per ticked team	spec:RB TEAM page	game_smart_team_orders.rs::a_queued_line_fires_once_per_team_across_partial_zulus
+V21	LB	floor	1	Team Move To	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V22	LB	floor	4.1	Frag	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V23	LB	closed-door	2	Open	inventory	game_smart_cmd_wheel_flow.rs::a_flick_and_release_sends_the_stock_order_to_the_door
+V24	LB	closed-door	4.1	Open & Clear	inventory	game_smart_cmd_list_flow.rs::rmb_queues_the_door_order_on_zulu
+V25	LB	closed-door	6.1.1	Frag	inventory	game_smart_cmd_list_flow.rs::five_one_four_fires_open_grenade_and_clear_with_smoke
+V26	LB	closed-door	5.1.4	Smoke	inventory	game_smart_cmd_list_flow.rs::five_one_four_fires_open_grenade_and_clear_with_smoke
+V27	LB	locked-door	2	Open	inventory	game_search_lock.rs::a_team_picking_a_lock_is_not_re_picked_and_finishes_the_pick
+V28	LB	open-door	1	Close	inventory	game_smart_cmd_wheel_flow.rs::a_flick_and_release_sends_the_stock_order_to_the_door
+V29	LB	open-door	4.1	Clear	inventory	game_smart_cmd_wheel_flow.rs::a_flick_and_release_sends_the_stock_order_to_the_door
+V30	LB	open-door	6.1.1	Frag	inventory	game_smart_cmd_wheel_flow.rs::a_grenade_order_with_one_carried_type_fires_it_directly
+V31	LB	open-door	5.1.1	Frag	inventory	game_smart_cmd_list_flow.rs::five_one_four_fires_open_grenade_and_clear_with_smoke
+V32	LB	window	1	Open	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V33	LB	ladder	1	Climb	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V34	LB	hostage	1	Come With Me	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V35	LB	hostage	1	Come With Me	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V36	LB	surrendered	1	Secure	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V37	LB	device	1	Keypad	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V38	LB	device	1	Keypad	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V39	LB	bomb	1	Disarm Bomb	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+V40	LB	bomb	1	Disarm Bomb	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+T1	KEY	F5 / LB tap; 9 (Action_EX)	-	the smart command	spec:Goals 1	game_smart_twi.rs::twis_console_is_tamed_and_the_mods_commands_still_run
+T2	LB	floor	1	Team Move To	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+T3	RB	team	5	Hold	inventory	game_smart_team_page.rs::the_sel_chip_shows_wins_and_clears
+T3	KEY	M (Hold_EX)	-	hold the selection or the team	inventory	game_smart_cmds.rs::hold_holds_every_selected_operator_and_a_second_hold_makes_them_follow
+T4	KEY	F1-F4 / D-pad + X on the TEAM chips	-	tick teams	spec:RB TEAM page	game_smart_team_page.rs::keys_drive_the_team_page_on_both_install_paths
+T4	KEY	O (SelectTeam_EX)	-	select a whole team	inventory	game_smart_cmds.rs::select_team_selects_the_whole_ai_team_and_a_bare_select_clears_it
+T5	LB	floor	2	Cover Here	inventory	game_smart_cmds.rs::cover_looks_at_a_real_point_never_the_world_origin
+T6	RB	team	9.3	Set Up	spec:RB TEAM page	game_smart_team_orders.rs::snipers_set_up_and_stand_down_for_the_ticked_teams
+T6	RB	team	9.4	Stand Down	spec:RB TEAM page	game_smart_team_orders.rs::snipers_set_up_and_stand_down_for_the_ticked_teams
+T7	LB	terrorist	1	Tag for Snipers	inventory	game_smart_cmd_list_flow.rs::lb_on_a_terrorist_tags_him_for_the_snipers
+T8	KEY	Period / P	-	member switch with the team held	inventory	game_smart_cmds.rs::member_and_team_switches_run
+T9	RB	team	8.2	Green	inventory	game_smart_team_orders.rs::switch_to_team_takes_control_and_holds_both
+T9	KEY	Backslash / Semicolon	-	team switch with both teams held	inventory	game_smart_cmds.rs::member_and_team_switches_run
+T10	KEY	NoHUD_EX	-	toggle the selection markers	inventory	game_smart_cmds.rs::nohud_toggles_the_tags_and_hold_with_nothing_selected_is_the_teams
+T11	NA	-	-	debug dump	inventory	-
+E1	LB	floor	1	Team Move To	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+E1	KEY	Shift / L3 (Fast)	-	fast for the next order	spec:Other inputs	game_breach.rs::bug4_the_list_fires_a_fast_order_with_shift
+E2	KEY	NumPad8 (seeded)	-	ECT radio silence	spec:RB TEAM page	rs3-launch/src/lib.rs::ect_radio_silence_gets_numpad8_in_the_overlay_profile
+E2	RB	team	6.9	Radio Silence	spec:rulings 2026-12-04	game_smart_team_page.rs::ect_rb_6_9_toggles_radio_silence
+E3	RB	team	6.3	Recon	inventory	game_smart_team_orders.rs::recon_reaches_the_ticked_teams_only
+E3	KEY	F	-	cycle the player team ROE (ECT meaning)	inventory	game_smart_roe.rs::the_roe_key_cycles_roe_and_captions_it
+S1	NA	-	-	player option, keeps its own key; not a team order	spec:Goals 3	-
+S2	NA	-	-	player snake cam, not a team order	inventory	-
+S3	NA	-	-	menu, not a team order	inventory	-
+S4	NA	-	-	debug	inventory	-
+P1	NA	-	-	player-only Action hold, unchanged	inventory	-
+D1	LB	closed-door-trap	3.3	Defuse Trap	spec:LB structure	game_smart_stack_check.rs::defuse_trap_sends_the_team_and_the_row_reverts_when_the_trap_is_gone
+D1	LB	dynops	1	Plant Wall Charge	spec:Other contexts	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D2	LB	closed-door-trap	3.3	Defuse Trap	spec:LB structure	game_smart_stack_check.rs::defuse_trap_sends_the_team_and_the_row_reverts_when_the_trap_is_gone
+D2	LB	dynops	1	Plant Wall Charge	spec:Other contexts	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D3	LB	dynops	1	Plant Wall Charge	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D4	LB	dynops	1	Plant Wall Charge	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D5	LB	civilian-dynops	1	Restrain	spec:rulings 2	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D6	LB	dynops	1	Plant Wall Charge	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+D7	LB	terrorist-dynops	2	Comply	spec:rulings 2	game_smart_cmd_list_flow.rs::lb_2_on_a_dynops_terrorist_is_comply
+D7	LB	civilian-dynops	2	Comply	spec:rulings 2	game_smart_cmd_list_flow.rs::lb_2_on_a_dynops_terrorist_is_comply
+D7	KEY	V (seeded)	-	Compliance key off H	spec:rulings 4	rs3-launch/src/lib.rs::the_dynamic_ops_compliance_key_moves_off_h_in_the_overlay_only
+W1	NA	-	-	player panel on the Action hold, unchanged	inventory	-
+W2	KEY	1-5, NumPad1-5, Escape; pad defusal mode (8192)	-	cut a wire	spec:Other inputs	rs3-pad/src/mapper/defuse.rs::with_the_panel_up_the_wire_keys_come_only_from_the_defusal_table
+W3	KEY	1-5, NumPad1-5, Escape; pad defusal mode (8192)	-	withdraw	spec:Other inputs	rs3-pad/src/mapper/defuse.rs::with_the_panel_up_the_wire_keys_come_only_from_the_defusal_table
+I1	RB	team	5	Hold	inventory	game_smart_team_orders.rs::a_mixed_set_toggles_hold_and_follow
+I2	LB	floor	1	Team Move To	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
+I3	NA	-	-	multiplayer only	inventory	-
+X1	NA	-	-	AI behaviour, not a command	inventory	-
+X2	NA	-	-	its own game type keeps its own keys	spec:Goals 3	-
+X3	NA	-	-	its own game type keeps its own key	spec:Goals 3	-
+X4	NA	-	-	player typing, Action key unchanged	inventory	-
+X5	NA	-	-	passive input filter	inventory	-
+X6	NA	-	-	multiplayer or no team order	inventory	-
+O1	LB	closed-door	1	Stack Up	inventory	game_smart_cmd_wheel_flow.rs::a_flick_and_release_sends_the_stock_order_to_the_door
+O2	LB	closed-door	3.1	Stack & Check	inventory	game_smart_team_page.rs::lb_3_1_fires_stack_and_check
+O2	KEY	F5 / LB tap at a door	-	Stack & Check	spec:Goals 1	game_smart_stack_check.rs::a_tap_on_a_door_stacks_then_cracks_it_and_counts_contacts
+O3	LB	closed-door	3.2	Peek	inventory	game_breach.rs::peek_cracks_looks_reports_and_closes_the_door_again
+O4	LB	closed-door	4.2	Peek & Clear	inventory	game_breach.rs::peek_and_clear_cracks_looks_then_floods
+O5	LB	closed-door	4.3	Ease Open	inventory	game_breach.rs::ease_open_moves_the_team_sends_the_opener_aside_and_eases_the_door_open
+O6	LB	closed-door	6.2	On My Grenade	inventory	game_breach.rs::on_my_grenade_waits_for_the_players_bang_then_floods
+O7	LB	closed-door	5.2	Breach Charge & Clear	inventory	game_smart_team_page.rs::lb_5_2_fires_breach_charge_and_clear
+O7	LB	closed-door	5.3	Breach Charge, Flash & Clear	inventory	game_breach.rs::breach_flash_and_clear_throws_the_flash_after_the_breach
+O7	LB	closed-door	5.4	Breach Charge, Gas & Clear	inventory	game_breach.rs::breach_gas_and_clear_on_zulu_waits_for_the_go_code
+O7	LB	closed-door	5.5	Breach Charge	inventory	game_breach.rs::breach_alone_breaks_the_door_and_the_team_holds
+O7	LB	closed-door	5.6	Shotgun & Clear	inventory	game_breach.rs::shotgun_and_clear_breaks_the_lock_of_a_locked_door_then_floods
+O7	LB	closed-door	5.7	Shotgun, Flash & Clear	inventory	game_breach.rs::shotgun_flash_and_clear_throws_after_the_door_opens
+O8	LB	floor	2	Cover Here	inventory	game_smart_cmds.rs::cover_looks_at_a_real_point_never_the_world_origin
+O9	RB	team	6.1	Assault	inventory	game_smart_team_orders.rs::every_roe_and_speed_value_maps
+O9	KEY	NumPad4 / D-up tap	-	cycle the player team ROE	inventory	game_smart_roe.rs::the_roe_key_cycles_roe_and_captions_it
+O10	RB	team	5	Hold	inventory	game_smart_team_orders.rs::a_mixed_set_toggles_hold_and_follow
+O10	RB	team	4	Regroup / Fall In	inventory	game_smart_team_orders.rs::regroup_brings_the_players_team_in
+O11	KEY	untick SEL	-	clear the selection	spec:RB TEAM page	game_smart_team_page.rs::the_sel_chip_shows_wins_and_clears
+O12	RB	team	8.2	Green	inventory	game_smart_team_orders.rs::switch_to_team_takes_control_and_holds_both
+O13	RB	team	7.1	Alpha	inventory	game_smart_team_orders.rs::alpha_bravo_charlie_are_the_global_go_codes
+O13	RB	team	7.4	Zulu	inventory	game_smart_team_orders.rs::zulu_releases_only_the_ticked_teams
+O13	KEY	Comma / RB tap	-	stock Zulu, all teams	inventory	game_smart_team_page.rs::the_zulu_key_with_the_page_up_is_the_stock_zulu
+O14	RB	team	1	Search	inventory	game_smart_team_page.rs::rb_with_gold_alone_ticked_searches_only_gold
+O14	RB	team	2	Search Carefully	inventory	game_smart_team_orders.rs::a_gold_only_search_searches_only_gold
+O14	RB	team	3	Stop Search	inventory	game_smart_team_orders.rs::stop_ends_only_the_ticked_search
+O14	LB	closed-door	7.1	Search	inventory	game_smart_cmd_list_flow.rs::lb_7_1_searches_with_the_team_ticks
+O14	LB	closed-door	7.2	Search Carefully	inventory	game_smart_cmd_list_flow.rs::lb_7_1_searches_with_the_team_ticks
+O15	KEY	F1-F3 / D-pad + X on the TEAM chips	-	tick a team	spec:RB TEAM page	game_smart_team_page.rs::keys_drive_the_team_page_on_both_install_paths
+O15	LB	member	2	Select His Team	spec:Other contexts	game_smart_cmd_list_flow.rs::lb_on_an_operative_selects_him_then_his_team
+O15	RB	team	8.5	Select Ticked Teams	spec:rulings 2026-12-04	game_smart_team_page.rs::rb_8_5_selects_the_ticked_teams_and_the_lb_tap_moves_them
+O16	RB	team	9.3	Set Up	spec:RB TEAM page	game_smart_team_orders.rs::snipers_set_up_and_stand_down_for_the_ticked_teams
+O17	LB	member	1	Select	inventory	game_smart_cmd_list_flow.rs::lb_on_an_operative_selects_him_then_his_team
+O17	KEY	F5 / LB tap on an operative	-	group toggle	inventory	game_smart_cmds.rs::a_selected_member_of_another_team_holds_its_unselected_team_mates_before_it_moves
+O18	LB	terrorist	1	Tag for Snipers	inventory	game_smart_cmd_list_flow.rs::lb_on_a_terrorist_tags_him_for_the_snipers
+O19	NA	-	-	player door rose, not a team order	inventory	-
+O20	KEY	Shift / L3 (Fast)	-	fast for the next order	inventory	game_breach.rs::bug4_the_list_fires_a_fast_order_with_shift

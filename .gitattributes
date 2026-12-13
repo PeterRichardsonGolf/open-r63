@@ -1,0 +1,2 @@
+# Our mod sources and their art are hashed byte for byte by tools/prebuilt-digest.py: never convert line endings.
+mods-src/** -text

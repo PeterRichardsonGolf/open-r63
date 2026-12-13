@@ -1,0 +1,74 @@
+# Door zones on our Island_Dawn (fix pass 4): the latch shell on three doors that logged a `[Zone] hole`
+# lines (13, 5, 24), each followed by an F12 mark: its draws.jsonl is the frame's draw list, checked for the decals' texture.
+# Q: CmdZoneIslandHole_EX (the next door), F4 the latch, Insert the away face, F9 aim, NumPad5 fire, I the scene marker.
+
+
+
+10 map Island_Dawn plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX (god, the mission never ends, terrorists blind)
+1473 key 0x59 up
+1800 key 0x59 down
+1803 key 0x59 up
+2100 key 0x59 down
+2103 key 0x59 up
+2300 key 0x59 down
+2303 key 0x59 up
+2310 key 0x66 down   # NumPad6: the team holds
+2313 key 0x66 up
+2400 key 0x59 down
+2403 key 0x59 up
+2450 key 0x4C down   # L: SearchRestart_EX (the in-mission restart): the decal texture's data after a restart
+2453 key 0x4C up
+2830 key 0x59 down   # Y: safe again after the restart
+2833 key 0x59 up
+2900 key 0x66 down   # NumPad6: the team holds
+2903 key 0x66 up
+3200 key 0x49 down   # I scene marker
+3203 key 0x49 up
+3206 key 0x51 down   # Q: the next Island latch door
+3209 key 0x51 up
+3212 key 0x73 down   # F4: the latch
+3215 key 0x73 up
+3218 key 0x2D down   # Insert: away face
+3221 key 0x2D up
+3224 key 0x78 down   # F9: aim
+3227 key 0x78 up
+3244 key 0x65 down   # NumPad5: fire
+3247 key 0x65 up
+3250 key 0x76 down   # F7: swing the door
+3253 key 0x76 up
+3289 key 0x7B down   # F12: a mark
+3292 key 0x7B up
+3374 key 0x49 down   # I scene marker
+3377 key 0x49 up
+3380 key 0x51 down   # Q: the next Island latch door
+3383 key 0x51 up
+3386 key 0x73 down   # F4: the latch
+3389 key 0x73 up
+3392 key 0x2D down   # Insert: away face
+3395 key 0x2D up
+3398 key 0x78 down   # F9: aim
+3401 key 0x78 up
+3418 key 0x65 down   # NumPad5: fire
+3421 key 0x65 up
+3424 key 0x76 down   # F7: swing the door
+3427 key 0x76 up
+3463 key 0x7B down   # F12: a mark
+3466 key 0x7B up
+3548 key 0x49 down   # I scene marker
+3551 key 0x49 up
+3554 key 0x51 down   # Q: the next Island latch door
+3557 key 0x51 up
+3560 key 0x73 down   # F4: the latch
+3563 key 0x73 up
+3566 key 0x2D down   # Insert: away face
+3569 key 0x2D up
+3572 key 0x78 down   # F9: aim
+3575 key 0x78 up
+3592 key 0x65 down   # NumPad5: fire
+3595 key 0x65 up
+3598 key 0x76 down   # F7: swing the door
+3601 key 0x76 up
+3637 key 0x7B down   # F12: a mark
+3640 key 0x7B up
+3722 quit

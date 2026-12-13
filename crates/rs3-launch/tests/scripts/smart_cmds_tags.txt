@@ -1,0 +1,12 @@
+# Banking House at 1920x1080 on the GPU: select the Red team (J = SelectTeam2_EX, three operatives), look
+# at the tags. Shots: `tags` with the group selected, `hidden` after NoHUD_EX (X) turned the tags off.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x4A down
+1503 key 0x4A up
+1600 key 0x42 down
+1602 key 0x42 up
+1603 shot tags
+1620 key 0x58 down
+1623 key 0x58 up
+1660 shot hidden
+1710 quit

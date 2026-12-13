@@ -1,0 +1,10 @@
+# Training > Room Clearing 1 (the menu path is center_optics_mission.txt's), then the operative
+# is made Wounded and then Dead with the console's `set` (it writes the property on every live
+# instance of the class). The casualty tracker (about ten looks a second, on by default in a
+# headless run) must write a `rainbow_death` event for the one that goes down.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1700 console set R6Rainbow m_eHealth HEALTH_Wounded
+2600 console set R6Rainbow m_eHealth HEALTH_Dead
+3400 quit

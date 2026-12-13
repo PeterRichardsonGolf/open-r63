@@ -1,0 +1,33 @@
+[package]
+name = "rs3-tools"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "rs3 CLI: inspect packages, extract natives, run the conformance gate"
+
+[[bin]]
+name = "rs3"
+path = "src/main.rs"
+
+[features]
+# Steam Controller input in `rs3 play` (needs the system libSDL3).
+steam-controller = ["rs3-launch/steam-controller"]
+
+[dependencies]
+ue-package = { path = "../ue-package" }
+rs3-re = { path = "../rs3-re" }
+rs3-plan = { path = "../rs3-plan" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+win-api = { path = "../win-api" }
+x86-jit = { path = "../x86-jit" }
+rs3-launch = { path = "../rs3-launch" }
+rs3-pad = { path = "../rs3-pad" }
+png = "0.18.1"
+
+[dev-dependencies]
+ue-package = { path = "../ue-package", features = ["testing"] }
+assert_cmd = "2"
+tempfile = "3"

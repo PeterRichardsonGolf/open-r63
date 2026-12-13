@@ -1,0 +1,20 @@
+# The LB cascade's door routes on both install paths (game_smart_team_page.rs), 12 fps.
+# F2 CmdBreachSetup_EX (setup at the nearest closed door), J the breaching charge kit, F7 the cascade.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x76 down   # F7
+1523 key 0x76 up
+1526 key 0x33 down   # 3: Investigate >>
+1529 key 0x33 up
+1532 key 0x31 down   # 1: Stack & Check
+1535 key 0x31 up
+1700 key 0x4A down   # J: the charge kit
+1703 key 0x4A up
+1720 key 0x76 down   # F7
+1723 key 0x76 up
+1726 key 0x35 down   # 5: HOT >>
+1729 key 0x35 up
+1732 key 0x32 down   # 2: Breach Charge & Clear
+1735 key 0x32 up
+2300 quit

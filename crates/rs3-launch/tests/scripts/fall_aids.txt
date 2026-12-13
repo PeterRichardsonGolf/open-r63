@@ -1,0 +1,60 @@
+# Door fall, with the drop aids: a charge on the door, an open door, the walk over the slab, steps past a
+# door and a wall in the arc.
+10 map Bank plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX (god, the mission never ends)
+1473 key 0x59 up
+1580 key 0x59 down   # Y: again, in case the pawn came late
+1583 key 0x59 up
+1460 key 0x66 down   # NumPad6: the team holds
+1463 key 0x66 up
+1600 key 0x68 down   # scene charge
+1603 key 0x68 up
+1606 key 0x42 down   # B: CmdBreachSetup_EX, the nearest closed door
+1609 key 0x42 up
+1612 key 0x4E down   # N: CmdKitCharge_EX
+1615 key 0x4E up
+1618 key 0x55 down   # U: CmdBreachZulu_EX
+1621 key 0x55 up
+1624 key 0x4D down   # M: CmdBreach_EX (on Zulu: the charge is placed and waits)
+1627 key 0x4D up
+1924 key 0x47 down   # G: drop it
+1927 key 0x47 up
+1948 key 0x46 down   # fallprobe
+1951 key 0x46 up
+1954 key 0x68 down   # scene open
+1957 key 0x68 up
+1960 key 0x71 down   # F2: model 0 (the panelled door, broken in the charge scene: skipped)
+1961 key 0x71 up
+1963 key 0x71 down   # F2: the oval-glass door
+1965 key 0x71 up
+1966 key 0x76 down   # F7: swing to 60
+1969 key 0x76 up
+2038 key 0x47 down   # G: drop it
+2041 key 0x47 up
+2062 key 0x46 down   # fallprobe
+2065 key 0x46 up
+2068 key 0x68 down   # scene walk
+2071 key 0x68 up
+2074 key 0x4B down   # K: before the door line
+2077 key 0x4B up
+2078 key 0x57 down   # W: walk through
+2126 key 0x57 up
+2132 key 0x46 down   # fallprobe
+2135 key 0x46 up
+2138 key 0x68 down   # scene steps
+2141 key 0x68 up
+2144 key 0x48 down   # H: steps past a door
+2147 key 0x48 up
+2166 key 0x50 down   # P: slab probe
+2169 key 0x50 up
+2174 key 0x46 down   # fallprobe
+2177 key 0x46 up
+2180 key 0x68 down   # scene corridor
+2183 key 0x68 up
+2186 key 0x4A down   # J: a wall in the arc
+2189 key 0x4A up
+2216 key 0x46 down   # fallprobe
+2219 key 0x46 up
+2222 key 0x68 down   # scene end
+2225 key 0x68 up
+2248 quit

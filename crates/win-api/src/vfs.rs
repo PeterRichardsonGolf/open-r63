@@ -1,0 +1,516 @@
+//! Guest Windows paths onto host files.
+//!
+//! The guest sees its install at `C:\RS3\` (current directory `C:\RS3\System\` by default).
+//! Lookups are case-insensitive and accept `\` and `/`. Reads come from the overlay first, then
+//! read-only mod layers (the last one wins), then the pristine game directory. **Every write
+//! goes to the overlay**: opening an existing game file for writing copies it into the overlay
+//! first, so `game/` is never modified.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::Win32Error;
+
+/// The install root as the guest sees it.
+pub const GUEST_ROOT: &str = r"C:\RS3";
+const ROOT_DIR: &str = "RS3";
+
+/// Where a resolved path came from (VFS telemetry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The pristine game directory.
+    Game,
+    /// The index into the layers given to [`Vfs::with_layers`].
+    Layer(usize),
+    Overlay,
+}
+
+/// One entry of a merged directory listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    /// On-disk name (the first tree's when several have it).
+    pub name: String,
+    pub host_path: PathBuf,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Vfs {
+    game: PathBuf,
+    /// Read-only mod trees in priority order (last wins), all below the overlay.
+    layers: Vec<PathBuf>,
+    overlay: PathBuf,
+    /// Current directory below the install root, in on-disk case.
+    cwd: Vec<String>,
+    /// Bumped by every guest change to the file system (overlay writes, deletes, renames,
+    /// new directories), so callers can cache "not found" answers until something changes.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Vfs {
+    /// The file-system generation: it changes whenever the guest changes a file or directory.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn changed(&self) {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A VFS over `game_dir` and `overlay_dir`, with the current directory `C:\RS3\System`.
+    pub fn new(game_dir: impl AsRef<Path>, overlay_dir: impl AsRef<Path>) -> Self {
+        Self::with_layers(game_dir, &[], overlay_dir)
+    }
+
+    /// Like [`Vfs::new`] with read-only `layers` between the game and the overlay. Later
+    /// layers shadow earlier ones; the overlay shadows all of them.
+    pub fn with_layers(
+        game_dir: impl AsRef<Path>,
+        layers: &[PathBuf],
+        overlay_dir: impl AsRef<Path>,
+    ) -> Self {
+        let mut vfs = Self {
+            game: game_dir.as_ref().to_path_buf(),
+            layers: layers.to_vec(),
+            overlay: overlay_dir.as_ref().to_path_buf(),
+            cwd: Vec::new(),
+            generation: Default::default(),
+        };
+        vfs.cwd = vfs
+            .canonical(&["System".to_owned()])
+            .unwrap_or_else(|| vec!["System".to_owned()]);
+        vfs
+    }
+
+    pub fn game_dir(&self) -> &Path {
+        &self.game
+    }
+
+    pub fn layers(&self) -> &[PathBuf] {
+        &self.layers
+    }
+
+    pub fn overlay_dir(&self) -> &Path {
+        &self.overlay
+    }
+
+    /// The current directory as a guest path, e.g. `C:\RS3\System`.
+    pub fn cwd(&self) -> String {
+        let mut s = GUEST_ROOT.to_owned();
+        for c in &self.cwd {
+            s.push('\\');
+            s.push_str(c);
+        }
+        s
+    }
+
+    /// `SetCurrentDirectory`: the target must be an existing directory inside the install.
+    pub fn set_cwd(&mut self, guest_path: &str) -> Result<(), Win32Error> {
+        let comps = self
+            .components(guest_path)
+            .ok_or(Win32Error::PATH_NOT_FOUND)?;
+        let canon = self.canonical(&comps).ok_or(Win32Error::PATH_NOT_FOUND)?;
+        if !self.join_existing(&comps).is_some_and(|(p, _)| p.is_dir()) {
+            return Err(Win32Error::PATH_NOT_FOUND);
+        }
+        self.cwd = canon;
+        Ok(())
+    }
+
+    /// Absolute guest path for `guest_path` (resolving `.`, `..` and the current directory),
+    /// or `None` when it is outside the install.
+    pub fn full_path(&self, guest_path: &str) -> Option<String> {
+        let comps = self.components(guest_path)?;
+        let mut s = GUEST_ROOT.to_owned();
+        for c in comps {
+            s.push('\\');
+            s.push_str(&c);
+        }
+        Some(s)
+    }
+
+    /// Host path to read `guest_path` from: the overlay copy if there is one, else the game's.
+    pub fn resolve_read(&self, guest_path: &str) -> Option<PathBuf> {
+        self.resolve_read_origin(guest_path).map(|(p, _)| p)
+    }
+
+    /// [`Vfs::resolve_read`] plus which tree the file came from.
+    pub fn resolve_read_origin(&self, guest_path: &str) -> Option<(PathBuf, Origin)> {
+        let comps = self.components(guest_path)?;
+        self.join_existing(&comps)
+    }
+
+    /// The error a failed open of a missing `guest_path` reports: `ERROR_FILE_NOT_FOUND` when
+    /// its directory exists, else `ERROR_PATH_NOT_FOUND`.
+    pub fn missing_error(&self, guest_path: &str) -> Win32Error {
+        let parent_exists = self.components(guest_path).is_some_and(|comps| {
+            let parent = &comps[..comps.len().saturating_sub(1)];
+            self.join_existing(parent).is_some_and(|(p, _)| p.is_dir())
+        });
+        if parent_exists {
+            Win32Error::FILE_NOT_FOUND
+        } else {
+            Win32Error::PATH_NOT_FOUND
+        }
+    }
+
+    /// Host path to write `guest_path` to, always inside the overlay. The overlay's parent
+    /// directories are created as needed; an existing game file is copied in first
+    /// (copy-on-write), so opening for append or read-write sees its contents.
+    pub fn resolve_write(&self, guest_path: &str) -> Result<PathBuf, Win32Error> {
+        self.overlay_target(guest_path, true)
+    }
+
+    /// The overlay path for `guest_path` (parents created); with `copy`, an existing game file
+    /// is copied in first.
+    fn overlay_target(&self, guest_path: &str, copy: bool) -> Result<PathBuf, Win32Error> {
+        self.changed();
+        let comps = self
+            .components(guest_path)
+            .ok_or(Win32Error::PATH_NOT_FOUND)?;
+        let Some((name, parent)) = comps.split_last() else {
+            return Err(Win32Error::ACCESS_DENIED);
+        };
+        let parent = self.canonical(parent).ok_or(Win32Error::PATH_NOT_FOUND)?;
+        if !self.join_existing(&parent).is_some_and(|(p, _)| p.is_dir()) {
+            return Err(Win32Error::PATH_NOT_FOUND);
+        }
+        let mut full = parent.clone();
+        full.push(name.clone());
+        let name = self
+            .canonical(&full)
+            .and_then(|c| c.last().cloned())
+            .unwrap_or_else(|| name.clone());
+        let rel: PathBuf = parent.iter().collect();
+        let out_dir = self.overlay.join(&rel);
+        // A file may be created there (or its parents): their cached listings go.
+        forget_listings_under(&self.overlay);
+        let target = out_dir.join(&name);
+        if target.is_dir()
+            || self
+                .trees()
+                .any(|(base, _)| resolve_in(base, &full).is_some_and(|p| p.is_dir()))
+        {
+            return Err(Win32Error::ACCESS_DENIED);
+        }
+        std::fs::create_dir_all(&out_dir).map_err(|_| Win32Error::ACCESS_DENIED)?;
+        if copy
+            && !target.exists()
+            && let Some((src, _)) = self.join_existing(&full)
+            && src.is_file()
+        {
+            std::fs::copy(&src, &target).map_err(|_| Win32Error::ACCESS_DENIED)?;
+        }
+        Ok(target)
+    }
+
+    /// The absolute guest path in on-disk case, when it exists.
+    pub fn canonical_path(&self, guest_path: &str) -> Option<String> {
+        let comps = self.components(guest_path)?;
+        let canon = self.canonical(&comps)?;
+        self.join_existing(&comps)?;
+        let mut s = GUEST_ROOT.to_owned();
+        for c in canon {
+            s.push('\\');
+            s.push_str(&c);
+        }
+        Some(s)
+    }
+
+    /// `GetFullPathName`: `guest_path` made absolute against the current directory, with `.`
+    /// and `..` resolved. Works for any path, inside the install or not; a trailing separator
+    /// is kept.
+    pub fn absolute(&self, guest_path: &str) -> String {
+        let p = guest_path.replace('/', "\\");
+        let (drive, rest) = match p.as_bytes() {
+            [d, b':', ..] => (format!("{}:", char::from(*d).to_ascii_uppercase()), &p[2..]),
+            _ => ("C:".to_owned(), &p[..]),
+        };
+        let mut comps: Vec<String> = if rest.starts_with('\\') || drive != "C:" {
+            Vec::new()
+        } else {
+            std::iter::once(ROOT_DIR.to_owned())
+                .chain(self.cwd.iter().cloned())
+                .collect()
+        };
+        for c in rest.split('\\') {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    comps.pop();
+                }
+                c => comps.push(c.to_owned()),
+            }
+        }
+        let mut s = format!("{drive}\\{}", comps.join("\\"));
+        if p.ends_with('\\') && !comps.is_empty() {
+            s.push('\\');
+        }
+        s
+    }
+
+    /// Entries of a guest directory: earlier trees (overlay, layers, game) shadow later ones,
+    /// sorted by uppercase name as NTFS returns them. `None` when the directory does not exist.
+    pub fn read_dir(&self, guest_dir: &str) -> Option<Vec<DirEntry>> {
+        let comps = self.components(guest_dir)?;
+        let (dir, _) = self.join_existing(&comps)?;
+        if !dir.is_dir() {
+            return None;
+        }
+        let mut entries: BTreeMap<String, DirEntry> = BTreeMap::new();
+        for (base, _) in self.trees() {
+            let Some(tree_dir) = resolve_in(base, &comps) else {
+                continue;
+            };
+            let Ok(rd) = std::fs::read_dir(tree_dir) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = e.path();
+                entries
+                    .entry(name.to_uppercase())
+                    .or_insert_with(|| DirEntry {
+                        is_dir: path.is_dir(),
+                        name,
+                        host_path: path,
+                    });
+            }
+        }
+        Some(entries.into_values().collect())
+    }
+
+    /// Whether the game or any layer (all read-only to the guest) has `guest_path`.
+    fn in_game(&self, guest_path: &str) -> bool {
+        self.components(guest_path).is_some_and(|c| {
+            self.trees()
+                .skip(1)
+                .any(|(base, _)| resolve_in(base, &c).is_some())
+        })
+    }
+
+    /// `CreateDirectory`: created in the overlay.
+    pub fn create_dir(&self, guest_path: &str) -> Result<(), Win32Error> {
+        self.changed();
+        if self.resolve_read(guest_path).is_some() {
+            return Err(Win32Error::ALREADY_EXISTS);
+        }
+        let target = self.overlay_target(guest_path, false)?;
+        forget_parent(&target);
+        std::fs::create_dir(&target).map_err(|_| Win32Error::ACCESS_DENIED)
+    }
+
+    /// `RemoveDirectory`: only directories that exist solely in the overlay.
+    pub fn remove_dir(&self, guest_path: &str) -> Result<(), Win32Error> {
+        self.changed();
+        let (p, _) = self
+            .resolve_read_origin(guest_path)
+            .ok_or_else(|| self.missing_error(guest_path))?;
+        if !p.is_dir() {
+            return Err(Win32Error::DIRECTORY);
+        }
+        if self.in_game(guest_path) {
+            return Err(Win32Error::ACCESS_DENIED);
+        }
+        forget_parent(&p);
+        std::fs::remove_dir(&p).map_err(|_| Win32Error::DIR_NOT_EMPTY)
+    }
+
+    /// `DeleteFile`: only files that exist solely in the overlay; the game's files are
+    /// read-only to the guest.
+    pub fn delete_file(&self, guest_path: &str) -> Result<(), Win32Error> {
+        self.changed();
+        let (p, _) = self
+            .resolve_read_origin(guest_path)
+            .ok_or_else(|| self.missing_error(guest_path))?;
+        if p.is_dir() || self.in_game(guest_path) {
+            return Err(Win32Error::ACCESS_DENIED);
+        }
+        forget_parent(&p);
+        std::fs::remove_file(&p).map_err(|_| Win32Error::ACCESS_DENIED)
+    }
+
+    /// `MoveFile`: renames an overlay-only file or directory; the target must not exist.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), Win32Error> {
+        self.changed();
+        let (src, _) = self
+            .resolve_read_origin(from)
+            .ok_or_else(|| self.missing_error(from))?;
+        if self.in_game(from) {
+            return Err(Win32Error::ACCESS_DENIED);
+        }
+        if self.resolve_read(to).is_some() {
+            return Err(Win32Error::ALREADY_EXISTS);
+        }
+        let dst = self.overlay_target(to, false)?;
+        forget_parent(&src);
+        forget_parent(&dst);
+        std::fs::rename(&src, &dst).map_err(|_| Win32Error::ACCESS_DENIED)
+    }
+
+    /// Splits a guest path into components below the install root, resolving `.`, `..` and the
+    /// current directory. `None` when the path is outside `C:\RS3` or not a local path.
+    fn components(&self, guest_path: &str) -> Option<Vec<String>> {
+        let p = guest_path.replace('/', "\\");
+        if p.starts_with(r"\\") {
+            return None; // UNC and device paths
+        }
+        let rest = match p.as_bytes() {
+            [d, b':', ..] => {
+                if !d.eq_ignore_ascii_case(&b'c') {
+                    return None;
+                }
+                &p[2..]
+            }
+            _ => &p[..],
+        };
+        // Components from the drive root, starting with the install directory.
+        let mut out: Vec<String> = if rest.starts_with('\\') {
+            Vec::new()
+        } else {
+            std::iter::once(ROOT_DIR.to_owned())
+                .chain(self.cwd.iter().cloned())
+                .collect()
+        };
+        for c in rest.split('\\') {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    out.pop();
+                }
+                c => out.push(c.to_owned()),
+            }
+        }
+        match out.split_first() {
+            Some((root, below)) if root.eq_ignore_ascii_case(ROOT_DIR) => Some(below.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// The trees in lookup order: overlay, layers (last first), game.
+    fn trees(&self) -> impl Iterator<Item = (&Path, Origin)> {
+        std::iter::once((self.overlay.as_path(), Origin::Overlay))
+            .chain(
+                self.layers
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(i, l)| (l.as_path(), Origin::Layer(i))),
+            )
+            .chain(std::iter::once((self.game.as_path(), Origin::Game)))
+    }
+
+    /// On-disk names for `comps`: each component takes the spelling of the first tree (in
+    /// lookup order) that has it. The trees may spell a directory differently, so the prefix
+    /// is re-resolved case-insensitively in each tree.
+    fn canonical(&self, comps: &[String]) -> Option<Vec<String>> {
+        let mut out: Vec<String> = Vec::with_capacity(comps.len());
+        for c in comps {
+            let name = self
+                .trees()
+                .find_map(|(base, _)| find_name(&resolve_in(base, &out)?, c))?;
+            out.push(name);
+        }
+        Some(out)
+    }
+
+    /// The host path and tree of the first tree that has `comps` (any spelling).
+    fn join_existing(&self, comps: &[String]) -> Option<(PathBuf, Origin)> {
+        self.trees()
+            .find_map(|(base, origin)| resolve_in(base, comps).map(|p| (p, origin)))
+    }
+}
+
+/// `comps` below `base`, matched case-insensitively component by component; `None` when
+/// `base` does not have the whole path.
+fn resolve_in(base: &Path, comps: &[String]) -> Option<PathBuf> {
+    let exact: PathBuf = base.join(comps.iter().collect::<PathBuf>());
+    if exact.exists() {
+        return Some(exact);
+    }
+    let mut dir = base.to_path_buf();
+    for c in comps {
+        dir = dir.join(find_name(&dir, c)?);
+    }
+    Some(dir)
+}
+
+/// The entry of `dir` named `name` (ASCII case-insensitive), exact match first.
+fn find_name(dir: &Path, name: &str) -> Option<String> {
+    if dir.join(name).exists() {
+        return Some(name.to_owned());
+    }
+    listing(dir)?.get(&name.to_ascii_lowercase()).cloned()
+}
+
+/// `dir`'s entries by lowercase name, cached while the directory's modification time stays
+/// the same (adding, removing or renaming an entry changes it). Listing a directory on every
+/// lookup of a name that isn't spelled as on disk was over 2% of an in-mission frame.
+type Listing = (
+    std::time::SystemTime,
+    std::sync::Arc<std::collections::HashMap<String, String>>,
+);
+
+static LISTINGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Listing>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Drops the cached listing of `p`'s directory (the guest is about to change it).
+fn forget_parent(p: &Path) {
+    if let (Some(dir), Ok(mut c)) = (p.parent(), LISTINGS.lock()) {
+        c.remove(dir);
+    }
+}
+
+/// Drops the cached listings of `root` and everything below it.
+fn forget_listings_under(root: &Path) {
+    if let Ok(mut c) = LISTINGS.lock() {
+        c.retain(|d, _| !d.starts_with(root));
+    }
+}
+
+pub(crate) fn listing(dir: &Path) -> Option<std::sync::Arc<std::collections::HashMap<String, String>>> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    const CACHE: &std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Listing>>> = &LISTINGS;
+    let mtime = std::fs::metadata(dir).ok()?.modified().ok()?;
+    if let Some((t, l)) = CACHE.lock().ok()?.get(dir)
+        && *t == mtime
+    {
+        return Some(l.clone());
+    }
+    let l: HashMap<String, String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n.to_ascii_lowercase(), n)
+        })
+        .collect();
+    let l = Arc::new(l);
+    CACHE.lock().ok()?.insert(dir.to_owned(), (mtime, l.clone()));
+    Some(l)
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn lookups_ignore_case_and_see_new_entries() {
+        let dir = std::env::temp_dir().join(format!("rs3-vfs-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Engine.INI"), b"").unwrap();
+        assert_eq!(find_name(&dir, "engine.ini").as_deref(), Some("Engine.INI"));
+        assert_eq!(find_name(&dir, "User.ini"), None);
+        forget_parent(&dir.join("User.ini"));
+        std::fs::write(dir.join("User.ini"), b"").unwrap();
+        assert_eq!(find_name(&dir, "USER.INI").as_deref(), Some("User.ini"));
+        // The guest's own changes drop the listing (outside ones are seen once the
+        // directory's modification time moves).
+        forget_parent(&dir.join("Engine.INI"));
+        std::fs::remove_file(dir.join("Engine.INI")).unwrap();
+        assert_eq!(find_name(&dir, "ENGINE.ini"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

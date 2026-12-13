@@ -1,0 +1,17 @@
+# The cascade at 640x480 (game_smart_cascade_480.rs): F6 faces the nearest closed door, F7
+# opens the cascade, 5 opens HOT, 1 its grenade column (three columns: column 3 pinned at the crosshair
+# keep-out). Shots: `closed-480` (nothing open), `hot-480` (three columns).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 key 0x75 down   # F6
+1703 key 0x75 up
+1740 shot closed-480
+1760 key 0x76 down   # F7
+1763 key 0x76 up
+1780 key 0x35 down   # 5: HOT >>
+1783 key 0x35 up
+1800 key 0x31 down   # 1: Open, Grenade & Clear >> (short: Grenade & Clear)
+1803 key 0x31 up
+1830 shot hot-480
+1860 key 0x1B down
+1863 key 0x1B up
+1900 quit

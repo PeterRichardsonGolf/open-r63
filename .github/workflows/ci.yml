@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: No game files in git
+        run: python3 tools/ci-guard.py
+      - name: Prebuilt packages match their sources
+        run: python3 tools/prebuilt-digest.py --check
+      - name: Tool tests
+        run: |
+          python3 -m unittest tools/test_ci_guard.py
+          python3 -m unittest tools/test_prebuilt_digest.py
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      # The workspace has about 250 test programs. With debug info they fill the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: System packages (ALSA headers, Vulkan loader, Mesa lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libvulkan1 mesa-vulkan-drivers
+      - name: Rust 1.100 with clippy
+        run: |
+          rustup toolchain install 1.100 --profile minimal --component clippy
+          rustup default 1.100
+      - name: Build
+        run: cargo build --workspace
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+        env:
+          RS3_SKIP_GAME_TESTS: "1"
+          WGPU_BACKEND: vulkan
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+      - name: Disk use
+        if: always()
+        run: df -h / && du -sh target

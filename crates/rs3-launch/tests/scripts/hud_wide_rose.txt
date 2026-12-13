@@ -1,0 +1,10 @@
+# The stock rose (game_hud_wide_rose.rs): Banking House, the player's team at the insertion
+# point, the stock Action key (Space) held so the vanilla game's own rose opens. Fixed 12 fps.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1560 shot before
+1570 key 0x20 down
+1590 shot rose_a
+1610 shot rose
+1630 shot rose_c
+1640 key 0x20 up
+1660 quit

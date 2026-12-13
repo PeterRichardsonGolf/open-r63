@@ -1,0 +1,14 @@
+# Review I5: the charge setter dies once the grenade step begins (Q arms it). F2 setup, J charge kit, K flashbang
+# kit, I (Breach, Flash & Clear): the throw and the flood still run.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1526 key 0x4B down   # K: flashbang kit
+1529 key 0x4B up
+1540 key 0x51 down   # Q: kill the worker at the grenade step
+1543 key 0x51 up
+1560 key 0x49 down   # I: Breach, Flash & Clear
+1563 key 0x49 up
+2700 quit

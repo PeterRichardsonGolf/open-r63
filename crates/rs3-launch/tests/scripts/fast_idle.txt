@@ -1,0 +1,4 @@
+# Fast orders, the ECT patch's own checks: the mission loads, ECTFixAI's self test (bSelfTest in a copy of the ect-fix
+# layer's ECTFix.ini) logs its decision tables, and the run quits.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1900 quit

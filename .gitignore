@@ -1,0 +1,19 @@
+# Game files from the user's own Steam install - never commit
+/game/
+# Third-party reference material, never committed
+/reference/
+# Rust build output
+/target/
+# DLC files from the user's own downloads - never commit
+/dlc/
+# Community mod packs (third-party + Ubisoft files) - never commit
+/mods/
+# Wine prefix for ground-truth runs
+/.wine/
+/.run/
+
+# Compiled UnrealScript packages from mods-src (built from our source; only the prebuilt copies in data/prebuilt/ are committed)
+/mods-src/*/out/
+*.u
+!/data/prebuilt/*.u
+__pycache__/

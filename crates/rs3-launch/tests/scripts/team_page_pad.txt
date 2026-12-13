@@ -1,0 +1,3 @@
+# The TEAM page driven by the pad script (team_page_pad.pad); this script only loads the mission and ends it.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1900 quit

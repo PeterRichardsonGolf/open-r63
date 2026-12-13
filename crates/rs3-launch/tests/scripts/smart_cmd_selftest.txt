@@ -1,0 +1,4 @@
+# Banking House: load and let the mod install. The command layer's pure classes log their self-test
+# rows (`wheel-test ...`) once at install.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1200 quit

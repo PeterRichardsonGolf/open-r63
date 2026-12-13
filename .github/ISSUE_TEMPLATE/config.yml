@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, ideas and online play
+    url: https://github.com/PeterRichardsonGolf/open-r63/discussions
+    about: Ask questions and talk about ideas, online play and your setups in Discussions, not in Issues.
+  - name: Security problem
+    url: https://github.com/PeterRichardsonGolf/open-r63/security/advisories/new
+    about: Report security problems privately (see SECURITY.md).

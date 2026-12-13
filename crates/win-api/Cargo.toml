@@ -1,0 +1,15 @@
+[package]
+name = "win-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hosted Windows OS layer (kernel32, advapi32, user32, ...) for translated guest code"
+
+[dependencies]
+x86-jit = { path = "../x86-jit" }
+guest-mem = { path = "../guest-mem" }
+thiserror.workspace = true
+winit = "0.30"
+raw-window-handle = "0.6"

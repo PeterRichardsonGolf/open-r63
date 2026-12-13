@@ -1,0 +1,51 @@
+# Our isl-hole-near on the play profile (fix pass 6, shot latch and two holes appeared): Island_Dawn door 13 from
+# its away face with the breaching shotgun, frames before and after the latch shell, the actors round the door after it,
+# then the frame without the projectors that are not ours, and without our holes.
+10 map Island_Dawn plan {PLAN}
+1470 key 0x45 down   # E: CmdTestGodAmmo_EX
+1473 key 0x45 up
+1570 key 0x45 down   # E again
+1573 key 0x45 up
+1670 key 0x45 down   # E again
+1673 key 0x45 up
+1680 key 0x59 down   # Y: CmdZoneSafe_EX (terrorists blind and deaf to the player)
+1683 key 0x59 up
+1690 key 0x66 down   # NumPad6: the team holds
+1693 key 0x66 up
+1700 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1703 key 0x52 up
+1800 key 0x51 down   # Q: Island door 13
+1803 key 0x51 up
+1806 key 0x73 down   # F4: the latch
+1809 key 0x73 up
+1812 key 0x2D down   # Insert: away face
+1815 key 0x2D up
+1824 key 0x78 down   # F9: aim
+1827 key 0x78 up
+1828 key 0x50 down   # P: the weapon in hand
+1831 key 0x50 up
+1836 shot pre
+1837 key 0x4A down   # J: census before
+1840 key 0x4A up
+1840 key 0x65 down   # NumPad5: fire
+1843 key 0x65 up
+1842 key 0x4A down   # J: census right after
+1845 key 0x4A up
+1843 shot s0
+1846 shot s1
+1852 shot s2
+1864 shot s3
+1880 shot s4
+1882 key 0x4A down   # J: census after the swing
+1885 key 0x4A up
+1886 key 0x23 down   # End: door state
+1889 key 0x23 up
+1890 key 0x4B down   # K: projectors not ours removed
+1893 key 0x4B up
+1896 shot noothers
+1900 key 0x60 down   # NumPad0: our parts and holes removed
+1903 key 0x60 up
+1906 shot base
+1908 key 0x4A down   # J: census at the end
+1911 key 0x4A up
+1930 quit

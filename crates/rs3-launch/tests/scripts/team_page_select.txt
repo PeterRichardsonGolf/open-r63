@@ -1,0 +1,22 @@
+# Fix pass 2, I2 (game_smart_team_page.rs): TEAM > 8 Switch to Team > 5 Select Ticked Teams, Banking House at the
+# fixed 12 fps. = the TEAM page; F4 ALL; F3 Gold; F5 SmartCommand (the LB tap: a move for the selection).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # =: the TEAM page, all ticked
+1503 key 0xBB up
+1506 key 0x73 down   # F4: none ticked
+1509 key 0x73 up
+1512 key 0x38 down   # 8: Switch to Team >>
+1515 key 0x38 up
+1518 key 0x35 down   # 5: Select Ticked Teams, greyed (no team ticked)
+1521 key 0x35 up
+1524 key 0x72 down   # F3: Gold
+1527 key 0x72 up
+1530 key 0x35 down   # 5: Gold selected; the page closes
+1533 key 0x35 up
+1545 key 0x74 down   # F5: the LB tap sends the selection to the floor ahead
+1548 key 0x74 up
+1570 key 0xBB down   # =: the page again, the SEL chip lit
+1573 key 0xBB up
+1580 key 0x1B down   # Escape
+1583 key 0x1B up
+1600 quit

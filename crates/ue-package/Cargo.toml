@@ -1,0 +1,17 @@
+[package]
+name = "ue-package"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Reader for Unreal Engine 2 packages as shipped with Raven Shield 1.60"
+
+[features]
+testing = []
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+ue-package = { path = ".", features = ["testing"] }

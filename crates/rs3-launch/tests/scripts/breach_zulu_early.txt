@@ -1,0 +1,16 @@
+# Review I2a: Zulu pressed during the team move counts. F2 setup, J charge kit, H tear gas kit, U (next order on
+# Zulu), M (Breach, Gas & Clear); Y (GoCodeZulu) 1 s later, while the team still moves: no second press needed.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1526 key 0x48 down   # H: tear gas kit
+1529 key 0x48 up
+1540 key 0x55 down   # U: next order on Zulu
+1543 key 0x55 up
+1560 key 0x4D down   # M: Breach, Gas & Clear
+1563 key 0x4D up
+1572 key 0x59 down   # Y: GoCodeZulu, early
+1575 key 0x59 up
+2700 quit

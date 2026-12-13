@@ -1,0 +1,24 @@
+# Our Private Airport plan (a team with HK416A5 + the Reap-IR thermal scope), started without
+# the menus under the Community Edition layers. The player's own weapon aimed (a0), then the controller
+# is passed to the next team members one by one and each is aimed (a1..a3). Each aimed shot is taken
+# after the zoom is in; `game_heat_vision` prints the heat-vision state the script sees at each.
+10 map Airport plan Private Airport/Terrorist Hunt/AP1_TERRORIST_ACTION.pln
+2600 console GodAll
+2700 button 1 down
+2850 shot a0
+2851 key 0x7B down
+2853 key 0x7B up
+2900 button 1 up
+3000 console NextMember
+3300 button 1 down
+3450 shot a1
+3500 button 1 up
+3700 console NextMember
+4000 button 1 down
+4150 shot a2
+4200 button 1 up
+4400 console NextMember
+4700 button 1 down
+4850 shot a3
+4900 button 1 up
+5000 quit

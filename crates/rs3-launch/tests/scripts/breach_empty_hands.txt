@@ -1,0 +1,20 @@
+# Play bug 2026-12-05 (can't change it at all): the player's hands emptied as an overlapped weapon change's end
+# empties them, then his weapon key 2 (Equals: CmdEmptyHands_EX); the weapon probe, key 1, probe, key 2, probe.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1490 key 0x14 down   # CapsLock: CmdZoneSafe_EX
+1493 key 0x14 up
+1500 key 0x24 down   # Home: the team holds
+1503 key 0x24 up
+1600 key 0xBB down   # Equals: the empty hands and key 2
+1603 key 0xBB up
+1660 key 0x22 down   # PageDown: probe
+1663 key 0x22 up
+1670 key 0x31 down   # 1: the primary
+1673 key 0x31 up
+1800 key 0x22 down   # probe
+1803 key 0x22 up
+1810 key 0x32 down   # 2: the pistol
+1813 key 0x32 up
+1940 key 0x22 down   # probe
+1943 key 0x22 up
+2050 quit

@@ -1,0 +1,23 @@
+# Review I6: the door opens by itself before the loud step. F2 setup, F7 (Peek), C swings the door to 60 deg 1 s
+# later: the peek looks without cracking it back and leaves it as found. Then E shuts it, O locks it, F4
+# (Shotgun & Clear; L twice gave the shotgun at the start), C opens it 1 s later: no shells at an open door, the team goes in.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1510 key 0x4C down   # L: pistol out
+1513 key 0x4C up
+1550 key 0x4C down   # L: the shotgun (for the second order)
+1553 key 0x4C up
+1560 key 0x76 down   # F7: Peek
+1563 key 0x76 up
+1572 key 0x43 down   # C: the door swings to 60 deg
+1575 key 0x43 up
+1860 key 0x45 down   # E: shut it
+1863 key 0x45 up
+1880 key 0x4F down   # O: lock it
+1883 key 0x4F up
+1960 key 0x73 down   # F4: Shotgun & Clear
+1963 key 0x73 up
+1972 key 0x43 down   # C: the door swings to 60 deg
+1975 key 0x43 up
+2700 quit

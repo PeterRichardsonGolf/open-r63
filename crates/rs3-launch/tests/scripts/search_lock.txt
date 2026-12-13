@@ -1,0 +1,10 @@
+# Search order and locked doors: Banking House, three terrorists left, every door locked (a pick takes
+# 12 s or more), Red and Gold searching. Keys: F5 SearchTest_EX, F7 SearchLock_EX, I Search_EX.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x74 down   # F5: three terrorists left
+1503 key 0x74 up
+1545 key 0x76 down   # F7: lock every door
+1548 key 0x76 up
+1590 key 0x49 down   # I: Search
+1593 key 0x49 up
+3900 quit

@@ -1,0 +1,7 @@
+# Banking House: Peek & Clear. F2 setup, F8 (Peek & Clear): crack 25 deg, look, then the stock Clear.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1560 key 0x77 down   # F8: Peek & Clear
+1563 key 0x77 up
+2600 quit

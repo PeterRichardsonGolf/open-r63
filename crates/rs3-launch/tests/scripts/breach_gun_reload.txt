@@ -1,0 +1,14 @@
+# The breaching shotgun with one shell loaded and six spare (NumPad8) on a door that swings toward the team:
+# three zone shells with a reload between, or the pull.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup toward
+1503 key 0x47 up
+1510 key 0x4F down   # O: lock
+1513 key 0x4F up
+1520 key 0x63 down   # NumPad3: the breaching shotgun
+1523 key 0x63 up
+1530 key 0x68 down   # NumPad8: one shell, six spare
+1533 key 0x68 up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+3200 quit

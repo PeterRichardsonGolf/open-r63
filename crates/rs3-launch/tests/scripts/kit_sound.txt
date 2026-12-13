@@ -1,0 +1,17 @@
+# The self-kit (R) and the AI kit (K) on Banking House, whose plan carries grenades in item slot 4, then the probe (P): the
+# pawns' sound tables for the breaching shotgun's slot ("[GunTest] sounds ..."). E is pressed three times: the pawn can come
+# late on a loaded box.
+10 map Bank plan {PLAN}
+1500 key 0x45 down   # E: CmdTestGodAmmo_EX
+1503 key 0x45 up
+1600 key 0x45 down
+1603 key 0x45 up
+1700 key 0x45 down
+1703 key 0x45 up
+1740 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1743 key 0x52 up
+1760 key 0x4B down   # K: CmdKitBreachGun_EX (the first AI member)
+1763 key 0x4B up
+1800 key 0x50 down   # P: CmdBreachGunProbe_EX
+1803 key 0x50 up
+1850 quit

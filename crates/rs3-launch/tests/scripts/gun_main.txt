@@ -1,0 +1,76 @@
+# The breaching shotgun, GPU, vanilla plus our layer. The plan gives the player the gun as his first item
+# (slot 3) and the first AI member it in both item slots. Kit and gear list probes, the range rows, the player's draw
+# (3), shot at a latch, reload (Z) and switch back (1), then three shells on a door's leaf with a terrorist held 100 uu
+# behind it.
+10 map Bank plan {PLAN}
+1460 key 0x66 down
+1463 key 0x66 up
+1470 key 0x59 down
+1473 key 0x59 up
+1580 key 0x59 down
+1583 key 0x59 up
+1600 key 0x4B down   # kit
+1603 key 0x4B up
+1606 key 0x4A down   # gear
+1609 key 0x4A up
+1612 key 0x52 down   # range
+1615 key 0x52 up
+1618 key 0x50 down   # probe: holstered
+1621 key 0x50 up
+1628 key 0x33 down   # 3: draw the breaching shotgun
+1631 key 0x33 up
+1678 key 0x50 down   # probe: drawn
+1681 key 0x50 up
+1688 key 0x71 down   # F2
+1691 key 0x71 up
+1694 key 0x73 down   # F4
+1697 key 0x73 up
+1700 key 0x2D down   # away
+1703 key 0x2D up
+1704 key 0x78 down   # F9
+1707 key 0x78 up
+1708 key 0x65 down   # fire
+1711 key 0x65 up
+1714 key 0x67 down   # pellets
+1717 key 0x67 up
+1738 key 0x23 down   # doorprobe
+1741 key 0x23 up
+1744 key 0x50 down   # probe: one shell fired
+1747 key 0x50 up
+1754 key 0x5A down   # Z: reload
+1757 key 0x5A up
+1834 key 0x50 down   # probe: reloaded
+1837 key 0x50 up
+1844 key 0x31 down   # 1: primary back
+1847 key 0x31 up
+1894 key 0x50 down   # probe: switched back
+1897 key 0x50 up
+1904 key 0x33 down   # 3: the gun again
+1907 key 0x33 up
+1954 key 0x71 down   # F2
+1957 key 0x71 up
+1960 key 0x73 down   # F4
+1963 key 0x73 up
+1966 key 0x2D down   # away
+1969 key 0x2D up
+1996 key 0x51 down   # dummy
+1999 key 0x51 up
+2008 key 0x42 down   # aimleaf
+2011 key 0x42 up
+2012 key 0x65 down   # fire
+2015 key 0x65 up
+2042 key 0x42 down   # aimleaf
+2045 key 0x42 up
+2046 key 0x65 down   # fire
+2049 key 0x65 up
+2076 key 0x42 down   # aimleaf
+2079 key 0x42 up
+2080 key 0x65 down   # fire
+2083 key 0x65 up
+2110 key 0x58 down   # dummyprobe
+2113 key 0x58 up
+2116 key 0x31 down   # 1
+2119 key 0x31 up
+2166 key 0x50 down   # probe
+2169 key 0x50 up
+2192 quit

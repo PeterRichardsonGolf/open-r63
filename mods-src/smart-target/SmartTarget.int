@@ -1,0 +1,15 @@
+[Status]
+SettingBreach=SETTING BREACH
+OpeningDoor=OPENING DOOR
+ClosingDoor=CLOSING DOOR
+Flash=FLASH
+Gas=GAS
+ClearingRoom=CLEARING ROOM
+Peeking=PEEKING
+ShootingLock=SHOOTING LOCK
+LockPicking=LOCK PICKING
+Waiting=WAITING
+[BreachingShotgun]
+ID_NAME=Breaching Shotgun
+ID_SHORTNAME=Breach Shotgun
+ID_Description=A pump shotgun carried as gear, with frangible shells. One shell takes a door's latch or a hinge; latch and both hinges gone, the door falls. The shells are weak beyond a few metres.

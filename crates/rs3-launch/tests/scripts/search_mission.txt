@@ -1,0 +1,25 @@
+# Search order: Banking House, Red and Gold are AI-led. Keys (see game_search.rs):
+#  F5 SearchTest_EX (kill all but the farthest 3, then 2, then 1)   I Search_EX   O SearchHold_EX
+#  P SearchStop_EX   J SelectTeam2_EX (Red)   K Hold_EX   Z SelectTeam_EX (clear)
+# The whole script sits inside the first 230 s of game time (at the fixed 12 fps): the teams need
+# longer than that to reach terrorists six thousand units away, so none dies before the last stage.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x74 down   # F5 stage 1: three terrorists left
+1503 key 0x74 up
+1545 key 0x49 down   # I: Search, no selection: Red and Gold
+1548 key 0x49 up
+2000 key 0x4a down   # J: select Red
+2003 key 0x4a up
+2045 key 0x4b down   # K: Hold_EX on the group: Red's search ends (hold)
+2048 key 0x4b up
+2090 key 0x5a down   # Z: clear the selection
+2093 key 0x5a up
+2200 key 0x50 down   # P: Search stop: Gold's search ends (cancelled)
+2203 key 0x50 up
+2300 key 0x74 down   # F5 stage 2: two left
+2303 key 0x74 up
+2345 key 0x49 down   # I: Search again
+2348 key 0x49 up
+2700 key 0x74 down   # F5 stage 3: one left: the last one is known
+2703 key 0x74 up
+4200 quit

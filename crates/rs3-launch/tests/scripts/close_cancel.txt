@@ -1,0 +1,18 @@
+# A Close at a door that swings toward the team, then a change of mind 1 s later. G faces
+# the door from aside, U puts the team behind the player, NumPad0 swings the door fully open, NumPad5 gives the Close
+# (the closer walks out of the arc first), NumPad7 the stock Clear 12 frames later; V probes the door 7 s after the
+# Close (past the job's 6 s shut): still open.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup at a door that swings toward the team
+1503 key 0x47 up
+1510 key 0x55 down   # U: the team behind the player
+1513 key 0x55 up
+1560 key 0x60 down   # NumPad0: the door fully open
+1563 key 0x60 up
+1580 key 0x65 down   # NumPad5: Close
+1583 key 0x65 up
+1592 key 0x67 down   # NumPad7: Clear (1 s after the Close)
+1595 key 0x67 up
+1680 key 0x56 down   # V: probe, 7 s after the Close (past the job's 6 s shut)
+1683 key 0x56 up
+1800 quit

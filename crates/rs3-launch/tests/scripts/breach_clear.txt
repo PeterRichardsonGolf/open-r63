@@ -1,0 +1,11 @@
+# Banking House: Breach & Clear. F2 setup (nearest closed door, player aside), J gives the first AI member a
+# breaching charge, F3 (Breach & Clear): the team moves back, the carrier walks beside the frame, the stock
+# charge placement (walk to the door, place, fall back), detonation, then the stock Clear. 12 fps.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x72 down   # F3: Breach & Clear
+1563 key 0x72 up
+2700 quit

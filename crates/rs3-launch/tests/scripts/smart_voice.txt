@@ -1,0 +1,21 @@
+# Banking House (Red and Gold AI teams): the order voices. J = SelectTeam2_EX, K = Hold_EX, M = MoveOut_EX,
+# N = Cover_EX, Z = SelectTeam_EX (clear), C = SnipersFree_EX. Each press is one order; the doubled presses
+# (K and M a few frames apart) are the rate limit.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x4a down
+1503 key 0x4a up
+1560 key 0x4b down
+1563 key 0x4b up
+1566 key 0x4b down
+1569 key 0x4b up
+1640 key 0x4d down
+1643 key 0x4d up
+1646 key 0x4d down
+1649 key 0x4d up
+1720 key 0x4e down
+1723 key 0x4e up
+1800 key 0x5a down
+1803 key 0x5a up
+1860 key 0x43 down
+1863 key 0x43 up
+1960 quit

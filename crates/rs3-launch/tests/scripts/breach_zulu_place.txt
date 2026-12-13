@@ -1,0 +1,16 @@
+# Review I2b: Zulu given 2 s into the charge placement (R arms it). F2 setup, J charge kit, U, F3 (Breach & Clear on
+# Zulu). The placement must finish, then detonate and flood; never the stock auto-detonate or Patrol.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1530 key 0x52 down   # R: Zulu during the placement
+1533 key 0x52 up
+1540 key 0x55 down   # U: next order on Zulu
+1543 key 0x55 up
+1560 key 0x72 down   # F3: Breach & Clear (Zulu)
+1563 key 0x72 up
+2500 key 0x56 down   # V: probe
+2503 key 0x56 up
+2700 quit

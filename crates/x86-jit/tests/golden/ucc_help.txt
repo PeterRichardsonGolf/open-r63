@@ -1,0 +1,28 @@
+=======================================
+ucc.exe: UnrealOS execution environment
+Copyright 2001 Epic Games Inc
+=======================================
+
+Usage:
+   ucc <command> <parameters>
+
+Commands for "ucc":
+   ucc                       
+   ucc analyzecontent        Analyzes map
+   ucc batchexport           Export objects in bulk
+   ucc compress              Compress an Unreal package for auto-downloading.  A file with extension .uz will be created.
+   ucc conform               Generate conforming binary files
+   ucc datarip               Create a package with Texture, Music and Sound data ripped out.
+   ucc decompress            Decompress a file compressed with ucc compress.
+   ucc dxtconvert            Convert DXT3/5 textures to DXT1/ RGBA
+   ucc HelloWorld            Sample 'hello world' commandlet
+   ucc help <command>        Get help on a command
+   ucc make                  Rebuild UnrealScript packages
+   ucc mapconvert            Converts Maps from old format to new (no brush transforms)
+   ucc master                Build master installer files
+   ucc masterserver          Maintain master list of servers.
+   ucc packageflag           Set package flags in package files
+   ucc pkg                   Imports/Exports data to/from packages using directory structures.
+   ucc server                Network game server
+   ucc sound                 Rebuild UnrealScript packages
+   ucc updateserver          Service Unreal Engine auto update requests.

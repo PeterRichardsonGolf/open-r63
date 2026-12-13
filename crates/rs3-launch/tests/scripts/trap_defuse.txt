@@ -1,0 +1,9 @@
+# An inert test trap (bInert: it never takes the work) and a 5 s stall watch: Defuse Trap logs a stall.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x75 down   # F6: face the door
+1503 key 0x75 up
+1520 key 0x77 down   # F8: an inert trap at it
+1523 key 0x77 up
+1540 key 0x7a down   # F11: Defuse Trap
+1543 key 0x7a up
+1800 quit

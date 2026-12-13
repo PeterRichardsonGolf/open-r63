@@ -1,0 +1,16 @@
+# Training > Room Clearing 1 (the menu path is reticle_training.txt's): look down at the floor under
+# the player (raw mouse deltas while grabbed), a shot, a pause with the Escape menu and back, and a
+# shot of the same view. For our A/B of own_shadow off and on.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1300 delta 0 400
+1305 delta 0 400
+1310 delta 0 400
+1450 shot before
+1500 key 0x1b down
+1502 key 0x1b up
+1620 key 0x1b down
+1622 key 0x1b up
+1800 shot after
+1810 quit

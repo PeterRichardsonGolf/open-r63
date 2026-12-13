@@ -1,0 +1,21 @@
+# Banking House: the door tap is Stack & Check. F6 (CmdFaceDoor_EX) faces the nearest closed door; F4/F5
+# (SmartAim, SmartCommand: what an LB tap sends) tap the smart command on it. The team stacks, its front
+# man eases the door a crack and looks, then the team holds. A second tap on the same door checks again
+# (it no longer sends Open & Clear). The first check is forced to a crack; the second uses the kit's
+# heartbeat sensor.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1490 key 0x76 down   # F7: CmdCheckCrack_EX on (the default kit carries a heartbeat sensor)
+1493 key 0x76 up
+1500 key 0x75 down   # F6: face the nearest closed door
+1503 key 0x75 up
+1540 key 0x73 down   # F4: SmartAim
+1543 key 0x73 up
+1546 key 0x74 down   # F5: SmartCommand (the tap)
+1549 key 0x74 up
+2090 key 0x76 down   # F7: off again, so the second check uses the sensor
+2093 key 0x76 up
+2100 key 0x73 down   # the second tap, on the same door
+2103 key 0x73 up
+2106 key 0x74 down
+2109 key 0x74 up
+2500 quit

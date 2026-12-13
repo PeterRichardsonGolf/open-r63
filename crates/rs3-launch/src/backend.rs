@@ -1,0 +1,224 @@
+//! Which engine runs the game's code: the translator (JIT) or native execution, chosen by
+//! `RS3_EXEC` (`jit`; `native`; `auto`, the default on Linux x86-64, elsewhere `jit` is). A native
+//! choice the machine cannot honour falls back to the JIT with the reason, which the session log and
+//! telemetry carry.
+
+use x86_jit::ExecMode;
+use x86_jit::native::NativeUnavailable;
+
+/// What the player (or a test) asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Jit,
+    Native,
+    Auto,
+}
+
+/// `RS3_EXEC` from the environment; see [`parse_choice`].
+pub fn choice_from_env() -> Choice {
+    parse_choice(std::env::var("RS3_EXEC").ok().as_deref())
+}
+
+/// The backend when `RS3_EXEC` is unset: on Linux x86-64 native where the machine allows it (the
+/// our call, 2026-12-09), elsewhere the JIT.
+pub const DEFAULT_CHOICE: Choice =
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
+
+/// `None` or an unknown value is [`DEFAULT_CHOICE`] (an unknown value is logged).
+/// Case-insensitive.
+pub fn parse_choice(v: Option<&str>) -> Choice {
+    match v.map(str::to_ascii_lowercase).as_deref() {
+        None => DEFAULT_CHOICE,
+        Some("jit") => Choice::Jit,
+        Some("native") => Choice::Native,
+        Some("auto") => Choice::Auto,
+        Some(other) => {
+            eprintln!("[backend] RS3_EXEC={other:?} is not jit, native or auto: using the default ({DEFAULT_CHOICE:?})");
+            DEFAULT_CHOICE
+        }
+    }
+}
+
+/// The backend to run and, when native was wanted but refused, why.
+pub fn pick(choice: Choice, probe: Result<(), NativeUnavailable>) -> (ExecMode, Option<String>) {
+    match (choice, probe) {
+        (Choice::Jit, _) => (ExecMode::Jit, None),
+        (Choice::Native | Choice::Auto, Ok(())) => (ExecMode::Native, None),
+        (Choice::Native | Choice::Auto, Err(e)) => (ExecMode::Jit, Some(e.to_string())),
+    }
+}
+
+/// `RS3_EXEC_REQUIRE=1`: the run wants the backend it asked for (the both-mode test runner,
+/// `tools/test-native.sh`). A native choice the machine refused is then an error, not a silent
+/// JIT run that would pass a native test. `auto` counts as a native choice, so on Linux x86-64
+/// `RS3_EXEC_REQUIRE=1` without `RS3_EXEC` fails on a machine that refuses native.
+pub fn check_required(choice: Choice, why: Option<&str>, require: bool) -> Result<(), String> {
+    match (choice, why) {
+        (Choice::Native | Choice::Auto, Some(w)) if require => Err(format!(
+            "RS3_EXEC_REQUIRE=1: native execution was asked for but refused ({w})"
+        )),
+        _ => Ok(()),
+    }
+}
+
+use std::sync::Mutex;
+
+use guest_mem::GuestMemory;
+use x86_jit::Machine;
+use x86_jit::native::{CpuidMode, NativeOptions};
+
+/// Whether the guest's `rdtsc` reads the guest clock natively: `RS3_NATIVE_TSC=virtual` or `real`
+/// decide; unset (or `auto`), a run with a virtual clock (`RS3_FIXED_FPS`) gets it. A timing run
+/// that fixes the frame rate only for repeatability (a bench) sets `real`: every trapped read
+/// costs a signal.
+pub fn virtual_tsc(env: Option<&str>, virtual_clock: bool) -> bool {
+    match env.map(str::to_ascii_lowercase).as_deref() {
+        Some("virtual") => true,
+        Some("real") => false,
+        None | Some("auto") => virtual_clock,
+        Some(other) => {
+            eprintln!("[backend] RS3_NATIVE_TSC={other:?} is not auto, virtual or real: auto");
+            virtual_clock
+        }
+    }
+}
+
+/// `RS3_NATIVE_CPUID` (`patch`, `faulting`, `real`; unset or `auto`: faulting where offered, else
+/// patched sites) and whether the guest's `rdtsc` reads the guest clock ([`virtual_tsc`]).
+pub fn native_options(cpuid: Option<&str>, virtual_tsc: bool) -> NativeOptions {
+    let cpuid = match cpuid.map(str::to_ascii_lowercase).as_deref() {
+        Some("patch" | "patched") => Some(CpuidMode::Patched),
+        Some("faulting") => Some(CpuidMode::Faulting),
+        Some("real") => Some(CpuidMode::Real),
+        None | Some("auto") => None,
+        Some(other) => {
+            eprintln!("[backend] RS3_NATIVE_CPUID={other:?} is not auto, faulting, patch or real: auto");
+            None
+        }
+    };
+    NativeOptions { cpuid, virtual_tsc }
+}
+
+/// Why the running game's native start was refused (`None`: not refused, or not asked for).
+static FALLBACK: Mutex<Option<String>> = Mutex::new(None);
+/// Crossings and frame count at the last [`exec_json`], for the per-frame rate.
+static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// The machine for a game run as `choice` asks, falling back to the JIT (with the reason, also
+/// logged) when the native start is refused or fails.
+pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<String>) {
+    let probe = if choice == Choice::Jit { Ok(()) } else { x86_jit::native::probe() };
+    let (mode, mut why) = pick(choice, probe);
+    if mode == ExecMode::Native {
+        let native = GuestMemory::new_identity()
+            .map_err(|e| e.to_string())
+            .and_then(|mem| Machine::new_native_with(mem, opts).map_err(|e| e.to_string()));
+        match native {
+            Ok(m) => {
+                eprintln!(
+                    "[backend] guest code runs natively (32-bit compatibility mode); cpuid {}, tsc {}",
+                    m.native_cpuid_mode().map_or("-", CpuidMode::as_str),
+                    m.native_tsc().unwrap_or("-"),
+                );
+                *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *LAST.lock().unwrap_or_else(|p| p.into_inner()) = (0, 0);
+                return (m, None);
+            }
+            Err(e) => why = Some(e),
+        }
+    }
+    if let Some(w) = &why {
+        eprintln!("[backend] native execution refused, the JIT runs the game: {w}");
+    }
+    let require = std::env::var("RS3_EXEC_REQUIRE").as_deref() == Ok("1");
+    if let Err(e) = check_required(choice, why.as_deref(), require) {
+        panic!("{e}");
+    }
+    *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()) = why.clone();
+    *LAST.lock().unwrap_or_else(|p| p.into_inner()) = (0, 0);
+    let m = Machine::new(GuestMemory::new().expect("guest address space")).expect("machine");
+    (m, why)
+}
+
+/// The `n` most-called imports so far as `(dll!name, calls)`, most first.
+pub fn top_thunks(m: &Machine, n: usize) -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = m
+        .import_calls()
+        .into_iter()
+        .map(|(dll, name, calls)| (format!("{dll}!{name}"), calls))
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(n);
+    v
+}
+
+/// The F10 panel's backend line (see [`panel_line`]).
+pub fn panel_text(
+    backend: &str,
+    fallback: Option<&str>,
+    per_frame: f64,
+    cpuid: Option<&str>,
+    tsc: Option<&str>,
+    top: &[(String, u64)],
+) -> String {
+    if backend != "native" {
+        return match fallback {
+            Some(w) => format!("exec: {backend} (native refused: {w})"),
+            None => format!("exec: {backend}"),
+        };
+    }
+    let top: Vec<String> = top.iter().map(|(n, c)| format!("{n} {c}")).collect();
+    format!(
+        "exec: native, {per_frame:.0} crossings/frame, cpuid {}, tsc {}; top: {}",
+        cpuid.unwrap_or("-"),
+        tsc.unwrap_or("-"),
+        top.join(", ")
+    )
+}
+
+/// Crossings and frame count at the last [`panel_line`].
+static LAST_PANEL: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// The F10 panel's line: the backend (`native`, or `jit` and why native was refused), crossings
+/// per frame since the last line, and the 5 most-called imports.
+pub fn panel_line(m: &Machine, frame: u64) -> String {
+    let crossings = m.crossings();
+    let mut last = LAST_PANEL.lock().unwrap_or_else(|p| p.into_inner());
+    let frames = frame.saturating_sub(last.1);
+    let per_frame = if frames == 0 { 0.0 } else { crossings.saturating_sub(last.0) as f64 / frames as f64 };
+    *last = (crossings, frame);
+    let native = m.exec_mode() == ExecMode::Native;
+    let fallback = FALLBACK.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    panel_text(
+        if native { "native" } else { "jit" },
+        fallback.as_deref(),
+        per_frame,
+        m.native_cpuid_mode().map(CpuidMode::as_str),
+        m.native_tsc(),
+        &if native { top_thunks(m, 5) } else { Vec::new() },
+    )
+}
+
+/// `live.json`'s `exec`: the backend, why native was refused, crossings so far and per frame
+/// since the last call.
+pub fn exec_json(m: &Machine, frame: u64) -> serde_json::Value {
+    let crossings = m.crossings();
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let frames = frame.saturating_sub(last.1);
+    let per_frame = if frames == 0 { 0.0 } else { crossings.saturating_sub(last.0) as f64 / frames as f64 };
+    *last = (crossings, frame);
+    serde_json::json!({
+        "backend": match m.exec_mode() { ExecMode::Native => "native", ExecMode::Jit => "jit" },
+        "fallback_reason": *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()),
+        "crossings": crossings,
+        "crossings_per_frame": per_frame,
+        "top_thunks": top_thunks(m, 20)
+            .into_iter()
+            .map(|(name, calls)| serde_json::json!({ "name": name, "calls": calls }))
+            .collect::<Vec<_>>(),
+        "cpuid": m.native_cpuid_mode().map(CpuidMode::as_str),
+        "tsc": m.native_tsc(),
+        "x87_top_nonzero": m.native_x87_top_nonzero(),
+        "tsc_traps": x86_jit::native::virtual_tsc_reads(),
+    })
+}

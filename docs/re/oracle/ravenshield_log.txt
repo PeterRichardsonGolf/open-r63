@@ -1,0 +1,113 @@
+Log: Log file open, <time>
+Init: Name subsystem initialized
+Init: Detected: <masked>
+Init: Version: 412
+Init: Compiled: Oct  7 2004 13:09:56
+Init: Command line: 
+Init: Base directory: <masked>
+Init: Character set: Unicode
+Log: Bound to Window.dll
+Log: Bound to Core.dll
+Log: Bound to Engine.dll
+Init: Object subsystem initialized
+Init: Computer: <masked>
+Init: User: <masked>
+Init: CPU Page size: <masked>
+Init: CPU Detected: <masked>
+Init: CPU Features: <masked>
+Init: CPU Speed: <masked>
+Init: Memory total: <masked>
+Init: Working set: <masked>
+Log: Bound to R6GameService.dll
+Log: Bound to R6Abstract.dll
+Log: Bound to IpDrv.dll
+Log: Bound to R6Game.dll
+Log: Bound to R6Weapons.dll
+Log: Bound to R6Engine.dll
+Init: Raven Shield engine initialized
+Log: Bound to WinDrv.dll
+Init: Client initialized
+Log: Bound to D3DDrv.dll
+Log: D3D Device: <masked>
+Init: Direct3D adapters detected:
+Log: 	<adapter>
+Init: D3D Driver: MaxTextureBlendStages=8
+Init: D3D Driver: MaxSimultaneousTextures=8
+Init: D3D Driver: MaxActiveLights=8
+Init: D3D Driver: MaxPrimitiveCount=5592405
+Init: D3D Driver: MaxVertexIndex=16777215
+Init: D3D Driver: MaxStreams=16
+Init: D3D Driver: MaxStreamStride=1024
+Init: D3D Driver: MaxVertexShaderConst=256
+Init: D3D Driver: D3DVSDT_UBYTE4 allowed: Yes.
+Init: D3D Driver: VertexShaderVersion=1.1
+Init: D3D Driver: PixelShaderVersion=1.4
+Init: D3D Driver: MaxUserClipPlanes=8
+Init: D3D Driver: WARNING : no AGP support detected
+Init: D3D Driver: D3DDEVCAPS_NPATCHES=0
+Init: D3D Driver: Supports trilinear
+Init: D3D Driver: Supports BLENDDIFFUSEALPHA
+Init: D3D Driver: Supports LOD biasing
+Init: D3D Driver: Supports Z biasing
+Init: D3D Driver: Supports D3DTOP_ADDSIGNED2X
+Init: D3D Driver: Supports D3DTOP_BUMPENVMAP
+Init: D3D Driver: Supports D3DTOP_BUMPENVMAPLUMINANCE
+Init: D3D Driver: Supports D3DTOP_DOTPRODUCT3
+Init: D3D Driver: Supports D3DTOP_MODULATEALPHA_ADDCOLOR
+Init: D3D Driver: Supports D3DTOP_MODULATECOLOR_ADDALPHA
+Init: D3D Driver: Textures (16384x16384), Max aspect 16384
+Init: Raven Shield Engine Direct3D support
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Device: <masked>
+Init: D3D Detected: <masked>
+Init: D3D Device: <masked>
+Log: (Karma): Beginning Karma for game.
+Log: (Karma): Creating MeAssetDB.
+Log: (Karma): Loading: ragdoll.ka
+Log: (Karma): Finished Creating MeAssetDB (2 Assets).
+Log: LoadMap: Entry
+Log: LoadMap: Entry
+Log: Initializing PhysicsVolumes list
+Log: Game class is 'GameInfo'
+Log: Starting portals/doors association...
+Log: Finnished.
+Log: Level is Level Entry.MyLevel
+Log: Bringing Level Entry.MyLevel up for play (0)...
+ScriptLog: InitGame: 
+Log: Removed 0 non-realtime actors.
+Log: Browse: Entry.rsm?Name=JOHNDOE?team=255?CLASS=(null)?Skin=?Face=
+Log: LoadMap: Entry.rsm?Name=JOHNDOE?team=255?CLASS=(null)?Skin=?Face=
+Log: LoadMap: Entry.rsm?Name=JOHNDOE?team=255?CLASS=(null)?Skin=?Face=
+Log: Starting portals/doors association...
+Log: Finnished.
+Log: Removed 0 non-realtime actors.
+Log: Raven Shield Engine
+Log: Copyright 2002 Ubi Soft
+Log:  
+Log:  
+ScriptLog: Team 255
+ScriptLog: Login: JOHNDOE
+Warning: Failed to load 'NULL': Can't resolve package name
+Warning: Failed to load 'Class None.(null)': Can't resolve package name
+Log: Possessed PlayerPawn: PlayerController Entry.PlayerController0
+Log: PlayerController0 got player WindowsViewport0
+Init: Input system initialized for WindowsViewport0
+Init: Input system initialized for WindowsViewport0
+Log: Opened viewport
+Log: Enter SetRes: 640x480 Fullscreen 0
+Log: Current display mode is 32 bits (22)
+Log: Using back-buffer format 22(32-bit)
+Log: Using depth-buffer format 75(32-bit)
+Log: Creating device
+Init: D3D Driver: CreateDevice: will use hardware transform and lighting.
+Init: D3D Driver: CreateDevice: will use hardware vertex processing
+Log: Bound to DareAudio.dll
+Init: Game engine initialized

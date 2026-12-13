@@ -1,0 +1,12 @@
+# Training > Room Clearing 1 with the mission mode at 1920x1080 (the menu path is
+# reticle_training.txt's). The test reads whether the player's own pawn is in the level's shadow
+# list each frame: settled in the map (1300-1500), paused by the in-game Escape menu (1500-1620),
+# then after it closes (1640-1900). Frames are the test's phase marks.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1500 key 0x1b down
+1502 key 0x1b up
+1620 key 0x1b down
+1622 key 0x1b up
+1900 quit

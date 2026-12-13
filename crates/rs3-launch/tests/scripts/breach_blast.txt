@@ -1,0 +1,17 @@
+# Review I7: the player stands on the door node (X), so the stock charge walk stalls and the charge is set from
+# where the setter stands; the player is in the blast, so the team holds; Z stands him aside 25 s after the order
+# and the charge goes. V probes his health at the end.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1540 key 0x58 down   # X: player on the door node
+1543 key 0x58 up
+1560 key 0x72 down   # F3: Breach & Clear
+1563 key 0x72 up
+1860 key 0x5A down   # Z: player aside
+1863 key 0x5A up
+2600 key 0x56 down   # V: probe
+2603 key 0x56 up
+2700 quit

@@ -1,0 +1,11 @@
+# Training > Room Clearing 1 (armed from the start) with the mission mode at 1920x1080 (the
+# overlay's user.ini sets the game's screen size; the menus stay 640x480): open Training, pick
+# Room Clearing 1 (1.60 R6MenuTrainingWidget: the fourth button, x 10, y 142..167), start it, then shots
+# of the hip reticle once the map is up.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1200 shot spawn
+1600 shot later
+2000 shot last
+2010 quit

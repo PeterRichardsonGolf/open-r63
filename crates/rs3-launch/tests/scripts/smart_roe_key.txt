@@ -1,0 +1,8 @@
+# Banking House: the mod's ROE key (SmartRoe, the pad's D-pad up tap away from a door) pressed twice:
+# the team's ROE cycles Assault -> Infiltrate -> Recon, each with a caption.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1700 key 0x64 down   # NumPad4: SmartRoe
+1703 key 0x64 up
+1800 key 0x64 down
+1803 key 0x64 up
+1900 quit

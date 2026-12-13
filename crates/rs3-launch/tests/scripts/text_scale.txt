@@ -1,0 +1,16 @@
+# The mod's HUD text against the screen height (game_smart_text_scale.rs): the ROE key's caption
+# ("<Team>: ROE Infiltrate") with a shot before it and one while it shows; then F6 faces the nearest door
+# and F7 opens the cascade, which logs the text fit of every CA text site (`[Cmd] caption fit`,
+# `[Cmd] text fit`).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1690 shot before
+1700 key 0x64 down   # NumPad4: SmartRoe
+1703 key 0x64 up
+1708 shot caption
+1760 key 0x75 down   # F6
+1763 key 0x75 up
+1790 key 0x76 down   # F7
+1793 key 0x76 up
+1820 key 0x1B down
+1823 key 0x1B up
+1860 quit

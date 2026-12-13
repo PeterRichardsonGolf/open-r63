@@ -1,0 +1,15 @@
+# Banking House: Shotgun & Clear on a locked door that swings toward the team. G (CmdBreachSetupToward_EX) faces
+# the nearest closed door that swings toward the player's side and stands him aside, O locks it, L twice gives
+# the first AI member a pump shotgun, F4 (Shotgun & Clear): the lock is shot away, the next man pulls the door.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup at a door swinging toward the team
+1503 key 0x47 up
+1510 key 0x4F down   # O: lock the door
+1513 key 0x4F up
+1520 key 0x4C down   # L: pistol out
+1523 key 0x4C up
+1560 key 0x4C down   # L: the shotgun
+1563 key 0x4C up
+1600 key 0x73 down   # F4: Shotgun & Clear
+1603 key 0x73 up
+2800 quit

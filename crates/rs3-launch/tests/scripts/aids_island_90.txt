@@ -1,0 +1,57 @@
+# Fix round 1 (review): Island_Dawn door 13 shot on the latch from its away face (our isl-hole-near), then
+# brought to exactly 90 degrees open (the stock m_iMaxOpeningDeg); the player on each face of the leaf as it stands,
+# aimed at the latch: a frame with our hole decals and one two frames later without them, and a mark.
+10 map Island_Dawn plan {PLAN}
+1470 key 0x45 down   # E: CmdTestGodAmmo_EX
+1473 key 0x45 up
+1570 key 0x45 down   # E again
+1573 key 0x45 up
+1670 key 0x45 down   # E again
+1673 key 0x45 up
+1680 key 0x59 down   # Y: CmdZoneSafe_EX
+1683 key 0x59 up
+1690 key 0x66 down   # NumPad6: the team holds
+1693 key 0x66 up
+1700 key 0x52 down   # R: CmdKitBreachGunSelf_EX
+1703 key 0x52 up
+1800 key 0x51 down   # Q: Island door 13
+1803 key 0x51 up
+1806 key 0x73 down   # F4: the latch
+1809 key 0x73 up
+1812 key 0x2D down   # Insert: away face
+1815 key 0x2D up
+1824 key 0x78 down   # F9: aim
+1827 key 0x78 up
+1840 key 0x65 down   # NumPad5: fire
+1843 key 0x65 up
+1880 key 0x72 down   # F3: CmdZoneSwing90_EX
+1883 key 0x72 up
+1906 key 0x23 down   # End: door state
+1909 key 0x23 up
+1910 key 0x74 down   # F5: the front face of the leaf as it stands now
+1913 key 0x74 up
+1922 key 0x78 down   # F9: aim at the latch
+1925 key 0x78 up
+1950 shot front_with   # the view settled (the camera mod eases it)
+1951 key 0x48 down   # H: our holes off
+1952 key 0x48 up
+1953 shot front_without
+1955 key 0x48 down   # H: our holes back
+1956 key 0x48 up
+1958 key 0x7B down   # F12: a mark of the front face (the decal's texture matrices)
+1961 key 0x7B up
+1970 key 0x75 down   # F6: the back face of the leaf as it stands now
+1973 key 0x75 up
+1982 key 0x78 down   # F9: aim at the latch
+1985 key 0x78 up
+2010 shot back_with   # the view settled (the camera mod eases it)
+2011 key 0x48 down   # H: our holes off
+2012 key 0x48 up
+2013 shot back_without
+2015 key 0x48 down   # H: our holes back
+2016 key 0x48 up
+2018 key 0x7B down   # F12: a mark of the back face (the decal's texture matrices)
+2021 key 0x7B up
+2030 key 0x4A down   # J: census
+2033 key 0x4A up
+2050 quit

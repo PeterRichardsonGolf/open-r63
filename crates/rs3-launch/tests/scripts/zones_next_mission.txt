@@ -1,0 +1,23 @@
+# Door zones, fix pass 4 (Review Focus 4): the next mission in the same process. Bank with the plan's M1, a census, a
+# latch shot's bit gone, the menus' own leave (about 1200 frames), then Garage: a second census. The second mission's
+# doors each have their own parts, no leftovers and no zone bits from the first.
+10 map Bank plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX
+1473 key 0x59 up
+1580 key 0x59 down
+1583 key 0x59 up
+1600 key 0x56 down   # scene marker 1 (pack_start): the first mission
+1603 key 0x56 up
+1606 key 0x43 down   # census
+1609 key 0x43 up
+1700 leave
+2900 map Garage game hunt
+4400 key 0x59 down   # Y: safe
+4403 key 0x59 up
+4500 key 0x56 down   # scene marker 2 (pack_rule): the second mission
+4503 key 0x56 up
+4506 key 0x43 down   # census
+4509 key 0x43 up
+4600 key 0x56 down   # scene marker 3 (end)
+4603 key 0x56 up
+4620 quit

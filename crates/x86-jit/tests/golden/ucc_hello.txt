@@ -1,0 +1,5 @@
+Assertion failed: !GObjNoRegister [File:.\UnObj.cpp] [Line: 78]
+
+History: UObject::UObject <- UObject::StaticAllocateObject <- (Class Commandlet) <- UObject::StaticConstructObject <- ULinkerLoad::CreateExport <- (Commandlet 34545) <- IndexToObject <- ULinkerLoad::CreateExport <- (HelloWorldCommandlet 34545) <- ULinkerLoad::Create <- UObject::StaticLoadObject <- (Core.Class Core.HelloWorldCommandlet NULL) <- UObject::StaticLoadClass
+
+Exiting due to error

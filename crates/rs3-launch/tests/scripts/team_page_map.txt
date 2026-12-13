@@ -1,0 +1,20 @@
+# Fix pass 2, I3 (game_smart_team_page.rs): the planning map over a page. Banking House at the fixed 12 fps, the menu
+# spy on (bMenuSpy: a `[MenuSpy]` line per change of the menu flags). = the TEAM page (line 1 Search focused); G the
+# stock ToggleMap; a left click with no cursor shown would fire the focused line. Then 7 held on a page (the
+# stock OperativeSelector key is 7, a digit the page takes): the spy shows whether its window comes up.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # =: the TEAM page
+1503 key 0xBB up
+1509 key 0x47 down   # G: the planning map
+1512 key 0x47 up
+1520 button 0 down   # left click with the map up
+1523 button 0 up
+1540 key 0x47 down   # G: the map off
+1543 key 0x47 up
+1560 key 0x76 down   # F7: the LB cascade
+1563 key 0x76 up
+1570 key 0x37 down   # 7 held under the cascade (Search >>; stock OperativeSelector)
+1588 key 0x37 up
+1594 key 0x1B down   # Escape
+1597 key 0x1B up
+1620 quit

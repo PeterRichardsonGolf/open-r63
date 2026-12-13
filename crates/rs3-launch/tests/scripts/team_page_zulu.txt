@@ -1,0 +1,24 @@
+# Fix pass 2, M4 (game_smart_team_page.rs): a right click on a TEAM line that cannot wait for Zulu. Banking House at
+# the fixed 12 fps. = the TEAM page; NumPad7 the probe.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0xBB down   # =: the TEAM page
+1503 key 0xBB up
+1506 key 0x37 down   # 7: Go Code >> (line 1 Alpha focused)
+1509 key 0x37 up
+1512 button 1 down   # right click on Alpha: a go code cannot wait for Zulu
+1515 button 1 up
+1521 key 0x1B down   # Escape: the page stayed up
+1524 key 0x1B up
+1540 key 0xBB down   # =: the TEAM page
+1543 key 0xBB up
+1546 key 0x38 down   # 8: Switch to Team >> (line 1 Red, the player's)
+1549 key 0x38 up
+1552 key 0x28 down   # Down: line 2 Green
+1555 key 0x28 up
+1558 button 1 down   # right click on Green: a switch cannot wait for Zulu
+1561 button 1 up
+1567 key 0x1B down   # Escape
+1570 key 0x1B up
+1580 key 0x67 down   # probe 1: the player still leads Red
+1583 key 0x67 up
+1600 quit

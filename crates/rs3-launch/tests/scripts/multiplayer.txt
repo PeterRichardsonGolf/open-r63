@@ -1,0 +1,6 @@
+# Main menu > Multiplayer, windowed 640x480: the server browser opens offline (no networking
+# yet, so every socket fails cleanly and the lists stay empty).
+90 shot main_menu
+100 click 515 253     # MULTIPLAYER
+400 shot multiplayer
+410 quit

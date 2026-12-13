@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a feature or an improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended ideas, start a thread in Discussions first. Check `docs/roadmap.md`: your idea may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard, missing or annoying today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Your idea
+      description: What should happen instead? Player features need to work with mouse and keyboard as well as a gamepad.
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: The original game and mods
+      description: Does the original game, the Community Edition pack, EnhancedRS3 or another mod do something like this? Link it.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you thought of, and why you prefer yours.

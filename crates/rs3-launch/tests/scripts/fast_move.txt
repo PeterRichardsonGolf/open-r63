@@ -1,0 +1,17 @@
+# Fast v1 (game_fast_orders.rs): at the start the crosshair is on the floor: F7 opens the floor list, Shift arms Fast, 1
+# fires Team Move To. A second Fast move, 20 frames later (the team is still on its way), replaces the first order's
+# token; the run goes on until the team has arrived and the second token ends.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x76 down   # F7: the floor list
+1503 key 0x76 up
+1520 key 0x10 down   # Shift: Fast
+1523 key 0x10 up
+1540 key 0x31 down   # 1: Team Move To
+1543 key 0x31 up
+1565 key 0x76 down   # F7 again
+1568 key 0x76 up
+1575 key 0x10 down   # Shift: Fast
+1578 key 0x10 up
+1585 key 0x31 down   # 1: Team Move To (the second order)
+1588 key 0x31 up
+2000 quit

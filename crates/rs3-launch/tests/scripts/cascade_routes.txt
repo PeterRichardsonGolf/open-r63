@@ -1,0 +1,85 @@
+# The cascade's own routes (game_smart_cmd_list_flow.rs), Banking House at the fixed 12 fps.
+# F7 the cascade, F6 face the nearest closed door, F8 a member of the player's team ahead, F9 the leader of an
+# AI team ahead, F11 the nearest terrorist ahead, F2 CmdTrapPlace_EX (a test trap at the door ahead), NumPad9
+# CmdOpenDoorStock_EX (the door ahead opened the stock way), F12 CmdComplyProbe_EX (the Dynamic Ops HUD stand-in),
+# NumPad3 SelectTeam1_EX (clears scene 4's selection), NumPad4 CmdTrapRemove_EX, NumPad5 CmdFaceDoorLeaf_EX,
+# NumPad6 CmdPlayerAside_EX.
+# An aid that brings a pawn ahead goes down in the same frame as F7 (an AI pawn walks off the crosshair within
+# frames), and a terrorist's line too (the team shoots a terrorist in sight at once); so do NumPad5 and the
+# open-door lines.
+# Scenes (one `list open` each): 0 floor 1 (Team Move To); 1 floor 9, 5 (Hold, the commanded team); 2 floor
+# 7, 1 (Search over the TEAM ticks); 3 AI leader 1 (Select); 4 AI leader 2 (Select His Team); 5 door with a
+# trap: 3, 3 (Check for Traps); 6 terrorist 1 (Tag); 7 terrorist with the probe HUD: 2 (Comply); 8 the
+# door open: 4, 2 (Peek & Clear at an open door).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x76 down   # scene 0: F7 on the floor
+1503 key 0x76 up
+1510 key 0x31 down   # 1: Team Move To
+1513 key 0x31 up
+1560 key 0x76 down   # scene 1
+1563 key 0x76 up
+1570 key 0x39 down   # 9: Team >>
+1573 key 0x39 up
+1580 key 0x35 down   # 5: Hold
+1583 key 0x35 up
+1620 key 0x76 down   # scene 2
+1623 key 0x76 up
+1630 key 0x37 down   # 7: Search >>
+1633 key 0x37 up
+1640 key 0x31 down   # 1: Search
+1643 key 0x31 up
+1700 key 0x78 down   # F9: an AI team's leader ahead
+1700 key 0x76 down   # scene 3, the same frame (an AI pawn walks off the crosshair within frames)
+1703 key 0x78 up
+1703 key 0x76 up
+1712 key 0x31 down   # 1: Select
+1715 key 0x31 up
+1730 key 0x78 down   # F9 again
+1730 key 0x76 down   # scene 4
+1733 key 0x78 up
+1733 key 0x76 up
+1742 key 0x32 down   # 2: Select His Team
+1745 key 0x32 up
+1760 key 0x63 down   # NumPad3: SelectTeam1_EX (the player's own team) clears the selection
+1763 key 0x63 up
+1800 key 0x75 down   # F6: the nearest closed door
+1803 key 0x75 up
+1810 key 0x71 down   # F2: a test trap at it
+1813 key 0x71 up
+1820 key 0x76 down   # scene 5
+1823 key 0x76 up
+1826 key 0x33 down   # 3: Investigate >>
+1829 key 0x33 up
+1832 key 0x33 down   # 3: Check for Traps
+1835 key 0x33 up
+2100 key 0x7a down   # F11: a terrorist ahead
+2100 key 0x76 down   # scene 6, the same frame
+2100 key 0x31 down   # 1: Tag for Snipers, the same frame (the team shoots a terrorist in sight at once)
+2103 key 0x7a up
+2103 key 0x76 up
+2103 key 0x31 up
+2130 key 0x7b down   # F12: the probe HUD (Dynamic Ops on)
+2133 key 0x7b up
+2136 key 0x7a down   # F11 again
+2136 key 0x76 down   # scene 7
+2136 key 0x32 down   # 2: Comply
+2139 key 0x7a up
+2139 key 0x76 up
+2139 key 0x32 up
+2190 key 0x64 down   # NumPad4: the test trap taken away (scene 8 is at the same door)
+2193 key 0x64 up
+2200 key 0x75 down   # F6: a closed door
+2203 key 0x75 up
+2210 key 0x69 down   # NumPad9: open it (stock)
+2213 key 0x69 up
+2230 key 0x65 down   # NumPad5: look at its leaf (the query names an open door only on its leaf, in reach)
+2230 key 0x76 down   # scene 8, the same frame (the aid's view does not hold the edge-on leaf for long)
+2230 key 0x34 down   # 4: Covert >>
+2230 key 0x32 down   # 2: Peek & Clear (open door)
+2233 key 0x65 up
+2233 key 0x76 up
+2233 key 0x34 up
+2233 key 0x32 up
+2242 key 0x66 down   # NumPad6: the player steps out of the doorway (the stock Clear's door node), after the order
+2245 key 0x66 up
+2760 quit

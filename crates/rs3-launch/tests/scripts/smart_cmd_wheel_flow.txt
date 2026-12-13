@@ -1,0 +1,25 @@
+# Banking House at 1920x1080: the 8-way door wheel. F6 (CmdFaceDoor_EX) puts the player in front of the
+# nearest closed door; F7 (SmartTeamRose, the pad's LB hold) opens the wheel there. Mouse travel points
+# it (+X right, -Y up, as the old wheel's scripts); the key's release fires. Shots: `closed` (before),
+# `open` (Open & Clear focused, right).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x75 down   # F6: face the nearest closed door
+1503 key 0x75 up
+1540 shot closed
+1560 key 0x76 down   # F7: the wheel
+1580 delta 80 0      # right: Open & Clear
+1600 shot open
+1620 key 0x76 up     # release: the order
+1900 key 0x75 down   # F6: the next closed door
+1903 key 0x75 up
+1960 key 0x76 down
+1980 delta -80 0     # left: Open, Grenade & Clear >
+2000 button 0 down   # click: its submenu
+2003 button 0 up
+2020 delta 0 80      # down: Flash Grenade (the stock sub-position)
+2040 key 0x76 up     # release: the order
+2300 key 0x75 down
+2303 key 0x75 up
+2360 key 0x76 down   # F7 held and let go with nothing focused: cancel
+2380 key 0x76 up
+2500 quit

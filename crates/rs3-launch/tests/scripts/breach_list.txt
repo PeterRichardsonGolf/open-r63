@@ -1,0 +1,14 @@
+# Banking House: Breach & Clear from the command list. F2 setup, J charge kit, F7 (SmartTeamRose) opens the list
+# at the door, 6 opens Breach >>, 1 fires Breach & Clear (SmartTargetCA.BreachOrder).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x71 down   # F2: setup
+1503 key 0x71 up
+1520 key 0x4A down   # J: breaching charge kit
+1523 key 0x4A up
+1560 key 0x76 down   # F7: the list
+1563 key 0x76 up
+1580 key 0x35 down   # 5: HOT >>
+1583 key 0x35 up
+1600 key 0x32 down   # 2: Breach Charge & Clear
+1603 key 0x32 up
+2500 quit

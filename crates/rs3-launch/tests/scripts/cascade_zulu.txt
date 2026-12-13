@@ -1,0 +1,16 @@
+# Fix pass 2, M4 (game_smart_cmd_list_flow.rs): a right click on an LB line that cannot wait for Zulu. Banking House
+# at the fixed 12 fps. F7 the cascade (the floor at the start).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x76 down   # F7: the cascade
+1503 key 0x76 up
+1506 key 0x39 down   # 9: Team >>
+1509 key 0x39 up
+1512 key 0x38 down   # 8: Switch to Team >> (line 1 Red, the player's)
+1515 key 0x38 up
+1518 key 0x28 down   # Down: line 2 Green
+1521 key 0x28 up
+1524 button 1 down   # right click on Green: a switch cannot wait for Zulu
+1527 button 1 up
+1533 key 0x1B down   # Escape
+1536 key 0x1B up
+1560 quit

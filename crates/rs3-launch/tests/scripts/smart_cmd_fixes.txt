@@ -1,0 +1,28 @@
+# Banking House: three command-list fixes, three scenes in one run.
+# I3: a tap arms Stack & Check, then the wheel's Open & Clear on the same door cancels the check.
+# I2: the wheel's door swings open while the wheel is up: the wheel relabels to the open-door orders.
+# I1: the player dies with the wheel up and an entry focused: the wheel closes and the release sends nothing.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x75 down   # F6: face the nearest closed door
+1503 key 0x75 up
+1540 key 0x73 down   # F4/F5: the tap (Stack & Check armed)
+1543 key 0x73 up
+1546 key 0x74 down
+1549 key 0x74 up
+1560 key 0x76 down   # F7: the wheel
+1580 delta 80 0      # right: Open & Clear
+1600 key 0x76 up     # release: the order (the armed check must go)
+1900 key 0x75 down   # F6: the next closed door
+1903 key 0x75 up
+1950 key 0x78 down   # F9: CmdOpenWheelDoor_EX, armed: the wheel's door swings 0.6 s later, while the wheel is up
+1953 key 0x78 up
+1960 key 0x76 down   # F7: the wheel
+2120 delta 80 0      # right: on an open door, Clear (the swing takes about a second)
+2140 key 0x76 up
+2300 key 0x75 down
+2303 key 0x75 up
+2360 key 0x76 down   # F7: the wheel
+2380 delta 80 0      # right: focused
+2390 console Suicide
+2420 key 0x76 up     # release after death: nothing
+2600 quit

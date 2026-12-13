@@ -1,0 +1,21 @@
+# Search order, the swept endings: Banking House, two terrorists left, the sectors pre-cleared by
+# SearchArm_EX so the teams finish the sweep in a minute.
+#  F5 SearchTest_EX   F6 SearchArm_EX   I Search_EX   O SearchHold_EX   P SearchStop_EX
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x74 down   # F5: three left
+1503 key 0x74 up
+1545 key 0x74 down   # F5: two left
+1548 key 0x74 up
+1600 key 0x49 down   # I: Search (builds the sectors)
+1603 key 0x49 up
+1760 key 0x50 down   # P: stop
+1763 key 0x50 up
+1820 key 0x75 down   # F6: arm
+1823 key 0x75 up
+1880 key 0x49 down   # I: Search: sweeps the last sectors, ends swept, then holds
+1883 key 0x49 up
+3000 key 0x75 down   # F6: arm again
+3003 key 0x75 up
+3060 key 0x4f down   # O: SearchHold_EX, the alias of Search_EX: the same
+3063 key 0x4f up
+4300 quit

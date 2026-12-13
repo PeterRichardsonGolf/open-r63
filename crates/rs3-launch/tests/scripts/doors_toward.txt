@@ -1,0 +1,38 @@
+# Play bugs 5 and 6 (12-03): a door that swings toward the team. G (CmdBreachSetupToward_EX) faces it from aside, U
+# puts the team behind the player on this side (its own way up could lead through the door, and a long wait leaves
+# the player to the terrorists under ECT), E shuts the door, K makes the check a crack (the team has a heartbeat
+# sensor).
+# 1) The list's Investigate >> Stack & Check (7, 1): one check, a crack of at most 25 deg, shut again after.
+# 2) NumPad0 swings it fully open; NumPad5 gives the Close order (the door orders' shared path, as the list and the
+#    wheel); V probes the door 10 s later: shut.
+# 3) The list's Open, Grenade & Clear >> Smoke (4, 4): the CQB crack stays small.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x47 down   # G: setup at a door that swings toward the team
+1503 key 0x47 up
+1510 key 0x55 down   # U: the team behind the player
+1513 key 0x55 up
+1560 key 0x45 down   # E: the door shut
+1563 key 0x45 up
+1570 key 0x4B down   # K: the check cracks the door
+1573 key 0x4B up
+1580 key 0x76 down   # F7: the list
+1583 key 0x76 up
+1596 key 0x33 down   # 3: Investigate >>
+1599 key 0x33 up
+1612 key 0x31 down   # 1: Stack & Check
+1615 key 0x31 up
+1840 key 0x60 down   # NumPad0: the door fully open
+1843 key 0x60 up
+1860 key 0x65 down   # NumPad5: Close
+1863 key 0x65 up
+1980 key 0x56 down   # V: probe, 10 s after the Close
+1983 key 0x56 up
+2020 key 0x76 down   # F7: the list
+2023 key 0x76 up
+2036 key 0x35 down   # 5: HOT >>
+2039 key 0x35 up
+2044 key 0x31 down   # 1: Open, Grenade & Clear >>
+2047 key 0x31 up
+2052 key 0x34 down   # 4: Smoke
+2055 key 0x34 up
+2540 quit

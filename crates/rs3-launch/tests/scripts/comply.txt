@@ -1,0 +1,11 @@
+# Dynamic Ops' Comply (game_smart_comply.rs), Banking House at the fixed 12 fps. F9 (CmdComplyProbe_EX)
+# installs the DynamicHUD stand-in, NumPad6 (CmdComplyNow_EX) opens the cascade and orders Comply under it;
+# Escape closes the cascade, and only then is the key pressed, once.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x78 down   # F9: the probe HUD
+1503 key 0x78 up
+1520 key 0x66 down   # NumPad6: the cascade up, Comply ordered under it
+1523 key 0x66 up
+1526 key 0x1B down   # Escape: the cascade closes; the key goes out after it
+1529 key 0x1B up
+1600 quit

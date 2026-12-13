@@ -1,0 +1,16 @@
+# The CQB entry script under the overhaul profile (ECT): the same steps 100 frames later (its map starts later).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1590 key 0x77 down # F8: plant a threat at the crack
+1593 key 0x77 up
+1600 key 0x75 down # F6: face the nearest closed door
+1603 key 0x75 up
+1606 key 0x53 down # S: back off the door node
+1630 key 0x53 up
+1660 key 0x76 down # F7: the wheel
+1680 delta -80 0 # left: Open, Grenade & Clear
+1700 button 0 down # click: fires the one carried grenade type
+1703 button 0 up
+1720 key 0x76 up
+1740 key 0x41 down   # A: the player sidesteps out of the throw line (he is not part of the stack)
+1790 key 0x41 up
+3100 quit

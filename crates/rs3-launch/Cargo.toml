@@ -1,0 +1,41 @@
+[package]
+name = "rs3-launch"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Launches Raven Shield translated: a replica of RavenShield.exe's WinMain"
+
+[features]
+# Steam Controller input through SDL3 (needs the system libSDL3 at build and run time).
+steam-controller = ["rs3-pad/sdl"]
+
+[dependencies]
+x86-jit = { path = "../x86-jit" }
+win-api = { path = "../win-api" }
+d3d8 = { path = "../d3d8" }
+guest-mem = { path = "../guest-mem" }
+dsound = { version = "0.1.0", path = "../dsound" }
+rs3-pad = { path = "../rs3-pad" }
+rs3-plan = { path = "../rs3-plan" }
+png = "0.18.1"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
+libc = "0.2"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+[dev-dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
+jpeg-decoder = "0.3.2"
+rs3-re = { path = "../rs3-re" }
+ue-package = { path = "../ue-package" }
+pe-loader = { path = "../pe-loader" }
+tempfile = "3"
+
+[[test]]
+name = "heap_trim"
+harness = false

@@ -1,0 +1,10 @@
+# Training > Room Clearing 1 (the menu path is center_optics_mission.txt's), then the operative
+# is made worse in two steps with the console's `set`, which writes the property on every live
+# instance of the class: Wounded, then Incapacitated. The pawns scan (once a second of wall time)
+# sees each step as a `rainbow_hit` event.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1700 console set R6Rainbow m_eHealth HEALTH_Wounded
+2600 console set R6Rainbow m_eHealth HEALTH_Incapacitated
+3500 quit

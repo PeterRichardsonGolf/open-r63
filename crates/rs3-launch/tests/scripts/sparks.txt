@@ -1,0 +1,7 @@
+# Training > Room Clearing 1 (the menu path is reticle_training.txt's). At frame 120, in the menus,
+# the test writes a large time into the spark timer, as a long earlier mission leaves it; the
+# mission's own LoadMap should reset it.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1300 quit

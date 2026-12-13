@@ -1,0 +1,13 @@
+# Training > Basics, windowed 640x480: open Training, start the first lesson, wait for the map,
+# walk forward and turn, close the window.
+100 click 548 288     # TRAINING
+200 shot training_menu
+210 click 590 464     # START (Basics is selected)
+600 shot loading
+1200 shot spawn
+1210 key 0x57 down    # W
+1260 key 0x57 up
+1270 shot walked
+1280 move 420 240     # turn right
+1320 shot turned
+1330 quit

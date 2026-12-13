@@ -1,0 +1,20 @@
+# Training > Room Clearing 1 (armed with the MP5A4) with the mission mode at 1920x1080 (the menu
+# path is reticle_training.txt's). The MP5A4 has no scope, so the base weapon class gets the
+# AUG's scope texture and Zoom brings up its overlay (shot `scope`). Clearing the level's
+# scope-vision flag drops the overlay and keeps the zoom: the same view (`noscope`). Zoom again
+# zooms out; night vision gives the cone (`nv`), and clearing the level's night-vision flag gives
+# the same view without it (`nonv`).
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1250 console set R6EngineWeapon m_ScopeTexture Texture'Inventory_t.Scope.ScopeBlurTex_Aug'
+1400 console Zoom
+1500 shot scope
+1530 console set LevelInfo m_bScopeVisionActive False
+1700 shot noscope
+1720 console Zoom
+1800 console ToggleNightVision
+1900 shot nv
+1930 console set LevelInfo m_bNightVisionActive False
+2050 shot nonv
+2060 quit

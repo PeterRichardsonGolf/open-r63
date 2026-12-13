@@ -1,0 +1,17 @@
+# Fix pass 2, M3 (game_smart_team_page.rs): a key held when the TEAM page opens and let go under it. Banking House
+# at the fixed 12 fps. F1 is the stock ShowCompleteHud (the console shows the full HUD on the press, hides it on the
+# release); = the TEAM page; NumPad7 the probe (not while a page is up: a test key does not pass it).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x67 down   # probe 1: the full HUD off
+1503 key 0x67 up
+1510 key 0x70 down   # F1 held: the full HUD on
+1513 key 0x67 down   # probe 2
+1516 key 0x67 up
+1522 key 0xBB down   # =: the TEAM page opens over the held F1
+1525 key 0xBB up
+1531 key 0x70 up     # F1 let go under the page
+1537 key 0x1B down   # Escape
+1540 key 0x1B up
+1546 key 0x67 down   # probe 3: the full HUD off again
+1549 key 0x67 up
+1600 quit

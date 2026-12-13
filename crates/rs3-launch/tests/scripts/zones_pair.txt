@@ -1,0 +1,80 @@
+# Door zones: the pair, a terrorist's shotgun and two zones in one frame. Scenes as in zones_rule.txt
+# (NumPad9 markers).
+10 map Bank plan {PLAN}
+1470 key 0x59 down   # Y: CmdZoneSafe_EX (god, the mission never ends)
+1473 key 0x59 up
+1580 key 0x59 down   # Y: again, in case the pawn came late
+1583 key 0x59 up
+1460 key 0x66 down   # NumPad6: the team holds
+1463 key 0x66 up
+1600 key 0x69 down   # NumPad9: next scene marker
+1603 key 0x69 up
+1606 key 0x71 down   # F2: the next door model
+1609 key 0x71 up
+1612 key 0x73 down   # F4: the next zone
+1615 key 0x73 up
+1618 key 0x73 down   # F4: the next zone
+1621 key 0x73 up
+1624 key 0x2D down   # Insert: face from the side the door swings away from
+1627 key 0x2D up
+1628 key 0x78 down   # F9: re-aim
+1631 key 0x78 up
+1632 key 0x65 down   # NumPad5: fire
+1635 key 0x65 up
+1638 key 0x67 down   # NumPad7: where the pellets went
+1641 key 0x67 up
+1642 key 0x23 down   # End: the door's state
+1645 key 0x23 up
+1672 key 0x73 down   # F4: the next zone
+1675 key 0x73 up
+1678 key 0x2D down   # Insert: face from the side the door swings away from
+1681 key 0x2D up
+1682 key 0x78 down   # F9: re-aim
+1685 key 0x78 up
+1686 key 0x65 down   # NumPad5: fire
+1689 key 0x65 up
+1692 key 0x67 down   # NumPad7: where the pellets went
+1695 key 0x67 up
+1696 key 0x23 down   # End: the door's state
+1699 key 0x23 up
+1726 key 0x71 down   # F2: the next door model
+1729 key 0x71 up
+1732 key 0x71 down   # F2: the next door model
+1735 key 0x71 up
+1738 key 0x73 down   # F4: the next zone
+1741 key 0x73 up
+1744 key 0x2D down   # Insert: face from the side the door swings away from
+1747 key 0x2D up
+1748 key 0x78 down   # F9: re-aim
+1751 key 0x78 up
+1752 key 0x65 down   # NumPad5: fire
+1755 key 0x65 up
+1758 key 0x67 down   # NumPad7: where the pellets went
+1761 key 0x67 up
+1762 key 0x23 down   # End: the door's state
+1765 key 0x23 up
+1792 key 0x23 down   # End: the door's state
+1795 key 0x23 up
+1798 key 0x69 down   # NumPad9: next scene marker
+1801 key 0x69 up
+1804 key 0x71 down   # F2: the next door model
+1807 key 0x71 up
+1810 key 0x73 down   # F4: the next zone
+1813 key 0x73 up
+1816 key 0x63 down   # NumPad3: a terrorist shoots the latch
+1819 key 0x63 up
+1846 key 0x23 down   # End: the door's state
+1849 key 0x23 up
+1852 key 0x69 down   # NumPad9: next scene marker
+1855 key 0x69 up
+1858 key 0x2D down   # Insert: within reach of the door (the hits below are the player's)
+1861 key 0x2D up
+1866 key 0x61 down   # NumPad1: the latch marked gone
+1869 key 0x61 up
+1874 key 0x62 down   # NumPad2: both hinge parts hit in one frame
+1877 key 0x62 up
+1890 key 0x23 down   # End: the door's state
+1893 key 0x23 up
+1898 key 0x69 down   # NumPad9: next scene marker
+1901 key 0x69 up
+1924 quit

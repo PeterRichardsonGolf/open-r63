@@ -1,0 +1,8 @@
+# Lets the logged-in user open the Steam Controller's hidraw node, which SDL's HIDAPI driver
+# needs for the trackpads and gyro. Without it the pad can only act as a mouse and keyboard.
+# Product ids: 1302 wired, 1303 Bluetooth, 1304/1305 Puck receiver.
+# Install (as root, by hand):
+#   cp 70-rs3-steam-controller.rules /etc/udev/rules.d/
+#   udevadm control --reload && udevadm trigger
+# then replug the pad. (Bluetooth: disconnect and reconnect it.)
+KERNEL=="hidraw*", KERNELS=="*:28DE:1302.*|*:28DE:1303.*|*:28DE:1304.*|*:28DE:1305.*", MODE="0660", TAG+="uaccess"
