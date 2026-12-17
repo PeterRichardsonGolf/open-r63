@@ -190,3 +190,25 @@ fn stock_facts() {
 
     assert!(parsed > 0, "no package parsed under {}", game.display());
 }
+
+/// A stock install passes the version check and classifies as clean against the committed
+/// stock list.
+#[test]
+fn stock_install_checks_clean() {
+    use rs3_launch::setup::check::{check_game, classify};
+    use rs3_launch::setup::stocklist::StockList;
+
+    let Some(game) = game_dir() else { return };
+    let stock = StockList::load_builtin();
+    assert_eq!(check_game(&game, &stock), Ok(()));
+    let report = classify(&game, &stock).expect("the game folder is readable");
+    println!(
+        "changed {}, added {}, player {}, mods {:?}, unused natives {:?}",
+        report.changed.len(),
+        report.added.len(),
+        report.player.len(),
+        report.mods,
+        report.unused_natives
+    );
+    assert!(report.is_clean(), "changed {:?}, added {:?}", report.changed, report.added);
+}
