@@ -44,6 +44,7 @@ pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
+pub mod setup;
 
 pub use media::{HIDDEN, HidingSource, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};

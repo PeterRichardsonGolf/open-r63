@@ -19,6 +19,7 @@ guest-mem = { path = "../guest-mem" }
 dsound = { version = "0.1.0", path = "../dsound" }
 rs3-pad = { path = "../rs3-pad" }
 rs3-plan = { path = "../rs3-plan" }
+ue-package = { path = "../ue-package" }
 png = "0.18.1"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }

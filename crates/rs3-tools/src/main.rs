@@ -180,6 +180,11 @@ enum Command {
         #[command(subcommand)]
         command: OverlayCommand,
     },
+    /// First-start setup tools.
+    Setup {
+        #[command(subcommand)]
+        command: SetupCommand,
+    },
     /// Run a game executable translated (R2: UCC.exe). RavenShield.exe is refused (SteamStub).
     Run {
         #[arg(long, default_value = "game")]
@@ -194,6 +199,16 @@ enum Command {
         exe: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SetupCommand {
+    /// Print the stock list (`data/stock-1.60.csv`) of a stock game folder: every file's path,
+    /// size and header facts. Reads the folder only.
+    Stocklist {
+        #[arg(long, default_value = "game")]
+        game: PathBuf,
     },
 }
 
@@ -351,6 +366,15 @@ fn main() -> ExitCode {
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },
         } => play_cmd::reseed_ini(&profile, &game, overlay.as_deref(), apply).map_err(Into::into),
+        Command::Setup { command: SetupCommand::Stocklist { game } } => {
+            match rs3_launch::setup::stocklist::StockList::generate(&game) {
+                Ok(csv) => {
+                    print!("{csv}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
         Command::Run {
             game,
             overlay,
