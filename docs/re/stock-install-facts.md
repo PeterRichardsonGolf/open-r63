@@ -77,10 +77,9 @@ Stock: 114 folders and 142 files.
 
 ## Files the original game writes while playing (gap 6, the player-written set)
 
-How it was measured: a Steam install in which the original game had been played under Proton
-(training maps, no campaign started) was compared with the stock install by path, size
-and date. The run of the original on a scratch copy of the test box's install could not be
-done (the test box has no Wine or Proton). The result was cross-checked against the files the
+How it was measured: a played Steam install (the original game played on training maps, no
+campaign started; it also held hand-placed mod files) was compared with a stock install by path,
+size and date. The result was cross-checked against the files the
 1.60 code writes into Open-R63's overlay folder when it runs, since the overlay receives every
 write the game makes.
 
@@ -101,8 +100,7 @@ Written by the game (the player's, never a mod):
 
 Not changed by playing: the other stock ini files of `system/` (`Default.ini`, `DefUser.ini`,
 `R6ClassDefines.ini`, `R6Credits.ini`, `StartWithLauncher.ini`, …) kept their stock size in
-the played install. Their dates had moved, but a tool that restores the ini files also rewrote
-them there, so the dates prove nothing; the overlay captures show the game does not write them
+the played install. Their dates had been reset, so the dates prove nothing; the overlay captures show the game does not write them
 on a normal run.
 
 Corrections to the spec: the stock install has no `system/User.ini` (the user ini is
@@ -146,8 +144,8 @@ folder's `system/`.** It does not filter the names `d3d8`, `ddraw`, `dsound`, `d
   (an ASI loader such as a `winmm.dll` or `dinput8.dll` proxy) calls `LoadLibrary` on it, and a
   proxy in the game's `system/` would be loaded (above).
 
-**Consequence for setup:** the summary line "not used by Open-R63" is true for proxy DLLs and
-`.asi` files in a Community Edition pack folder imported as layers, but **not** for ones in the
-Steam folder that `rs3 play` runs from. A modded Steam folder with proxy DLLs in `system/`
-needs them hidden from the vanilla and mod profiles (the hiding of gap 4), or the loader must
-skip those names in the game's `system/`. Not yet checked by a run.
+**What setup does:** in the Steam folder's tree, setup hides every added `.dll` (proxies such
+as `d3d8`, `dsound`, `dinput8`, `winmm` and `wsock32`), every `.asi` file and the ASI loader's
+files, for all profiles. The DLL source lookup honours those hidden paths, so none of them is
+loaded. The setup summary lists them as turned off, because they would replace parts of
+Open-R63.
