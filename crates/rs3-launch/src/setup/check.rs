@@ -167,8 +167,9 @@ fn script_packages(stock: &StockList) -> impl Iterator<Item = &StockEntry> {
     })
 }
 
-/// Checks that `folder` is the 1.60 build 412 game with every stock file present (language files
-/// aside: another language ships other ones).
+/// Checks that `folder` is the 1.60 build 412 game with every stock file present. Language files
+/// (another language ships other ones) and the ini files the game rewrites (it writes them again
+/// when they are missing) are not required.
 pub fn check_game(folder: &Path, stock: &StockList) -> Result<(), CheckError> {
     let files = walk(folder).map_err(|_| CheckError::NotAGameFolder)?;
     let on_disk: HashMap<String, &Found> = files.iter().map(|f| (lower(&f.rel), f)).collect();
@@ -223,7 +224,7 @@ pub fn check_game(folder: &Path, stock: &StockList) -> Result<(), CheckError> {
 
     let missing: Vec<String> = stock
         .iter()
-        .filter(|e| !e.localised && find(&e.path).is_none())
+        .filter(|e| !e.localised && !e.player_written && find(&e.path).is_none())
         .map(|e| e.path.clone())
         .collect();
     if missing.is_empty() {
@@ -686,6 +687,26 @@ mod tests {
             check_game(dir.path(), &stock),
             Err(CheckError::Missing(vec!["Maps/Peaks.rsm".into(), "System/Default.ini".into()]))
         );
+    }
+
+    #[test]
+    fn missing_player_written_files_are_not_required() {
+        let mut stock_rows = stock_files();
+        stock_rows.push(("System/Server.ini", b"[Engine.GameInfo]\r\n".to_vec()));
+        let src = tempfile::tempdir().unwrap();
+        for (p, b) in &stock_rows {
+            write(src.path(), p, b);
+        }
+        let stock = StockList::parse(&StockList::generate(src.path()).unwrap()).unwrap();
+        assert!(stock.get("system/server.ini").unwrap().player_written);
+        for gone in ["System/RavenShield.ini", "System/Server.ini"] {
+            let dir = tempfile::tempdir().unwrap();
+            for (p, b) in &stock_rows {
+                write(dir.path(), p, b);
+            }
+            fs::remove_file(dir.path().join(gone)).unwrap();
+            assert_eq!(check_game(dir.path(), &stock), Ok(()), "{gone}");
+        }
     }
 
     #[cfg(unix)]
