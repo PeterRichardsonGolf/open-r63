@@ -5,8 +5,11 @@
 //! read-only mod layers (the last one wins), then the pristine game directory. **Every write
 //! goes to the overlay**: opening an existing game file for writing copies it into the overlay
 //! first, so `game/` is never modified.
+//!
+//! Some game paths can be hidden (see [`Vfs::with_hidden_game`]): the game tree then behaves as
+//! if it lacked them, while a layer's or the overlay's copy of the same path still resolves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::Win32Error;
@@ -40,6 +43,9 @@ pub struct Vfs {
     /// Read-only mod trees in priority order (last wins), all below the overlay.
     layers: Vec<PathBuf>,
     overlay: PathBuf,
+    /// Game paths the game tree does not show (lowercase, `/`-separated, relative to the
+    /// game root); a hidden directory hides everything under it.
+    hidden: std::sync::Arc<HashSet<String>>,
     /// Current directory below the install root, in on-disk case.
     cwd: Vec<String>,
     /// Bumped by every guest change to the file system (overlay writes, deletes, renames,
@@ -73,6 +79,7 @@ impl Vfs {
             game: game_dir.as_ref().to_path_buf(),
             layers: layers.to_vec(),
             overlay: overlay_dir.as_ref().to_path_buf(),
+            hidden: Default::default(),
             cwd: Vec::new(),
             generation: Default::default(),
         };
@@ -80,6 +87,52 @@ impl Vfs {
             .canonical(&["System".to_owned()])
             .unwrap_or_else(|| vec!["System".to_owned()]);
         vfs
+    }
+
+    /// Hides `hidden` game paths: lowercase, `/`-separated and relative to the game root
+    /// (e.g. `mods/zombies.mod`, `system/d3d8.dll`), matched case-insensitively. Only the game
+    /// tree is affected: lookups fall through as if the game lacked the path, and listings
+    /// leave it out unless a layer or the overlay has it. A hidden directory hides everything
+    /// under it.
+    pub fn with_hidden_game(mut self, hidden: HashSet<String>) -> Self {
+        self.hidden = std::sync::Arc::new(hidden);
+        self.cwd = self
+            .canonical(&["System".to_owned()])
+            .unwrap_or_else(|| vec!["System".to_owned()]);
+        self
+    }
+
+    /// Whether the game tree hides `rel` (`/`-separated, relative to the game root, any case),
+    /// itself or through a hidden directory above it.
+    pub fn hides_game(&self, rel: &str) -> bool {
+        let comps: Vec<String> = rel.split(['/', '\\']).filter(|c| !c.is_empty()).map(str::to_owned).collect();
+        self.game_hides(&comps)
+    }
+
+    /// Whether `comps` (below the install root) or a directory above them is hidden in the game.
+    fn game_hides(&self, comps: &[String]) -> bool {
+        if self.hidden.is_empty() {
+            return false;
+        }
+        let mut key = String::new();
+        for c in comps {
+            if !key.is_empty() {
+                key.push('/');
+            }
+            key.push_str(&c.to_ascii_lowercase());
+            if self.hidden.contains(&key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `comps` in one tree, as [`resolve_in`], except that the game tree lacks hidden paths.
+    fn resolve_tree(&self, base: &Path, origin: Origin, comps: &[String]) -> Option<PathBuf> {
+        if origin == Origin::Game && self.game_hides(comps) {
+            return None;
+        }
+        resolve_in(base, comps)
     }
 
     pub fn game_dir(&self) -> &Path {
@@ -189,7 +242,7 @@ impl Vfs {
         if target.is_dir()
             || self
                 .trees()
-                .any(|(base, _)| resolve_in(base, &full).is_some_and(|p| p.is_dir()))
+                .any(|(base, origin)| self.resolve_tree(base, origin, &full).is_some_and(|p| p.is_dir()))
         {
             return Err(Win32Error::ACCESS_DENIED);
         }
@@ -258,15 +311,23 @@ impl Vfs {
             return None;
         }
         let mut entries: BTreeMap<String, DirEntry> = BTreeMap::new();
-        for (base, _) in self.trees() {
-            let Some(tree_dir) = resolve_in(base, &comps) else {
+        for (base, origin) in self.trees() {
+            let Some(tree_dir) = self.resolve_tree(base, origin, &comps) else {
                 continue;
             };
             let Ok(rd) = std::fs::read_dir(tree_dir) else {
                 continue;
             };
+            let mut child = comps.clone();
+            child.push(String::new());
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
+                if origin == Origin::Game {
+                    *child.last_mut().expect("pushed above") = name.clone();
+                    if self.game_hides(&child) {
+                        continue;
+                    }
+                }
                 let path = e.path();
                 entries
                     .entry(name.to_uppercase())
@@ -285,7 +346,7 @@ impl Vfs {
         self.components(guest_path).is_some_and(|c| {
             self.trees()
                 .skip(1)
-                .any(|(base, _)| resolve_in(base, &c).is_some())
+                .any(|(base, origin)| self.resolve_tree(base, origin, &c).is_some())
         })
     }
 
@@ -406,10 +467,14 @@ impl Vfs {
     fn canonical(&self, comps: &[String]) -> Option<Vec<String>> {
         let mut out: Vec<String> = Vec::with_capacity(comps.len());
         for c in comps {
-            let name = self
-                .trees()
-                .find_map(|(base, _)| find_name(&resolve_in(base, &out)?, c))?;
-            out.push(name);
+            out.push(c.clone());
+            let name = self.trees().find_map(|(base, origin)| {
+                if origin == Origin::Game && self.game_hides(&out) {
+                    return None;
+                }
+                find_name(&resolve_in(base, &out[..out.len() - 1])?, c)
+            })?;
+            *out.last_mut().expect("pushed above") = name;
         }
         Some(out)
     }
@@ -417,7 +482,7 @@ impl Vfs {
     /// The host path and tree of the first tree that has `comps` (any spelling).
     fn join_existing(&self, comps: &[String]) -> Option<(PathBuf, Origin)> {
         self.trees()
-            .find_map(|(base, origin)| resolve_in(base, comps).map(|p| (p, origin)))
+            .find_map(|(base, origin)| self.resolve_tree(base, origin, comps).map(|p| (p, origin)))
     }
 }
 
@@ -512,5 +577,110 @@ mod listing_tests {
         std::fs::remove_file(dir.join("Engine.INI")).unwrap();
         assert_eq!(find_name(&dir, "ENGINE.ini"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// A fresh game, layer and overlay tree under the temp dir.
+    fn trees(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let b = std::env::temp_dir().join(format!("rs3-vfs-hidden-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        let (game, layer, overlay) = (b.join("game"), b.join("layer"), b.join("overlay"));
+        for d in [&game, &layer, &overlay] {
+            std::fs::create_dir_all(d.join("System")).unwrap();
+        }
+        std::fs::create_dir_all(game.join("Mods")).unwrap();
+        (game, layer, overlay)
+    }
+
+    fn hide(keys: &[&str]) -> HashSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn hidden_game_file_is_not_found() {
+        let (game, _, overlay) = trees("found");
+        std::fs::write(game.join("System/winmm.dll"), b"proxy").unwrap();
+        std::fs::write(game.join("System/Core.u"), b"core").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["system/winmm.dll"]));
+        assert_eq!(vfs.resolve_read(r"C:\RS3\System\winmm.dll"), None);
+        assert_eq!(vfs.canonical_path(r"C:\RS3\System\winmm.dll"), None);
+        assert_eq!(vfs.missing_error(r"C:\RS3\System\winmm.dll"), Win32Error::FILE_NOT_FOUND);
+        assert_eq!(vfs.resolve_read(r"C:\RS3\System\Core.u"), Some(game.join("System/Core.u")));
+    }
+
+    #[test]
+    fn hidden_game_file_is_not_listed() {
+        let (game, _, overlay) = trees("listed");
+        std::fs::write(game.join("System/winmm.dll"), b"proxy").unwrap();
+        std::fs::write(game.join("System/Core.u"), b"core").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["system/winmm.dll"]));
+        let names: Vec<String> =
+            vfs.read_dir(r"C:\RS3\System").unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Core.u"]);
+    }
+
+    #[test]
+    fn hidden_dir_hides_its_children() {
+        let (game, _, overlay) = trees("dir");
+        std::fs::create_dir_all(game.join("Mods/Zombies/System")).unwrap();
+        std::fs::write(game.join("Mods/Zombies/System/Z.u"), b"z").unwrap();
+        std::fs::write(game.join("Mods/Other.mod"), b"o").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["mods/zombies"]));
+        assert_eq!(vfs.resolve_read(r"C:\RS3\Mods\Zombies"), None);
+        assert_eq!(vfs.resolve_read(r"C:\RS3\Mods\Zombies\System\Z.u"), None);
+        assert_eq!(vfs.read_dir(r"C:\RS3\Mods\Zombies"), None);
+        let names: Vec<String> =
+            vfs.read_dir(r"C:\RS3\Mods").unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Other.mod"]);
+    }
+
+    #[test]
+    fn layer_copy_of_hidden_path_still_resolves() {
+        let (game, layer, overlay) = trees("layer");
+        std::fs::write(game.join("System/R6DeathCam_DARE.dll"), b"steam").unwrap();
+        std::fs::write(layer.join("System/R6DeathCam_DARE.dll"), b"layer").unwrap();
+        let vfs = Vfs::with_layers(&game, std::slice::from_ref(&layer), &overlay)
+            .with_hidden_game(hide(&["system/r6deathcam_dare.dll"]));
+        assert_eq!(
+            vfs.resolve_read_origin(r"C:\RS3\System\R6DeathCam_DARE.dll"),
+            Some((layer.join("System/R6DeathCam_DARE.dll"), Origin::Layer(0)))
+        );
+        let listed: Vec<DirEntry> = vfs.read_dir(r"C:\RS3\System").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].host_path, layer.join("System/R6DeathCam_DARE.dll"));
+        // The overlay may hold its own copy too, and the guest may delete that one.
+        std::fs::write(overlay.join("System/R6DeathCam_DARE.dll"), b"own").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["system/r6deathcam_dare.dll"]));
+        assert_eq!(
+            vfs.resolve_read_origin(r"C:\RS3\System\R6DeathCam_DARE.dll").map(|(_, o)| o),
+            Some(Origin::Overlay)
+        );
+        assert_eq!(vfs.delete_file(r"C:\RS3\System\R6DeathCam_DARE.dll"), Ok(()));
+        assert_eq!(vfs.resolve_read(r"C:\RS3\System\R6DeathCam_DARE.dll"), None);
+    }
+
+    #[test]
+    fn hiding_ignores_case() {
+        let (game, _, overlay) = trees("case");
+        std::fs::write(game.join("Mods/Zombies.mod"), b"z").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["mods/zombies.mod"]));
+        for p in [r"C:\RS3\Mods\Zombies.mod", r"C:\RS3\MODS\zombies.MOD", "C:/rs3/mods/ZOMBIES.mod"] {
+            assert_eq!(vfs.resolve_read(p), None, "{p}");
+        }
+        assert_eq!(vfs.read_dir(r"C:\RS3\Mods"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn an_empty_set_hides_nothing() {
+        let (game, _, overlay) = trees("empty");
+        std::fs::write(game.join("System/winmm.dll"), b"proxy").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(HashSet::new());
+        assert_eq!(vfs.resolve_read(r"C:\RS3\System\winmm.dll"), Some(game.join("System/winmm.dll")));
+        assert!(!vfs.hides_game("system/winmm.dll"));
     }
 }

@@ -104,6 +104,10 @@ pub struct PlayConfig {
     pub skip_movies: bool,
     /// Hide only the startup movies (logos, intro); the briefing and loading movies play.
     pub skip_startup_movies: bool,
+    /// Game paths this run must not see, in the guest's files and among the DLLs it loads
+    /// (lowercase, `/`-separated, relative to the game root, e.g. `system/d3d8.dll`). A mod
+    /// layer's copy of the same path still shows. Empty by default.
+    pub hidden_game_paths: std::collections::HashSet<String>,
     /// wgpu backends to use (e.g. `"vulkan"`; `"none"` forces the no-adapter path).
     pub gpu_backends: Option<String>,
     /// Window events to deliver before the given frame (scripted runs).
@@ -229,6 +233,7 @@ impl PlayConfig {
             audio: true,
             skip_movies: true,
             skip_startup_movies: false,
+            hidden_game_paths: Default::default(),
             gpu_backends: None,
             events: Vec::new(),
             screenshot_frames: Vec::new(),
@@ -311,7 +316,8 @@ fn seed_start_mod(cfg: &PlayConfig) -> Result<(), ExecError> {
         return Ok(());
     };
     let vanilla = kw.eq_ignore_ascii_case("RavenShield");
-    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir);
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
     let own = if vanilla {
         None
     } else {
@@ -347,7 +353,8 @@ fn seed_start_mod(cfg: &PlayConfig) -> Result<(), ExecError> {
 /// [`tango`]) into the overlay's `system/TangoAI.ini`. Does nothing when no layer ships that
 /// file. The layer's own file is the pack's and is never written.
 fn seed_tango_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
-    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir);
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
     let system = win_api::run::system_dir(&cfg.game_dir);
     let name = system.file_name().map_or_else(|| "system".into(), |n| n.to_string_lossy());
     let guest = format!(r"C:\RS3\{name}\TangoAI.ini");
@@ -375,7 +382,8 @@ fn seed_tango_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
 /// layer, or when the `.mod` is not ECT's Supply Drops one (warned).
 fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
-    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir);
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
     if !ectfix::enabled(&cfg.layers) {
         return unseed_ect_fix(&vfs, kw);
     }
@@ -444,7 +452,8 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         return Ok(());
     }
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
-    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir);
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
     let mod_text = mod_file_name(&vfs, kw)
         .and_then(|f| vfs.resolve_read(&format!(r"C:\RS3\Mods\{f}")))
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -1953,6 +1962,7 @@ fn run(
     pc.args = args.clone();
     pc.skip_movies = cfg.skip_movies;
     pc.skip_startup_movies = cfg.skip_startup_movies;
+    pc.hidden_game_paths = cfg.hidden_game_paths.clone();
     // The game's log is scanned from its first line: the tap sees every `*.log` write.
     devenv::logtap::install();
     let _tap = LogTapGuard;
@@ -2077,7 +2087,8 @@ fn run(
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-    );
+    )
+    .with_hidden_game(cfg.hidden_game_paths.clone());
     m.set_module_source(Box::new(HidingSource::new(Box::new(source), media::HIDDEN)));
     let budget = std::env::var("RS3_BLOCK_BUDGET")
         .ok()

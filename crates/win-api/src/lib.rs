@@ -80,6 +80,10 @@ pub struct ProcessConfig {
     /// Hide only the startup movies (`Logos.bik` and everything in `Videos\int\`): the
     /// briefing, loading and mission movies still play.
     pub skip_startup_movies: bool,
+    /// Game paths the guest must not see (see [`Vfs::with_hidden_game`]): lowercase,
+    /// `/`-separated and relative to the game root, e.g. `system/d3d8.dll`. A layer's or the
+    /// overlay's copy of the same path still shows. Empty by default.
+    pub hidden_game_paths: std::collections::HashSet<String>,
 }
 
 impl ProcessConfig {
@@ -95,6 +99,7 @@ impl ProcessConfig {
             echo_output: false,
             skip_movies: false,
             skip_startup_movies: false,
+            hidden_game_paths: Default::default(),
         }
     }
 }
@@ -242,7 +247,8 @@ type Entry = (&'static str, &'static str, x86_jit::HostFn);
 /// Installs the OS layer into `m`: its state, and every implemented function as a host
 /// function under its DLL.
 pub fn install(m: &mut Machine, cfg: ProcessConfig) {
-    let vfs = Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir);
+    let vfs = Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
     let env = cfg.env.clone();
     m.set_ext(WinState {
         cfg,
