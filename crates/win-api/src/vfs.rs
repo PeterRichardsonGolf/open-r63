@@ -93,8 +93,13 @@ impl Vfs {
     /// (e.g. `mods/zombies.mod`, `system/d3d8.dll`), matched case-insensitively. Only the game
     /// tree is affected: lookups fall through as if the game lacked the path, and listings
     /// leave it out unless a layer or the overlay has it. A hidden directory hides everything
-    /// under it.
+    /// under it. Keys are normalised first (lowercase, `\` to `/`, no leading or trailing `/`).
     pub fn with_hidden_game(mut self, hidden: HashSet<String>) -> Self {
+        let hidden = hidden
+            .into_iter()
+            .map(|k| k.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
         self.hidden = std::sync::Arc::new(hidden);
         self.cwd = self
             .canonical(&["System".to_owned()])
@@ -673,6 +678,18 @@ mod hidden_tests {
             assert_eq!(vfs.resolve_read(p), None, "{p}");
         }
         assert_eq!(vfs.read_dir(r"C:\RS3\Mods"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn hidden_keys_are_normalised() {
+        let (game, _, overlay) = trees("norm");
+        std::fs::write(game.join("System/D3D8.dll"), b"proxy").unwrap();
+        std::fs::create_dir_all(game.join("Mods/x.mod")).unwrap();
+        std::fs::write(game.join("Mods/x.mod/a.txt"), b"a").unwrap();
+        let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&[r"System\D3D8.dll", "/mods/x.mod/"]));
+        assert_eq!(vfs.resolve_read(r"C:\RS3\System\d3d8.dll"), None);
+        assert_eq!(vfs.resolve_read(r"C:\RS3\Mods\x.mod\a.txt"), None);
+        assert!(vfs.hides_game("system/d3d8.dll") && vfs.hides_game("Mods/X.mod"));
     }
 
     #[test]
