@@ -48,13 +48,13 @@ pub struct PlannedLayer {
 }
 
 impl PlannedLayer {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         Self { name: name.into(), files: Vec::new(), dirs: HashMap::new(), seen: HashSet::new() }
     }
 
     /// Adds a file. Directory spellings merge case-insensitively into the first one seen;
     /// a file whose path collides case-insensitively with an earlier one goes to `skipped`.
-    fn add(&mut self, src: &Path, rel: &Path, skipped: &mut Vec<PathBuf>) {
+    pub(crate) fn add(&mut self, src: &Path, rel: &Path, skipped: &mut Vec<PathBuf>) {
         let comps: Vec<String> =
             rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         let mut out = PathBuf::new();

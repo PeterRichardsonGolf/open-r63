@@ -28,6 +28,9 @@ pub struct SetupState {
     /// The player said they ran Steam's "Verify integrity of game files" for this folder.
     #[serde(default)]
     pub verify_confirmed: bool,
+    /// Pack folders the player chose not to import; they are not offered again.
+    #[serde(default)]
+    pub declined_packs: Vec<PathBuf>,
 }
 
 fn yes() -> bool {
@@ -44,6 +47,7 @@ impl SetupState {
             vanilla_ready: false,
             update_check: true,
             verify_confirmed: false,
+            declined_packs: Vec::new(),
         }
     }
 

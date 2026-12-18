@@ -274,7 +274,7 @@ pub fn ini_mod_keys_differ(stock_ini: &str, ini: &str) -> bool {
 }
 
 /// An ini file's text: UTF-16 with a byte order mark, else bytes as text.
-fn ini_text(bytes: &[u8]) -> String {
+pub(crate) fn ini_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         String::from_utf16_lossy(&units)

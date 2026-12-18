@@ -7,11 +7,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::check::{CheckError, FolderReport, check_game, classify};
+use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
 use super::copy::{CopyReport, child_ci, copy_missing};
 use super::state::{SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
-use crate::modimport::{GameFolderRef, StockListRef, StockRef, import_plan, plan_import_with};
+use crate::modimport::{GameFolderRef, ImportPlan, PlannedLayer, StockListRef, import_plan, plan_import_with};
 use crate::modprofile::ModProfile;
 
 /// A question setup asks the player. The answer is yes (`true`) or no.
@@ -41,6 +41,8 @@ pub struct SetupReport {
     pub vanilla_ready: bool,
     /// Bytes copied into mod layers (a modded game folder can mean about a gigabyte).
     pub layer_bytes: u64,
+    /// Pack folders whose import failed, with the reason. The rest of setup went on.
+    pub pack_errors: Vec<(PathBuf, String)>,
 }
 
 /// The check's result in plain words for the player.
@@ -53,6 +55,9 @@ pub fn check_error_text(e: &CheckError) -> String {
         CheckError::Missing(files) => format!("These files are missing: {}.", files.join(", ")),
     }
 }
+
+/// The profile made from a game folder whose changes come with no added `Mods/*.mod`.
+pub const MODDED: &str = "modded";
 
 /// Runs setup for the game folder `game` with the player data folder `data`. `answer` gets each
 /// question and returns the player's answer.
@@ -69,14 +74,25 @@ pub fn run_setup(
     let mut state = SetupState::load(data).unwrap_or_else(|| SetupState::new(game_dir.clone()));
     if state.game_dir != game_dir {
         // Another folder: what the player confirmed was about the old one.
-        state = SetupState { update_check: state.update_check, ..SetupState::new(game_dir) };
+        state = SetupState {
+            update_check: state.update_check,
+            declined_packs: std::mem::take(&mut state.declined_packs),
+            ..SetupState::new(game_dir)
+        };
     }
+    let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
     let mut asker = Asker { answer, asks: Vec::new() };
     let mut done = Done::default();
 
-    // Mods copied into the game folder: one mod profile per mod, from the folder itself.
     if !folder.mods.is_empty() {
-        import_for_setup(game, &StockListRef { list: stock, folder: game }, data, &mut asker, &mut done)?;
+        // Mods copied into the game folder: one mod profile per mod, from the folder itself.
+        let plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
+        install_plan(plan, data, &mut asker, &mut done, game_save.iter().cloned().collect())?;
+    } else if !folder.is_clean()
+        && let Some(plan) = modded_plan(game, stock, &folder)?
+    {
+        // Changes with no mod file of their own: one profile that holds them.
+        install_plan(plan, data, &mut asker, &mut done, game_save.iter().cloned().collect())?;
     }
 
     // Vanilla: the added files are hidden; a changed stock file needs Steam's Verify. Mods in the
@@ -92,32 +108,62 @@ pub fn run_setup(
         false
     };
 
-    // A Community Edition pack folder beside the game.
+    // A Community Edition pack folder beside the game. A declined one is not offered again; one
+    // that fails to import is listed and the run goes on.
+    let mut pack_errors = Vec::new();
     for pack in find_pack_folders(&game_c, &library_of(&game_c)) {
-        if !asker.ask(Ask::ImportPack(pack.clone())) {
+        if state.declined_packs.contains(&pack) {
             continue;
         }
-        let r = if folder.is_clean() {
-            import_for_setup(&pack, &GameFolderRef::new(game)?, data, &mut asker, &mut done)
-        } else {
-            // The pack is a full game folder: compare it with the stock list.
-            import_for_setup(&pack, &StockListRef { list: stock, folder: &pack }, data, &mut asker, &mut done)
-        };
-        r.map_err(|e| format!("pack folder {}: {e}", pack.display()))?;
+        if !asker.ask(Ask::ImportPack(pack.clone())) {
+            state.declined_packs.push(pack);
+            continue;
+        }
+        let r = (|| {
+            let plan = if folder.is_clean() {
+                plan_import_with(&pack, &GameFolderRef::new(game)?, None)?
+            } else {
+                // The pack is a full game folder: compare it with the stock list.
+                plan_import_with(&pack, &StockListRef { list: stock, folder: &pack }, None)?
+            };
+            // The pack's own saves and binds first, then the game folder's fill the gaps.
+            let saves = child_ci(&pack, "Save").filter(|s| s.is_dir()).into_iter().chain(game_save.clone());
+            install_plan(plan, data, &mut asker, &mut done, saves.collect())
+        })();
+        if let Err(e) = r {
+            pack_errors.push((pack, e));
+        }
     }
 
-    // The player's saves and key binds: into vanilla first, then into each new mod profile, before
-    // any profile is resolved (resolving seeds a mod profile's user.ini from vanilla).
+    // The player's saves and key binds, before any profile is resolved (resolving seeds a new mod
+    // profile's user.ini from vanilla's only when it has none). Vanilla first; files already in
+    // its overlay win. A new mod profile gets the saves and binds of the folder its mods came
+    // from (a pack's, then the game folder's), not vanilla's: those binds went with those mods.
     let mut copies = CopyReport::default();
-    if let Some(save) = child_ci(game, "Save").filter(|s| s.is_dir()) {
-        let mut overlays = vec![ModProfile::vanilla().overlay_dir(data)];
-        for name in &done.made {
-            overlays.push(ModProfile::load(data, name)?.overlay_dir(data));
+    let mut copy = |from: &Path, overlay: &Path| -> Result<(), String> {
+        let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
+        let r = copy_missing(from, &to)
+            .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;
+        copies.extend(r);
+        Ok(())
+    };
+    if let Some(save) = &game_save {
+        copy(save, &ModProfile::vanilla().overlay_dir(data))?;
+    }
+    for (name, saves) in &done.made {
+        let overlay = ModProfile::load(data, name)?.overlay_dir(data);
+        for save in saves {
+            copy(save, &overlay)?;
         }
-        for overlay in overlays {
-            let to = child_ci(&overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
-            let r = copy_missing(&save, &to).map_err(|e| format!("copying {} to {}: {e}", save.display(), to.display()))?;
-            copies.extend(r);
+    }
+    // A profile setup made in a run that stopped before its copy: its overlay is still missing.
+    if let Some(save) = &game_save {
+        for name in ModProfile::list(data) {
+            let Ok(p) = ModProfile::load(data, &name) else { continue };
+            let overlay = p.overlay_dir(data);
+            if p.made_by_setup && !overlay.exists() {
+                copy(save, &overlay)?;
+            }
         }
     }
 
@@ -130,12 +176,13 @@ pub fn run_setup(
 
     Ok(SetupReport {
         folder,
-        profiles_made: done.made,
+        profiles_made: done.made.into_iter().map(|(n, _)| n).collect(),
         profiles_refreshed: done.refreshed,
         copies,
         asks: asker.asks,
         vanilla_ready,
         layer_bytes: done.bytes,
+        pack_errors,
     })
 }
 
@@ -156,35 +203,90 @@ impl Asker<'_> {
 /// What the imports of one run did.
 #[derive(Default)]
 struct Done {
-    made: Vec<String>,
+    /// Each profile made, with the `Save/` folders its overlay is filled from, in order.
+    made: Vec<(String, Vec<PathBuf>)>,
     refreshed: Vec<String>,
     bytes: u64,
 }
 
-/// Imports `pack` as setup does. A profile that does not exist yet is made (marked as setup's).
-/// One setup made earlier is refreshed only when the player agrees; one the player made is never
-/// touched. A layer already in the data folder is replaced only when every profile using it is
-/// one the player agreed to refresh.
-fn import_for_setup(
-    pack: &Path,
-    stock: &dyn StockRef,
+/// The `CurrentMod` of the game folder's `System/RavenShield.ini` when it is not the stock game.
+fn current_mod(game: &Path) -> Option<String> {
+    let ini = child_ci(game, "System").and_then(|s| child_ci(&s, "RavenShield.ini"))?;
+    let text = ini_text(&std::fs::read(ini).ok()?);
+    text.lines().find_map(|line| {
+        let (k, v) = line.trim().split_once('=')?;
+        let v = v.trim();
+        (k.trim().eq_ignore_ascii_case("currentmod") && !v.is_empty() && !v.eq_ignore_ascii_case("ravenshield"))
+            .then(|| v.to_string())
+    })
+}
+
+/// The plan of the [`MODDED`] profile, for a changed folder with no added `Mods/*.mod`. With a
+/// changed stock file, its layer is the in-place import's (files that cannot be proven stock are
+/// copied too, since Steam's Verify will put back the stock ones). With added files only, its
+/// layer holds those files, the native code Open-R63 does not use aside. `None` when the layer
+/// would be empty.
+fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<Option<ImportPlan>, String> {
+    let profile = ModProfile {
+        name: MODDED.into(),
+        mod_keyword: current_mod(game).unwrap_or_else(|| "RavenShield".into()),
+        layers: vec![MODDED.into()],
+        hidden_gadgets: Vec::new(),
+        made_by_setup: true,
+    };
+    let mut plan = if folder.has_changed_stock() {
+        let mut plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
+        // No mod file, so the plan holds the base layer only.
+        plan.layers.truncate(1);
+        plan.layers[0].name = MODDED.into();
+        plan.profiles.clear();
+        plan
+    } else {
+        let mut layer = PlannedLayer::new(MODDED);
+        let mut skipped = Vec::new();
+        for rel in folder.added.iter().filter(|r| !folder.unused_natives.contains(r)) {
+            layer.add(&game.join(rel), Path::new(rel), &mut skipped);
+        }
+        ImportPlan {
+            layers: vec![layer],
+            profiles: Vec::new(),
+            skipped,
+            vanilla_dropped: 0,
+            changed_ini: Vec::new(),
+        }
+    };
+    if plan.layers.first().is_none_or(|l| l.files.is_empty()) {
+        return Ok(None);
+    }
+    plan.profiles.push(profile);
+    Ok(Some(plan))
+}
+
+/// Installs an import plan as setup does. A profile that does not exist yet is made (marked as
+/// setup's) and its overlay is later filled from `saves`. One setup made earlier is refreshed
+/// only when the player agrees; one the player made is never touched. A layer already in the data
+/// folder is replaced only when every profile using it is one the player agreed to refresh; a
+/// profile file that cannot be read counts as one that did not agree (with the layers it names,
+/// or every layer when even those cannot be read).
+fn install_plan(
+    mut plan: ImportPlan,
     data: &Path,
     asker: &mut Asker,
     done: &mut Done,
+    saves: Vec<PathBuf>,
 ) -> Result<(), String> {
-    let mut plan = plan_import_with(pack, stock, None)?;
-    let existing: HashMap<String, Option<ModProfile>> = ModProfile::list(data)
+    let existing: HashMap<String, Result<ModProfile, Option<Vec<String>>>> = ModProfile::list(data)
         .into_iter()
         .filter(|n| n != "vanilla")
         .map(|n| {
-            let p = ModProfile::load(data, &n).ok();
+            let p = ModProfile::load(data, &n).map_err(|_| layers_named(data, &n));
             (n, p)
         })
         .collect();
     let mut agreed = HashSet::new();
     for p in &mut plan.profiles {
         p.made_by_setup = true;
-        if let Some(Some(old)) = existing.get(&p.name)
+        if let Some(Ok(old)) = existing.get(&p.name)
             && old.made_by_setup
             && asker.ask(Ask::RefreshMod(p.name.clone()))
         {
@@ -192,20 +294,42 @@ fn import_for_setup(
         }
     }
     let replace_layer = |layer: &str| {
-        let mut users = existing.values().flatten().filter(|p| p.layers.iter().any(|l| l == layer)).peekable();
-        users.peek().is_some() && users.all(|p| agreed.contains(&p.name))
+        let mut used = false;
+        for (name, p) in &existing {
+            let uses = match p {
+                Ok(p) => p.layers.iter().any(|l| l == layer),
+                Err(Some(layers)) => layers.iter().any(|l| l == layer),
+                Err(None) => return false,
+            };
+            if uses {
+                if p.is_err() || !agreed.contains(name) {
+                    return false;
+                }
+                used = true;
+            }
+        }
+        used
     };
     let replace_profile = |name: &str| agreed.contains(name);
     let r = import_plan(plan, data, &replace_layer, &replace_profile)?;
     for name in r.profiles {
+        let made_now = done.made.iter().any(|(n, _)| *n == name);
         if !existing.contains_key(&name) {
-            done.made.push(name);
-        } else if agreed.contains(&name) && !done.made.contains(&name) && !done.refreshed.contains(&name) {
+            done.made.push((name, saves.clone()));
+        } else if agreed.contains(&name) && !made_now && !done.refreshed.contains(&name) {
             done.refreshed.push(name);
         }
     }
     done.bytes += r.bytes_copied;
     Ok(())
+}
+
+/// The `layers` a profile file names, read as plain JSON (for a file that does not load as a
+/// profile); `None` when even that fails.
+fn layers_named(data: &Path, name: &str) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(data.join("mod-profiles").join(format!("{name}.json"))).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("layers")?.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect()
 }
 
 /// The Steam library holding `game` when it sits at `<library>/steamapps/common/<folder>`.
@@ -237,7 +361,7 @@ fn is_pack(dir: &Path) -> bool {
 /// Community Edition pack folders: folders beside the game folder, in each library and in its
 /// `steamapps` and `steamapps/common`, that hold `System/Core.u` and a `Mods/*.mod` other than
 /// the stock `RavenShield.mod`. The game folder itself (or one inside it or around it) is never
-/// one. Paths are canonical, each once, in the order found.
+/// one. Paths are canonical (without a Windows `\\?\` prefix), each once, in the order found.
 pub fn find_pack_folders(game: &Path, libraries: &[PathBuf]) -> Vec<PathBuf> {
     let game = game.canonicalize().unwrap_or_else(|_| game.to_path_buf());
     let mut parents: Vec<PathBuf> = game.parent().map(Path::to_path_buf).into_iter().collect();
@@ -253,11 +377,12 @@ pub fn find_pack_folders(game: &Path, libraries: &[PathBuf]) -> Vec<PathBuf> {
         dirs.sort();
         for dir in dirs {
             let Ok(c) = dir.canonicalize() else { continue };
-            if !c.is_dir() || c.starts_with(&game) || game.starts_with(&c) || out.contains(&c) {
+            if !c.is_dir() || c.starts_with(&game) || game.starts_with(&c) {
                 continue;
             }
-            if is_pack(&c) {
-                out.push(c);
+            let shown = strip_verbatim(&c);
+            if !out.contains(&shown) && is_pack(&c) {
+                out.push(shown);
             }
         }
     }
@@ -548,5 +673,131 @@ mod tests {
         let e = run_setup(&f.game, &f.data, &f.stock, &mut yes).unwrap_err();
         assert!(e.contains("not a Rainbow Six 3 install"), "{e}");
         assert!(!f.data.exists(), "nothing written");
+    }
+
+    fn make_pack(lib: &Path, name: &str) -> PathBuf {
+        let pack = lib.join(name);
+        for (p, b) in stock_files() {
+            write(&pack, p, &b);
+        }
+        add_mod(&pack, "Zombies", "z");
+        pack.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn added_files_only_give_a_modded_profile_without_verify() {
+        let f = fixture();
+        write(&f.game, "Maps/Custom.rsm", b"custom map");
+        write(&f.game, "System/d3d8.dll", b"proxy");
+        let r = run(&f, &mut yes);
+        assert!(r.asks.is_empty(), "{:?}", r.asks);
+        assert!(r.vanilla_ready);
+        assert_eq!(r.profiles_made, [MODDED]);
+        let p = ModProfile::load(&f.data, MODDED).unwrap();
+        assert!(p.made_by_setup);
+        assert_eq!((p.mod_keyword.as_str(), p.layers.as_slice()), ("RavenShield", &[MODDED.to_string()][..]));
+        let layer = f.data.join("mods").join(MODDED);
+        assert_eq!(tree(&layer, true), [("Maps/Custom.rsm".to_string(), b"custom map".to_vec())]);
+        assert_eq!(read(f.data.join("overlays/modded/Save/Profiles/user.ini")), "theirs");
+    }
+
+    #[test]
+    fn changed_stock_without_a_mod_file_gives_a_modded_profile_and_asks_verify() {
+        let f = fixture();
+        write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
+        write(&f.game, "System/RavenShield.ini", b"[Core.System]\r\nCurrentMod=CustomOps\r\n");
+        let r = run(&f, &mut |_| false);
+        assert_eq!(r.asks, [Ask::VerifyInSteam]);
+        assert!(!r.vanilla_ready);
+        assert_eq!(r.profiles_made, [MODDED]);
+        let p = ModProfile::load(&f.data, MODDED).unwrap();
+        assert_eq!(p.mod_keyword, "CustomOps");
+        let layer = f.data.join("mods").join(MODDED);
+        assert_eq!(fs::read(layer.join("Maps/Peaks.rsm")).unwrap(), package(9, 7, 277, 500));
+        assert!(layer.join("System/RavenShield.ini").is_file());
+        // A stock path that cannot be proven stock is kept too: Verify will replace it.
+        assert!(layer.join("System/Default.ini").is_file());
+    }
+
+    #[test]
+    fn a_declined_pack_is_not_offered_again() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        let r = run(&f, &mut |_| false);
+        assert_eq!(r.asks, [Ask::ImportPack(pack.clone())]);
+        assert_eq!(SetupState::load(&f.data).unwrap().declined_packs, [pack]);
+        let r = run(&f, &mut yes);
+        assert!(r.asks.is_empty() && r.profiles_made.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn a_failed_pack_import_is_reported_and_setup_goes_on() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        write(&pack, "Mods/Vanilla.mod", b"m_szKeyword=Vanilla\n");
+        let r = run(&f, &mut yes);
+        assert_eq!(r.pack_errors.len(), 1, "{:?}", r.pack_errors);
+        assert_eq!(r.pack_errors[0].0, pack);
+        assert!(r.pack_errors[0].1.contains("vanilla"), "{}", r.pack_errors[0].1);
+        assert!(SetupState::load(&f.data).is_some(), "state saved");
+        assert_eq!(read(f.data.join("overlay/Save/Profiles/user.ini")), "theirs");
+    }
+
+    #[test]
+    fn an_interrupted_run_fills_the_overlay_next_time() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        // As if the run had stopped after making the profile, before copying the saves.
+        fs::remove_dir_all(f.data.join("overlays/zombies")).unwrap();
+        let r = run(&f, &mut yes);
+        assert!(r.profiles_made.is_empty());
+        assert_eq!(read(f.data.join("overlays/zombies/Save/Profiles/user.ini")), "theirs");
+        assert_eq!(read(f.data.join("overlays/zombies/Save/Plan/Peaks/Mission/Mine.pln")), "plan");
+    }
+
+    #[test]
+    fn pack_profile_takes_the_pack_saves_first() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        write(&pack, "Save/Profiles/user.ini", b"pack");
+        write(&pack, "Save/Plan/Custom/Mission/Pack.pln", b"pack plan");
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_made, ["zombies"]);
+        let o = f.data.join("overlays/zombies/Save");
+        assert_eq!(read(o.join("Profiles/user.ini")), "pack");
+        assert_eq!(read(o.join("Plan/Custom/Mission/Pack.pln")), "pack plan");
+        assert_eq!(read(o.join("Plan/Peaks/Mission/Mine.pln")), "plan", "the game folder's fill the gaps");
+        assert_eq!(read(f.data.join("overlay/Save/Profiles/user.ini")), "theirs");
+    }
+
+    #[test]
+    fn a_new_mod_profile_takes_its_folders_binds_not_vanillas() {
+        let f = fixture();
+        write(&f.data, "overlay/Save/Profiles/user.ini", b"mine");
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        assert_eq!(read(f.data.join("overlay/Save/Profiles/user.ini")), "mine");
+        assert_eq!(read(f.data.join("overlays/zombies/Save/Profiles/user.ini")), "theirs");
+    }
+
+    #[test]
+    fn an_unreadable_profile_keeps_shared_layers() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        // Its name field does not match its file name, so it does not load as a profile.
+        write(&f.data, "mod-profiles/other.json", br#"{"name": "wrong", "mod_keyword": "X", "layers": ["ce-base"]}"#);
+        write(&f.game, "System/Default.ini", b"[Engine.Engxne]\r\n");
+        add_mod(&f.game, "Zombies", "z2");
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_refreshed, ["zombies"]);
+        assert_eq!(read(f.data.join("mods/ce-base/System/Default.ini")), "[Engine.Engine]\r\n");
+        assert_eq!(read(f.data.join("mods/zombies/Mods/Zombies/System/Zombies.u")), "z2");
+        // A file that is not even JSON keeps every layer.
+        write(&f.data, "mod-profiles/other.json", b"not json");
+        add_mod(&f.game, "Zombies", "z3");
+        run(&f, &mut yes);
+        assert_eq!(read(f.data.join("mods/zombies/Mods/Zombies/System/Zombies.u")), "z2");
     }
 }
