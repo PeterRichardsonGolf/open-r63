@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::modprofile::{ModProfile, valid_name};
-use crate::setup::check::{FileState, file_state};
+use crate::setup::check::proven_stock_or_player;
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
@@ -26,6 +26,8 @@ pub struct ImportReport {
     pub changed_ini: Vec<PathBuf>,
     /// Layers already in `<data>/mods/` that were left as they were (`replace_existing: false`).
     pub kept: Vec<String>,
+    /// Profiles that already existed and were left as they were (`replace_existing: false`).
+    pub kept_profiles: Vec<String>,
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -269,8 +271,10 @@ impl StockRef for GameFolderRef {
 }
 
 /// The stock 1.60 file list, for a game folder with mods copied into it (`folder`, which is
-/// also the pack). A file equals stock when the list's rules say it is stock or the player's
-/// own; a game ini whose mod keys differ from stock is a mod change.
+/// also the pack). A file equals stock only when that is proven: a package or PE file whose size
+/// and header numbers match the list, or the player's own file (a game ini only with stock mod
+/// keys). Any other file at a stock path (sounds, images, text, language files) may be a mod's
+/// same-size change, so it is copied into `ce-base`.
 pub struct StockListRef<'a> {
     pub list: &'a StockList,
     pub folder: &'a Path,
@@ -290,7 +294,7 @@ impl StockRef for StockListRef<'_> {
         let root: PathBuf = comps[..at].iter().collect();
         let rel: Vec<String> =
             comps[at..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        matches!(file_state(&root, &rel.join("/"), self.list), FileState::Stock | FileState::Player)
+        proven_stock_or_player(&root, &rel.join("/"), self.list)
     }
     /// The stock list's `system/*.u` and the folder's own.
     fn system_packages(&self) -> Vec<String> {
@@ -631,8 +635,9 @@ pub fn import_pack(
 }
 
 /// [`import_pack`] against any stock reference. With `replace_existing: false` a layer that is
-/// already in `<data>/mods/` is left as it is and listed in [`ImportReport::kept`]; with `true`
-/// it is replaced once its new copy is complete.
+/// already in `<data>/mods/` and a profile that already exists are left as they are and listed
+/// in [`ImportReport::kept`] and [`ImportReport::kept_profiles`]; with `true` a layer is replaced
+/// once its new copy is complete and a profile is written again.
 pub fn import_with(
     pack: &Path,
     stock: &dyn StockRef,
@@ -651,7 +656,13 @@ pub fn import_with(
         }
         copy_layer(l, &mods_dir)?;
     }
+    let existing = ModProfile::list(data);
+    let mut kept_profiles = Vec::new();
     for p in &plan.profiles {
+        if !replace_existing && existing.contains(&p.name) {
+            kept_profiles.push(p.name.clone());
+            continue;
+        }
         p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
     }
     Ok(ImportReport {
@@ -661,6 +672,7 @@ pub fn import_with(
         vanilla_dropped: plan.vanilla_dropped,
         changed_ini: plan.changed_ini,
         kept,
+        kept_profiles,
     })
 }
 
@@ -1076,19 +1088,32 @@ mod tests {
         assert!(e.contains("inside"), "{e}");
     }
 
-    /// A small Steam folder, and the stock list made from it before anything is added.
-    fn steam_dir(tag: &str) -> (PathBuf, StockList) {
+    fn put_bytes(root: &Path, rel: &str, body: &[u8]) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    /// A small Steam folder of packages, PE files and the game's ini (files whose stock state can
+    /// be proven), plus `extra` files; and the stock list made from it before anything is added.
+    fn steam_dir_with(tag: &str, extra: &[(&str, &str)]) -> (PathBuf, StockList) {
+        use crate::setup::check::tests::{package, pe};
         let d = tmp(tag);
-        put(&d, "System/Core.u", "core");
-        put(&d, "System/Engine.u", "engine");
-        put(&d, "System/Core.dll", "dll");
-        put(&d, "System/RavenShield.exe", "exe");
+        put_bytes(&d, "System/Core.u", &package(1, 5, 412, 300));
+        put_bytes(&d, "System/Engine.u", &package(2, 9, 412, 400));
+        put_bytes(&d, "System/Core.dll", &pe(0x1234, 0x5000, 0x400));
+        put_bytes(&d, "System/RavenShield.exe", &pe(0x2345, 0x9000, 0x400));
         put(&d, "System/RavenShield.ini", &stock_ini(""));
-        put(&d, "Sounds/Same.uax", "same");
-        put(&d, "Mods/RavenShield.mod", "m_szKeyword=RavenShield\n");
-        put(&d, "Mods/NewOperative/NewOps.txt", "ops");
+        put_bytes(&d, "Sounds/Same.uax", &package(3, 2, 277, 200));
+        for (p, b) in extra {
+            put(&d, p, b);
+        }
         let list = StockList::parse(&StockList::generate(&d).unwrap()).unwrap();
         (d, list)
+    }
+
+    fn steam_dir(tag: &str) -> (PathBuf, StockList) {
+        steam_dir_with(tag, &[])
     }
 
     /// The game's `RavenShield.ini`: a setting, the stock mod keys, then `extra`.
@@ -1096,7 +1121,7 @@ mod tests {
         format!("[Engine.Engine]\r\nResolution=640x480\r\n{}\r\n{extra}", crate::setup::check::STOCK_INI_KEYS)
     }
 
-    const STEAM_FILES: usize = 8;
+    const STEAM_FILES: usize = 6;
 
     #[test]
     fn stock_list_ref_drops_stock_files() {
@@ -1231,31 +1256,85 @@ mod tests {
         let (pack, game, data) = (tmp("k2-pack"), game_dir("k2-game"), tmp("k2-data"));
         put(&pack, "system/New.u", "n");
         put(&data, "mods/ce-base/stale.txt", "old");
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&data, "mod-profiles/x.json", "the player's edit");
         let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
         assert_eq!(r.kept, ["ce-base"]);
         assert!(data.join("mods/ce-base/stale.txt").is_file());
         assert!(!data.join("mods/ce-base/system/New.u").exists());
+        assert_eq!(r.kept_profiles, ["x"]);
+        assert_eq!(fs::read_to_string(data.join("mod-profiles/x.json")).unwrap(), "the player's edit");
+        // A new layer is still copied.
+        assert!(data.join("mods/x/Mods/X.mod").is_file());
     }
 
-    /// A stock Steam folder imported in place plans nothing: every file is stock or the player's.
+    #[test]
+    fn in_place_stock_paths_that_cannot_be_proven_stock_go_to_ce_base() {
+        // Sounds, images, text and language files are listed by size only (or not compared at
+        // all): a mod's same-size change cannot be told from stock, so they are copied.
+        let (dir, list) = steam_dir_with(
+            "np-steam",
+            &[("sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
+        );
+        put(&dir, "sounds/High/x.SB0", "bbbb");
+        put(&dir, "System/R6Ammo.int", "x=2");
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert_eq!(
+            rels(layer(&plan, "ce-base")),
+            ["System/R6Ammo.int", "maps/Untouched.tga", "sounds/High/x.SB0"]
+        );
+        assert_eq!(plan.vanilla_dropped, STEAM_FILES);
+    }
+
+    #[test]
+    fn in_place_a_changed_package_header_goes_to_ce_base() {
+        use crate::setup::check::tests::package;
+        let (dir, list) = steam_dir("ph-steam");
+        put_bytes(&dir, "System/Engine.u", &package(9, 9, 412, 400));
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["System/Engine.u"]);
+        assert_eq!(plan.vanilla_dropped, STEAM_FILES - 1);
+    }
+
+    /// A stock Steam folder imported in place: packages and PE files are proven stock and left
+    /// out; only stock paths that cannot be proven (kind `Other`, language files) are planned,
+    /// all into ce-base, and no profile.
     #[test]
     #[ignore = "needs the real game folder"]
-    fn real_stock_folder_in_place_plans_nothing() {
+    fn real_stock_folder_in_place_plans_only_unprovable_files() {
         if std::env::var_os("RS3_SKIP_GAME_TESTS").is_some_and(|v| v == "1") {
             return;
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let game = std::env::var_os("RS3_GAME_DIR").map_or_else(|| root.join("game"), PathBuf::from);
         if !game.is_dir() {
-            eprintln!("real_stock_folder_in_place_plans_nothing: no game folder, skipped");
+            eprintln!("real_stock_folder_in_place_plans_only_unprovable_files: no game folder, skipped");
             return;
         }
         let list = StockList::load_builtin();
         let plan = plan_import_with(&game, &StockListRef { list: &list, folder: &game }, None).unwrap();
-        println!("dropped {}, skipped {}", plan.vanilla_dropped, plan.skipped.len());
-        assert!(rels(layer(&plan, "ce-base")).is_empty(), "{:?}", rels(layer(&plan, "ce-base")));
+        let base = layer(&plan, "ce-base");
+        let bytes: u64 = base.files.iter().map(|f| fs::metadata(&f.src).map(|m| m.len()).unwrap_or(0)).sum();
+        println!(
+            "dropped {}, skipped {}, planned {} files, {} MB",
+            plan.vanilla_dropped,
+            plan.skipped.len(),
+            base.files.len(),
+            bytes / (1024 * 1024)
+        );
+        assert_eq!(plan.layers.len(), 1);
         assert!(plan.profiles.is_empty());
-        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+        for f in &base.files {
+            let e = list.get(&f.rel.to_string_lossy()).unwrap_or_else(|| panic!("{:?} is not stock", f.rel));
+            assert!(
+                e.localised || e.kind == crate::setup::stocklist::Kind::Other,
+                "{:?} is a package or PE file and should be proven stock",
+                f.rel
+            );
+        }
+        for p in &plan.skipped {
+            println!("skipped {}", p.display());
+        }
     }
 
     /// Reads names and `.mod` text only; copies nothing.

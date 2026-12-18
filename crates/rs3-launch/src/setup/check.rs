@@ -338,13 +338,23 @@ fn state_of(f: &Found, stock: &StockList) -> FileState {
     }
 }
 
-/// The state of one file of `folder` (`rel` relative to it, in its on-disk case) against the
-/// stock list. A file that cannot be read counts as changed.
-pub(crate) fn file_state(folder: &Path, rel: &str, stock: &StockList) -> FileState {
+/// Whether a file of `folder` is proven stock or is the player's own: a package or PE file at a
+/// stock path whose size and header numbers match, or a file the game writes while playing (an
+/// ini only with stock mod keys). A stock path of kind `Other` (size alone) or one that depends on
+/// the language is never proven: a mod can change it and keep the size. Stricter than
+/// [`classify`], which counts those as stock.
+pub(crate) fn proven_stock_or_player(folder: &Path, rel: &str, stock: &StockList) -> bool {
     let full = folder.join(rel);
-    match std::fs::metadata(&full) {
-        Ok(m) if m.is_file() => state_of(&Found { rel: rel.replace('\\', "/"), full, size: m.len() }, stock),
-        _ => FileState::Changed,
+    let Ok(m) = std::fs::metadata(&full) else { return false };
+    if !m.is_file() {
+        return false;
+    }
+    let f = Found { rel: rel.replace('\\', "/"), full, size: m.len() };
+    match stock.get(&f.rel) {
+        Some(e) if e.player_written => player_or_changed(&f) == FileState::Player,
+        Some(e) if e.localised || e.kind == Kind::Other => false,
+        Some(_) => state_of(&f, stock) == FileState::Stock,
+        None => state_of(&f, stock) == FileState::Player,
     }
 }
 
@@ -404,13 +414,13 @@ pub fn classify(folder: &Path, stock: &StockList) -> Result<FolderReport, String
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
     /// A package header that `PackageSummary::parse` accepts: version 118, licensee 14, `exports`
     /// exports, one generation, GUID `guid`, saved build `build`, padded to `len` bytes.
-    fn package(guid: u8, exports: u32, build: u32, len: usize) -> Vec<u8> {
+    pub(crate) fn package(guid: u8, exports: u32, build: u32, len: usize) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&0x9E2A_83C1u32.to_le_bytes());
         b.extend_from_slice(&118u16.to_le_bytes());
@@ -429,7 +439,7 @@ mod tests {
     }
 
     /// The first bytes of a PE32 file with this `TimeDateStamp` and `SizeOfImage`.
-    fn pe(stamp: u32, size: u32, len: usize) -> Vec<u8> {
+    pub(crate) fn pe(stamp: u32, size: u32, len: usize) -> Vec<u8> {
         let mut b = vec![0u8; len.max(0x200)];
         b[0..2].copy_from_slice(b"MZ");
         b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
