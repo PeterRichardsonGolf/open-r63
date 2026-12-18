@@ -83,7 +83,8 @@ impl SetupState {
     }
 }
 
-/// Every regular file under `game` with its size and modified time; symbolic links are skipped.
+/// Every regular file under `game` with its size and modified time. A link to a file counts as
+/// that file (as setup's check reads it); links to folders are not followed.
 pub fn scan_folder(game: &Path) -> io::Result<Scan> {
     let mut out = Scan::new();
     let mut todo = vec![(game.to_path_buf(), String::new())];
@@ -97,6 +98,11 @@ pub fn scan_folder(game: &Path) -> io::Result<Scan> {
                 todo.push((item.path(), rel));
             } else if meta.is_file() {
                 out.insert(rel, (meta.len(), mtime_secs(&meta)));
+            } else if meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::metadata(item.path())
+                && target.is_file()
+            {
+                out.insert(rel, (target.len(), mtime_secs(&target)));
             }
         }
     }

@@ -71,7 +71,7 @@ impl ModuleSource for LayeredSource {
         {
             return Some(bytes);
         }
-        if self.vfs.hides_game(&format!("system/{dll}")) {
+        if self.vfs.hides_game_in("system", dll) {
             return None;
         }
         self.inner.bytes(dll)
