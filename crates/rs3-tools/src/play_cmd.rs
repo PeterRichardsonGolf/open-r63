@@ -7,7 +7,8 @@ use rs3_launch::modprofile::ModProfile;
 use rs3_launch::{Backend, PadMode, PlayConfig, RendererKind};
 
 pub struct Options {
-    pub game: PathBuf,
+    /// `--game`; without it, the folder `rs3 setup` remembered (see `resolve_game`).
+    pub game: Option<PathBuf>,
     pub overlay: Option<PathBuf>,
     pub headless: bool,
     pub frames: Option<u64>,
@@ -69,6 +70,14 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         return run_profiled();
     }
     let mut o = o;
+    let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
+    let vanilla = o.replay.is_none() && o.profile.as_deref().is_none_or(|p| p == "vanilla");
+    if game.folder_changed {
+        eprintln!("The game folder changed since setup (mods added or a Steam update): run `rs3 setup` again.");
+    }
+    if vanilla && !game.vanilla_ready {
+        return Err("Run Steam's Verify integrity of game files, then `rs3 setup` again.".into());
+    }
     let replay = match o.replay.take() {
         Some(dir) => Some(prepare_replay(&mut o, &dir)?),
         None => None,
@@ -94,13 +103,16 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         )?
     };
     eprintln!(
-        "launch: profile={} layers=[{}] start_mod={} overlay={}",
+        "launch: game={} hidden={} profile={} layers=[{}] start_mod={} overlay={}",
+        game.game_dir.display(),
+        game.hidden_game_paths.len(),
         o.profile.as_deref().unwrap_or("-"),
         layers.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", "),
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
-    let mut cfg = PlayConfig::new(&o.game, &overlay);
+    let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
+    cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
     // The profile's hidden gadget descriptions (the gear menus do not offer them).
@@ -444,14 +456,22 @@ pub fn mods_ect_fix(
 /// `rs3 mods import`: copy the pack into layers, write profiles, print the report.
 pub fn mods_import(
     pack: &std::path::Path,
-    game: &std::path::Path,
+    game: Option<&std::path::Path>,
     ect: Option<&std::path::Path>,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
-    let r = rs3_launch::modimport::import_pack(pack, game, &data, ect)?;
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
+    let game = game.as_path();
+    // The same reference as setup: the game folder when it is the clean stock game, else the
+    // stock list over the pack (a full game folder).
+    let stock = rs3_launch::setup::stocklist::StockList::load_builtin();
+    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect)?;
     println!("layers:   {}", r.layers.join(", "));
     println!("profiles: {}", r.profiles.join(", "));
     println!("vanilla overrides left out: {}", r.vanilla_dropped);
+    for p in &r.changed_ini {
+        println!("game ini changed by a mod, copied into ce-base: {}", p.display());
+    }
     println!("skipped:  {}", r.skipped.len());
     for p in r.skipped.iter().take(20) {
         println!("  {}", p.display());
@@ -465,11 +485,13 @@ pub fn mods_import(
 /// `rs3 overlay reseed-ini`: the merge of the profile's layer ini with the player's changes.
 pub fn reseed_ini(
     profile: &str,
-    game: &std::path::Path,
+    game: Option<&std::path::Path>,
     overlay: Option<&std::path::Path>,
     apply: bool,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
+    let game = game.as_path();
     let p = ModProfile::load(&data, profile)?;
     let layers = p.resolve_layers(&data)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
@@ -627,6 +649,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["base".into(), "pack".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
         .save(d.path())
         .unwrap();
@@ -668,7 +691,7 @@ mod tests {
     #[test]
     fn mods_list_prints_one_line_per_profile() {
         let d = tempfile::tempdir().unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new() }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
             .save(d.path())
             .unwrap();
         assert_eq!(
@@ -681,7 +704,7 @@ mod tests {
     fn headless_profile_keeps_layers_but_not_the_players_overlay() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new() }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
             .save(d.path())
             .unwrap();
         let run = std::path::Path::new(".run");

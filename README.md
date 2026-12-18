@@ -52,13 +52,16 @@ cargo build --release
 
 The binary is `target/release/rs3`. The commands below assume you are in the repository folder and that `rs3` is `target/release/rs3`.
 
-**Run.** Point `--game` at the game's install folder, the one that holds `system/` and `Maps/` (the default is `./game`):
+**Run.** First run setup once, then play:
 
 ```sh
-target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold"
+target/release/rs3 setup
+target/release/rs3 play
 ```
 
-`rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
+`rs3 setup` finds the game in your Steam libraries (or asks for its folder, the one that holds `System/` and `Maps/`; `--game <folder>` names it). It checks that the folder holds version 1.60, makes a mod profile for each mod it finds there, offers to import a Community Edition pack found next to the game, and remembers the folder, so `rs3 play` needs no `--game`. Add-on DLLs in the game folder (such as a `d3d8.dll` or an `.asi` plugin) are turned off for Open-R63, since they would replace parts of it. If stock files were changed, vanilla starts only after Steam's "Verify integrity of game files" and another `rs3 setup`. `--yes` answers every question yes, except copying a mod profile's files again, which needs an answer typed in. Run `rs3 setup` again after adding mods or a Steam update; `rs3 play` says when the folder changed. Each run also fills in save files missing from the profiles setup made, so a save deleted in Open-R63 can come back after `rs3 setup`.
+
+`rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
 
 **Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 

@@ -106,7 +106,10 @@ fn start(m: &mut Machine, cfg: ProcessConfig) -> Result<u32, ExecError> {
         )));
     }
     let system = system_dir(&cfg.game_dir);
-    let source = DirSource::new(&system);
+    let source = HidingDirSource {
+        inner: DirSource::new(&system),
+        vfs: crate::Vfs::new(&cfg.game_dir, &cfg.overlay_dir).with_hidden_game(cfg.hidden_game_paths.clone()),
+    };
     let bytes = x86_jit::ModuleSource::bytes(&source, &exe)
         .ok_or_else(|| ExecError::Host(format!("{exe} not found in {}", system.display())))?;
     crate::install(m, cfg);
@@ -125,5 +128,44 @@ fn start(m: &mut Machine, cfg: ProcessConfig) -> Result<u32, ExecError> {
     match m.call(entry, &[]) {
         Ok(code) | Err(ExecError::Exit(code)) => Ok(code),
         Err(e) => Err(e),
+    }
+}
+
+/// The game's `System/` DLLs, except those the hidden game paths hide (see
+/// [`crate::Vfs::with_hidden_game`]).
+struct HidingDirSource {
+    inner: DirSource,
+    vfs: crate::Vfs,
+}
+
+impl x86_jit::ModuleSource for HidingDirSource {
+    fn bytes(&self, dll: &str) -> Option<Vec<u8>> {
+        if self.vfs.hides_game_in("system", dll) {
+            return None;
+        }
+        x86_jit::ModuleSource::bytes(&self.inner, dll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x86_jit::ModuleSource;
+
+    #[test]
+    fn a_hidden_system_dll_is_not_served() {
+        let b = std::env::temp_dir().join(format!("rs3-run-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::create_dir_all(b.join("game/System")).unwrap();
+        std::fs::write(b.join("game/System/winmm.dll"), b"proxy").unwrap();
+        std::fs::write(b.join("game/System/Core.dll"), b"core").unwrap();
+        let hidden = ["system/winmm.dll".to_string()].into_iter().collect();
+        let source = HidingDirSource {
+            inner: DirSource::new(b.join("game/System")),
+            vfs: crate::Vfs::new(b.join("game"), b.join("overlay")).with_hidden_game(hidden),
+        };
+        assert_eq!(source.bytes("WINMM.dll"), None);
+        assert_eq!(source.bytes("Core.dll"), Some(b"core".to_vec()));
+        let _ = std::fs::remove_dir_all(&b);
     }
 }

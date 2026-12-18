@@ -131,6 +131,12 @@ pub fn seed_source(game: &Path, layers: &[PathBuf], rel: &[&str]) -> Option<(Pat
         })
 }
 
+/// The game's stock defaults, `<system>/Default.ini`, for a game folder without its own
+/// `RavenShield.ini` (the original game makes it from them on its first start).
+fn default_ini(game: &Path, sys: &str) -> Option<(PathBuf, String)> {
+    find_ci(game, &[sys, "Default.ini"]).filter(|p| p.is_file()).map(|p| (p, "game".to_string()))
+}
+
 /// The `system` folder's name in the game install (its own spelling).
 fn system_name(game: &Path) -> String {
     win_api::run::system_dir(game)
@@ -203,6 +209,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
     let record = out_dir.join(format!("{INI}{RECORD}"));
     let rel = [sys.as_str(), INI];
     let (src, from) = seed_source(game, layers, &rel)
+        .or_else(|| default_ini(game, &sys))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{sys}/{INI} not found")))?;
     let wanted = seed_text(&read_text(&src)?, game, &sys, layers);
     let write = |text: &str, from: &str| -> io::Result<()> {
@@ -218,6 +225,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
     let have_hash = fingerprint(&have);
     let vanilla = || {
         seed_source(game, &[], &rel)
+            .or_else(|| default_ini(game, &sys))
             .and_then(|(p, _)| read_text(&p).ok())
             .map(|v| seed_text(&v, game, &sys, layers))
     };
@@ -569,6 +577,17 @@ mod tests {
         let got = seed_overlay_ini(&game, &[layer], &overlay).unwrap();
         assert_eq!(got, Seeded::Created { from: "game".into() });
         assert_eq!(overlay_ini(&overlay), windowed(VANILLA));
+    }
+
+    #[test]
+    fn a_game_without_its_ini_seeds_from_default_ini() {
+        let (game, layer, overlay) = tree("default");
+        fs::remove_file(game.join("system/RavenShield.ini")).unwrap();
+        fs::write(game.join("system/Default.ini"), VANILLA).unwrap();
+        let got = seed_overlay_ini(&game, &[layer], &overlay).unwrap();
+        assert_eq!(got, Seeded::Created { from: "game".into() });
+        assert_eq!(overlay_ini(&overlay), windowed(VANILLA));
+        assert!(!game.join("system/RavenShield.ini").exists(), "the game folder is not written");
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub const LAYERED: &[&str] = &["snddsound3ddll_ret.dll", "r6menusong_dare.dll", 
 /// A module source that serves the [`LAYERED`] DLLs from the overlay or a mod layer first, so a
 /// mod's copy replaces the game's. Everything else, and these names when no layer or overlay
 /// has one, comes from `inner` (the game's `System/`): other game DLLs stay the game's own.
+/// A DLL whose `system/` path is hidden (see [`LayeredSource::with_hidden_game`]) is never
+/// served from `inner`.
 pub struct LayeredSource {
     inner: Box<dyn ModuleSource>,
     vfs: Vfs,
@@ -50,6 +52,13 @@ pub struct LayeredSource {
 impl LayeredSource {
     pub fn new(inner: Box<dyn ModuleSource>, game: &Path, layers: &[std::path::PathBuf], overlay: &Path) -> Self {
         Self { inner, vfs: Vfs::with_layers(game, layers, overlay) }
+    }
+
+    /// Hides these game paths (as [`Vfs::with_hidden_game`]): a hidden `system/<dll>` is not
+    /// served from the game, while a layer's or the overlay's copy of a [`LAYERED`] DLL still is.
+    pub fn with_hidden_game(mut self, hidden: std::collections::HashSet<String>) -> Self {
+        self.vfs = self.vfs.with_hidden_game(hidden);
+        self
     }
 }
 
@@ -61,6 +70,9 @@ impl ModuleSource for LayeredSource {
             && let Ok(bytes) = std::fs::read(path)
         {
             return Some(bytes);
+        }
+        if self.vfs.hides_game_in("system", dll) {
+            return None;
         }
         self.inner.bytes(dll)
     }
@@ -129,5 +141,26 @@ mod tests {
             &overlay,
         );
         assert_eq!(src.bytes("snddsound3ddll_ret.dll").unwrap(), b"steam");
+    }
+
+    #[test]
+    fn hidden_game_dlls_are_not_served_but_a_layer_copy_is() {
+        let (game, layer) = tree("hidden");
+        fs::write(game.join("System/winmm.dll"), "proxy").unwrap();
+        fs::write(game.join("System/R6DeathCam_DARE.dll"), "steam").unwrap();
+        fs::write(layer.join("system/R6DeathCam_DARE.dll"), "deathcam").unwrap();
+        let overlay = game.parent().unwrap().join("overlay");
+        let hidden = ["system/winmm.dll", "system/r6deathcam_dare.dll"].map(String::from).into();
+        let src = LayeredSource::new(
+            game_source(&[("winmm.dll", "proxy"), ("R6DeathCam_DARE.dll", "steam"), ("r6game.dll", "game")]),
+            &game,
+            &[layer],
+            &overlay,
+        )
+        .with_hidden_game(hidden);
+        assert_eq!(src.bytes("winmm.dll"), None, "hidden in the game");
+        assert_eq!(src.bytes("WINMM.DLL"), None, "any case");
+        assert_eq!(src.bytes("r6deathcam_dare.dll").unwrap(), b"deathcam", "the layer's copy");
+        assert_eq!(src.bytes("r6game.dll").unwrap(), b"game");
     }
 }

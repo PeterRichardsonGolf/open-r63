@@ -19,11 +19,14 @@ guest-mem = { path = "../guest-mem" }
 dsound = { version = "0.1.0", path = "../dsound" }
 rs3-pad = { path = "../rs3-pad" }
 rs3-plan = { path = "../rs3-plan" }
+ue-package = { path = "../ue-package" }
 png = "0.18.1"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
 libc = "0.2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
@@ -32,7 +35,6 @@ iced-x86 = { version = "1.21", default-features = false, features = ["std", "dec
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
 jpeg-decoder = "0.3.2"
 rs3-re = { path = "../rs3-re" }
-ue-package = { path = "../ue-package" }
 pe-loader = { path = "../pe-loader" }
 tempfile = "3"
 

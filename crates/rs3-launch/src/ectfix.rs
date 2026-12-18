@@ -203,7 +203,7 @@ mod tests {
         let d = tmp("install");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new() }.save(&d).unwrap();
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), made_by_setup: false }.save(&d).unwrap();
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(ModProfile::load(&d, "sd").unwrap().layers, [LAYER]);
@@ -217,7 +217,7 @@ mod tests {
         let d = tmp("ini");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new() }.save(&d).unwrap();
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), made_by_setup: false }.save(&d).unwrap();
         install(&d, &pkg, "sd", None).unwrap();
         let ini = d.join("mods/ect-fix/system/ECTFix.ini");
         let text = std::fs::read_to_string(&ini).unwrap();

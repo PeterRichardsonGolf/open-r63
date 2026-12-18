@@ -1,11 +1,17 @@
 //! `rs3 mods import`: turns a Community Edition pack (and optionally ECT) into mod layers
 //! under `<data>/mods/` plus one launch profile per mod. Planning (`plan_import`) only reads
 //! file names and `.mod` text; `import_pack` executes a plan by copying.
+//!
+//! The pack is compared with a stock reference ([`StockRef`]): a clean game folder
+//! ([`GameFolderRef`], the pack is a separate folder) or the stock 1.60 file list
+//! ([`StockListRef`], the pack is the game folder itself, with the mods copied into it).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::modprofile::{ModProfile, valid_name};
+use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
+use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
 #[derive(Debug, Default)]
@@ -13,8 +19,17 @@ pub struct ImportReport {
     pub layers: Vec<String>,
     pub profiles: Vec<String>,
     pub skipped: Vec<PathBuf>,
-    /// Pack files left out because the game already has a file at that path.
+    /// Pack files left out because they equal the stock reference (or are the player's own).
     pub vanilla_dropped: usize,
+    /// The game's ini files whose mod keys (package paths, mods) differ from the stock ones: a
+    /// mod changed them, so they went into `ce-base`.
+    pub changed_ini: Vec<PathBuf>,
+    /// Layers already in `<data>/mods/` that were left as they were (`replace_existing: false`).
+    pub kept: Vec<String>,
+    /// Profiles that already existed and were left as they were (`replace_existing: false`).
+    pub kept_profiles: Vec<String>,
+    /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
+    pub bytes_copied: u64,
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -33,13 +48,13 @@ pub struct PlannedLayer {
 }
 
 impl PlannedLayer {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         Self { name: name.into(), files: Vec::new(), dirs: HashMap::new(), seen: HashSet::new() }
     }
 
     /// Adds a file. Directory spellings merge case-insensitively into the first one seen;
     /// a file whose path collides case-insensitively with an earlier one goes to `skipped`.
-    fn add(&mut self, src: &Path, rel: &Path, skipped: &mut Vec<PathBuf>) {
+    pub(crate) fn add(&mut self, src: &Path, rel: &Path, skipped: &mut Vec<PathBuf>) {
         let comps: Vec<String> =
             rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         let mut out = PathBuf::new();
@@ -67,6 +82,8 @@ pub struct ImportPlan {
     pub profiles: Vec<ModProfile>,
     pub skipped: Vec<PathBuf>,
     pub vanilla_dropped: usize,
+    /// See [`ImportReport::changed_ini`].
+    pub changed_ini: Vec<PathBuf>,
 }
 
 /// The profile of the pack's `SupplyDrop.mod`: blueq's guide calls the pack "the Overhaul
@@ -110,6 +127,29 @@ fn rel_key(rel: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// The lowercase stem of a `system/<name>.u` key (a script package of the base `system/`).
+fn system_package(key: &str) -> Option<String> {
+    let (dir, name) = key.split_once('/')?;
+    let name = name.strip_suffix(".u")?;
+    (dir == "system" && !name.contains('/')).then(|| name.to_string())
+}
+
+/// A file an import never copies: programs, ASI plugins, backups, logs and proxy DLLs.
+pub(crate) fn ext_skipped(rel: &Path) -> bool {
+    let ext = lower_ext(rel);
+    NEVER_COPIED.contains(&ext.as_str()) || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
+}
+
+/// A game ini (`key`, a player-written path) at `abs` whose mod keys (package paths, mods) differ
+/// from the stock ones: a mod changed it. Only `system/RavenShield.ini` has stock mod keys.
+fn ini_mod_keys_changed(key: &str, abs: &Path) -> bool {
+    if !key.ends_with(".ini") {
+        return false;
+    }
+    let stock = if key == "system/ravenshield.ini" { STOCK_INI_KEYS } else { "" };
+    std::fs::read(abs).is_ok_and(|b| ini_mod_keys_differ(stock, &ini_text(&b)))
 }
 
 /// All files under `root` as (relative, absolute), in a deterministic (name-sorted) walk.
@@ -184,31 +224,137 @@ fn parse_mod(path: &Path) -> Result<ModInfo, String> {
     Ok(ModInfo { keyword, extra_folders, description_packages, extra_mod_maps })
 }
 
-/// Decides which source file goes to which layer-relative path, which profiles to write
-/// and which files to leave out. Reads file names and `.mod` text only.
-pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<ImportPlan, String> {
-    let canon = |p: &Path| p.canonicalize().map_err(|e| format!("{}: {e}", p.display()));
+/// What the pack is compared with. Keys are relative paths, lowercased, with `/`.
+pub trait StockRef {
+    /// A stock file exists at this path.
+    fn has(&self, rel_key: &str) -> bool;
+    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one.
+    fn same(&self, rel_key: &str, rel: &Path, abs: &Path) -> bool;
+    /// The lowercase stems of the stock `system/*.u` script packages.
+    fn system_packages(&self) -> Vec<String>;
+    /// Whether `pack` can be imported against this reference.
+    fn check_pack(&self, _pack: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// The pack is the game folder itself: its `Save/` is the player's, never a mod's.
+    fn in_place(&self) -> bool {
+        false
+    }
+}
+
+fn canon(p: &Path) -> Result<PathBuf, String> {
+    p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// A separate pack must not be the game folder, inside it, or contain it.
+pub(crate) fn pack_guard(pack: &Path, game: &Path) -> Result<(), String> {
     let (cg, cp) = (canon(game)?, canon(pack)?);
     if cg.starts_with(&cp) || cp.starts_with(&cg) {
         return Err(format!("game folder {} is the pack, inside it, or contains it", game.display()));
     }
-    let vanilla: HashMap<String, PathBuf> =
-        walk(game)?.into_iter().map(|(r, a)| (rel_key(&r), a)).collect();
-    if !vanilla.contains_key("system/core.u") {
-        return Err(format!("{} is not a game folder: no system/Core.u", game.display()));
+    Ok(())
+}
+
+/// A clean game folder: a pack file equals stock when the game has the same bytes at that path.
+pub struct GameFolderRef {
+    game: PathBuf,
+    files: HashMap<String, PathBuf>,
+}
+
+impl GameFolderRef {
+    pub fn new(game: &Path) -> Result<Self, String> {
+        canon(game)?;
+        let files: HashMap<String, PathBuf> =
+            walk(game)?.into_iter().map(|(r, a)| (rel_key(&r), a)).collect();
+        if !files.contains_key("system/core.u") {
+            return Err(format!("{} is not a game folder: no system/Core.u", game.display()));
+        }
+        Ok(Self { game: game.to_path_buf(), files })
     }
+}
+
+impl StockRef for GameFolderRef {
+    fn has(&self, rel_key: &str) -> bool {
+        self.files.contains_key(rel_key)
+    }
+    fn same(&self, rel_key: &str, _rel: &Path, abs: &Path) -> bool {
+        self.files.get(rel_key).is_some_and(|orig| same_bytes(abs, orig))
+    }
+    fn system_packages(&self) -> Vec<String> {
+        self.files.keys().filter_map(|k| system_package(k)).collect()
+    }
+    fn check_pack(&self, pack: &Path) -> Result<(), String> {
+        pack_guard(pack, &self.game)
+    }
+}
+
+/// The stock 1.60 file list, for a game folder with mods copied into it (`folder`, which is
+/// also the pack). A file equals stock only when that is proven: a package or PE file whose size
+/// and header numbers match the list, or the player's own file (a game ini only with stock mod
+/// keys). Any other file at a stock path (sounds, images, text, language files) may be a mod's
+/// same-size change, so it is copied into `ce-base`.
+pub struct StockListRef<'a> {
+    pub list: &'a StockList,
+    pub folder: &'a Path,
+}
+
+impl StockRef for StockListRef<'_> {
+    /// Listed, or a file the game writes while playing (listed or not; logs anywhere).
+    fn has(&self, rel_key: &str) -> bool {
+        self.list.get(rel_key).is_some() || is_player_written_path(rel_key) || rel_key.ends_with(".log")
+    }
+    fn same(&self, _rel_key: &str, rel: &Path, _abs: &Path) -> bool {
+        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        proven_stock_or_player(self.folder, &rel.join("/"), self.list)
+    }
+    /// The stock list's `system/*.u` (the folder's own are the pack's, which the planner adds).
+    fn system_packages(&self) -> Vec<String> {
+        self.list.iter().filter_map(|e| system_package(&rel_key(Path::new(&e.path)))).collect()
+    }
+    fn check_pack(&self, pack: &Path) -> Result<(), String> {
+        if canon(pack)? != canon(self.folder)? {
+            return Err(format!(
+                "{} is not the folder the stock list is compared with ({})",
+                pack.display(),
+                self.folder.display()
+            ));
+        }
+        Ok(())
+    }
+    fn in_place(&self) -> bool {
+        true
+    }
+}
+
+/// Decides which source file goes to which layer-relative path, which profiles to write
+/// and which files to leave out, against a clean game folder. Reads file names and `.mod` text
+/// (and, for files at a stock path, their bytes) only.
+pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<ImportPlan, String> {
+    pack_guard(pack, game)?;
+    plan_checked(pack, &GameFolderRef::new(game)?, ect)
+}
+
+/// [`plan_import`] against any stock reference.
+pub fn plan_import_with(
+    pack: &Path,
+    stock: &dyn StockRef,
+    ect: Option<&Path>,
+) -> Result<ImportPlan, String> {
+    stock.check_pack(pack)?;
+    plan_checked(pack, stock, ect)
+}
+
+/// [`plan_import_with`] once the pack is known to suit the reference.
+pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>) -> Result<ImportPlan, String> {
+    let in_place = stock.in_place();
     let mut vanilla_dropped = 0;
+    let mut changed_ini = Vec::new();
     let files = walk(pack)?;
     // Script packages the game or the pack's base `system/` already provides.
-    let sys_pkgs: HashSet<String> = vanilla
-        .keys()
-        .cloned()
-        .chain(files.iter().map(|(r, _)| rel_key(r)))
-        .filter_map(|k| {
-            let (dir, name) = k.split_once('/')?;
-            let name = name.strip_suffix(".u")?;
-            (dir == "system" && !name.contains('/')).then(|| name.to_string())
-        })
+    let sys_pkgs: HashSet<String> = stock
+        .system_packages()
+        .into_iter()
+        .chain(files.iter().filter_map(|(r, _)| system_package(&rel_key(r))))
         .collect();
     let paired: HashSet<String> = files
         .iter()
@@ -222,24 +368,26 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
     let mut mods: Vec<(String, PathBuf, PathBuf, ModInfo)> = Vec::new();
     let mut mod_dir_files: Vec<(PathBuf, PathBuf)> = Vec::new();
 
-    let ext_skipped = |rel: &Path| {
-        let ext = lower_ext(rel);
-        NEVER_COPIED.contains(&ext.as_str())
-            || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
-    };
 
     let add_base = |rel: &Path,
                     abs: &PathBuf,
                     base: &mut PlannedLayer,
                     skipped: &mut Vec<PathBuf>,
-                    dropped: &mut usize| {
+                    dropped: &mut usize,
+                    changed_ini: &mut Vec<PathBuf>| {
+        let key = rel_key(rel);
+        // A file equal to stock is left out (counted), whatever its type.
+        if stock.has(&key) && stock.same(&key, rel, abs) {
+            *dropped += 1;
+            return;
+        }
         if ext_skipped(rel) {
             skipped.push(abs.clone());
             return;
         }
-        // A file at a vanilla path: an identical copy is left out (counted); a changed one is
-        // the pack's own version (textures, sounds, scripts, R6ClassDefines.ini) and goes in,
-        // except a changed DLL, which is listed (R6GameService.dll: decided with online play).
+        // A changed file at a vanilla path is the pack's own version (textures, sounds,
+        // scripts, R6ClassDefines.ini) and goes in, except a changed DLL, which is listed
+        // (R6GameService.dll: decided with online play).
         let dare = lower_ext(rel) == "dll"
             && lower_components(rel).len() == 2
             && lower_components(rel)[0] == "system"
@@ -248,12 +396,13 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
             base.add(abs, rel, skipped);
             return;
         }
-        if let Some(orig) = vanilla.get(&rel_key(rel)) {
-            if same_bytes(abs, orig) {
-                *dropped += 1;
-            } else if lower_ext(rel) == "dll" {
+        if stock.has(&key) {
+            if lower_ext(rel) == "dll" {
                 skipped.push(abs.clone());
             } else {
+                if is_player_written_path(&key) && ini_mod_keys_changed(&key, abs) {
+                    changed_ini.push(abs.clone());
+                }
                 base.add(abs, rel, skipped);
             }
             return;
@@ -269,15 +418,16 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
         let top = rel.components().next().unwrap().as_os_str().to_string_lossy().to_ascii_lowercase();
         let depth = rel.components().count();
         match top.as_str() {
-            // The pack's plans are content; its profiles (user.ini) would replace the player's.
-            "save" if depth > 2 && lower_components(rel)[1] == "plan" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped);
+            // A separate pack's plans are content; its profiles (user.ini) would replace the
+            // player's. In the game folder itself, all of `Save/` is the player's.
+            "save" if !in_place && depth > 2 && lower_components(rel)[1] == "plan" => {
+                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
             }
             "save" | "song-tool" => {}
             "mods" if depth == 1 => skipped.push(abs.clone()),
             // Custom operatives: base files, new to vanilla only (like any other base path).
             "mods" if depth > 2 && lower_components(rel)[1] == "newoperative" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped);
+                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
             }
             "mods" if depth == 2 => {
                 let name = rel.file_name().unwrap().to_string_lossy().to_ascii_lowercase();
@@ -290,7 +440,12 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
                     // profile would load it, and it names `R6headmic`, which the pack no
                     // longer ships.
                     if name == "ravenshield.mod" {
-                        skipped.push(abs.clone());
+                        let key = rel_key(rel);
+                        if stock.has(&key) && stock.same(&key, rel, abs) {
+                            vanilla_dropped += 1;
+                        } else {
+                            skipped.push(abs.clone());
+                        }
                         continue;
                     }
                     let info = parse_mod(abs)?;
@@ -310,7 +465,7 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
                 }
             }
             "mods" => mod_dir_files.push((rel.clone(), abs.clone())),
-            _ => add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped),
+            _ => add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini),
         }
     }
 
@@ -384,7 +539,7 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
         if profiles.iter().any(|p: &ModProfile| p.name == name) {
             return Err(format!("two mods map to profile {name}"));
         }
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new() });
+        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), made_by_setup: false });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -420,9 +575,39 @@ pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<Impor
             mod_keyword: "RavenShield".into(),
             layers: vec!["ect".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         });
     }
-    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped })
+    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini })
+}
+
+/// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
+/// systems ignore case); `None` when there is none.
+fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = mods_dir.join(name);
+    if exact.is_dir() {
+        return Some(exact);
+    }
+    let mut hits: Vec<PathBuf> = std::fs::read_dir(mods_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name) && e.path().is_dir())
+        .map(|e| e.path())
+        .collect();
+    hits.sort();
+    hits.into_iter().next()
+}
+
+/// Puts back a layer whose swap was cut short: its backup `.<name>.old` is there and the layer
+/// itself is not.
+fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
+    let old = mods_dir.join(format!(".{name}.old"));
+    if old.is_dir() && layer_dir(mods_dir, name).is_none() {
+        let dest = mods_dir.join(name);
+        std::fs::rename(&old, &dest).map_err(|e| format!("restoring {}: {e}", dest.display()))?;
+    }
+    Ok(())
 }
 
 fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
@@ -444,10 +629,16 @@ fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    let dest = mods_dir.join(&layer.name);
+    // The layer as it is spelled on disk; the backup stays until the new copy is in place.
+    let dest = layer_dir(mods_dir, &layer.name).unwrap_or_else(|| mods_dir.join(&layer.name));
     let old = mods_dir.join(format!(".{}.old", layer.name));
-    let _ = std::fs::remove_dir_all(&old);
     let had_old = dest.exists();
+    if had_old {
+        // A backup left beside a layer that is in place belongs to a finished swap.
+        let _ = std::fs::remove_dir_all(&old);
+    } else if old.exists() {
+        return Err(format!("{}: a backup of the layer is there but not the layer", old.display()));
+    }
     if had_old {
         std::fs::rename(&dest, &old).map_err(|e| {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -465,28 +656,81 @@ fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the planned layers into `<data>/mods/` and writes the profiles.
-/// An existing layer is replaced only after its new copy is complete.
+/// Copies the planned layers into `<data>/mods/` and writes the profiles, against a clean
+/// game folder. An existing layer is replaced only after its new copy is complete.
 pub fn import_pack(
     pack: &Path,
     game: &Path,
     data: &Path,
     ect: Option<&Path>,
 ) -> Result<ImportReport, String> {
-    let plan = plan_import(pack, game, ect)?;
+    import_plan(plan_import(pack, game, ect)?, data, &|_| true, &|_| true)
+}
+
+/// [`import_pack`] against any stock reference. With `replace_existing: false` a layer that is
+/// already in `<data>/mods/` and a profile that already exists are left as they are and listed
+/// in [`ImportReport::kept`] and [`ImportReport::kept_profiles`]; with `true` a layer is replaced
+/// once its new copy is complete and a profile is written again.
+pub fn import_with(
+    pack: &Path,
+    stock: &dyn StockRef,
+    data: &Path,
+    ect: Option<&Path>,
+    replace_existing: bool,
+) -> Result<ImportReport, String> {
+    let plan = plan_import_with(pack, stock, ect)?;
+    import_plan(plan, data, &|_| replace_existing, &|_| replace_existing)
+}
+
+/// Executes a plan: a layer that is not yet in `<data>/mods/` is copied, one that is there is
+/// replaced only when `replace_layer(name)` says so; a profile that does not exist is written,
+/// one that does is written again only when `replace_profile(name)` says so. What is left as it
+/// was is listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
+pub fn import_plan(
+    plan: ImportPlan,
+    data: &Path,
+    replace_layer: &dyn Fn(&str) -> bool,
+    replace_profile: &dyn Fn(&str) -> bool,
+) -> Result<ImportReport, String> {
     let mods_dir = data.join("mods");
     std::fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
+    let mut kept = Vec::new();
+    let mut bytes_copied = 0;
     for l in &plan.layers {
+        restore_interrupted(&mods_dir, &l.name)?;
+        if layer_dir(&mods_dir, &l.name).is_some() && !replace_layer(&l.name) {
+            kept.push(l.name.clone());
+            continue;
+        }
         copy_layer(l, &mods_dir)?;
+        bytes_copied +=
+            l.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum::<u64>();
     }
+    let existing = ModProfile::list(data);
+    let mut kept_profiles = Vec::new();
     for p in &plan.profiles {
-        p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
+        // Names in any case: Windows and macOS file systems ignore it.
+        let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
+        if there && !replace_profile(&p.name) {
+            kept_profiles.push(p.name.clone());
+            continue;
+        }
+        if there {
+            p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
+        } else if !p.save_new(data).map_err(|e| format!("profile {}: {e}", p.name))? {
+            // Made by someone else since the list was read: theirs.
+            kept_profiles.push(p.name.clone());
+        }
     }
     Ok(ImportReport {
         layers: plan.layers.iter().map(|l| l.name.clone()).collect(),
         profiles: plan.profiles.iter().map(|p| p.name.clone()).collect(),
         skipped: plan.skipped,
         vanilla_dropped: plan.vanilla_dropped,
+        changed_ini: plan.changed_ini,
+        kept,
+        kept_profiles,
+        bytes_copied,
     })
 }
 
@@ -900,6 +1144,305 @@ mod tests {
         put(&pack, "system/x.u", "x");
         let e = plan_import(&pack, &game, None).unwrap_err();
         assert!(e.contains("inside"), "{e}");
+    }
+
+    fn put_bytes(root: &Path, rel: &str, body: &[u8]) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    /// A small Steam folder of packages, PE files and the game's ini (files whose stock state can
+    /// be proven), plus `extra` files; and the stock list made from it before anything is added.
+    fn steam_dir_with(tag: &str, extra: &[(&str, &str)]) -> (PathBuf, StockList) {
+        use crate::setup::check::tests::{package, pe};
+        let d = tmp(tag);
+        put_bytes(&d, "System/Core.u", &package(1, 5, 412, 300));
+        put_bytes(&d, "System/Engine.u", &package(2, 9, 412, 400));
+        put_bytes(&d, "System/Core.dll", &pe(0x1234, 0x5000, 0x400));
+        put_bytes(&d, "System/RavenShield.exe", &pe(0x2345, 0x9000, 0x400));
+        put(&d, "System/RavenShield.ini", &stock_ini(""));
+        put_bytes(&d, "Sounds/Same.uax", &package(3, 2, 277, 200));
+        for (p, b) in extra {
+            put(&d, p, b);
+        }
+        let list = StockList::parse(&StockList::generate(&d).unwrap()).unwrap();
+        (d, list)
+    }
+
+    fn steam_dir(tag: &str) -> (PathBuf, StockList) {
+        steam_dir_with(tag, &[])
+    }
+
+    /// The game's `RavenShield.ini`: a setting, the stock mod keys, then `extra`.
+    fn stock_ini(extra: &str) -> String {
+        format!("[Engine.Engine]\r\nResolution=640x480\r\n{}\r\n{extra}", crate::setup::check::STOCK_INI_KEYS)
+    }
+
+    const STEAM_FILES: usize = 6;
+
+    #[test]
+    fn stock_list_ref_drops_stock_files() {
+        let (dir, list) = steam_dir("sl-steam");
+        put(&dir, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&dir, "Mods/X/System/a.u", "a");
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert!(rels(layer(&plan, "ce-base")).is_empty(), "{:?}", rels(layer(&plan, "ce-base")));
+        assert_eq!(rels(layer(&plan, "x")), ["Mods/X.mod", "Mods/X/System/a.u"]);
+        assert_eq!(plan.vanilla_dropped, STEAM_FILES);
+        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+        assert!(plan.changed_ini.is_empty());
+    }
+
+    #[test]
+    fn stock_list_ref_system_packages_are_the_stock_script_packages() {
+        let (dir, list) = steam_dir("sp-steam");
+        put(&dir, "system/Added.u", "a");
+        let mut got = StockListRef { list: &list, folder: &dir }.system_packages();
+        got.sort();
+        got.dedup();
+        assert_eq!(got, ["core", "engine"], "the folder's own are added by the planner from its walk");
+    }
+
+    #[test]
+    fn in_place_import_makes_one_profile_per_mod() {
+        let mods = [
+            ("Mods/SupplyDrop.mod", "m_szKeyword=SupplyDrop\n"),
+            ("Mods/SupplyDrop/System/a.u", "a"),
+            ("Mods/Zombies.mod", "m_szKeyword=Zombies\n"),
+            ("Mods/Zombies/System/z.u", "z"),
+        ];
+        let (dir, list) = steam_dir("ip-steam");
+        let data = tmp("ip-data");
+        for (p, b) in mods {
+            put(&dir, p, b);
+        }
+        let r = import_with(&dir, &StockListRef { list: &list, folder: &dir }, &data, None, true).unwrap();
+        assert_eq!(r.profiles, ["overhaul", "zombies"]);
+        assert_eq!(r.vanilla_dropped, STEAM_FILES);
+        assert!(!data.join("mods/ce-base/System").exists(), "no stock file is copied");
+        assert!(data.join("mods/supplydrop/Mods/SupplyDrop/System/a.u").is_file());
+        assert!(data.join("mods/zombies/Mods/Zombies/System/z.u").is_file());
+        // The same mods as a separate pack give the same profiles.
+        let (pack, game) = (tmp("ip-pack"), game_dir("ip-game"));
+        for (p, b) in mods {
+            put(&pack, p, b);
+        }
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let names: Vec<&str> = plan.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, r.profiles);
+        let sd = ModProfile::load(&data, "overhaul").unwrap();
+        assert_eq!(sd.layers, ["ce-base", "supplydrop"]);
+    }
+
+    #[test]
+    fn in_place_import_never_plans_save() {
+        let (dir, list) = steam_dir("sv-steam");
+        put(&dir, "Save/Plan/Custom Map/Mission/New.pln", "plan");
+        put(&dir, "Save/Profiles/user.ini", "u");
+        put(&dir, "ScreenShot/Shot0001.bmp", "s");
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        for l in &plan.layers {
+            for r in rels(l) {
+                assert!(!r.to_ascii_lowercase().starts_with("save/"), "{} plans {r}", l.name);
+            }
+        }
+    }
+
+    #[test]
+    fn in_place_game_ini_with_stock_mod_keys_stays_and_changed_keys_go_to_ce_base() {
+        let (dir, list) = steam_dir("ini-steam");
+        // The player's own settings: not a mod change.
+        put(&dir, "System/RavenShield.ini", &stock_ini("[Engine.Engine]\r\nResolution=1920x1080\r\n"));
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert!(rels(layer(&plan, "ce-base")).is_empty());
+        assert!(plan.changed_ini.is_empty());
+        // A mod added a package path: a mod change, in ce-base and reported.
+        put(&dir, "System/RavenShield.ini", &stock_ini("[Core.System]\r\nPaths=..\\Mods\\X\\System\\*.u\r\n"));
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["System/RavenShield.ini"]);
+        assert_eq!(plan.changed_ini.len(), 1);
+        assert!(plan.changed_ini[0].ends_with("System/RavenShield.ini"));
+    }
+
+    #[test]
+    fn in_place_added_proxies_and_asi_are_not_copied() {
+        let (dir, list) = steam_dir("px-steam");
+        put(&dir, "System/d3d8.dll", "proxy");
+        put(&dir, "System/x.asi", "asi");
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert!(rels(layer(&plan, "ce-base")).is_empty());
+        assert_eq!(plan.skipped.len(), 2, "{:?}", plan.skipped);
+    }
+
+    #[test]
+    fn a_stock_list_ref_imports_only_its_own_folder() {
+        let (dir, list) = steam_dir("of-steam");
+        let other = tmp("of-other");
+        let e = plan_import_with(&other, &StockListRef { list: &list, folder: &dir }, None).unwrap_err();
+        assert!(e.contains("not the folder"), "{e}");
+    }
+
+    #[test]
+    fn a_game_folder_ref_drops_same_bytes_and_guards_the_game_folder() {
+        let (pack, game) = (tmp("gf-pack"), game_dir("gf-game"));
+        put(&game, "Sounds/Same.uax", "same");
+        put(&pack, "sounds/same.uax", "same");
+        put(&pack, "system/New.u", "n");
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&pack, "Mods/X/System/a.u", "a");
+        let a = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(a.vanilla_dropped, 1);
+        assert_eq!(rels(layer(&a, "ce-base")), ["system/New.u"]);
+        // The separate-pack guard holds through the reference.
+        let e = plan_import_with(&game, &GameFolderRef::new(&game).unwrap(), None).unwrap_err();
+        assert!(e.contains("inside"), "{e}");
+    }
+
+    #[test]
+    fn a_pack_ini_is_reported_changed_only_when_its_mod_keys_differ() {
+        let (pack, game) = (tmp("ck-pack"), game_dir("ck-game"));
+        put(&game, "System/RavenShield.ini", &stock_ini(""));
+        // Other settings only: copied (it differs) but not a mod change.
+        put(&pack, "System/RavenShield.ini", &stock_ini("[Engine.Engine]\r\nResolution=1920x1080\r\n"));
+        put(&pack, "System/Sound.ini", "[x]\r\ny=1\r\n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert!(plan.changed_ini.is_empty(), "{:?}", plan.changed_ini);
+        put(&pack, "System/RavenShield.ini", &stock_ini("[Core.System]\r\nPaths=..\\Mods\\X\\System\\*.u\r\n"));
+        let plan = plan_import(&pack, &game, None).unwrap();
+        assert_eq!(plan.changed_ini.len(), 1, "{:?}", plan.changed_ini);
+    }
+
+    #[test]
+    fn profile_and_layer_names_match_in_any_case() {
+        let (pack, game, data) = (tmp("ci-pack"), game_dir("ci-game"), tmp("ci-data"));
+        put(&pack, "Mods/Zombies.mod", "m_szKeyword=Zombies\n");
+        put(&pack, "Mods/Zombies/System/z.u", "z");
+        let theirs = r#"{"name": "Zombies", "mod_keyword": "Zombies", "layers": ["Zombies"]}"#;
+        put(&data, "mod-profiles/Zombies.json", theirs);
+        put(&data, "mods/Zombies/mine.txt", "mine");
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
+        assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
+        assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
+        assert!(!data.join("mod-profiles/zombies.json").exists());
+        assert_eq!(fs::read_to_string(data.join("mods/Zombies/mine.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_new_profile_never_replaces_a_file_made_meanwhile() {
+        let data = tmp("cn-data");
+        let p = ModProfile { name: "x".into(), mod_keyword: "X".into(), layers: vec![], hidden_gadgets: vec![], made_by_setup: true };
+        assert!(p.save_new(&data).unwrap());
+        put(&data, "mod-profiles/x.json", "theirs");
+        assert!(!p.save_new(&data).unwrap());
+        assert_eq!(fs::read_to_string(data.join("mod-profiles/x.json")).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn an_interrupted_layer_swap_is_put_back_first() {
+        let (pack, game, data) = (tmp("sw-pack"), game_dir("sw-game"), tmp("sw-data"));
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&pack, "Mods/X/System/a.u", "new");
+        // As if a refresh stopped after moving the layer aside.
+        put(&data, "mods/.x.old/Mods/X/System/a.u", "old");
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        assert!(r.kept.contains(&"x".to_string()), "the restored layer counts as there: {:?}", r.kept);
+        assert_eq!(fs::read_to_string(data.join("mods/x/Mods/X/System/a.u")).unwrap(), "old");
+        assert!(!data.join("mods/.x.old").exists());
+        // A replacement that fails keeps the old layer in place.
+        put(&data, "mods/.x.old/stale.txt", "s");
+        fs::remove_dir_all(data.join("mods/x")).unwrap();
+        let plan = plan_import_with(&pack, &GameFolderRef::new(&game).unwrap(), None).unwrap();
+        fs::remove_file(pack.join("Mods/X/System/a.u")).unwrap();
+        assert!(import_plan(plan, &data, &|_| true, &|_| true).is_err());
+        assert!(data.join("mods/x/stale.txt").is_file(), "the backup became the layer again");
+    }
+
+    #[test]
+    fn without_replace_an_existing_layer_is_kept_and_reported() {
+        let (pack, game, data) = (tmp("k2-pack"), game_dir("k2-game"), tmp("k2-data"));
+        put(&pack, "system/New.u", "n");
+        put(&data, "mods/ce-base/stale.txt", "old");
+        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
+        put(&data, "mod-profiles/x.json", "the player's edit");
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        assert_eq!(r.kept, ["ce-base"]);
+        assert!(data.join("mods/ce-base/stale.txt").is_file());
+        assert!(!data.join("mods/ce-base/system/New.u").exists());
+        assert_eq!(r.kept_profiles, ["x"]);
+        assert_eq!(fs::read_to_string(data.join("mod-profiles/x.json")).unwrap(), "the player's edit");
+        // A new layer is still copied.
+        assert!(data.join("mods/x/Mods/X.mod").is_file());
+    }
+
+    #[test]
+    fn in_place_stock_paths_that_cannot_be_proven_stock_go_to_ce_base() {
+        // Sounds, images, text and language files are listed by size only (or not compared at
+        // all): a mod's same-size change cannot be told from stock, so they are copied.
+        let (dir, list) = steam_dir_with(
+            "np-steam",
+            &[("sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
+        );
+        put(&dir, "sounds/High/x.SB0", "bbbb");
+        put(&dir, "System/R6Ammo.int", "x=2");
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert_eq!(
+            rels(layer(&plan, "ce-base")),
+            ["System/R6Ammo.int", "maps/Untouched.tga", "sounds/High/x.SB0"]
+        );
+        assert_eq!(plan.vanilla_dropped, STEAM_FILES);
+    }
+
+    #[test]
+    fn in_place_a_changed_package_header_goes_to_ce_base() {
+        use crate::setup::check::tests::package;
+        let (dir, list) = steam_dir("ph-steam");
+        put_bytes(&dir, "System/Engine.u", &package(9, 9, 412, 400));
+        let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
+        assert_eq!(rels(layer(&plan, "ce-base")), ["System/Engine.u"]);
+        assert_eq!(plan.vanilla_dropped, STEAM_FILES - 1);
+    }
+
+    /// A stock Steam folder imported in place: packages and PE files are proven stock and left
+    /// out; only stock paths that cannot be proven (kind `Other`, language files) are planned,
+    /// all into ce-base, and no profile.
+    #[test]
+    #[ignore = "needs the real game folder"]
+    fn real_stock_folder_in_place_plans_only_unprovable_files() {
+        if std::env::var_os("RS3_SKIP_GAME_TESTS").is_some_and(|v| v == "1") {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let game = std::env::var_os("RS3_GAME_DIR").map_or_else(|| root.join("game"), PathBuf::from);
+        if !game.is_dir() {
+            eprintln!("real_stock_folder_in_place_plans_only_unprovable_files: no game folder, skipped");
+            return;
+        }
+        let list = StockList::load_builtin();
+        let plan = plan_import_with(&game, &StockListRef { list: &list, folder: &game }, None).unwrap();
+        let base = layer(&plan, "ce-base");
+        let bytes: u64 = base.files.iter().map(|f| fs::metadata(&f.src).map(|m| m.len()).unwrap_or(0)).sum();
+        println!(
+            "dropped {}, skipped {}, planned {} files, {} MB",
+            plan.vanilla_dropped,
+            plan.skipped.len(),
+            base.files.len(),
+            bytes / (1024 * 1024)
+        );
+        assert_eq!(plan.layers.len(), 1);
+        assert!(plan.profiles.is_empty());
+        for f in &base.files {
+            let e = list.get(&f.rel.to_string_lossy()).unwrap_or_else(|| panic!("{:?} is not stock", f.rel));
+            assert!(
+                e.localised || e.kind == crate::setup::stocklist::Kind::Other,
+                "{:?} is a package or PE file and should be proven stock",
+                f.rel
+            );
+        }
+        for p in &plan.skipped {
+            println!("skipped {}", p.display());
+        }
     }
 
     /// Reads names and `.mod` text only; copies nothing.

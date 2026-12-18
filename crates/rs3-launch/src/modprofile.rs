@@ -14,6 +14,10 @@ pub struct ModProfile {
     /// `crate::gadget_hide`), with or without their package: `LegacyDescHolo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_gadgets: Vec<String>,
+    /// First-start setup made this profile, so a later setup run may refresh its layers (after
+    /// the player agrees). Setup never changes a profile without it.
+    #[serde(default)]
+    pub made_by_setup: bool,
 }
 
 pub struct Resolved {
@@ -46,6 +50,7 @@ impl ModProfile {
             mod_keyword: "RavenShield".into(),
             layers: Vec::new(),
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
     }
 
@@ -79,6 +84,27 @@ impl ModProfile {
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         std::fs::write(path, text)
+    }
+
+    /// Writes the profile only when no file of that name exists yet (created exclusively, so
+    /// another profile's file is never replaced). Returns whether it wrote.
+    pub fn save_new(&self, data: &Path) -> std::io::Result<bool> {
+        use std::io::Write;
+        valid_name(&self.name)
+            .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let path = profile_path(data, &self.name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        f.write_all(text.as_bytes())?;
+        Ok(true)
     }
 
     pub fn list(data: &Path) -> Vec<String> {
@@ -174,6 +200,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["ce-base".into(), "supplydrop".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -201,6 +228,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: vec!["ce-base".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -218,6 +246,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec![],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -235,6 +264,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: layers.iter().map(|l| l.to_string()).collect(),
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
     }
 

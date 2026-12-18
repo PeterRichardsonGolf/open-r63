@@ -9,6 +9,7 @@ mod oracle_cmd;
 mod plan_cmd;
 mod play_cmd;
 mod run_cmd;
+mod setup_cmd;
 mod testrun_cmd;
 
 use std::path::PathBuf;
@@ -58,8 +59,9 @@ enum Command {
     OracleLog { log: PathBuf },
     /// Play Raven Shield translated (R3: up to the main menu).
     Play {
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` found, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
         /// Writable overlay (default: `RS3_OVERLAY_DIR`, else the player folder's `overlay/`,
         /// see `docs/devenv.md`; headless runs use `.run/overlay`).
         #[arg(long)]
@@ -162,8 +164,9 @@ enum Command {
         /// Host window size, e.g. `1600x1200`.
         #[arg(long)]
         window: Option<String>,
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
     },
     /// Launch profiles (mod layers + mod keyword + private overlay).
     Mods {
@@ -179,6 +182,20 @@ enum Command {
     Overlay {
         #[command(subcommand)]
         command: OverlayCommand,
+    },
+    /// First-start setup: find the game folder (Steam's install unless `--game`), check it is
+    /// the stock 1.60 game, make a mod profile for each mod found and remember what it found, so
+    /// `rs3 play` needs no `--game`. Never writes in the game folder.
+    #[command(args_conflicts_with_subcommands = true)]
+    Setup {
+        #[command(subcommand)]
+        command: Option<SetupCommand>,
+        /// The game folder (default: the one the last setup used, else Steam's install).
+        #[arg(long)]
+        game: Option<PathBuf>,
+        /// Answer yes to every question (nothing is read from the keyboard).
+        #[arg(long)]
+        yes: bool,
     },
     /// Run a game executable translated (R2: UCC.exe). RavenShield.exe is refused (SteamStub).
     Run {
@@ -198,6 +215,16 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum SetupCommand {
+    /// Print the stock list (`data/stock-1.60.csv`) of a stock game folder: every file's path,
+    /// size and header facts. Reads the folder only.
+    Stocklist {
+        #[arg(long, default_value = "game")]
+        game: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum OverlayCommand {
     /// Merge the profile's layer `RavenShield.ini` with the changes in the overlay's copy. Shows
     /// the diff and writes nothing, unless `--apply` (which saves the old file beside it first).
@@ -205,8 +232,9 @@ enum OverlayCommand {
         /// The launch profile (see `rs3 mods list`).
         #[arg(long)]
         profile: String,
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
         /// Merge into this overlay instead of the profile's own (a headless run's, say).
         #[arg(long)]
         overlay: Option<PathBuf>,
@@ -251,9 +279,10 @@ enum ModsCommand {
         /// The extracted ECT folder (has `StandaloneFiles/VanillaVersion`).
         #[arg(long)]
         ect: Option<PathBuf>,
-        /// Vanilla game folder, to leave out files the game already has.
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder, to leave out files the game already has (default: the one
+        /// `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
     },
 }
 
@@ -346,11 +375,27 @@ fn main() -> ExitCode {
             play_cmd::mods_smart_target(&profile, &package, as_name.as_deref()).map_err(Into::into)
         }
         Command::Mods { command: ModsCommand::Import { pack, ect, game } } => {
-            play_cmd::mods_import(&pack, &game, ect.as_deref()).map_err(Into::into)
+            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref()).map_err(Into::into)
         }
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },
-        } => play_cmd::reseed_ini(&profile, &game, overlay.as_deref(), apply).map_err(Into::into),
+        } => play_cmd::reseed_ini(&profile, game.as_deref(), overlay.as_deref(), apply).map_err(Into::into),
+        Command::Setup { command: None, game, yes } => setup_cmd::run(game, yes).map_err(Into::into),
+        Command::Setup { command: Some(SetupCommand::Stocklist { game }), .. } => {
+            match rs3_launch::setup::stocklist::StockList::generate_noting(&game) {
+                Ok((csv, unparsed)) => {
+                    print!("{csv}");
+                    for p in &unparsed {
+                        eprintln!("warning: {p} starts like an Unreal package but does not parse; listed as other");
+                    }
+                    if !unparsed.is_empty() {
+                        eprintln!("{} files listed as other although they start like a package", unparsed.len());
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
         Command::Run {
             game,
             overlay,
