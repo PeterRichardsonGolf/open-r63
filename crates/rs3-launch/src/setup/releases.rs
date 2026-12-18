@@ -119,7 +119,14 @@ pub fn newest_for(current: &Version, releases_json: &str) -> Option<Release> {
 /// caller sets the timeout. Returns the JSON text, or a short reason.
 pub fn fetch_releases(timeout: Duration) -> Result<String, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases");
+    // The ring provider has no post-quantum key exchange; that is fine for one public GET.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(timeout))
         .build()
         .into();
@@ -185,6 +192,18 @@ mod tests {
     fn older_or_equal_is_not_newer() {
         assert!(newest_for(&v(0, 2, 0, Some(1)), LIST).is_none());
         assert!(newest_for(&v(5, 0, 0, None), LIST).is_none());
+    }
+
+    #[test]
+    fn running_version_parses() {
+        let p = parse_tag(env!("CARGO_PKG_VERSION")).expect("package version parses");
+        assert_eq!(running().0, p);
+    }
+
+    #[test]
+    fn numeric_order() {
+        assert!(parse_tag("v1.2.10").unwrap() > parse_tag("v1.2.9").unwrap());
+        assert!(parse_tag("v0.1.0-pre.10").unwrap() > parse_tag("v0.1.0-pre.9").unwrap());
     }
 
     #[test]
