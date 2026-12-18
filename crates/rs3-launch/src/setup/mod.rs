@@ -3,6 +3,7 @@
 
 pub mod check;
 pub mod copy;
+pub mod releases;
 pub mod run;
 pub mod state;
 pub mod steam;
