@@ -73,7 +73,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     let names: Vec<&str> = play.iter().map(|l| l.id.as_str()).collect();
     eprintln!("testrun: profile {profile}, lists {}", names.join(", "));
     let opts = crate::play_cmd::Options {
-        game: o.game,
+        game: Some(o.game),
         overlay: None,
         headless: false,
         frames: None,

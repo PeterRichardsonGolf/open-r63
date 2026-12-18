@@ -7,7 +7,8 @@ use rs3_launch::modprofile::ModProfile;
 use rs3_launch::{Backend, PadMode, PlayConfig, RendererKind};
 
 pub struct Options {
-    pub game: PathBuf,
+    /// `--game`; without it, the folder `rs3 setup` remembered (see `resolve_game`).
+    pub game: Option<PathBuf>,
     pub overlay: Option<PathBuf>,
     pub headless: bool,
     pub frames: Option<u64>,
@@ -69,6 +70,14 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         return run_profiled();
     }
     let mut o = o;
+    let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
+    let vanilla = o.replay.is_none() && o.profile.as_deref().is_none_or(|p| p == "vanilla");
+    if game.folder_changed {
+        eprintln!("The game folder changed since setup (mods added or a Steam update): run `rs3 setup` again.");
+    }
+    if vanilla && !game.vanilla_ready {
+        return Err("Run Steam's Verify integrity of game files, then `rs3 setup` again.".into());
+    }
     let replay = match o.replay.take() {
         Some(dir) => Some(prepare_replay(&mut o, &dir)?),
         None => None,
@@ -94,13 +103,16 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         )?
     };
     eprintln!(
-        "launch: profile={} layers=[{}] start_mod={} overlay={}",
+        "launch: game={} hidden={} profile={} layers=[{}] start_mod={} overlay={}",
+        game.game_dir.display(),
+        game.hidden_game_paths.len(),
         o.profile.as_deref().unwrap_or("-"),
         layers.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", "),
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
-    let mut cfg = PlayConfig::new(&o.game, &overlay);
+    let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
+    cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
     // The profile's hidden gadget descriptions (the gear menus do not offer them).

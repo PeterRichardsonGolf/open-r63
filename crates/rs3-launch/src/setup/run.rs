@@ -56,6 +56,50 @@ pub fn check_error_text(e: &CheckError) -> String {
     }
 }
 
+/// The game folder a launch uses, and what setup remembered about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedGame {
+    pub game_dir: PathBuf,
+    /// Game paths no profile sees (lowercase, `/`, relative to the game folder).
+    pub hidden_game_paths: HashSet<String>,
+    /// The vanilla profile can run from the folder.
+    pub vanilla_ready: bool,
+    /// The folder's files changed since setup looked at it (mods added or a Steam update).
+    pub folder_changed: bool,
+}
+
+/// The game folder for a launch: `arg` when given (taken as it is: nothing hidden, vanilla can
+/// run), else the folder setup remembered in the data folder `data` with what it found there,
+/// else `./game`. A remembered state that cannot be read is an error.
+pub fn resolve_game(arg: Option<&Path>, data: &Path) -> Result<ResolvedGame, String> {
+    if let Some(game) = arg {
+        return Ok(ResolvedGame {
+            game_dir: game.to_path_buf(),
+            hidden_game_paths: HashSet::new(),
+            vanilla_ready: true,
+            folder_changed: false,
+        });
+    }
+    if let Some(s) = SetupState::load(data) {
+        return Ok(ResolvedGame {
+            folder_changed: s.folder_changed(),
+            game_dir: s.game_dir,
+            hidden_game_paths: s.hidden_game_paths.into_iter().collect(),
+            vanilla_ready: s.vanilla_ready,
+        });
+    }
+    let path = SetupState::path(data);
+    if path.exists() {
+        return Err(format!("{} cannot be read: run `rs3 setup` again.", path.display()));
+    }
+    Ok(ResolvedGame {
+        game_dir: PathBuf::from("game"),
+        hidden_game_paths: HashSet::new(),
+        vanilla_ready: true,
+        folder_changed: false,
+    })
+}
+
 /// The profile made from a game folder whose changes come with no added `Mods/*.mod`.
 pub const MODDED: &str = "modded";
 
@@ -799,5 +843,52 @@ mod tests {
         add_mod(&f.game, "Zombies", "z3");
         run(&f, &mut yes);
         assert_eq!(read(f.data.join("mods/zombies/Mods/Zombies/System/Zombies.u")), "z2");
+    }
+
+    #[test]
+    fn a_game_flag_wins_over_the_remembered_folder() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut |_: &Ask| false);
+        let r = resolve_game(Some(Path::new("/elsewhere/rs3")), &f.data).unwrap();
+        assert_eq!(r.game_dir, PathBuf::from("/elsewhere/rs3"));
+        assert!(r.hidden_game_paths.is_empty() && r.vanilla_ready && !r.folder_changed);
+    }
+
+    #[test]
+    fn the_remembered_folder_brings_its_hidden_paths_and_vanilla_state() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        write(&f.game, "System/d3d8.dll", b"proxy");
+        // No Verify: the mods may have changed files the stock list cannot prove.
+        run(&f, &mut |_: &Ask| false);
+        let r = resolve_game(None, &f.data).unwrap();
+        assert_eq!(r.game_dir, f.game.canonicalize().unwrap());
+        assert!(r.hidden_game_paths.contains("system/d3d8.dll"), "{:?}", r.hidden_game_paths);
+        assert!(r.hidden_game_paths.contains("mods/zombies.mod"), "{:?}", r.hidden_game_paths);
+        assert!(!r.vanilla_ready && !r.folder_changed);
+        run(&f, &mut yes);
+        assert!(resolve_game(None, &f.data).unwrap().vanilla_ready);
+    }
+
+    #[test]
+    fn a_changed_folder_is_noticed() {
+        let f = fixture();
+        run(&f, &mut yes);
+        assert!(!resolve_game(None, &f.data).unwrap().folder_changed);
+        add_mod(&f.game, "Zombies", "z");
+        let r = resolve_game(None, &f.data).unwrap();
+        assert!(r.folder_changed && r.vanilla_ready);
+    }
+
+    #[test]
+    fn no_setup_means_the_game_folder_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolve_game(None, dir.path()).unwrap();
+        assert_eq!(r.game_dir, PathBuf::from("game"));
+        assert!(r.hidden_game_paths.is_empty() && r.vanilla_ready && !r.folder_changed);
+        fs::write(SetupState::path(dir.path()), "not json").unwrap();
+        let e = resolve_game(None, dir.path()).unwrap_err();
+        assert!(e.contains("run `rs3 setup` again"), "{e}");
     }
 }

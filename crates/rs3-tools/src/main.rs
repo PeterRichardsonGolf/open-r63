@@ -9,6 +9,7 @@ mod oracle_cmd;
 mod plan_cmd;
 mod play_cmd;
 mod run_cmd;
+mod setup_cmd;
 mod testrun_cmd;
 
 use std::path::PathBuf;
@@ -58,8 +59,9 @@ enum Command {
     OracleLog { log: PathBuf },
     /// Play Raven Shield translated (R3: up to the main menu).
     Play {
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` found, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
         /// Writable overlay (default: `RS3_OVERLAY_DIR`, else the player folder's `overlay/`,
         /// see `docs/devenv.md`; headless runs use `.run/overlay`).
         #[arg(long)]
@@ -180,10 +182,19 @@ enum Command {
         #[command(subcommand)]
         command: OverlayCommand,
     },
-    /// First-start setup tools.
+    /// First-start setup: find the game folder (Steam's install unless `--game`), check it is
+    /// the stock 1.60 game, make a mod profile for each mod found and remember what it found, so
+    /// `rs3 play` needs no `--game`. Never writes in the game folder.
+    #[command(args_conflicts_with_subcommands = true)]
     Setup {
         #[command(subcommand)]
-        command: SetupCommand,
+        command: Option<SetupCommand>,
+        /// The game folder (default: the one the last setup used, else Steam's install).
+        #[arg(long)]
+        game: Option<PathBuf>,
+        /// Answer yes to every question (nothing is read from the keyboard).
+        #[arg(long)]
+        yes: bool,
     },
     /// Run a game executable translated (R2: UCC.exe). RavenShield.exe is refused (SteamStub).
     Run {
@@ -366,7 +377,8 @@ fn main() -> ExitCode {
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },
         } => play_cmd::reseed_ini(&profile, &game, overlay.as_deref(), apply).map_err(Into::into),
-        Command::Setup { command: SetupCommand::Stocklist { game } } => {
+        Command::Setup { command: None, game, yes } => setup_cmd::run(game, yes).map_err(Into::into),
+        Command::Setup { command: Some(SetupCommand::Stocklist { game }), .. } => {
             match rs3_launch::setup::stocklist::StockList::generate(&game) {
                 Ok(csv) => {
                     print!("{csv}");
