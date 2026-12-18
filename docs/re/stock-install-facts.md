@@ -1,7 +1,8 @@
 # Stock and played 1.60 install: facts for first-start setup
 
-Facts the first-start setup design rests on (spec `2026-12-17-launcher-first-start-design.md`,
-gap audit items 3, 5 and 6). Measured 2026-12-17 on the Steam *Rainbow Six 3 Gold* 1.60
+Facts the first-start setup design rests on (spec `2026-12-17-launcher-first-start-design.md`):
+which version the install is, which files depend on the language, what the game writes into
+`Save/` and elsewhere while playing, and what proxy DLLs do. Measured 2026-12-17 on the Steam *Rainbow Six 3 Gold* 1.60
 build 412 install (English). The game test `crates/rs3-launch/tests/game_setup_facts.rs`
 (`stock_facts`) prints the package, language and `Save/` facts below; run it with
 `RS3_GAME_DIR` pointing at an install and `-- --nocapture`.
@@ -15,7 +16,7 @@ build 412 install (English). The game test `crates/rs3-launch/tests/game_setup_f
   the game (12,053 bytes). `system/RavenShield.ini` ships too (10,520 bytes).
 - `system/eax.dll` is the only DLL in the stock install with one of the "proxy" names below.
 
-## Package build values (gap 3)
+## Package build values (which version the install is)
 
 All 551 files that start with the package magic parse (`ue_package::PackageSummary::parse`);
 none fails.
@@ -56,7 +57,7 @@ section of the stock `system/RavenShield.ini`, line 25).
 Other languages would use other folder names and extensions in the same places; we have no
 other language install to list them from.
 
-## The `Save/` tree (gap 6)
+## The `Save/` tree
 
 Stock: 114 folders and 142 files.
 
@@ -75,7 +76,7 @@ Stock: 114 folders and 142 files.
     (R6Menu/R6MenuSinglePlayerWidget.uc:268). **Unverified** on a played install: none we
     measured had started a campaign.
 
-## Files the original game writes while playing (gap 6, the player-written set)
+## Files the original game writes while playing (the player-written set)
 
 How it was measured: a played Steam install (the original game played on training maps, no
 campaign started; it also held hand-placed mod files) was compared with a stock install by path,
@@ -114,7 +115,7 @@ A played install can also hold files the player put there by hand (a replaced
 `RavenShield.exe` or `Core.dll`, a backup folder): those are changed or added files like any
 mod's.
 
-## Proxy DLLs and `.asi` plugins (gap 5)
+## Proxy DLLs and `.asi` plugins
 
 Answer from reading our code (not run): **`rs3 play` does load a proxy DLL placed in the game
 folder's `system/`.** It does not filter the names `d3d8`, `ddraw`, `dsound`, `dinput8`,
