@@ -338,6 +338,16 @@ fn state_of(f: &Found, stock: &StockList) -> FileState {
     }
 }
 
+/// The state of one file of `folder` (`rel` relative to it, in its on-disk case) against the
+/// stock list. A file that cannot be read counts as changed.
+pub(crate) fn file_state(folder: &Path, rel: &str, stock: &StockList) -> FileState {
+    let full = folder.join(rel);
+    match std::fs::metadata(&full) {
+        Ok(m) if m.is_file() => state_of(&Found { rel: rel.replace('\\', "/"), full, size: m.len() }, stock),
+        _ => FileState::Changed,
+    }
+}
+
 /// The extension (lowercase) and the path without it.
 fn split_ext(k: &str) -> (&str, &str) {
     let name_at = k.rfind('/').map_or(0, |i| i + 1);

@@ -452,6 +452,9 @@ pub fn mods_import(
     println!("layers:   {}", r.layers.join(", "));
     println!("profiles: {}", r.profiles.join(", "));
     println!("vanilla overrides left out: {}", r.vanilla_dropped);
+    for p in &r.changed_ini {
+        println!("game ini changed by a mod, copied into ce-base: {}", p.display());
+    }
     println!("skipped:  {}", r.skipped.len());
     for p in r.skipped.iter().take(20) {
         println!("  {}", p.display());
