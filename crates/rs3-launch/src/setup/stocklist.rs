@@ -87,7 +87,31 @@ pub fn is_player_written_path(rel: &str) -> bool {
     matches!(
         name,
         "ravenshield.ini" | "ravenshield.log" | "sound.ini" | "windowspos.ini" | "server.ini"
-    ) || (name.starts_with("shot") && name.ends_with(".bmp") && !name.contains('/'))
+    ) || name
+        .strip_prefix("shot")
+        .and_then(|n| n.strip_suffix(".bmp"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Unreal's language codes, as the localised files' extensions and language folders use them.
+pub const LANGUAGE_CODES: [&str; 5] = ["int", "frt", "det", "est", "itt"];
+
+/// Whether this file (relative to the game folder) is a language's own file, of this install's
+/// language or another: a file with a language extension (`.int`, `.frt`, `.det`, `.est`,
+/// `.itt`), a file in a language folder of `sounds/`, `Videos/` or `system/Res/` (named by such a
+/// code), or a file in a folder of `Support/`. Any case, either slash.
+pub fn is_language_variant(rel: &str) -> bool {
+    let k = key(rel);
+    let parts: Vec<&str> = k.split('/').collect();
+    let ext = parts.last().and_then(|n| n.rsplit_once('.')).map_or("", |(_, e)| e);
+    if LANGUAGE_CODES.contains(&ext) {
+        return true;
+    }
+    match parts.as_slice() {
+        ["sounds" | "videos", lang, _, ..] | ["system", "res", lang, _, ..] => LANGUAGE_CODES.contains(lang),
+        ["support", _, _, ..] => true,
+        _ => false,
+    }
 }
 
 /// Whether this file (relative to the game folder) depends on the game's language: every
@@ -198,8 +222,10 @@ impl StockEntry {
     }
 }
 
-/// The entry for one file of `game`; `rel` is its path relative to `game`.
-fn read_entry(game: &Path, rel: &str) -> Result<StockEntry, String> {
+/// The entry for one file of `game`; `rel` is its path relative to `game`. `unparsed` gets the
+/// path of a file that starts with the package magic but does not parse (it is listed as
+/// `other`).
+fn read_entry(game: &Path, rel: &str, unparsed: &mut Vec<String>) -> Result<StockEntry, String> {
     let full = game.join(rel);
     let err = |e: std::io::Error| format!("{}: {e}", full.display());
     let size = std::fs::metadata(&full).map_err(err)?.len();
@@ -224,6 +250,8 @@ fn read_entry(game: &Path, rel: &str) -> Result<StockEntry, String> {
             entry.guid = Some(s.guid);
             entry.generations = Some(s.generations.len() as u32);
             entry.exports = Some(s.export_count);
+        } else {
+            unparsed.push(rel.to_string());
         }
     } else if let Some(id) = pe_identity_of_file(&head) {
         entry.kind = Kind::Pe;
@@ -240,7 +268,8 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
         let name = item.file_name();
         let name = name.to_str().ok_or_else(|| format!("{}: name is not UTF-8", item.path().display()))?;
         let rel = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
-        let meta = std::fs::metadata(item.path()).map_err(|e| format!("{rel}: {e}"))?;
+        // Links are not followed: the list holds the install's own files.
+        let meta = std::fs::symlink_metadata(item.path()).map_err(|e| format!("{rel}: {e}"))?;
         if meta.is_dir() {
             walk(&item.path(), &rel, out)?;
         } else if meta.is_file() {
@@ -304,6 +333,13 @@ impl StockList {
     /// Lists a game folder (read only) and returns the CSV text, rows sorted by lowercase path.
     /// `Save/`, `ScreenShot/` and `*.log` files are left out.
     pub fn generate(game: &Path) -> Result<String, String> {
+        Self::generate_noting(game).map(|(csv, _)| csv)
+    }
+
+    /// [`StockList::generate`], also returning the files that start with the package magic but
+    /// do not parse as a package (listed as `other`), for the generator to warn about.
+    pub fn generate_noting(game: &Path) -> Result<(String, Vec<String>), String> {
+        let mut unparsed = Vec::new();
         let mut paths = Vec::new();
         walk(game, "", &mut paths)?;
         paths.retain(|p| !never_listed(p));
@@ -313,13 +349,13 @@ impl StockList {
             if rel.contains(',') || rel.contains('\n') || rel.contains('\\') {
                 return Err(format!("{rel}: the path cannot go in the list"));
             }
-            let e = read_entry(game, &rel)?;
+            let e = read_entry(game, &rel, &mut unparsed)?;
             if list.by_path.insert(key(&rel), list.entries.len()).is_some() {
                 return Err(format!("{rel}: two files differ only by case"));
             }
             list.entries.push(e);
         }
-        Ok(list.to_csv())
+        Ok((list.to_csv(), unparsed))
     }
 }
 
@@ -498,5 +534,34 @@ mod tests {
         assert!(list.get("system/Core.int").unwrap().localised);
         assert!(list.get("system/RavenShield.ini").unwrap().player_written);
         assert_eq!(StockList::parse(&list.to_csv()).unwrap().len(), list.len());
+    }
+
+    #[test]
+    fn language_variants_and_screenshots() {
+        for p in ["System/Core.FRT", "sounds/det/V.SB0", "Videos/est/a.bik", "system/res/itt/x.bmp", "Support/French/a.pdf"] {
+            assert!(is_language_variant(p), "{p}");
+        }
+        for p in ["sounds/high/a.sb0", "sounds/int.sb0", "Videos/a.bik", "support/readme.txt", "maps/frt/a.rsm"] {
+            assert!(!is_language_variant(p), "{p}");
+        }
+        assert!(is_player_written_path("system/Shot0042.bmp"));
+        assert!(!is_player_written_path("system/ShotgunSkin.bmp"));
+        assert!(!is_player_written_path("system/Shot.bmp"));
+    }
+
+    #[test]
+    fn the_generator_names_package_like_files_that_do_not_parse_and_skips_links() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("System")).unwrap();
+        let mut bad = ue_package::MAGIC.to_le_bytes().to_vec();
+        bad.extend([0u8; 8]);
+        fs::write(dir.path().join("System/Broken.u"), bad).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("System/Broken.u"), dir.path().join("System/Link.u")).unwrap();
+        let (csv, unparsed) = StockList::generate_noting(dir.path()).unwrap();
+        assert_eq!(unparsed, ["System/Broken.u"]);
+        let list = StockList::parse(&csv).unwrap();
+        assert_eq!(list.get("system/broken.u").map(|e| e.kind), Some(Kind::Other));
+        assert!(list.get("system/link.u").is_none(), "links are not listed");
     }
 }

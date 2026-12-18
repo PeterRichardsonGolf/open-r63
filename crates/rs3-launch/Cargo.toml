@@ -35,7 +35,6 @@ iced-x86 = { version = "1.21", default-features = false, features = ["std", "dec
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
 jpeg-decoder = "0.3.2"
 rs3-re = { path = "../rs3-re" }
-ue-package = { path = "../ue-package" }
 pe-loader = { path = "../pe-loader" }
 tempfile = "3"
 

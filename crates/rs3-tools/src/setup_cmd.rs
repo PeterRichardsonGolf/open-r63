@@ -13,7 +13,8 @@ use rs3_launch::setup::stocklist::StockList;
 /// How the questions are answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answers {
-    /// `--yes`: every question is answered yes.
+    /// `--yes`: every question is answered yes, except a refresh of a mod profile setup made
+    /// earlier (that one needs an answer typed in).
     Yes,
     /// No terminal to ask in and no `--yes`: every question is answered no.
     No,
@@ -24,6 +25,8 @@ enum Answers {
 /// Asks the player questions and shows each with its answer.
 struct Prompt<'a> {
     answers: Answers,
+    /// A terminal to type answers in.
+    terminal: bool,
     input: &'a mut dyn BufRead,
     out: &'a mut dyn Write,
 }
@@ -49,20 +52,42 @@ impl Prompt<'_> {
                 let _ = writeln!(self.out, "{question} [y/n] no (no terminal to answer in; --yes answers yes)");
                 false
             }
-            Answers::Ask => loop {
-                let _ = write!(self.out, "{question} [y/n] ");
-                match self.line().map(|l| l.to_ascii_lowercase()).as_deref() {
-                    None => {
-                        let _ = writeln!(self.out);
-                        return false;
-                    }
-                    Some("y" | "yes") => return true,
-                    Some("n" | "no") => return false,
-                    Some(_) => {
-                        let _ = writeln!(self.out, "Please answer y or n.");
-                    }
+            Answers::Ask => self.typed_yes_no(question),
+        }
+    }
+
+    /// A yes that must be typed in: `--yes` does not give it. Without a terminal it is no.
+    fn explicit_yes_no(&mut self, question: &str) -> bool {
+        if self.answers == Answers::Ask || self.terminal {
+            return self.typed_yes_no(question);
+        }
+        let _ = writeln!(self.out, "{question} [y/n] no (this needs an answer typed in; --yes does not give it)");
+        false
+    }
+
+    fn typed_yes_no(&mut self, question: &str) -> bool {
+        loop {
+            let _ = write!(self.out, "{question} [y/n] ");
+            match self.line().map(|l| l.to_ascii_lowercase()).as_deref() {
+                None => {
+                    let _ = writeln!(self.out);
+                    return false;
                 }
-            },
+                Some("y" | "yes") => return true,
+                Some("n" | "no") => return false,
+                Some(_) => {
+                    let _ = writeln!(self.out, "Please answer y or n.");
+                }
+            }
+        }
+    }
+
+    /// The answer to a setup question: a refresh of a mod profile needs a typed yes (it copies
+    /// the mod files again, up to about a gigabyte); the rest take `--yes`.
+    fn answer(&mut self, a: &Ask) -> bool {
+        match a {
+            Ask::RefreshMod(_) => self.explicit_yes_no(&ask_text(a)),
+            _ => self.yes_no(&ask_text(a)),
         }
     }
 
@@ -102,9 +127,10 @@ impl Prompt<'_> {
 }
 
 pub fn run(game: Option<PathBuf>, yes: bool) -> Result<ExitCode, String> {
+    let terminal = std::io::stdin().is_terminal();
     let answers = if yes {
         Answers::Yes
-    } else if std::io::stdin().is_terminal() {
+    } else if terminal {
         Answers::Ask
     } else {
         Answers::No
@@ -112,7 +138,7 @@ pub fn run(game: Option<PathBuf>, yes: bool) -> Result<ExitCode, String> {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout();
-    let mut prompt = Prompt { answers, input: &mut input, out: &mut out };
+    let mut prompt = Prompt { answers, terminal, input: &mut input, out: &mut out };
     let data = rs3_launch::devenv::data_dir();
     let game = match game {
         Some(g) => g,
@@ -120,9 +146,9 @@ pub fn run(game: Option<PathBuf>, yes: bool) -> Result<ExitCode, String> {
     };
     println!("Checking {} ...", game.display());
     let stock = StockList::load_builtin();
-    let report = run_setup(&game, &data, &stock, &mut |a| prompt.yes_no(&ask_text(a)))?;
+    let report = run_setup(&game, &data, &stock, &mut |a| prompt.answer(a))?;
     let shown = SetupState::load(&data).map(|s| s.game_dir).unwrap_or(game);
-    for line in report_lines(&shown, &report) {
+    for line in report_lines(&shown, &data, &report) {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
@@ -140,7 +166,7 @@ fn find_game(data: &Path, prompt: &mut Prompt) -> Result<PathBuf, String> {
     let installs = find_installs(&steam_roots(|k| std::env::var_os(k)));
     match installs.as_slice() {
         [one] => {
-            println!("Found Rainbow Six 3 in Steam: {}", one.game_dir.display());
+            println!("Found Rainbow Six 3 in Steam: {}", shown_path(&one.game_dir).display());
             Ok(one.game_dir.clone())
         }
         [] => {
@@ -150,7 +176,7 @@ fn find_game(data: &Path, prompt: &mut Prompt) -> Result<PathBuf, String> {
                 .ok_or_else(|| "No game folder: run `rs3 setup --game <folder>`.".to_string())
         }
         several => {
-            let names: Vec<String> = several.iter().map(|i| i.game_dir.display().to_string()).collect();
+            let names: Vec<String> = several.iter().map(|i| shown_path(&i.game_dir).display().to_string()).collect();
             let i = prompt
                 .choose("Rainbow Six 3 is installed in more than one Steam library:", &names)
                 .ok_or_else(|| "No game folder chosen: run `rs3 setup --game <folder>`.".to_string())?;
@@ -158,6 +184,18 @@ fn find_game(data: &Path, prompt: &mut Prompt) -> Result<PathBuf, String> {
         }
     }
 }
+
+/// A path as the player knows it (without a Windows `\\?\` prefix).
+fn shown_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// At most this many paths are named in a list; the rest are counted.
+const NAMED: usize = 20;
 
 /// A setup question in plain words.
 fn ask_text(a: &Ask) -> String {
@@ -195,8 +233,8 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-/// What setup did, in plain words.
-fn report_lines(game: &Path, r: &SetupReport) -> Vec<String> {
+/// What setup did, in plain words. Paths in the data folder `data` are shown relative to it.
+fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
     let f = &r.folder;
     let mut out = vec![format!("Game folder: {}", game.display())];
     if f.is_clean() {
@@ -224,8 +262,19 @@ fn report_lines(game: &Path, r: &SetupReport) -> Vec<String> {
     if !r.profiles_refreshed.is_empty() {
         out.push(format!("Mod profiles copied again: {}.", r.profiles_refreshed.join(", ")));
     }
+    for (profile, layers) in &r.on_kept_layers {
+        out.push(format!(
+            "Mod profile {profile} uses {} already in the data folder, left as {} (not copied again): {}.",
+            if layers.len() == 1 { "a layer" } else { "layers" },
+            if layers.len() == 1 { "it was" } else { "they were" },
+            layers.join(", ")
+        ));
+    }
     if r.layer_bytes > 0 {
-        out.push(format!("Copied into mod layers: {}.", size_text(r.layer_bytes)));
+        out.push(format!("Mod files copied: {}.", size_text(r.layer_bytes)));
+    }
+    if r.legacy_moved {
+        out.push("Saves of the old .run/overlay folder moved into the vanilla profile.".into());
     }
     if !r.copies.copied.is_empty() {
         out.push(format!(
@@ -235,17 +284,40 @@ fn report_lines(game: &Path, r: &SetupReport) -> Vec<String> {
     }
     if !r.copies.skipped_existing.is_empty() {
         out.push(format!(
-            "Saves and key binds already in the profiles, kept as they were: {}.",
+            "Saves and key binds already in the profiles, kept as they were: {}:",
             count(r.copies.skipped_existing.len(), "file", "files")
         ));
+        for p in r.copies.skipped_existing.iter().take(NAMED) {
+            out.push(format!("  {}", p.strip_prefix(data).unwrap_or(p).display()));
+        }
+        if r.copies.skipped_existing.len() > NAMED {
+            out.push(format!("  ... and {} more", r.copies.skipped_existing.len() - NAMED));
+        }
+    }
+    for f in &r.folder.unreadable {
+        out.push(format!("Could not read {f}, so it counts as changed."));
     }
     for (pack, e) in &r.pack_errors {
         out.push(format!("Could not make mod profiles from the pack at {}: {e}", pack.display()));
+    }
+    for f in &r.verify_left {
+        if f.eq_ignore_ascii_case("system/ravenshield.ini") {
+            out.push(format!("Steam's Verify did not restore {f}: remove its mod lines or delete it, then `rs3 setup` again."));
+        } else {
+            out.push(format!("Steam's Verify did not restore {f}."));
+        }
     }
     if r.vanilla_ready {
         out.push("Vanilla is ready: start it with `rs3 play`.".into());
     } else {
         out.push("Vanilla cannot start yet. Run Steam's Verify integrity of game files, then `rs3 setup` again.".into());
+    }
+    if !r.pack_profiles_unverified.is_empty() {
+        out.push(format!(
+            "Mod profiles from the pack ({}) run on top of the game folder, which Steam has not verified yet: \
+             some stock files may still be changed until Verify is done.",
+            r.pack_profiles_unverified.join(", ")
+        ));
     }
     if !r.profiles_made.is_empty() || !r.profiles_refreshed.is_empty() {
         out.push("Start a mod profile with `rs3 play --profile <name>` (`rs3 mods list` shows them all).".into());
@@ -260,7 +332,7 @@ mod tests {
     fn ask<T>(answers: Answers, typed: &str, f: impl FnOnce(&mut Prompt) -> T) -> (T, String) {
         let mut input = typed.as_bytes();
         let mut out = Vec::new();
-        let t = f(&mut Prompt { answers, input: &mut input, out: &mut out });
+        let t = f(&mut Prompt { answers, terminal: false, input: &mut input, out: &mut out });
         (t, String::from_utf8(out).unwrap())
     }
 
@@ -312,13 +384,51 @@ mod tests {
         r.folder.unused_natives = vec!["System/d3d8.dll".into()];
         r.profiles_made = vec!["zombies".into()];
         r.layer_bytes = 2_400_000;
-        let text = report_lines(Path::new("/g"), &r).join("\n");
+        let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
         assert!(text.contains("2 files added to the stock game."), "{text}");
         assert!(text.contains("Mods found in the folder: Zombies."), "{text}");
         assert!(text.contains("Turned off for Open-R63 (they would replace parts of it): System/d3d8.dll."), "{text}");
-        assert!(text.contains("Copied into mod layers: 2 MB."), "{text}");
+        assert!(text.contains("Mod files copied: 2 MB."), "{text}");
         assert!(text.contains("Run Steam's Verify integrity of game files, then `rs3 setup` again."), "{text}");
         r.vanilla_ready = true;
-        assert!(report_lines(Path::new("/g"), &r).join("\n").contains("Vanilla is ready"));
+        assert!(report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n").contains("Vanilla is ready"));
+    }
+
+    #[test]
+    fn a_refresh_needs_a_typed_yes() {
+        let q = Ask::RefreshMod("zombies".into());
+        let (a, shown) = ask(Answers::Yes, "y\n", |p| p.answer(&q));
+        assert!(!a, "--yes without a terminal does not refresh");
+        assert!(shown.contains("needs an answer typed in"), "{shown}");
+        assert!(ask(Answers::Yes, "", |p| p.answer(&Ask::VerifyInSteam)).0, "other questions take --yes");
+        // --yes with a terminal: the refresh is asked there.
+        let mut input = "y\n".as_bytes();
+        let mut out = Vec::new();
+        let mut p = Prompt { answers: Answers::Yes, terminal: true, input: &mut input, out: &mut out };
+        assert!(p.answer(&q));
+        assert!(ask(Answers::Ask, "y\n", |p| p.answer(&q)).0);
+    }
+
+    #[test]
+    fn the_report_names_skipped_saves_kept_layers_and_verify_leftovers() {
+        let mut r = SetupReport::default();
+        r.copies.skipped_existing = vec![PathBuf::from("/d/overlay/Save/Profiles/user.ini")];
+        r.on_kept_layers = vec![("zombies".into(), vec!["zombies".into()])];
+        r.verify_left = vec!["System/RavenShield.ini".into()];
+        r.pack_profiles_unverified = vec!["overhaul".into()];
+        let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
+        assert!(text.contains("  overlay/Save/Profiles/user.ini"), "{text}");
+        assert!(text.contains("Mod profile zombies uses a layer already in the data folder"), "{text}");
+        assert!(text.contains("Steam's Verify did not restore System/RavenShield.ini: remove its mod lines or delete it"), "{text}");
+        assert!(text.contains("Mod profiles from the pack (overhaul) run on top of the game folder"), "{text}");
+        r.copies.skipped_existing = (0..25).map(|i| PathBuf::from(format!("/d/overlay/Save/{i}"))).collect();
+        let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
+        assert!(text.contains("... and 5 more"), "{text}");
+    }
+
+    #[test]
+    fn a_verbatim_prefix_is_not_shown() {
+        assert_eq!(shown_path(Path::new(r"\\?\C:\Games\RS3")), PathBuf::from(r"C:\Games\RS3"));
+        assert_eq!(shown_path(Path::new("/games/rs3")), PathBuf::from("/games/rs3"));
     }
 }

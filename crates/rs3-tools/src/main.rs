@@ -379,9 +379,15 @@ fn main() -> ExitCode {
         } => play_cmd::reseed_ini(&profile, &game, overlay.as_deref(), apply).map_err(Into::into),
         Command::Setup { command: None, game, yes } => setup_cmd::run(game, yes).map_err(Into::into),
         Command::Setup { command: Some(SetupCommand::Stocklist { game }), .. } => {
-            match rs3_launch::setup::stocklist::StockList::generate(&game) {
-                Ok(csv) => {
+            match rs3_launch::setup::stocklist::StockList::generate_noting(&game) {
+                Ok((csv, unparsed)) => {
                     print!("{csv}");
+                    for p in &unparsed {
+                        eprintln!("warning: {p} starts like an Unreal package but does not parse; listed as other");
+                    }
+                    if !unparsed.is_empty() {
+                        eprintln!("{} files listed as other although they start like a package", unparsed.len());
+                    }
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => Err(e.into()),

@@ -31,6 +31,10 @@ pub struct SetupState {
     /// Pack folders the player chose not to import; they are not offered again.
     #[serde(default)]
     pub declined_packs: Vec<PathBuf>,
+    /// The `Save/` folders each profile setup made fills its overlay from, in order. Every run
+    /// copies the files still missing from them again (never replacing one).
+    #[serde(default)]
+    pub save_sources: BTreeMap<String, Vec<PathBuf>>,
 }
 
 fn yes() -> bool {
@@ -48,6 +52,7 @@ impl SetupState {
             update_check: true,
             verify_confirmed: false,
             declined_packs: Vec::new(),
+            save_sources: BTreeMap::new(),
         }
     }
 

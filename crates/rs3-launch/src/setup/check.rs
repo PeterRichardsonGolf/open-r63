@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use x86_jit::pe_id::{build_412, pe_identity_of_file};
 
-use super::stocklist::{is_player_written_path, Kind, StockEntry, StockList};
+use super::stocklist::{is_language_variant, is_player_written_path, Kind, StockEntry, StockList};
 
 /// The build whose script packages Open-R63 runs.
 const BUILD: u32 = 412;
@@ -40,6 +40,8 @@ pub enum CheckError {
     WrongVersion { found: String },
     /// Stock files (not language files) that are not in the folder.
     Missing(Vec<String>),
+    /// The folder (or a folder inside it) cannot be read; the reason.
+    Unreadable(String),
 }
 
 /// What one file of the folder is, compared with the stock list.
@@ -67,6 +69,8 @@ pub struct FolderReport {
     /// beside them that share their name (an ASI plugin's or loader's `.ini`). Setup hides them;
     /// they are also in `added`.
     pub unused_natives: Vec<String>,
+    /// Game ini files that could not be read, so their mod keys are unknown: counted as changed.
+    pub unreadable: Vec<String>,
 }
 
 impl FolderReport {
@@ -88,22 +92,38 @@ struct Found {
     size: u64,
 }
 
-/// Every regular file under `folder`, symlinks skipped (a link loop cannot hang the walk).
+/// Every regular file under `folder`. A link to a file counts as that file; links to folders
+/// are not followed (a link loop cannot hang the walk). A file that vanishes during the walk is
+/// left out.
 fn walk(folder: &Path) -> Result<Vec<Found>, String> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut out = Vec::new();
     let mut todo = vec![(folder.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = todo.pop() {
-        let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if gone(&e) && !prefix.is_empty() => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
         for item in rd {
             let item = item.map_err(|e| format!("{}: {e}", dir.display()))?;
             let full = item.path();
             let name = item.file_name().to_string_lossy().into_owned();
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-            let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{rel}: {e}"))?;
+            let meta = match std::fs::symlink_metadata(&full) {
+                Ok(m) => m,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(format!("{rel}: {e}")),
+            };
             if meta.is_dir() {
                 todo.push((full, rel));
             } else if meta.is_file() {
                 out.push(Found { rel, full, size: meta.len() });
+            } else if meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::metadata(&full)
+                && target.is_file()
+            {
+                out.push(Found { rel, full, size: target.len() });
             }
         }
     }
@@ -171,7 +191,10 @@ fn script_packages(stock: &StockList) -> impl Iterator<Item = &StockEntry> {
 /// (another language ships other ones) and the ini files the game rewrites (it writes them again
 /// when they are missing) are not required.
 pub fn check_game(folder: &Path, stock: &StockList) -> Result<(), CheckError> {
-    let files = walk(folder).map_err(|_| CheckError::NotAGameFolder)?;
+    if !folder.is_dir() {
+        return Err(CheckError::NotAGameFolder);
+    }
+    let files = walk(folder).map_err(CheckError::Unreadable)?;
     let on_disk: HashMap<String, &Found> = files.iter().map(|f| (lower(&f.rel), f)).collect();
     let find = |rel: &str| on_disk.get(&lower(rel)).copied();
 
@@ -284,7 +307,8 @@ pub(crate) fn ini_text(bytes: &[u8]) -> String {
 }
 
 /// A file the game writes while playing: the player's, unless it is an ini whose mod keys differ
-/// from stock. Only `system/RavenShield.ini` has stock mod keys; any other ini has none.
+/// from stock (or that cannot be read). Only `system/RavenShield.ini` has stock mod keys; any
+/// other ini has none.
 fn player_or_changed(f: &Found) -> FileState {
     let k = lower(&f.rel);
     if !k.ends_with(".ini") {
@@ -295,6 +319,24 @@ fn player_or_changed(f: &Found) -> FileState {
         Ok(bytes) if !ini_mod_keys_differ(stock_ini, &ini_text(&bytes)) => FileState::Player,
         _ => FileState::Changed,
     }
+}
+
+/// A log the original game writes: `system/<name>.log` (where it was measured).
+fn is_game_log(rel: &str) -> bool {
+    lower(rel).strip_prefix("system/").is_some_and(|n| n.ends_with(".log") && !n.contains('/'))
+}
+
+/// The server settings file `system/RavenShield.ini` names (`CurrentServerFile`), relative to
+/// the folder and lowercased: the game writes it as `Server.ini` is written.
+fn current_server_file(files: &[Found]) -> Option<String> {
+    let ini = files.iter().find(|f| lower(&f.rel) == "system/ravenshield.ini")?;
+    let text = ini_text(&std::fs::read(&ini.full).ok()?);
+    let v = text.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once('=')?;
+        k.trim().eq_ignore_ascii_case("currentserverfile").then(|| v.trim().to_string())
+    })?;
+    let name = v.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    (!name.is_empty() && !name.contains("..")).then(|| format!("system/{name}"))
 }
 
 /// The state of one stock-listed file.
@@ -328,13 +370,33 @@ fn listed_state(f: &Found, e: &StockEntry) -> FileState {
     }
 }
 
-/// The state of `f` against the stock list.
-fn state_of(f: &Found, stock: &StockList) -> FileState {
+/// The state of `f` against the stock list. `server_file` is the server settings file the game
+/// ini names, which the game writes too.
+fn state_of(f: &Found, stock: &StockList, server_file: Option<&str>) -> FileState {
     match stock.get(&f.rel) {
         Some(e) => listed_state(f, e),
-        // Logs anywhere are the game's (the stock list never lists one).
-        None if is_player_written_path(&f.rel) || lower(&f.rel).ends_with(".log") => player_or_changed(f),
+        // The game's logs (the stock list never lists one).
+        None if is_player_written_path(&f.rel) || is_game_log(&f.rel) => player_or_changed(f),
+        None if server_file == Some(lower(&f.rel).as_str()) => player_or_changed(f),
+        // Another language's files at their own paths: like the stock language files.
+        None if is_language_variant(&f.rel) => FileState::Stock,
         None => FileState::Added,
+    }
+}
+
+/// The path of `k` without its extension (`system/d3d8.dll` gives `system/d3d8`).
+pub(crate) fn stem_of(k: &str) -> &str {
+    split_ext(k).0
+}
+
+/// Settings files that known loaders of native code read from beside them, for a native file
+/// `k` (lowercase, `/`): OpenAL Soft's `alsoft.ini` beside a DirectSound or OpenAL DLL.
+pub(crate) fn loader_companions(k: &str) -> Vec<String> {
+    let dir = k.rfind('/').map_or("", |i| &k[..=i]);
+    let name = &k[dir.len()..];
+    match name {
+        "dsound.dll" | "dsoal-aldrv.dll" | "openal32.dll" => vec![format!("{dir}alsoft.ini")],
+        _ => Vec::new(),
     }
 }
 
@@ -353,8 +415,8 @@ pub(crate) fn proven_stock_or_player(folder: &Path, rel: &str, stock: &StockList
     match stock.get(&f.rel) {
         Some(e) if e.player_written => player_or_changed(&f) == FileState::Player,
         Some(e) if e.localised || e.kind == Kind::Other => false,
-        Some(_) => state_of(&f, stock) == FileState::Stock,
-        None => state_of(&f, stock) == FileState::Player,
+        Some(_) => state_of(&f, stock, None) == FileState::Stock,
+        None => state_of(&f, stock, None) == FileState::Player,
     }
 }
 
@@ -370,32 +432,42 @@ fn split_ext(k: &str) -> (&str, &str) {
 /// Sorts every file of `folder` against the stock list (read only).
 pub fn classify(folder: &Path, stock: &StockList) -> Result<FolderReport, String> {
     let files = walk(folder)?;
+    let server_file = current_server_file(&files);
     let mut report = FolderReport::default();
     for f in &files {
-        match state_of(f, stock) {
+        match state_of(f, stock, server_file.as_deref()) {
             FileState::Stock => {}
-            FileState::Changed => report.changed.push(f.rel.clone()),
+            FileState::Changed => {
+                if lower(&f.rel).ends_with(".ini") && std::fs::read(&f.full).is_err() {
+                    report.unreadable.push(f.rel.clone());
+                }
+                report.changed.push(f.rel.clone());
+            }
             FileState::Player => report.player.push(f.rel.clone()),
             FileState::Added => report.added.push(f.rel.clone()),
         }
     }
 
-    // Native code: added DLLs and every ASI plugin, with the files named like them beside them.
-    let natives: BTreeSet<String> = files
+    // Native code: added DLLs and every ASI plugin, with the files named like them beside them
+    // and the settings their loaders read. Another language's files are never among them.
+    let native_files: Vec<String> = files
         .iter()
         .filter_map(|f| {
             let k = lower(&f.rel);
-            let (stem, ext) = split_ext(&k);
-            let added = stock.get(&f.rel).is_none();
-            ((ext == "dll" && added) || ext == "asi").then(|| stem.to_string())
+            let ext = split_ext(&k).1;
+            let added = stock.get(&f.rel).is_none() && !is_language_variant(&f.rel);
+            ((ext == "dll" && added) || ext == "asi").then_some(k)
         })
         .collect();
+    let natives: BTreeSet<&str> = native_files.iter().map(|k| stem_of(k)).collect();
+    let companions: BTreeSet<String> = native_files.iter().flat_map(|k| loader_companions(k)).collect();
     report.unused_natives = files
         .iter()
         .filter(|f| {
             let k = lower(&f.rel);
             let (stem, ext) = split_ext(&k);
-            natives.contains(stem) && (ext == "asi" || stock.get(&f.rel).is_none())
+            let added = stock.get(&f.rel).is_none() && !is_language_variant(&f.rel);
+            (natives.contains(stem) || companions.contains(&k)) && (ext == "asi" || added)
         })
         .map(|f| f.rel.clone())
         .collect();
@@ -754,5 +826,83 @@ pub(crate) mod tests {
             }
         );
         assert!(package_head(b"not a package").is_none());
+    }
+
+    #[test]
+    fn another_languages_files_are_not_added() {
+        let stock = stock_list();
+        let dir = stock_tree();
+        let root = dir.path();
+        for p in [
+            "Sounds/frt/Voices_A.SB0",
+            "Videos/det/RS_Intro.bik",
+            "System/Res/itt/UpgradeLauncher.itt",
+            "Support/French/readme.txt",
+            "System/Core.frt",
+            "System/Core.est",
+        ] {
+            write(root, p, b"localised");
+        }
+        // Not a language folder: added.
+        write(root, "Sounds/High/New.SB0", b"new");
+        let r = classify(root, &stock).unwrap();
+        assert_eq!(r.added, ["Sounds/High/New.SB0"]);
+        assert!(r.unused_natives.is_empty());
+    }
+
+    #[test]
+    fn the_named_server_file_and_system_logs_are_the_players() {
+        let stock = stock_list();
+        let dir = stock_tree();
+        let root = dir.path();
+        let ini = format!("{}[Engine.GameEngine]\r\nCurrentServerFile=MyServer.ini\r\n", stock_ini());
+        write(root, "System/RavenShield.ini", ini.as_bytes());
+        write(root, "System/MyServer.ini", b"[Engine.GameInfo]\r\nMaxPlayers=8\r\n");
+        write(root, "System/UCC.log", b"log");
+        write(root, "Maps/Notes.log", b"a mod's log");
+        let r = classify(root, &stock).unwrap();
+        assert!(r.player.contains(&"System/MyServer.ini".to_string()), "{r:?}");
+        assert!(r.player.contains(&"System/UCC.log".to_string()), "{r:?}");
+        assert_eq!(r.added, ["Maps/Notes.log"]);
+    }
+
+    #[test]
+    fn a_loaders_settings_beside_a_proxy_are_unused_natives() {
+        let stock = stock_list();
+        let dir = stock_tree();
+        write(dir.path(), "System/dsound.dll", b"proxy");
+        write(dir.path(), "System/alsoft.ini", b"[general]");
+        let r = classify(dir.path(), &stock).unwrap();
+        assert_eq!(r.unused_natives, ["System/alsoft.ini", "System/dsound.dll"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_stock_file_counts_and_an_unreadable_ini_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let stock = stock_list();
+        let dir = stock_tree();
+        let root = dir.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let map = elsewhere.path().join("Peaks.rsm");
+        fs::rename(root.join("Maps/Peaks.rsm"), &map).unwrap();
+        std::os::unix::fs::symlink(&map, root.join("Maps/Peaks.rsm")).unwrap();
+        assert_eq!(check_game(root, &stock), Ok(()));
+        assert!(classify(root, &stock).unwrap().is_clean());
+        let ini = root.join("System/RavenShield.ini");
+        fs::set_permissions(&ini, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&ini).is_ok() {
+            return; // running as root: every file reads
+        }
+        let r = classify(root, &stock).unwrap();
+        assert_eq!(r.unreadable, ["System/RavenShield.ini"]);
+        assert_eq!(r.changed, ["System/RavenShield.ini"]);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_another_game() {
+        let stock = stock_list();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(check_game(&dir.path().join("none"), &stock), Err(CheckError::NotAGameFolder));
     }
 }

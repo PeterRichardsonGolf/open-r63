@@ -460,7 +460,10 @@ pub fn mods_import(
     ect: Option<&std::path::Path>,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
-    let r = rs3_launch::modimport::import_pack(pack, game, &data, ect)?;
+    // The same reference as setup: the game folder when it is the clean stock game, else the
+    // stock list over the pack (a full game folder).
+    let stock = rs3_launch::setup::stocklist::StockList::load_builtin();
+    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect)?;
     println!("layers:   {}", r.layers.join(", "));
     println!("profiles: {}", r.profiles.join(", "));
     println!("vanilla overrides left out: {}", r.vanilla_dropped);
