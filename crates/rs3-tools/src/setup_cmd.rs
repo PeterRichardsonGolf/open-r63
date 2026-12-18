@@ -282,9 +282,15 @@ fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
             count(r.copies.copied.len(), "file", "files")
         ));
     }
+    if !r.copies.already_there.is_empty() {
+        out.push(format!(
+            "Saves and key binds already in the profiles: {}.",
+            count(r.copies.already_there.len(), "file", "files")
+        ));
+    }
     if !r.copies.skipped_existing.is_empty() {
         out.push(format!(
-            "Saves and key binds already in the profiles, kept as they were: {}:",
+            "Saves and key binds in the profiles that differ from the folder's, kept as they were: {}:",
             count(r.copies.skipped_existing.len(), "file", "files")
         ));
         for p in r.copies.skipped_existing.iter().take(NAMED) {
@@ -413,11 +419,14 @@ mod tests {
     fn the_report_names_skipped_saves_kept_layers_and_verify_leftovers() {
         let mut r = SetupReport::default();
         r.copies.skipped_existing = vec![PathBuf::from("/d/overlay/Save/Profiles/user.ini")];
+        r.copies.already_there = vec![PathBuf::from("/d/overlay/Save/Plan/a.pln"); 3];
         r.on_kept_layers = vec![("zombies".into(), vec!["zombies".into()])];
         r.verify_left = vec!["System/RavenShield.ini".into()];
         r.pack_profiles_unverified = vec!["overhaul".into()];
         let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
         assert!(text.contains("  overlay/Save/Profiles/user.ini"), "{text}");
+        assert!(text.contains("Saves and key binds already in the profiles: 3 files."), "{text}");
+        assert!(!text.contains("a.pln"), "identical files are counted, not named: {text}");
         assert!(text.contains("Mod profile zombies uses a layer already in the data folder"), "{text}");
         assert!(text.contains("Steam's Verify did not restore System/RavenShield.ini: remove its mod lines or delete it"), "{text}");
         assert!(text.contains("Mod profiles from the pack (overhaul) run on top of the game folder"), "{text}");

@@ -10,14 +10,18 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CopyReport {
     pub copied: Vec<PathBuf>,
-    /// Files that already existed at the destination and were left as they are.
+    /// Files (or links) at the destination that differ from the source and were left as they
+    /// are: the player's own versions.
     pub skipped_existing: Vec<PathBuf>,
+    /// Files at the destination with the same bytes as the source: already there.
+    pub already_there: Vec<PathBuf>,
 }
 
 impl CopyReport {
     pub fn extend(&mut self, other: CopyReport) {
         self.copied.extend(other.copied);
         self.skipped_existing.extend(other.skipped_existing);
+        self.already_there.extend(other.already_there);
     }
 }
 
@@ -42,7 +46,8 @@ pub(crate) fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
 
 /// Copies every file under `from` into `to` at the same relative path, making folders as needed.
 /// A file that already exists at the destination (its name in any case) is left as it is and
-/// listed in [`CopyReport::skipped_existing`]. Symbolic links (and Windows junctions) are never
+/// listed in [`CopyReport::already_there`] when its bytes are the source's, else in
+/// [`CopyReport::skipped_existing`]. Symbolic links (and Windows junctions) are never
 /// followed: not in `from`, and not on the destination path below `base` (the folder the copy
 /// writes into, such as the data folder), where a link is left as it is and listed as skipped.
 /// A missing `from` copies nothing.
@@ -90,8 +95,12 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
             }
             copy_dir(&src, &dst, report)?;
         } else if meta.is_file() {
-            if there.is_some() {
-                report.skipped_existing.push(dst);
+            if let Some(m) = there {
+                if m.is_file() && same_bytes(&src, &dst) {
+                    report.already_there.push(dst);
+                } else {
+                    report.skipped_existing.push(dst);
+                }
                 continue;
             }
             std::fs::create_dir_all(to)?;
@@ -103,6 +112,15 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Both files hold the same bytes (an unreadable one counts as different).
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) if x.len() == y.len() => {}
+        _ => return false,
+    }
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
@@ -199,8 +217,8 @@ mod tests {
         put(&from, "Profiles/user.ini", "theirs");
         copy_missing(&from, &to, dir.path()).unwrap();
         let r = copy_missing(&from, &to, dir.path()).unwrap();
-        assert!(r.copied.is_empty());
-        assert_eq!(r.skipped_existing, [to.join("Profiles/user.ini")]);
+        assert!(r.copied.is_empty() && r.skipped_existing.is_empty());
+        assert_eq!(r.already_there, [to.join("Profiles/user.ini")]);
     }
 
     #[test]

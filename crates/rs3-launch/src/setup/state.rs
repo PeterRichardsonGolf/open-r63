@@ -35,6 +35,10 @@ pub struct SetupState {
     /// copies the files still missing from them again (never replacing one).
     #[serde(default)]
     pub save_sources: BTreeMap<String, Vec<PathBuf>>,
+    /// The layers setup's imports wrote (lowercase): a refresh drops these from a profile it
+    /// replaces and keeps the rest (layers the player added).
+    #[serde(default)]
+    pub setup_layers: std::collections::BTreeSet<String>,
 }
 
 fn yes() -> bool {
@@ -53,6 +57,7 @@ impl SetupState {
             verify_confirmed: false,
             declined_packs: Vec::new(),
             save_sources: BTreeMap::new(),
+            setup_layers: Default::default(),
         }
     }
 

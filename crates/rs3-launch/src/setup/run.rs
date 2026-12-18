@@ -288,6 +288,7 @@ pub fn run_setup_in(
             update_check: state.update_check,
             declined_packs: std::mem::take(&mut state.declined_packs),
             save_sources: std::mem::take(&mut state.save_sources),
+            setup_layers: std::mem::take(&mut state.setup_layers),
             ..SetupState::new(game_dir)
         };
     }
@@ -300,10 +301,14 @@ pub fn run_setup_in(
 
     let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
     let mut asker = Asker { answer, asks: Vec::new() };
-    let mut done = Done::default();
+    let mut done = Done { setup_layers: state.setup_layers.clone(), ..Done::default() };
 
     if !folder.mods.is_empty() {
         // Mods copied into the game folder: one mod profile per mod, from the folder itself.
+        // Changed stock files stay in the base layer (`steam-ce-base`), not in a `modded`
+        // profile of their own: every mod profile stacks the base layer, and a mod copied in may
+        // need the stock files it overwrote (its scripts, textures or sounds). Which mod changed
+        // which file cannot be told, so after Steam's Verify each mod profile keeps them all.
         let plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
         install_plan(steam_layers(plan), data, &mut asker, &mut done, game_save.iter().cloned().collect())?;
     } else if !folder.is_clean()
@@ -338,6 +343,7 @@ pub fn run_setup_in(
     for (name, saves) in &done.made {
         state.save_sources.insert(name.clone(), saves.clone());
     }
+    state.setup_layers = done.setup_layers.clone();
     state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
 
     // The player's saves and key binds, before Steam's Verify could put back the stock ones, and
@@ -438,6 +444,8 @@ struct Done {
     refreshed: Vec<String>,
     bytes: u64,
     on_kept_layers: Vec<(String, Vec<String>)>,
+    /// Every layer a setup import wrote, earlier runs' and this run's (lowercase).
+    setup_layers: BTreeSet<String>,
 }
 
 /// The `CurrentMod` of the game folder's `System/RavenShield.ini` when it is not the stock game.
@@ -504,8 +512,8 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
 /// Installs an import plan as setup does. A profile that does not exist yet is made (marked as
 /// setup's) and its overlay is later filled from `saves`. One made earlier in this run (from
 /// another source) is kept without a question. One setup made in an earlier run is refreshed
-/// only when the player agrees, keeping the layers the player added to it (after the new ones)
-/// and its hidden gadgets; one the player made is never touched. A layer already in the data
+/// only when the player agrees, keeping the layers the player added to it (after the new ones;
+/// layers any setup import wrote, such as another source's, are dropped) and its hidden gadgets; one the player made is never touched. A layer already in the data
 /// folder is replaced only when every profile using it is one the player agreed to refresh; a
 /// profile file that cannot be read counts as one that did not agree (with the layers it names,
 /// or every layer when even those cannot be read). Names match in any case.
@@ -525,6 +533,11 @@ fn install_plan(
         })
         .collect();
     let made_now = |made: &[(String, Vec<PathBuf>)], name: &str| made.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+    done.setup_layers.extend(plan.layers.iter().map(|l| l.name.to_ascii_lowercase()));
+    let setup_layer = |l: &str| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with(STEAM_PREFIX) || done.setup_layers.contains(&l)
+    };
     let mut agreed = HashSet::new();
     for p in &mut plan.profiles {
         p.made_by_setup = true;
@@ -536,9 +549,10 @@ fn install_plan(
             && asker.ask(Ask::RefreshMod(p.name.clone()))
         {
             agreed.insert(p.name.to_ascii_lowercase());
-            // A refresh updates the layers and keeps the profile: what the player added stays.
+            // A refresh updates the layers and keeps the profile: what the player added stays,
+            // the layers of setup's imports (this source's old ones, another source's) go.
             for l in &old.layers {
-                if !p.layers.iter().any(|n| n.eq_ignore_ascii_case(l)) {
+                if !setup_layer(l) && !p.layers.iter().any(|n| n.eq_ignore_ascii_case(l)) {
                     p.layers.push(l.clone());
                 }
             }
@@ -1337,5 +1351,25 @@ mod tests {
         assert_eq!(r.game_dir, f.game);
         assert!(r.hidden_game_paths.contains("system/d3d8.dll"), "{:?}", r.hidden_game_paths);
         assert!(!r.vanilla_ready && !r.folder_changed);
+    }
+
+    #[test]
+    fn a_pack_refreshing_a_steam_made_profile_keeps_only_the_players_layers() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "steam");
+        run(&f, &mut yes);
+        let mut p = ModProfile::load(&f.data, "zombies").unwrap();
+        p.layers.push("ect-fix".into());
+        p.save(&f.data).unwrap();
+        write(&f.data, "mods/ect-fix/System/Fix.u", b"fix");
+        let pack = f.lib.join("CE");
+        for (p, b) in stock_files() {
+            write(&pack, p, &b);
+        }
+        add_mod(&pack, "Zombies", "pack");
+        let r = run(&f, &mut yes);
+        assert!(r.asks.iter().filter(|a| **a == Ask::RefreshMod("zombies".into())).count() == 2, "{:?}", r.asks);
+        assert_eq!(ModProfile::load(&f.data, "zombies").unwrap().layers, ["ce-base", "zombies", "ect-fix"]);
+        assert!(SetupState::load(&f.data).unwrap().setup_layers.contains("steam-zombies"));
     }
 }
