@@ -114,7 +114,12 @@ pub fn newest_for(current: &Version, releases_json: &str) -> Option<Release> {
 /// One GET of the releases list. Sends only a fixed `User-Agent` and `Accept`; no retries, the
 /// caller sets the timeout. Returns the JSON text, or a short reason.
 pub fn fetch_releases(timeout: Duration) -> Result<String, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases");
+    fetch_releases_from("https://api.github.com", timeout)
+}
+
+/// [`fetch_releases`] from another server (`base`, scheme and host): tests use a local one.
+fn fetch_releases_from(base: &str, timeout: Duration) -> Result<String, String> {
+    let url = format!("{base}/repos/{REPO}/releases");
     // The ring provider has no post-quantum key exchange; that is fine for one public GET.
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
@@ -221,5 +226,55 @@ mod tests {
         assert!(newest_for(&v(0, 0, 1, None), "not json").is_none());
         assert!(newest_for(&v(0, 0, 1, None), "{}").is_none());
         assert!(newest_for(&v(0, 0, 1, None), "[]").is_none());
+    }
+
+    /// A one-request HTTP server on the loopback address: answers `status` with `body` and
+    /// hands back the request it read.
+    fn serve_once(status: &str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let status = status.to_string();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            let mut out = stream;
+            write!(
+                out,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            request
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn fetch_asks_for_the_release_list_and_returns_it() {
+        let (base, server) = serve_once("200 OK", LIST);
+        let got = fetch_releases_from(&base, Duration::from_secs(10)).unwrap();
+        assert_eq!(got, LIST);
+        let request = server.join().unwrap();
+        let lower = request.to_ascii_lowercase();
+        assert!(request.starts_with(&format!("GET /repos/{REPO}/releases HTTP/1.1\r\n")), "{request}");
+        assert!(lower.contains("\r\nuser-agent: open-r63\r\n"), "{request}");
+        assert!(lower.contains("\r\naccept: application/vnd.github+json\r\n"), "{request}");
+        assert!(!lower.contains("cookie") && !lower.contains("authorization"), "{request}");
+    }
+
+    #[test]
+    fn a_failed_fetch_is_an_error() {
+        let (base, server) = serve_once("404 Not Found", "{}");
+        assert!(fetch_releases_from(&base, Duration::from_secs(10)).is_err());
+        server.join().unwrap();
     }
 }

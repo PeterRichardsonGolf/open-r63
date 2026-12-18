@@ -150,32 +150,16 @@ struct PackageHead {
     saved_build: Option<u32>,
 }
 
-/// Reads a package header from the first bytes of the file. The fixed layout: magic, file
-/// version, licensee, flags, the name, export and import counts and offsets, GUID, the
-/// generations, then the saved build from licensee 11 on.
+/// The header numbers of a package from the first bytes of the file (the package reader's
+/// head-only parse, so the layout is read in one place).
 fn package_head(head: &[u8]) -> Option<PackageHead> {
-    let u16_at = |at: usize| Some(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?));
-    let u32_at = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
-    if u32_at(0)? != ue_package::MAGIC {
-        return None;
-    }
-    let version = u16_at(4)?;
-    let licensee = u16_at(6)?;
-    if !ue_package::summary::SUPPORTED_VERSIONS.contains(&version) || licensee > ue_package::summary::MAX_LICENSEE {
-        return None;
-    }
-    let exports = u32_at(20)?;
-    let guid: [u8; 16] = head.get(36..52)?.try_into().ok()?;
-    let generations = u32_at(52)?;
-    let after = 56usize.checked_add((generations as usize).checked_mul(8)?)?;
-    let saved_build = if licensee >= ue_package::summary::SAVED_BUILD_MIN_LICENSEE {
-        Some(u32_at(after)?)
-    } else {
-        // The generations must still be there.
-        head.get(..after)?;
-        None
-    };
-    Some(PackageHead { guid, generations, exports, saved_build })
+    let s = ue_package::PackageSummary::parse_head(head).ok()?;
+    Some(PackageHead {
+        guid: s.guid,
+        generations: s.generations.len() as u32,
+        exports: s.export_count,
+        saved_build: s.saved_build,
+    })
 }
 
 /// The script packages of `system/` in the stock list (21 in 1.60).
@@ -813,9 +797,10 @@ pub(crate) mod tests {
 
     #[test]
     fn package_head_matches_the_full_parser() {
-        let bytes = package(4, 11, 412, 300);
+        // The stock list reads whole files; the check reads only their first bytes.
+        let bytes = package(4, 11, 412, 0x3000);
         let s = ue_package::PackageSummary::parse(&bytes).unwrap();
-        let h = package_head(&bytes).unwrap();
+        let h = package_head(&bytes[..HEAD as usize]).unwrap();
         assert_eq!(
             h,
             PackageHead {

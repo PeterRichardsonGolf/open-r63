@@ -220,3 +220,19 @@ fn stock_install_checks_clean() {
     );
     assert!(report.is_clean(), "changed {:?}, added {:?}", report.changed, report.added);
 }
+
+/// How long the scan behind `rs3 play`'s "the game folder changed" check takes (warm cache).
+#[test]
+fn folder_scan_time() {
+    use rs3_launch::setup::state::scan_folder;
+    let Some(game) = game_dir() else { return };
+    scan_folder(&game).expect("the game folder is readable");
+    let runs = 5;
+    let start = std::time::Instant::now();
+    let mut files = 0;
+    for _ in 0..runs {
+        files = scan_folder(&game).unwrap().len();
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+    println!("folder scan: {files} files, {ms:.1} ms per scan (mean of {runs}, warm)");
+}

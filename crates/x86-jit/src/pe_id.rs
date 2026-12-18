@@ -12,7 +12,9 @@ use guest_mem::GuestMemory;
 const PE_IDENTITY: &str = include_str!("../../../data/pe-identity-1.60.csv");
 
 /// A module's PE header numbers. `checksum` is `None` in a table row whose `CheckSum` cell is
-/// empty (not compared); a header read from memory always has it.
+/// empty (not compared); a header read from memory or a file always has it. Lists that keep
+/// identities of shipped files (setup's stock list) store `None` and compare only
+/// `time_date_stamp` and `size_of_image`: no checksum of a shipped file is kept.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PeIdentity {
     pub time_date_stamp: u32,

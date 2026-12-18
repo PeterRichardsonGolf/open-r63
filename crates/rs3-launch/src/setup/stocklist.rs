@@ -153,11 +153,65 @@ fn parse_hex16(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+/// A CSV field (RFC 4180): quoted, with quotes doubled, when it holds a comma, a quote or a
+/// line break; else as it is.
+fn csv_field(v: &str) -> String {
+    if v.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", v.replace('"', "\"\""))
+    } else {
+        v.to_string()
+    }
+}
+
+/// The fields of one CSV row (RFC 4180 quoting; a row is one line).
+fn csv_fields(row: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut chars = row.chars().peekable();
+    loop {
+        let mut field = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        chars.next();
+                        field.push('"');
+                    }
+                    Some('"') => break,
+                    Some(c) => field.push(c),
+                    None => return Err("a quoted field is not closed".into()),
+                }
+            }
+            match chars.next() {
+                None => {
+                    out.push(field);
+                    return Ok(out);
+                }
+                Some(',') => {}
+                Some(c) => return Err(format!("{c:?} after a quoted field")),
+            }
+        } else {
+            loop {
+                match chars.next() {
+                    None => {
+                        out.push(field);
+                        return Ok(out);
+                    }
+                    Some(',') => break,
+                    Some('"') => return Err("a quote inside an unquoted field".into()),
+                    Some(c) => field.push(c),
+                }
+            }
+        }
+        out.push(field);
+    }
+}
+
 impl StockEntry {
     fn to_row(&self) -> String {
         format!(
             "{},{},{},{},{},{},{},{},{},{}",
-            self.path,
+            csv_field(&self.path),
             self.size,
             self.kind.as_str(),
             self.guid.as_ref().map(hex16).unwrap_or_default(),
@@ -171,7 +225,8 @@ impl StockEntry {
     }
 
     fn from_row(row: &str) -> Result<StockEntry, String> {
-        let f: Vec<&str> = row.split(',').collect();
+        let fields = csv_fields(row)?;
+        let f: Vec<&str> = fields.iter().map(String::as_str).collect();
         if f.len() != 10 {
             return Err(format!("{} fields, want 10", f.len()));
         }
@@ -346,7 +401,8 @@ impl StockList {
         paths.sort_by_key(|p| (p.to_ascii_lowercase(), p.clone()));
         let mut list = StockList::default();
         for rel in paths {
-            if rel.contains(',') || rel.contains('\n') || rel.contains('\\') {
+            // A row is one line, and paths use `/`.
+            if rel.contains(['\n', '\r', '\\']) {
                 return Err(format!("{rel}: the path cannot go in the list"));
             }
             let e = read_entry(game, &rel, &mut unparsed)?;
@@ -563,5 +619,20 @@ mod tests {
         let list = StockList::parse(&csv).unwrap();
         assert_eq!(list.get("system/broken.u").map(|e| e.kind), Some(Kind::Other));
         assert!(list.get("system/link.u").is_none(), "links are not listed");
+    }
+
+    #[test]
+    fn paths_with_commas_and_quotes_are_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Maps")).unwrap();
+        fs::write(dir.path().join("Maps/A, B \"x\".rsm"), b"map").unwrap();
+        fs::write(dir.path().join("Maps/Plain.rsm"), b"plain").unwrap();
+        let csv = StockList::generate(dir.path()).unwrap();
+        assert!(csv.contains("\"Maps/A, B \"\"x\"\".rsm\",3,other"), "{csv}");
+        assert!(csv.contains("\nMaps/Plain.rsm,5,other"), "plain paths stay unquoted: {csv}");
+        let list = StockList::parse(&csv).unwrap();
+        assert_eq!(list.get("maps/a, b \"x\".rsm").map(|e| e.size), Some(3));
+        assert_eq!(list.to_csv(), csv);
+        assert!(StockList::parse(&format!("{CSV_HEADER}\n\"open,1,other,,,,,,0,0\n")).is_err());
     }
 }
