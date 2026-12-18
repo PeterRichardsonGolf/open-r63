@@ -14,6 +14,10 @@ pub struct ModProfile {
     /// `crate::gadget_hide`), with or without their package: `LegacyDescHolo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_gadgets: Vec<String>,
+    /// First-start setup made this profile, so a later setup run may refresh its layers (after
+    /// the player agrees). Setup never changes a profile without it.
+    #[serde(default)]
+    pub made_by_setup: bool,
 }
 
 pub struct Resolved {
@@ -46,6 +50,7 @@ impl ModProfile {
             mod_keyword: "RavenShield".into(),
             layers: Vec::new(),
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
     }
 
@@ -174,6 +179,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["ce-base".into(), "supplydrop".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -201,6 +207,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: vec!["ce-base".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -218,6 +225,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec![],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -235,6 +243,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: layers.iter().map(|l| l.to_string()).collect(),
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
     }
 

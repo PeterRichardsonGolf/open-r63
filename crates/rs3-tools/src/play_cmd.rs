@@ -630,6 +630,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["base".into(), "pack".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         }
         .save(d.path())
         .unwrap();
@@ -671,7 +672,7 @@ mod tests {
     #[test]
     fn mods_list_prints_one_line_per_profile() {
         let d = tempfile::tempdir().unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new() }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
             .save(d.path())
             .unwrap();
         assert_eq!(
@@ -684,7 +685,7 @@ mod tests {
     fn headless_profile_keeps_layers_but_not_the_players_overlay() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new() }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
             .save(d.path())
             .unwrap();
         let run = std::path::Path::new(".run");

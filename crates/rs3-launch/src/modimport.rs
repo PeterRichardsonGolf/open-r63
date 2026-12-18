@@ -28,6 +28,8 @@ pub struct ImportReport {
     pub kept: Vec<String>,
     /// Profiles that already existed and were left as they were (`replace_existing: false`).
     pub kept_profiles: Vec<String>,
+    /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
+    pub bytes_copied: u64,
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -541,7 +543,7 @@ pub fn plan_import_with(
         if profiles.iter().any(|p: &ModProfile| p.name == name) {
             return Err(format!("two mods map to profile {name}"));
         }
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new() });
+        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), made_by_setup: false });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -577,6 +579,7 @@ pub fn plan_import_with(
             mod_keyword: "RavenShield".into(),
             layers: vec!["ect".into()],
             hidden_gadgets: Vec::new(),
+            made_by_setup: false,
         });
     }
     Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini })
@@ -646,20 +649,36 @@ pub fn import_with(
     replace_existing: bool,
 ) -> Result<ImportReport, String> {
     let plan = plan_import_with(pack, stock, ect)?;
+    import_plan(plan, data, &|_| replace_existing, &|_| replace_existing)
+}
+
+/// Executes a plan: a layer that is not yet in `<data>/mods/` is copied, one that is there is
+/// replaced only when `replace_layer(name)` says so; a profile that does not exist is written,
+/// one that does is written again only when `replace_profile(name)` says so. What is left as it
+/// was is listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
+pub fn import_plan(
+    plan: ImportPlan,
+    data: &Path,
+    replace_layer: &dyn Fn(&str) -> bool,
+    replace_profile: &dyn Fn(&str) -> bool,
+) -> Result<ImportReport, String> {
     let mods_dir = data.join("mods");
     std::fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
     let mut kept = Vec::new();
+    let mut bytes_copied = 0;
     for l in &plan.layers {
-        if !replace_existing && mods_dir.join(&l.name).exists() {
+        if mods_dir.join(&l.name).exists() && !replace_layer(&l.name) {
             kept.push(l.name.clone());
             continue;
         }
         copy_layer(l, &mods_dir)?;
+        bytes_copied +=
+            l.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum::<u64>();
     }
     let existing = ModProfile::list(data);
     let mut kept_profiles = Vec::new();
     for p in &plan.profiles {
-        if !replace_existing && existing.contains(&p.name) {
+        if existing.contains(&p.name) && !replace_profile(&p.name) {
             kept_profiles.push(p.name.clone());
             continue;
         }
@@ -673,6 +692,7 @@ pub fn import_with(
         changed_ini: plan.changed_ini,
         kept,
         kept_profiles,
+        bytes_copied,
     })
 }
 
