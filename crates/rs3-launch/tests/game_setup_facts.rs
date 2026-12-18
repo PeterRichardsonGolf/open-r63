@@ -65,6 +65,13 @@ const LANGUAGE_WORDS: &[&str] = &[
     "korean",
     "japanese",
     "chinese",
+    "dutch",
+    "portuguese",
+    "brazilian",
+    "deutsch",
+    "francais",
+    "espanol",
+    "italiano",
     "int",
     "fra",
     "frt",
@@ -169,7 +176,8 @@ fn stock_facts() {
     }
     println!("folders with a language name:");
     for rel in &dirs {
-        if rel.iter().any(|c| names_language(&c.to_string_lossy())) {
+        // The folder's own name only, so a language folder's subfolders are not listed again.
+        if rel.file_name().is_some_and(|c| names_language(&c.to_string_lossy())) {
             println!("  {}/", rel.display());
         }
     }

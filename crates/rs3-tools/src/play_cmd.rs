@@ -456,10 +456,12 @@ pub fn mods_ect_fix(
 /// `rs3 mods import`: copy the pack into layers, write profiles, print the report.
 pub fn mods_import(
     pack: &std::path::Path,
-    game: &std::path::Path,
+    game: Option<&std::path::Path>,
     ect: Option<&std::path::Path>,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
+    let game = game.as_path();
     // The same reference as setup: the game folder when it is the clean stock game, else the
     // stock list over the pack (a full game folder).
     let stock = rs3_launch::setup::stocklist::StockList::load_builtin();
@@ -483,11 +485,13 @@ pub fn mods_import(
 /// `rs3 overlay reseed-ini`: the merge of the profile's layer ini with the player's changes.
 pub fn reseed_ini(
     profile: &str,
-    game: &std::path::Path,
+    game: Option<&std::path::Path>,
     overlay: Option<&std::path::Path>,
     apply: bool,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
+    let game = game.as_path();
     let p = ModProfile::load(&data, profile)?;
     let layers = p.resolve_layers(&data)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);

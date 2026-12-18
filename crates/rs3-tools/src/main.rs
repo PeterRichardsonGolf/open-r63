@@ -164,8 +164,9 @@ enum Command {
         /// Host window size, e.g. `1600x1200`.
         #[arg(long)]
         window: Option<String>,
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
     },
     /// Launch profiles (mod layers + mod keyword + private overlay).
     Mods {
@@ -231,8 +232,9 @@ enum OverlayCommand {
         /// The launch profile (see `rs3 mods list`).
         #[arg(long)]
         profile: String,
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
         /// Merge into this overlay instead of the profile's own (a headless run's, say).
         #[arg(long)]
         overlay: Option<PathBuf>,
@@ -277,9 +279,10 @@ enum ModsCommand {
         /// The extracted ECT folder (has `StandaloneFiles/VanillaVersion`).
         #[arg(long)]
         ect: Option<PathBuf>,
-        /// Vanilla game folder, to leave out files the game already has.
-        #[arg(long, default_value = "game")]
-        game: PathBuf,
+        /// The game folder, to leave out files the game already has (default: the one
+        /// `rs3 setup` remembered, else `./game`).
+        #[arg(long)]
+        game: Option<PathBuf>,
     },
 }
 
@@ -372,11 +375,11 @@ fn main() -> ExitCode {
             play_cmd::mods_smart_target(&profile, &package, as_name.as_deref()).map_err(Into::into)
         }
         Command::Mods { command: ModsCommand::Import { pack, ect, game } } => {
-            play_cmd::mods_import(&pack, &game, ect.as_deref()).map_err(Into::into)
+            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref()).map_err(Into::into)
         }
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },
-        } => play_cmd::reseed_ini(&profile, &game, overlay.as_deref(), apply).map_err(Into::into),
+        } => play_cmd::reseed_ini(&profile, game.as_deref(), overlay.as_deref(), apply).map_err(Into::into),
         Command::Setup { command: None, game, yes } => setup_cmd::run(game, yes).map_err(Into::into),
         Command::Setup { command: Some(SetupCommand::Stocklist { game }), .. } => {
             match rs3_launch::setup::stocklist::StockList::generate_noting(&game) {

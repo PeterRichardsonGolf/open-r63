@@ -22,7 +22,8 @@ pub struct Options {
     pub pending: bool,
     pub profile: Option<String>,
     pub window: Option<String>,
-    pub game: PathBuf,
+    /// `--game`; without it, the folder `rs3 setup` remembered (see `resolve_game`).
+    pub game: Option<PathBuf>,
 }
 
 /// The lists' folder, from the repository root (the wrapper script runs from there).
@@ -30,7 +31,8 @@ const LISTS: &str = "test-runs";
 
 pub fn run(o: Options) -> Result<ExitCode, String> {
     if o.args.first().map(String::as_str) == Some("lint") {
-        return lint(&o.game, &o.args[1..]);
+        let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
+        return lint(&game.game_dir, &o.args[1..]);
     }
     match o.args.first().map(String::as_str) {
         Some("preflight") => return gate(&o.args[1..]),
@@ -73,7 +75,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     let names: Vec<&str> = play.iter().map(|l| l.id.as_str()).collect();
     eprintln!("testrun: profile {profile}, lists {}", names.join(", "));
     let opts = crate::play_cmd::Options {
-        game: Some(o.game),
+        game: o.game,
         overlay: None,
         headless: false,
         frames: None,

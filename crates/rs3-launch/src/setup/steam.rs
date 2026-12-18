@@ -320,6 +320,17 @@ mod tests {
         assert_eq!(library_paths(vdf), vec![PathBuf::from(r"D:\SteamLibrary")]);
     }
 
+    /// A path as a KeyValues string body (backslashes and quotes escaped), as Steam writes it.
+    fn vdf_text(p: &Path) -> String {
+        p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
+    #[test]
+    fn reads_escaped_quotes() {
+        let vdf = r#""libraryfolders" { "0" { "path" "D:\\My \"Games\"" } }"#;
+        assert_eq!(library_paths(vdf), vec![PathBuf::from(r#"D:\My "Games""#)]);
+    }
+
     #[test]
     fn reads_installdir() {
         let acf = "\"AppState\"\n{\n\t\"appid\"\t\"19830\"\n\t\"installdir\"\t\"Raven Shield Gold\"\n}\n";
@@ -339,8 +350,8 @@ mod tests {
             root.join("steamapps/libraryfolders.vdf"),
             format!(
                 "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} \"1\" {{ \"path\" \"{}\" }} }}",
-                root.display(),
-                second.display()
+                vdf_text(&root),
+                vdf_text(&second)
             ),
         )
         .unwrap();

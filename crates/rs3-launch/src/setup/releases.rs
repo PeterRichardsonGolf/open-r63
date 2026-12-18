@@ -17,12 +17,8 @@ pub struct Version {
 
 impl Version {
     /// Sort key: a release sorts after every pre-release of the same number.
-    fn key(&self) -> (u32, u32, u32, u32) {
-        let pre = match self.pre {
-            None => u32::MAX,
-            Some(n) => n.min(u32::MAX - 1),
-        };
-        (self.major, self.minor, self.patch, pre)
+    fn key(&self) -> (u32, u32, u32, bool, u32) {
+        (self.major, self.minor, self.patch, self.pre.is_none(), self.pre.unwrap_or(0))
     }
 }
 
@@ -204,6 +200,20 @@ mod tests {
     fn numeric_order() {
         assert!(parse_tag("v1.2.10").unwrap() > parse_tag("v1.2.9").unwrap());
         assert!(parse_tag("v0.1.0-pre.10").unwrap() > parse_tag("v0.1.0-pre.9").unwrap());
+    }
+
+    #[test]
+    fn the_highest_pre_release_counter_still_sorts_before_the_release() {
+        assert!(v(1, 0, 0, Some(u32::MAX)) < v(1, 0, 0, None));
+        assert!(v(1, 0, 0, Some(u32::MAX)) > v(1, 0, 0, Some(u32::MAX - 1)));
+    }
+
+    #[test]
+    fn a_clean_tag_marked_prerelease_is_a_prerelease() {
+        let list = r#"[{"tag_name":"v0.2.0","prerelease":true,"draft":false}]"#;
+        assert!(newest_for(&v(0, 1, 0, None), list).is_none(), "a release build skips it");
+        let r = newest_for(&v(0, 1, 0, Some(1)), list).expect("a pre-release build sees it");
+        assert!(r.prerelease);
     }
 
     #[test]
