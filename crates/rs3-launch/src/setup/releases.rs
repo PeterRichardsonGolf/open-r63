@@ -114,11 +114,12 @@ pub fn newest_for(current: &Version, releases_json: &str) -> Option<Release> {
 /// One GET of the releases list. Sends only a fixed `User-Agent` and `Accept`; no retries, the
 /// caller sets the timeout. Returns the JSON text, or a short reason.
 pub fn fetch_releases(timeout: Duration) -> Result<String, String> {
-    fetch_releases_from("https://api.github.com", timeout)
+    fetch_releases_from("https://api.github.com", timeout, true)
 }
 
-/// [`fetch_releases`] from another server (`base`, scheme and host): tests use a local one.
-fn fetch_releases_from(base: &str, timeout: Duration) -> Result<String, String> {
+/// [`fetch_releases`] from another server (`base`, scheme and host): tests use a local one,
+/// without the proxy the environment may name (`env_proxy: false`).
+fn fetch_releases_from(base: &str, timeout: Duration, env_proxy: bool) -> Result<String, String> {
     let url = format!("{base}/repos/{REPO}/releases");
     // The ring provider has no post-quantum key exchange; that is fine for one public GET.
     #[allow(deprecated)]
@@ -126,7 +127,11 @@ fn fetch_releases_from(base: &str, timeout: Duration) -> Result<String, String> 
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
         .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder();
+    if !env_proxy {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config
         .tls_config(tls)
         .timeout_global(Some(timeout))
         .build()
@@ -261,7 +266,7 @@ mod tests {
     #[test]
     fn fetch_asks_for_the_release_list_and_returns_it() {
         let (base, server) = serve_once("200 OK", LIST);
-        let got = fetch_releases_from(&base, Duration::from_secs(10)).unwrap();
+        let got = fetch_releases_from(&base, Duration::from_secs(10), false).unwrap();
         assert_eq!(got, LIST);
         let request = server.join().unwrap();
         let lower = request.to_ascii_lowercase();
@@ -274,7 +279,7 @@ mod tests {
     #[test]
     fn a_failed_fetch_is_an_error() {
         let (base, server) = serve_once("404 Not Found", "{}");
-        assert!(fetch_releases_from(&base, Duration::from_secs(10)).is_err());
+        assert!(fetch_releases_from(&base, Duration::from_secs(10), false).is_err());
         server.join().unwrap();
     }
 }

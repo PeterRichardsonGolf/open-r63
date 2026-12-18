@@ -114,6 +114,24 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
     Ok(())
 }
 
+/// Copies `part` to `dst`, created exclusively (never replacing a file); a copy that fails part
+/// way removes what it wrote. Returns whether it copied (false: `dst` was there).
+fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
+    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(dst) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match std::fs::File::open(part).and_then(|mut p| io::copy(&mut p, &mut f)) {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            drop(f);
+            let _ = std::fs::remove_file(dst);
+            Err(e)
+        }
+    }
+}
+
 /// Both files hold the same bytes (an unreadable one counts as different).
 fn same_bytes(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
@@ -155,11 +173,7 @@ fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         // A file system without hard links: write the new name itself, created exclusively.
-        Err(_) => match std::fs::OpenOptions::new().write(true).create_new(true).open(dst) {
-            Ok(mut f) => std::fs::File::open(part).and_then(|mut p| io::copy(&mut p, &mut f)).map(|_| true),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e),
-        },
+        Err(_) => write_new(part, dst),
     };
     let _ = std::fs::remove_file(part);
     r
@@ -271,5 +285,23 @@ mod tests {
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert_eq!(r.skipped_existing, [data.join("overlay/Save/Profiles")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_without_hard_links_that_fails_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder as the source: opening works, reading fails.
+        let (part, dst) = (dir.path().join("part"), dir.path().join("dst"));
+        fs::create_dir(&part).unwrap();
+        assert!(write_new(&part, &dst).is_err());
+        assert!(!dst.exists(), "the half-written file is removed");
+        fs::write(&dst, "theirs").unwrap();
+        assert!(!write_new(&part, &dst).unwrap(), "an existing file is never replaced");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs");
+        let ok = dir.path().join("ok");
+        fs::write(&ok, "bytes").unwrap();
+        let dst2 = dir.path().join("dst2");
+        assert!(write_new(&ok, &dst2).unwrap());
+        assert_eq!(fs::read_to_string(&dst2).unwrap(), "bytes");
     }
 }

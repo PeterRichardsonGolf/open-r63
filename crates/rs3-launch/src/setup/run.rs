@@ -145,6 +145,10 @@ fn from_state(s: SetupState) -> ResolvedGame {
 /// name (stem) with such a file, or are a known loader's settings beside one, normalised as the
 /// hidden set keys them. Files `then` already had are stock or hidden by setup already.
 pub(crate) fn new_natives(then: &Scan, now: &Scan) -> Vec<String> {
+    // No scan to compare with: nothing can be told new (and the stock files must stay seen).
+    if then.is_empty() {
+        return Vec::new();
+    }
     let old: HashSet<String> = then.keys().map(|k| normalise_game_path(k)).collect();
     let new: Vec<String> = now.keys().map(|k| normalise_game_path(k)).filter(|k| !old.contains(k)).collect();
     let natives: Vec<&String> =
@@ -155,6 +159,14 @@ pub(crate) fn new_natives(then: &Scan, now: &Scan) -> Vec<String> {
         .filter(|k| stems.contains(super::check::stem_of(k)) || companions.contains(*k))
         .cloned()
         .collect()
+}
+
+/// The game paths no profile sees: the added files and the native code Open-R63 does not use,
+/// normalised and sorted.
+fn hidden_paths(folder: &FolderReport) -> Vec<String> {
+    let hidden: BTreeSet<String> =
+        folder.added.iter().chain(&folder.unused_natives).map(|p| normalise_game_path(p)).collect();
+    hidden.into_iter().collect()
 }
 
 /// The profile made from a game folder whose changes come with no added `Mods/*.mod`.
@@ -344,7 +356,24 @@ pub fn run_setup_in(
         state.save_sources.insert(name.clone(), saves.clone());
     }
     state.setup_layers = done.setup_layers.clone();
-    state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
+    // Never a state without a scan: an earlier complete state of this folder gets only these
+    // records; on a first run the state saved now is complete for the folder as it is (its scan
+    // and hidden files), with vanilla not ready until a run finishes.
+    let early = match SetupState::load(data).filter(|s| s.game_dir == state.game_dir && !s.scan.is_empty()) {
+        Some(on_disk) => SetupState {
+            save_sources: state.save_sources.clone(),
+            setup_layers: state.setup_layers.clone(),
+            declined_packs: state.declined_packs.clone(),
+            ..on_disk
+        },
+        None => SetupState {
+            hidden_game_paths: hidden_paths(&folder),
+            scan: scan_folder(game).map_err(|e| format!("{}: {e}", game.display()))?,
+            vanilla_ready: false,
+            ..state.clone()
+        },
+    };
+    early.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
 
     // The player's saves and key binds, before Steam's Verify could put back the stock ones, and
     // before any profile is resolved (resolving seeds a new mod profile's user.ini from vanilla's
@@ -399,9 +428,7 @@ pub fn run_setup_in(
         done.made[made_in_place..].iter().map(|(n, _)| n.clone()).collect()
     };
 
-    let hidden: BTreeSet<String> =
-        folder.added.iter().chain(&folder.unused_natives).map(|p| normalise_game_path(p)).collect();
-    state.hidden_game_paths = hidden.into_iter().collect();
+    state.hidden_game_paths = hidden_paths(&folder);
     state.vanilla_ready = vanilla_ready;
     state.scan = scan_folder(game).map_err(|e| format!("{}: {e}", game.display()))?;
     state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
@@ -524,12 +551,13 @@ fn install_plan(
     done: &mut Done,
     saves: Vec<PathBuf>,
 ) -> Result<(), String> {
-    let existing: HashMap<String, Result<ModProfile, Option<Vec<String>>>> = ModProfile::list(data)
+    // Existing profiles by lowercase name: their spelling on disk and what loads of them.
+    let existing: HashMap<String, (String, Loaded)> = ModProfile::list(data)
         .into_iter()
         .filter(|n| n != "vanilla")
         .map(|n| {
             let p = ModProfile::load(data, &n).map_err(|_| layers_named(data, &n));
-            (n.to_ascii_lowercase(), p)
+            (n.to_ascii_lowercase(), (n, p))
         })
         .collect();
     let made_now = |made: &[(String, Vec<PathBuf>)], name: &str| made.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
@@ -539,30 +567,40 @@ fn install_plan(
         l.starts_with(STEAM_PREFIX) || done.setup_layers.contains(&l)
     };
     let mut agreed = HashSet::new();
-    for p in &mut plan.profiles {
+    let mut written = Vec::new();
+    for mut p in std::mem::take(&mut plan.profiles) {
         p.made_by_setup = true;
         if made_now(&done.made, &p.name) {
+            // Made from another source earlier in this run: that one keeps the name.
             continue;
         }
-        if let Some(Ok(old)) = existing.get(&p.name.to_ascii_lowercase())
-            && old.made_by_setup
-            && asker.ask(Ask::RefreshMod(p.name.clone()))
-        {
-            agreed.insert(p.name.to_ascii_lowercase());
-            // A refresh updates the layers and keeps the profile: what the player added stays,
-            // the layers of setup's imports (this source's old ones, another source's) go.
-            for l in &old.layers {
-                if !setup_layer(l) && !p.layers.iter().any(|n| n.eq_ignore_ascii_case(l)) {
-                    p.layers.push(l.clone());
+        match existing.get(&p.name.to_ascii_lowercase()) {
+            None => written.push(p),
+            Some((on_disk, Ok(old))) if old.made_by_setup && asker.ask(Ask::RefreshMod(p.name.clone())) => {
+                agreed.insert(p.name.to_ascii_lowercase());
+                // A refresh updates the layers and keeps the profile: what the player added
+                // stays, the layers of setup's imports (this source's old ones, another
+                // source's) go. The file keeps its spelling.
+                for l in &old.layers {
+                    if !setup_layer(l) && !p.layers.iter().any(|n| n.eq_ignore_ascii_case(l)) {
+                        p.layers.push(l.clone());
+                    }
                 }
+                p.hidden_gadgets = old.hidden_gadgets.clone();
+                p.name = on_disk.clone();
+                written.push(p);
             }
-            p.hidden_gadgets = old.hidden_gadgets.clone();
+            // The player's, unreadable, or not to be refreshed: left as it is.
+            Some(_) => {}
         }
     }
+    // Only the layers a profile written now uses are copied.
+    plan.layers.retain(|l| written.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name))));
+    plan.profiles = written;
     let chains: Vec<(String, Vec<String>)> = plan.profiles.iter().map(|p| (p.name.clone(), p.layers.clone())).collect();
     let replace_layer = |layer: &str| {
         let mut used = false;
-        for (name, p) in &existing {
+        for (name, (_, p)) in &existing {
             let uses = match p {
                 Ok(p) => p.layers.iter().any(|l| l.eq_ignore_ascii_case(layer)),
                 Err(Some(layers)) => layers.iter().any(|l| l.eq_ignore_ascii_case(layer)),
@@ -579,18 +617,25 @@ fn install_plan(
     };
     let replace_profile = |name: &str| agreed.contains(&name.to_ascii_lowercase());
     let r = import_plan(plan, data, &replace_layer, &replace_profile)?;
+    let mut made_or_refreshed = Vec::new();
     for name in r.profiles {
-        let key = name.to_ascii_lowercase();
-        if made_now(&done.made, &name) || (r.kept_profiles.contains(&name) && !existing.contains_key(&key)) {
+        if r.kept_profiles.contains(&name) {
+            // Made by someone else meanwhile: theirs.
             continue;
         }
+        let key = name.to_ascii_lowercase();
         if !existing.contains_key(&key) {
             done.made.push((name.clone(), saves.clone()));
-        } else if agreed.contains(&key) && !done.refreshed.contains(&name) {
+        } else if !done.refreshed.contains(&name) {
             done.refreshed.push(name.clone());
         }
+        made_or_refreshed.push(name);
     }
+    // Profiles written now that use a layer the import left as it was.
     for (name, chain) in chains {
+        if !made_or_refreshed.contains(&name) {
+            continue;
+        }
         let kept: Vec<String> = chain.into_iter().filter(|l| r.kept.iter().any(|k| k.eq_ignore_ascii_case(l))).collect();
         if kept.is_empty() {
             continue;
@@ -603,6 +648,10 @@ fn install_plan(
     done.bytes += r.bytes_copied;
     Ok(())
 }
+
+/// A profile file as it loads: the profile, or the layers it names when it does not load as one
+/// (`None` when even those cannot be read).
+type Loaded = Result<ModProfile, Option<Vec<String>>>;
 
 /// The `layers` a profile file names, read as plain JSON (for a file that does not load as a
 /// profile); `None` when even that fails.
@@ -1171,17 +1220,62 @@ mod tests {
         assert_eq!(ModProfile::load(&f.data, "zombies").unwrap().layers, ["steam-ce-base", "steam-zombies"]);
         assert_eq!(ModProfile::load(&f.data, "merc").unwrap().layers, ["ce-base", "merc"]);
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "steam");
-        assert_eq!(read(f.data.join("mods/zombies/Mods/Zombies/System/Zombies.u")), "pack");
-        // A later run asks before the pack's zombies replaces the Steam folder's.
+        assert!(!f.data.join("mods/zombies").exists(), "no profile uses the pack's zombies layer: not copied");
+        // A later run asks before the pack's zombies replaces the Steam folder's; declined, nothing
+        // is copied and no profile is said to use a layer it does not use.
+        let bytes_before = tree(&f.data.join("mods"), true);
         let r = run(&f, &mut |a| !matches!(a, Ask::RefreshMod(_)));
         assert!(r.asks.contains(&Ask::RefreshMod("zombies".into())), "{:?}", r.asks);
         assert_eq!(ModProfile::load(&f.data, "zombies").unwrap().layers, ["steam-ce-base", "steam-zombies"]);
-        // The pack's zombies layer was there already and left as it was: said so.
-        assert!(
-            r.on_kept_layers.iter().any(|(p, l)| p == "zombies" && l.contains(&"zombies".to_string())),
-            "{:?}",
-            r.on_kept_layers
-        );
+        assert!(r.on_kept_layers.is_empty(), "{:?}", r.on_kept_layers);
+        assert_eq!(r.layer_bytes, 0);
+        assert_eq!(tree(&f.data.join("mods"), true), bytes_before);
+    }
+
+    #[test]
+    fn an_interrupted_first_run_hides_nothing_of_the_stock_game() {
+        let f = fixture();
+        write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
+        write(&f.game, "System/d3d8.dll", b"proxy");
+        // Stopped at the Verify question (Ctrl-C).
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut |a| {
+                assert!(*a != Ask::VerifyInSteam, "stopped here");
+                true
+            })
+        }));
+        assert!(stopped.is_err());
+        let s = SetupState::load(&f.data).expect("the early state");
+        assert!(!s.scan.is_empty() && !s.vanilla_ready);
+        let r = resolve_game(None, &f.data).unwrap();
+        assert!(!r.folder_changed && !r.vanilla_ready);
+        let hidden: Vec<_> = r.hidden_game_paths.into_iter().collect();
+        assert_eq!(hidden, ["system/d3d8.dll"], "only the added proxy");
+    }
+
+    #[test]
+    fn with_no_scan_nothing_is_new() {
+        let now: Scan = [("System/Core.dll".to_string(), (1, 1)), ("System/Core.u".to_string(), (1, 1))].into();
+        assert!(new_natives(&Scan::new(), &now).is_empty());
+    }
+
+    #[test]
+    fn a_refresh_writes_the_profile_file_in_its_own_spelling() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "v1");
+        let made = ModProfile {
+            name: "Zombies".into(),
+            mod_keyword: "Zombies".into(),
+            layers: vec!["steam-ce-base".into(), "steam-zombies".into()],
+            hidden_gadgets: Vec::new(),
+            made_by_setup: true,
+        };
+        made.save(&f.data).unwrap();
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_refreshed, ["Zombies"]);
+        let files: Vec<_> = fs::read_dir(f.data.join("mod-profiles")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["Zombies.json"]);
+        assert!(ModProfile::load(&f.data, "Zombies").unwrap().made_by_setup);
     }
 
     #[test]
