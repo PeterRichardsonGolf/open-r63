@@ -516,14 +516,45 @@ fn finish_current(m: &mut Machine, code: u32) -> Result<HostRet, ExecError> {
         }
         // Everyone left is blocked: wait for the first deadline, if there is one.
         let Some(d) = threads(m).earliest_deadline() else {
-            return Err(ExecError::Host(
-                "every guest thread is finished or blocked".into(),
-            ));
+            return Err(ExecError::Host(format!(
+                "every guest thread is finished or blocked: {}",
+                blocked_threads(m)
+            )));
         };
         sleep_until(d);
     };
     activate(m, cur, next);
     Ok(HostRet::Jump)
+}
+
+/// What each thread that has not ended waits for, for the error when none can run again.
+fn blocked_threads(m: &Machine) -> String {
+    let all = &crate::state(m).threads.threads;
+    let word = |at: u32| m.mem().read_u32(at).unwrap_or(0);
+    let said = all.iter().filter(|t| !matches!(t.state, RunState::Finished(_))).map(|t| {
+        let what = match &t.wait {
+            _ if t.state == RunState::Suspended => "is suspended".into(),
+            None => "can run".into(),
+            Some(Wait::Objects { handles, all, .. }) => {
+                format!("waits for {} of the handles {handles:x?}", if *all { "all" } else { "one" })
+            }
+            Some(Wait::Sleep(_)) => "sleeps".into(),
+            Some(Wait::Message) => "waits for a message".into(),
+            Some(Wait::CriticalSection(cs)) => {
+                let owner = word(*cs + 12);
+                let ended = all.iter().any(|o| o.tid == owner && matches!(o.state, RunState::Finished(_)));
+                format!(
+                    "waits for critical section 0x{cs:08x}, held by thread 0x{owner:x}{}",
+                    if ended { " (ended)" } else { "" }
+                )
+            }
+            Some(Wait::Srw { lock, .. } | Wait::Relock { lock, .. }) => format!("waits for slim lock 0x{lock:08x}"),
+            Some(Wait::Condition { cv, .. }) => format!("waits for condition variable 0x{cv:08x}"),
+            Some(Wait::InitOnce(once)) => format!("waits for one-time initialization 0x{once:08x}"),
+        };
+        format!("thread 0x{:x} {what}", t.tid)
+    });
+    said.collect::<Vec<_>>().join("; ")
 }
 
 /// The next thread after the running one (round robin) that can run now: runnable, and not

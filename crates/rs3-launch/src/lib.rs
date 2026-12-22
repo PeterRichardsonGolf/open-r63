@@ -572,15 +572,17 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // The team and gun menus: each on its key, or on its old one when the player uses the new one. A
     // profile that already has the menu on any key is left as it is: an old default of ours there
     // reads the same as the player's own choice.
-    for key in [rs3_pad::layout::TEAM_ROSE_KEY, rs3_pad::layout::OLD_TEAM_ROSE_KEY] {
-        profile_ini::seed_bindings(
-            &cfg.game_dir,
-            &cfg.layers,
-            &cfg.overlay_dir,
-            key.ini_name(),
-            smarttarget::TEAM_ROSE_ALIAS,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    {
+        use rs3_pad::layout::{GUN_ROSE_KEY, OLD_GUN_ROSE_KEY, OLD_TEAM_ROSE_KEY, TEAM_ROSE_KEY};
+        for (keys, alias) in [
+            ([TEAM_ROSE_KEY, OLD_TEAM_ROSE_KEY], smarttarget::TEAM_ROSE_ALIAS),
+            ([GUN_ROSE_KEY, OLD_GUN_ROSE_KEY], smarttarget::GUN_ROSE_ALIAS),
+        ] {
+            for key in keys {
+                profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), alias)
+                    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+            }
+        }
     }
     profile_ini::seed_bindings(
         &cfg.game_dir,
@@ -601,16 +603,6 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &["DrawingTool"],
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    for key in [rs3_pad::layout::GUN_ROSE_KEY, rs3_pad::layout::OLD_GUN_ROSE_KEY] {
-        profile_ini::seed_bindings(
-            &cfg.game_dir,
-            &cfg.layers,
-            &cfg.overlay_dir,
-            key.ini_name(),
-            smarttarget::GUN_ROSE_ALIAS,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    }
     profile_ini::seed_bindings(
         &cfg.game_dir,
         &cfg.layers,

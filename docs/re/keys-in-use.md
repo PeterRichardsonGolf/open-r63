@@ -54,10 +54,12 @@ before the bindings. Several of the pack's readers do, so a key they take never 
 | I, and a revive key that is empty by default | `R6ZombieExpedition` | its own game mode |
 | 0 to 9, F1 to F4, arrows, Shift, Enter, Backspace, Escape, mouse | ours: `SmartTargetCmdList` | our team menu is open |
 | keypad 5 to 9, keypad `.`, Delete | ours: the test-run card | a test run |
+| keypad `*`, `+`, `-` | 1.60 `R6MenuCreditsWidget`: stop, faster, slower | the credits screen |
+| all keys that type a character, `'` and keypad `*` among them | ours: the test-run note box | a note is being written |
 | any key | `R6ModernMenus`, `R6MenuOptionsControls` | a key is being set in the options |
 
-Nobody reads `'`, keypad `*`, keypad `/`, Num Lock or Scroll Lock, and neither the game's nor the pack's
-profile binds them.
+Nobody reads `'`, keypad `*`, keypad `/`, Num Lock or Scroll Lock during play, and neither the game's nor the
+pack's profile binds them.
 
 ## The keys of the team and gun menus
 
@@ -73,10 +75,10 @@ They were F7 and F8. The keys looked at first are all taken:
 
 So the defaults are:
 
-- **Team menu (`SmartTeamRose`): `'`** (`SingleQuote`). Unbound in both profiles, read by nobody, on the
-  main part of the keyboard.
-- **Gun menu (`SmartGunRose`): keypad `*`** (`GreyStar`). Unbound in both profiles, read by nobody, next to
-  the keypad 0 of the gear menu and the keypad 4 of the rules of engagement.
+- **Team menu (`SmartTeamRose`): `'`** (`SingleQuote`). Unbound in both profiles, read by nobody during
+  play, on the main part of the keyboard.
+- **Gun menu (`SmartGunRose`): keypad `*`** (`GreyStar`). Unbound in both profiles, read by nobody during play,
+  next to the keypad 0 of the gear menu and the keypad 4 of the rules of engagement.
 
 The pad sends the key the profile has, so it needs no change. When the player uses the new key for something
 else, the menu goes on its old key.

@@ -250,6 +250,24 @@ fn a_critical_section_whose_owner_sleeps_is_waited_for() {
     assert_eq!(read(&m, count), 1);
 }
 
+/// The owner ends without leaving the section: nobody can run again, and the error says who waits for
+/// what.
+#[test]
+fn a_section_whose_owner_ended_is_reported_with_its_waiter() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let cs = scratch(&mut m, &[0u8; 24]);
+    k32(&mut m, "InitializeCriticalSection", &[cs]);
+    thread(&mut m, &[Std(K, "EnterCriticalSection", &[cs]), Std(K, "Sleep", &[5])]);
+    k32(&mut m, "Sleep", &[0]);
+    let owner = read(&m, cs + 12);
+    let main = win_api::testing::main_tid(&m);
+    assert!(owner != 0 && owner != main, "the other thread has it");
+    let e = stdcall(&mut m, K, "EnterCriticalSection", &[cs]).unwrap_err().to_string();
+    let want = format!("thread 0x{main:x} waits for critical section 0x{cs:08x}, held by thread 0x{owner:x} (ended)");
+    assert!(e.contains(&want), "{e}");
+}
+
 /// Two threads want the section while its owner sleeps: they block. Taking turns asking for it would
 /// switch threads all the time until the owner wakes.
 #[test]
