@@ -4415,7 +4415,7 @@ function DisplayMenu(bool bDisplay, optional bool bOpen)
     }
 }
 
-// Under fire: the team rose (opened by F7 or a held Action) closes with no order.
+// Under fire: the team rose (opened by its key or a held Action) closes with no order.
 function CheckContact()
 {
     local string R;

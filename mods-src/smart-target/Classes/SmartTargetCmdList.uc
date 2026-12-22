@@ -1,5 +1,5 @@
 //=============================================================================
-// SmartTargetCmdList: the LB command cascade (FR:TE style) on the team key (SmartTeamRose: F7, the pad's
+// SmartTargetCmdList: the LB command cascade (FR:TE style) on the team key (SmartTeamRose, and the pad's
 // LB hold), until the modern radial lands. SmartTargetCA opens it for what
 // the crosshair is on (CmdTarget); the columns come from SmartTargetCascadeRows over SmartTargetCmdCtx.
 // It stays open after the key goes up (a toggle).

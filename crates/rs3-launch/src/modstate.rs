@@ -175,7 +175,7 @@ pub fn take_layout_warning(m: &mut Machine) -> Option<String> {
 /// The smart-target mod's rose-open signal. `SmartTargetInstaller` (an interaction the mod adds
 /// to the local player) keeps `m_iRoseOpen`, its first script variable, up to date every frame:
 /// the dword at `ROSE_OPEN` (0x38, after `UInteraction`'s flags, `ViewportOwner` and `Master`).
-/// Bits: 1 go rose, 2 team rose (the game's, opened by F7 or a held Action), 4 gun rose,
+/// Bits: 1 go rose, 2 team rose (the game's, opened by its key or a held Action), 4 gun rose,
 /// 8 gear rose, 16 player door rose; 0 when no rose is open. Two game-state bits ride along: 32 a
 /// workable door is ahead, 64 the planning map is up (the pad masks the rose bits with
 /// `ROSE_BITS`).

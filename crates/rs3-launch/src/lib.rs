@@ -569,14 +569,19 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         smarttarget::GO_ROSE_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::TEAM_ROSE_KEY.ini_name(),
-        smarttarget::TEAM_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    // The team and gun menus: each on its key, or on its old one when the player uses the new one. A
+    // profile that already has the menu on any key is left as it is: an old default of ours there
+    // reads the same as the player's own choice.
+    for key in [rs3_pad::layout::TEAM_ROSE_KEY, rs3_pad::layout::OLD_TEAM_ROSE_KEY] {
+        profile_ini::seed_bindings(
+            &cfg.game_dir,
+            &cfg.layers,
+            &cfg.overlay_dir,
+            key.ini_name(),
+            smarttarget::TEAM_ROSE_ALIAS,
+        )
+        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    }
     profile_ini::seed_bindings(
         &cfg.game_dir,
         &cfg.layers,
@@ -596,14 +601,16 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &["DrawingTool"],
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::GUN_ROSE_KEY.ini_name(),
-        smarttarget::GUN_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    for key in [rs3_pad::layout::GUN_ROSE_KEY, rs3_pad::layout::OLD_GUN_ROSE_KEY] {
+        profile_ini::seed_bindings(
+            &cfg.game_dir,
+            &cfg.layers,
+            &cfg.overlay_dir,
+            key.ini_name(),
+            smarttarget::GUN_ROSE_ALIAS,
+        )
+        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    }
     profile_ini::seed_bindings(
         &cfg.game_dir,
         &cfg.layers,
@@ -3962,6 +3969,55 @@ mod start_mod_tests {
         c2.layers = vec![st2];
         seed_smart_target(&c2).unwrap();
         assert!(fs::read_to_string(o2.join("Save/Profiles/user.ini")).unwrap().contains("NumPad8=\r\n"));
+    }
+
+    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_smart_target`] leaves in
+    /// a profile with `input` as its `[Engine.Input]`, and the ones the pad then sends.
+    fn menu_keys(tag: &str, input: &str) -> (String, [Option<rs3_pad::layout::Target>; 2]) {
+        let (game, overlay) = dirs(tag);
+        let st = game.parent().unwrap().join("st");
+        fs::create_dir_all(&st).unwrap();
+        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let file = overlay.join("Save/Profiles/user.ini");
+        fs::write(&file, format!("[Engine.Input]\r\n{input}")).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![st];
+        seed_smart_target(&cfg).unwrap();
+        let text = fs::read_to_string(file).unwrap();
+        let l = rs3_pad::layout::Layout::default_rs3().with_mods(&text);
+        (text, [l.team_rose, l.gun_rose].map(|b| b.map(|b| b.target)))
+    }
+
+    fn key(name: &str) -> Option<rs3_pad::layout::Target> {
+        rs3_pad::Key::from_ini_name(name).map(rs3_pad::layout::Target::Key)
+    }
+
+    /// F7 and F8 open the Community Edition 2.6 pack's own editors, so a new profile gets other keys.
+    #[test]
+    fn a_new_profile_gets_menu_keys_the_pack_does_not_read() {
+        let (text, pad) = menu_keys("menu-new", "F7=\r\nF8=\r\nSingleQuote=\r\nGreyStar=\r\n");
+        assert_eq!(text, "[Engine.Input]\r\nF7=\r\nF8=\r\nSingleQuote=SmartTeamRose\r\nGreyStar=SmartGunRose\r\n");
+        assert!(pad.iter().all(Option::is_some));
+        assert_eq!(pad, [key("SingleQuote"), key("GreyStar")]);
+    }
+
+    /// A profile that has the menus on F7 and F8, from an earlier version or by the player's hand,
+    /// stays as it is.
+    #[test]
+    fn a_profile_with_the_menus_on_f7_and_f8_keeps_them() {
+        let old = "F7=SmartTeamRose\r\nF8=SmartGunRose\r\nSingleQuote=\r\nGreyStar=\r\n";
+        let (text, pad) = menu_keys("menu-old", old);
+        assert_eq!(text, format!("[Engine.Input]\r\n{old}"));
+        assert_eq!(pad, [key("F7"), key("F8")]);
+    }
+
+    /// The player's own bindings on the new keys stay, and the menus still get a key.
+    #[test]
+    fn a_taken_menu_key_falls_back_to_the_old_one() {
+        let (text, pad) = menu_keys("menu-taken", "F7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=\r\n");
+        assert_eq!(text, "[Engine.Input]\r\nF7=SmartTeamRose\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
+        assert_eq!(pad, [key("F7"), key("GreyStar")]);
     }
 
     /// Pre-Recorded Messages moves off V only when V still holds it and I is free; the player's own

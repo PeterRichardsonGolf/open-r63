@@ -1,0 +1,7 @@
+# The same two menus from the pad (frames as ce26_menu_keys.txt, 30 fps).
+2520 btn lb down     # LB held: the team menu
+2535 btn lb up
+2560 btn b down      # B: closed
+2562 btn b up
+2600 btn x down      # X held: the gun menu
+2620 btn x up

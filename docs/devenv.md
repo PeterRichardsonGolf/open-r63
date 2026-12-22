@@ -1200,7 +1200,7 @@ Game log lines:
 
 ### The LB command cascade and the RB TEAM page (`[Cmd] list ...`, `[Cmd] team ...`)
 
-Since 2026-12-04 the team key (`SmartTeamRose`: F7, the pad's LB hold) opens the **LB cascade** for what the
+Since 2026-12-04 the team key (`SmartTeamRose`: `'`, F7 in older profiles, the pad's LB hold) opens the **LB cascade** for what the
 crosshair is on, and in single player the go-rose key (`SmartGoRose`: `=`, the pad's RB hold and the left-pad
 touch) opens the **RB TEAM page**. Both are toggles in `SmartTargetCmdList`, one page at a time; the
 other page's key switches pages (`list close switch`). The 8-way wheel and the game's team rose stay on the

@@ -260,12 +260,17 @@ pub const AIM_KEY: Key = Key::F4;
 
 /// The key the launcher binds to `SmartTeamRose` (the smart-target mod's team rose on its own
 /// key, for the pad's team-orders button): key down opens the game's team rose for whatever is
-/// under the crosshair, key up fires the highlighted entry.
-pub const TEAM_ROSE_KEY: Key = Key::F7;
+/// under the crosshair, key up fires the highlighted entry. Not F7: the Community Edition's tuning
+/// panel opens on it ([`RAW_READ_KEYS`]).
+pub const TEAM_ROSE_KEY: Key = Key::SingleQuote;
+/// The default before that, for a profile where the player uses [`TEAM_ROSE_KEY`] for something else.
+pub const OLD_TEAM_ROSE_KEY: Key = Key::F7;
 
 /// The key the launcher binds to `SmartGunRose` (the weapon rose): key down opens it, key up
-/// fires the highlighted entry.
-pub const GUN_ROSE_KEY: Key = Key::F8;
+/// fires the highlighted entry. Not F8: the Community Edition's sight alignment editor opens on it.
+pub const GUN_ROSE_KEY: Key = Key::GreyStar;
+/// The default before that, as [`OLD_TEAM_ROSE_KEY`].
+pub const OLD_GUN_ROSE_KEY: Key = Key::F8;
 
 /// The key the launcher binds to `SmartGearRose` (the equipment rose: primary, secondary and the
 /// two gadgets, labelled with what the operator carries). Pad Y hold.
@@ -601,9 +606,11 @@ pub const ROSE_PLACEHOLDER_KEY: Key = GO_ROSE_KEY;
 /// `I`: Weapon Inspect (R6ModernHandling). `H`: R6CinematicObserver. `1`, `5`, `Space`, `NumPad1`,
 /// `NumPad5`: the Intel and wire-defusal desktop tasks. `Minus`, `GreyMinus`: R6MenuSong. `F10`:
 /// R6SupplyHub. `Tilde`: the final kill cam. `Tab`: R6Terrorism. `Slash`: Modern Handling's
-/// point-aim key (`WeaponCantKey`, configurable).
-pub const RAW_READ_KEYS: [&str; 12] = [
-    "I", "H", "1", "5", "Space", "NumPad1", "NumPad5", "Minus", "GreyMinus", "F10", "Tilde", "Tab",
+/// point-aim key (`WeaponCantKey`, configurable). `F7`: Modern Handling's tuning panel. `F8`: the
+/// sight alignment editor, with a gun that has one. The whole list, with the keys read only inside a
+/// panel or by a mod's own game mode, is in `docs/re/keys-in-use.md`.
+pub const RAW_READ_KEYS: [&str; 14] = [
+    "I", "H", "1", "5", "Space", "NumPad1", "NumPad5", "Minus", "GreyMinus", "F10", "Tilde", "Tab", "F7", "F8",
 ];
 
 /// Spare keys the launcher binds to those actions in the overlay's profile when the profile's
