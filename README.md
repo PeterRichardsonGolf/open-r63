@@ -112,7 +112,7 @@ target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoo
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile (see "Our own script mods" above).
 - **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
 - **No keypad?** With the game closed, open `~/.local/share/rs3/overlays/<profile>/Save/Profiles/user.ini`. Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
-- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
+- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
 - **Search order:** AI teams sweep the map for the last terrorists.

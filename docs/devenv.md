@@ -1180,8 +1180,8 @@ covers the door.
 - **Release** fires the focused entry, or opens its submenu. Release with nothing focused cancels.
 - **Clicks:** a left click works as a release; a right click (the pad's RB in the team rose) queues the
   order on Zulu.
-- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check: the team stacks, its front man checks
-  the door, and the team holds.
+- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check for Traps: the team stacks, its front man
+  scans the shut door, and the team holds. The next tap there is Ease Open & Clear ("The door tap" below).
 - **Captions** of team orders and checks go on the HUD line: `bCaptions` under `[SmartTarget.SmartTargetCA]`,
   default **True**.
 
@@ -1192,7 +1192,7 @@ Game log lines:
 - `[Cmd] order team=<n> door=<D> order=<label> action=<id> sub=<id> zulu=<b>` (the stock
   `eDoorCircumstantialAction` ids; Stack Up and ROE log action -1);
 - `[Cmd] refused: <why>`;
-- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg>`;
+- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg> traps=<n>`;
 - `[SmartTarget] hud: <caption>`.
 
 ### The LB command cascade and the RB TEAM page (`[Cmd] list ...`, `[Cmd] team ...`)
@@ -1301,7 +1301,8 @@ terrorist goes by itself. `DebugTagAll_EX` (bind it to a key) tags every live te
 The team door orders of breach slice A:
 Breach Charge & Clear, Breach Charge, Flash & Clear, Breach Charge, Gas & Clear, Breach Charge, Shotgun & Clear,
 Shotgun, Flash & Clear,
-Peek & Clear, Ease Open, Peek and On My Grenade. One entry point, `SmartTargetCA.BreachOrder(team, door,
+Peek & Clear, Ease Open, Peek, On My Grenade and Ease Open & Clear (`EaseClear`, the second door tap; no list line).
+One entry point, `SmartTargetCA.BreachOrder(team, door,
 method, zulu)`; console names `CmdBreachClear_EX`, `CmdBreachFlash_EX`, `CmdBreachGas_EX`, `CmdBreach_EX`,
 `CmdShotgunClear_EX`, `CmdShotgunFlash_EX`, `CmdPeekClear_EX`, `CmdEaseOpen_EX`, `CmdPeek_EX`,
 `CmdOnMyGrenade_EX` (the player's team, the closed door ahead).
@@ -1362,8 +1363,27 @@ claims digits from <n> rose(s)`), and Escape and Backspace are the list's on eve
 console hands them to the in-game root. Shift (the pad's L3) toggles Fast for the next order: `[Cmd] list fast on|off`,
 `fast=<b>` on `[Cmd] list fire`, `[Cmd] fast held run=1 for 1 s`, `[Cmd] fast released`.
 
-Doors (12-03 night): Stack & Check cracks to 20 deg from shut (absolute), looks, then eases it shut
-(`[Cmd] stack_check_close door= deg=`); a crack bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
+The door tap (the team key's tap on the pad, `F5`):
+- First tap: the team stacks, its front man steps to the side of the door as in Peek (`[Breach] in_position
+  method=TrapCheck lat= depth=`) and scans it for traps: `[Cmd] trap_check team= door= traps=`, the caption "no trap
+  found" or "trap on the door". The door stays shut. The list's Check for Traps is the same order.
+- Second tap while the team stands there: Ease Open & Clear (`method=EaseClear`): Ease Open's steps, then the entry of
+  Peek & Clear (`ease`, `flood`, `outcome=entered`). A locked door is picked first, as Ease Open does.
+- A second tap during the check is remembered (`[Cmd] tap next door= order=EaseClear fast=<b>`) and goes out when the
+  check ends without a trap. A tap while Ease Open & Clear still picks or eases that door changes nothing
+  (`[Cmd] tap ignored door= running=EaseClear`). At a door with a known trap the team says so and holds; the front man steps
+  back from the frame when the scan finds one (`approach ... as=step_back`), so the man who works the trap can pass.
+- Stacked is over with any other order to the team, a team switch, the team following or leaving, or a door that is no
+  longer shut: `[Cmd] stack forgotten door= by=<order|follow|team_action|team_left|team_switch|door_open>`. The next tap
+  is then a first tap.
+- The checks run on the breach orders' steps as `method=TrapCheck` and `method=StackCheck`, with outcomes `checked`,
+  `trap`, `cancelled:<why>` and `failed:<why>`, and are counted in live.json's `breach` block. A cancelled one also logs
+  `[Cmd] check cancelled door= by`, a failed one `[Cmd] stack_check door= method=none why=`. `failed:not_at_door`:
+  the front man never reached the side of the door, so nothing was done to it.
+
+Doors: the list's Stack & Check scans for traps, then looks: the heartbeat sensor, else Peek's crack (25 deg, from the
+side of the door), look and close (`[Cmd] stack_check_close door= deg=`), also when the team is stacked already; a crack
+bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
 At a door that swings toward the team the stack point is back beyond the leaf's reach, and a Close order walks the
 closer out of the arc first (`[Cmd] close door= who= safe_spot=1`, `[Cmd] close shut ...`, `[Cmd] close done door=
 deg= secs=`). `ack-test <order>: <kind> <signal>` rows pin the pad pulse and hand signal of the order wording.
