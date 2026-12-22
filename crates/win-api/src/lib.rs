@@ -185,6 +185,8 @@ pub struct WinState {
     pub start: std::time::Instant,
     pub registry: advapi32::Registry,
     pub guid_counter: u64,
+    /// See [`restart_requested`].
+    pub restart_requested: bool,
     pub threads_created: u32,
     /// `WSAGetLastError`.
     pub wsa_error: u32,
@@ -263,6 +265,7 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         start: std::time::Instant::now(),
         registry: advapi32::Registry::default(),
         guid_counter: 0,
+        restart_requested: false,
         threads_created: 0,
         wsa_error: 0,
         ntoa_buf: 0,
@@ -706,6 +709,12 @@ pub fn thread_report(m: &Machine) -> Vec<String> {
             })
             .collect()
     })
+}
+
+/// Whether the game asked `ShellExecute` to start the game program again (the engine's
+/// `RELAUNCH` command). It is not started: that is for whoever runs this process.
+pub fn restart_requested(m: &Machine) -> bool {
+    m.ext::<WinState>().is_some_and(|s| s.restart_requested)
 }
 
 /// Telemetry: calls into hosted OS functions so far, as `("dll!name", count)`.

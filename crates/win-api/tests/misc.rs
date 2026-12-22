@@ -217,6 +217,30 @@ fn user32_shell32_ole32_stand_ins() {
 }
 
 #[test]
+fn starting_the_game_program_again_is_noted_as_a_restart() {
+    let d = common::dirs();
+    let ask = |file: &str, wide: bool| {
+        let mut m = common::machine(&d);
+        assert!(!win_api::restart_requested(&m));
+        let (name, open, file) = if wide {
+            ("ShellExecuteW", guest_wstr(&mut m, "open"), guest_wstr(&mut m, file))
+        } else {
+            ("ShellExecuteA", guest_str(&mut m, "open"), guest_str(&mut m, file))
+        };
+        assert_eq!(call(&mut m, "shell32.dll", name, &[0, open, file, 0, 0, 1]), 33);
+        win_api::restart_requested(&m)
+    };
+    for wide in [false, true] {
+        for file in ["unrealtournament.exe", "UnrealTournament.EXE", "RavenShield.exe", r"C:\RS3\system\RavenShield.exe", "../system/ravenshield.exe"] {
+            assert!(ask(file, wide), "{file}");
+        }
+        for file in ["", "http://example.invalid/ravenshield.exe/", "notravenshield.exe", "ravenshield.exe.txt", "ucc.exe", r"ravenshield.exe\readme.txt"] {
+            assert!(!ask(file, wide), "{file}");
+        }
+    }
+}
+
+#[test]
 fn oleaut32_bstr_and_variant() {
     let d = common::dirs();
     let mut m = common::machine(&d);

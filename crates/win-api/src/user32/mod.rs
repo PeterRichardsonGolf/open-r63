@@ -127,15 +127,26 @@ fn set_clipboard_data(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, h, 2)
 }
 
+/// Whether a path names the game program: `RavenShield.exe`, or the engine's own name for it,
+/// which its `RELAUNCH` command starts.
+fn is_game_program(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    ["unrealtournament.exe", "ravenshield.exe"].iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
 fn shell_execute(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let op = opt_str(m, m.arg(1)?, wide)?;
     let file = opt_str(m, m.arg(2)?, wide)?;
     eprintln!("[win-api] ShellExecute({op}, {file}) not performed");
+    if is_game_program(&file) {
+        state_mut(m).restart_requested = true;
+    }
     ret(m, 33, 6)
 }
 
 /// `HINSTANCE ShellExecuteA(HWND, LPCSTR op, LPCSTR file, LPCSTR, LPCSTR, INT)`: logged, not
-/// run; returns a success value (> 32).
+/// run (starting the game program again is noted, see [`crate::restart_requested`]); returns a
+/// success value (> 32).
 fn shell_execute_a(m: &mut Machine) -> Result<HostRet, ExecError> {
     shell_execute(m, false)
 }

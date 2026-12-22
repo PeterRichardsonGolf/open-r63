@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::{Backend, PadMode, PlayConfig, RendererKind};
 
@@ -69,6 +70,31 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     if o.cpu_profile {
         return run_profiled();
     }
+    if o.headless {
+        return play_game(o, &mut LastRun::default());
+    }
+    let data = rs3_launch::devenv::data_dir();
+    let _lock = match GameLock::take(&data) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            eprintln!("The game is already running.");
+            return Ok(ExitCode::from(ALREADY_RUNNING_EXIT));
+        }
+        Err(e) => {
+            eprintln!("[rs3] {}: no lock, so a second game would not be refused: {e}", data.display());
+            None
+        }
+    };
+    let mut last = LastRun::begin(o.profile.as_deref());
+    let result = play_game(o, &mut last);
+    if let Err(e) = last.write(&data) {
+        eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());
+    }
+    result
+}
+
+/// Plays, and notes in `last` how the game ended (left as it is when the game never started).
+fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     let mut o = o;
     let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
     let vanilla = o.replay.is_none() && o.profile.as_deref().is_none_or(|p| p == "vanilla");
@@ -280,6 +306,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     let started = std::time::Instant::now();
     let shots_dir = overlay.clone();
     let out = rs3_launch::play(cfg);
+    last.record(&out);
     for (frame, img) in &out.screenshots {
         let name = names
             .get(frame)

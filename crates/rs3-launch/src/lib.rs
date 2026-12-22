@@ -16,6 +16,7 @@ pub mod mapstart;
 mod modstate;
 mod obscam;
 mod media;
+pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
 mod pad;
@@ -298,6 +299,11 @@ pub struct PlayOutcome {
     pub crash: Option<PathBuf>,
     /// What the TEST RUN did (with `PlayConfig::test_run`).
     pub test_run: Option<testrun::drive::TestRunOutcome>,
+    /// The game asked the system to start it again (a mod's Save & Restart). Nothing was started.
+    pub restart: bool,
+    /// The main menu came up, in the profile's mod (only looked for with `data_dir`, or when the
+    /// run reads the menu signal for something else).
+    pub reached_menu: bool,
 }
 
 /// Makes the game start in the profile's mod. Stock 1.60 ignores `[Core.System] CurrentMod` at
@@ -1067,6 +1073,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let mut times = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let mut windows = Vec::new();
     let mut test_out = None;
+    let mut reached_menu = false;
     let started = Instant::now();
     let session = cfg
         .data_dir
@@ -1111,6 +1118,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             &mut times,
             &mut windows,
             &mut test_out,
+            &mut reached_menu,
         )
     }))
     .unwrap_or_else(|p| {
@@ -1208,6 +1216,8 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         session: session.map(|s| s.dir),
         crash,
         test_run: test_out,
+        restart: win_api::restart_requested(&m),
+        reached_menu,
     }
 }
 
@@ -1866,6 +1876,7 @@ fn run(
     times: &mut (std::time::Duration, std::time::Duration),
     windows: &mut Vec<String>,
     test_out: &mut Option<testrun::drive::TestRunOutcome>,
+    reached_menu: &mut bool,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
     if let Some(s) = session {
@@ -3027,6 +3038,16 @@ fn run(
             let up = menu_debounce.step(r.up);
             pad::set_menu_up(up);
             ers3::input_frame(m, up);
+            // The first menu, once a profile's mod switch (which rebuilds the menus) is behind it.
+            if !*reached_menu
+                && up == Some(true)
+                && menu_return.as_ref().is_none_or(|mr| mr.returned_at().is_some_and(|at| f > at) || f > modstate::WINDOW)
+            {
+                *reached_menu = true;
+                if let Some(s) = &session {
+                    s.event("reached_menu", serde_json::json!({"frame": f}));
+                }
+            }
             let cap = devenv::limiter::effective_limit(fps_limit, menu_cap, up.unwrap_or(false));
             if cap != cap_now {
                 cap_now = cap;
