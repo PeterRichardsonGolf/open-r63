@@ -15,7 +15,7 @@ mod testrun_cmd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 /// `rs3 --version`: the version and the commit it was built from (`unknown` outside git).
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), ")");
@@ -23,8 +23,9 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), 
 #[derive(Parser)]
 #[command(name = "rs3", about = "Raven Shield 1.60 engine tools", version = VERSION)]
 struct Cli {
+    /// Without a command, `rs3` starts the launcher.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -292,8 +293,32 @@ enum ModsCommand {
     },
 }
 
+/// Starts the launcher, which is beside `rs3` in the download. Where it is not, prints the help,
+/// as for a wrong command.
+fn start_launcher() -> ExitCode {
+    let file = format!("open-r63{}", std::env::consts::EXE_SUFFIX);
+    let launcher = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(file)))
+        .filter(|p| p.is_file());
+    let Some(launcher) = launcher else {
+        eprintln!("{}", Cli::command().render_help());
+        return ExitCode::from(2);
+    };
+    match std::process::Command::new(&launcher).spawn() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rs3: {}: {e}", launcher.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let Some(command) = Cli::parse().command else {
+        return start_launcher();
+    };
+    let result = match command {
         Command::Plan { command } => return plan_cmd::run(command),
         Command::Inspect {
             file,

@@ -40,6 +40,45 @@ fn version_names_the_release_and_the_commit() {
     );
 }
 
+/// A copy of `rs3` alone in a folder.
+#[cfg(unix)]
+fn rs3_in(dir: &Path) -> Command {
+    let to = dir.join("rs3");
+    std::fs::copy(assert_cmd::cargo::cargo_bin("rs3"), &to).unwrap();
+    Command::new(to)
+}
+
+#[cfg(unix)]
+#[test]
+fn no_command_without_the_launcher_prints_the_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = rs3_in(dir.path()).assert().code(2).get_output().clone();
+    let help = String::from_utf8(out.stderr).unwrap();
+    assert!(help.contains("Usage: rs3") && help.contains("inspect"), "{help}");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_command_starts_the_launcher_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let launcher = write(
+        dir.path(),
+        "open-r63",
+        b"#!/bin/sh\necho \"$#\" > \"$(dirname \"$0\")/ran.new\"\nmv \"$(dirname \"$0\")/ran.new\" \"$(dirname \"$0\")/ran\"\n",
+    );
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    rs3_in(dir.path()).assert().success().stderr("");
+    // `rs3` does not wait for the launcher.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !ran.exists() {
+        assert!(std::time::Instant::now() < end, "the launcher did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "0\n");
+}
+
 #[test]
 fn inspect_summary_line() {
     let dir = tempfile::tempdir().unwrap();
