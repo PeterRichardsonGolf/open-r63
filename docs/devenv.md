@@ -33,6 +33,7 @@ player's saves or prune the player's sessions. `--overlay` and `RS3_OVERLAY_DIR`
 | `replay.json`, `start-overlay/`, `dt.txt`, `wall.txt`, `seed.txt` | at start / once a second / when first read | What replaying the run from launch needs (see Replay): the layers, mod, arguments and window; the overlay's `Save/`, `Mods/` and `system/*.ini` as they were at launch; the delta each frame gave the engine (one line per frame); the first wall-clock time the game read; the engine's random seed. |
 | `game-log.txt` | at the end (any end) | The game's `RavenShield.log`, whole up to 16 MB (past that: the first 1 MB, a note, the end). Written after the host flushes what the guest still buffers (see Game log). |
 | `marks/NNNN/` | on F12 | `shot.png`, `audio.wav` (the last 10 s of the mix; output gaps are not in it, they are `audio_gap` events), `frames.csv` (the last 10 s of frame times by phase), `live.json`, `log.txt` (the game log's tail), `draws.jsonl` (the last finished frame's draw list, see Draw list). |
+| `features.json`, `features/<id>.png` | once a minute and at the end (any end); a picture at a first use | Which of the profile's listed features the run used (see Feature log). |
 | `crash.txt`, `crash.png` | on an error | The error, recent guest blocks, threads, top hosted calls, audio, the game log's tail, the config and the build; for an access violation a `== fault ==` section: the address touched, the registers, and whether each points at mapped memory (a bad pointer reads `unmapped`; a stale object reads as data); then `== script stack (innermost first) ==`, every UnrealScript frame on the stack above the fault as `Class.Function (Function) +0xNNNN on Outer.Object (Class)` (the offset is the bytecode position the frame was at), and `== objects in registers ==`, the registers that hold a live object, by name. The terminal prints the path. |
 | `stats.jsonl` | once a second, with `RS3_STATS=1` | The engine's own stats, one line a second (see Engine stats). |
 | `control` | by you or a script | Write `mark` to it to capture a moment: the game takes it within a second and the result shows up as the next `marks/NNNN/`. |
@@ -671,6 +672,85 @@ level change frees the old objects). Before each read, the watcher checks that t
 still the one it found: same table slot, class and name, and not destroyed or unreachable. For
 an actor it also checks `bDeleteMe`, which `Destroy` sets before the memory is freed.
 Layouts and the runtime check are in `docs/re/guest-reflection.md`.
+
+## Feature log
+
+After a session on a mod pack, which of its features did the player really use? A profile that names
+a feature list gets a record of that: `"features": "ce-2.6"` in `<data>/mod-profiles/<name>.json`.
+`RS3_FEATURES=0` turns it off for one run; without a list, or with it off, nothing is installed and
+nothing is read. It never writes guest memory. "Seen" means used, not that it looked or worked right:
+that is still for a person to say.
+
+| Where | What |
+|---|---|
+| `features.json` | `version` (1; the first files had none). `features`: one entry per listed feature, in the list's order: `id`, `label`, `state` (`not_seen`, `seen`, `problem`), `count`, `first` (`frame`, `time` in seconds, `detail`). `missing`: each Windows function that a loaded DLL imports and nothing implements (`name`, `called`; a call ends the run). Written once a minute and at the end, also after an error. |
+| `features/<id>.png` | The frame at the feature's first use, at most 640 pixels wide. At most one frame a second is read back, and features first seen within that second share the next one, so a picture can be up to a second late (more if the disk is slow). There is none before the first drawn frame, and a use in the run's last second may have none. |
+| `events.jsonl` | `feature`: the first use or problem of each feature (`id`, `state`, `frame`, `time`, `detail`), or a call of a missing function (`missing` in place of `id`). `warn` with `what: "features"`: a list entry that was skipped and why, a listed property that a found class does not have (once per property), a controller hook that could not be installed (then no weapon or sight is seen), or the run's first failed picture. |
+| `live.json` | `features`: `seen` and `listed`. |
+| F10 overlay | `features <seen>/<listed>`. |
+
+**`rs3 features [session...] [--json]`** prints the record as a table, problems first. A session is
+its name in the player folder's `sessions/`, or a folder (a headless run's, say); with none, the
+newest one.
+
+- The states are seen, not seen and problem. A problem is a stand-in DLL, a package asked for and
+  never opened, or a call of a missing function (which ended that run). Missing functions that were
+  only linked are one count line; `--json` names them. The totals count called ones apart from the
+  listed features.
+- `uses` is `-` for a package, whose `count` is file opens; the detail names the layer it came from.
+- `first` is the time into the session. With several sessions it starts with the session's number
+  in the lines above the table.
+- Several sessions are joined by feature id: a problem beats seen, seen beats not seen, and counts
+  add up. `first` and the detail are from the oldest session with the winning state. The output says
+  when the sessions' lists differ.
+- A session that ended in a crash is marked. One that is unknown, or whose `features.json` is not
+  there, not readable or of an unknown format, gets a line on stderr and the others are still shown.
+  The exit status is 1 only when nothing could be shown.
+- `--json`: `sessions` (`name`, `crashed`, `error`), `lists_differ`, `features` (as in
+  `features.json`, with `session` in `first`) and `missing` (`name`, `called`, and the `sessions`
+  that called it).
+
+A list is `<data>/features/<name>.toml`, where `<data>` is the data folder the profile came from (also
+for a headless run, whose session goes to `.run/data`), else the copy built in (`data/features/`). It
+holds `[[feature]]` tables, facts only:
+
+```
+[[feature]]
+id = "rmr-aim"            # also the picture's name
+label = "RMR sight"
+signal = "sight"
+classes = ["Opticsrmr"]
+```
+
+| `signal` | Its keys | Seen when |
+|---|---|---|
+| `fired` | `classes` | The player's weapon, of one of these classes, loses rounds. |
+| `sight` | `classes`, `colour` (optional) | The player aims through a sight of one of these classes; with `colour = true`, the colour key changes its reticle colour (a change in the gear menu is none). |
+| `package` | `file` (a file name with no folder) | The game opens the file; the detail names the layer. Asked for and never opened by the end is a problem. |
+| `standin` | `dll` | The DLL is loaded; one of our own stand-ins is a problem. |
+| `prop` | `class`, `prop`, `value`, `when = ["Prop", "value"]` or a list of such pairs (optional), `at_first_sight` (optional) | A property of a live object of the class (or a subclass) comes to the value, on an object where every `when` holds. With `at_first_sight = true` a value already there when the object is found counts too: for a property that only a use sets. |
+| `log` | `starts` | A line of the game log starts with the text. |
+
+Class names have no package. A bad entry is skipped and the rest kept.
+
+What a picture costs: one copy of the frame (about 8 MB at 1920x1080), which the game never waits for.
+It is collected at a later present and dropped if it takes over 2 s. Measured on the pack at 1920x1080,
+five runs with the log and five without: the frame with the picture and the three after it took 0.1 to
+0.8 ms more (median), within the spread of the runs without the log.
+
+Limits:
+- `count` for a package is how often the file was opened, not how often its content was used.
+- An object is known only from the scan after it appears: up to 10 s, or 2 s while the level has no
+  pawns. A value it reached before that is a use only with `at_first_sight`, and an object that lives
+  shorter can be missed: online, the pack makes one object per takedown (about 4 s).
+- A canted dot beside an ACOG has the red dots' colour setting: changing it is not counted, neither for
+  the ACOG nor for the dot. Other sight classes than the pack's own have no colour setting we know.
+- A shot in the same frame as the end of a reload is not seen.
+- A stand-in that the pack loads only in some set-ups (its HD menu needs a screen 900 pixels high) is
+  "not seen" in the others.
+- The game writes its log 4 KB at a time, so a `log` feature's frame, time and picture can be well
+  after the line. The lines still held at a crash are counted.
+- Weapons and sights count for the operative the player controls, not for the rest of the team.
 
 ## Hidden gadget descriptions
 

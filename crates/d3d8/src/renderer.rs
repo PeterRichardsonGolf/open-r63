@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
 use crate::state::StateKey;
 
@@ -175,6 +176,10 @@ pub fn hit_tile_origin(k: u32) -> (u32, u32) {
     ((k % per_row) * 8, (k / per_row) * 8)
 }
 
+/// The image of [`Renderer::read_back_later`], still to be copied out of the renderer's memory:
+/// call it on a thread that has the time. None when the memory cannot be read.
+pub type LateImage = Box<dyn FnOnce() -> Option<Image> + Send>;
+
 pub trait Renderer {
     fn resize(&mut self, w: u32, h: u32);
     /// Shows frames in the game's window from now on (called when the device is created, once
@@ -214,6 +219,13 @@ pub trait Renderer {
     /// show nothing).
     fn present(&mut self, visible: bool);
     fn read_back(&mut self) -> Option<Image>;
+    /// Whether [`Renderer::read_back_later`] works.
+    fn reads_back_later(&self) -> bool {
+        false
+    }
+    /// [`Renderer::read_back`] of what is drawn so far, without a wait for the GPU: the reply
+    /// comes at one of the next presents. A failed one drops `reply` unused.
+    fn read_back_later(&mut self, _reply: Sender<LateImage>) {}
     /// `rect` of the back buffer as drawn so far (every earlier draw, clear and back buffer
     /// write included), as RGBA8; None when the renderer keeps no pixels. A back buffer lock
     /// reads it so the game sees what was rendered (D3DDrv's hit testing reads its pixels back).

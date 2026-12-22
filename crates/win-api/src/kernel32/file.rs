@@ -70,7 +70,14 @@ fn create_file_inner(m: &mut Machine, path: &str) -> Result<HostRet, ExecError> 
         if is_hidden_movie(path, st.cfg.skip_movies, st.cfg.skip_startup_movies) {
             return Err(Win32Error::FILE_NOT_FOUND);
         }
-        open(st, path, access, disposition)
+        let r = open(st, path, access, disposition);
+        if r.is_err()
+            && let Some(name) = watched(&st.watched_opens, path)
+            && !st.failed_opens.contains(name)
+        {
+            st.failed_opens.push(name.clone());
+        }
+        r
     });
     match r {
         Ok((h, existed)) => {
@@ -90,6 +97,46 @@ fn create_file_inner(m: &mut Machine, path: &str) -> Result<HostRet, ExecError> 
         }
     }
     Ok(HostRet::RetN(28))
+}
+
+/// A successful open of a watched file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    /// The file name, as it was given to [`watch_opens`].
+    pub name: String,
+    pub host: std::path::PathBuf,
+    pub bytes: u64,
+}
+
+/// Keeps every later open of a file with one of these names (lower case, no folder) for
+/// [`take_opens`], and the names whose open failed for [`failed_opens`]. Replaces the names
+/// watched before; none turns it off.
+pub fn watch_opens(m: &mut Machine, names: Vec<String>) {
+    if let Some(st) = m.ext_mut::<WinState>() {
+        st.watched_opens = names;
+    }
+}
+
+/// The watched name `path` ends in, if any. With nothing watched it costs one test.
+fn watched<'a>(names: &'a [String], path: &str) -> Option<&'a String> {
+    if names.is_empty() {
+        return None;
+    }
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    names.iter().find(|w| w.eq_ignore_ascii_case(name))
+}
+
+/// The watched opens since the last take, oldest first (none before this crate is installed).
+pub fn take_opens(m: &mut Machine) -> Vec<Opened> {
+    m.ext_mut::<WinState>()
+        .map(|st| std::mem::take(&mut st.opens))
+        .unwrap_or_default()
+}
+
+/// The watched names with at least one failed open, each once. The game looks for a package by
+/// opening its name in one folder after another, so one that opened later may be here too.
+pub fn failed_opens(m: &Machine) -> &[String] {
+    m.ext::<WinState>().map_or(&[], |st| &st.failed_opens)
 }
 
 /// Opens `path` per `CreateFile` semantics; returns the handle and whether the file existed.
@@ -155,6 +202,13 @@ fn open(
     };
     let file = opts.open(&host).map_err(|_| Win32Error::ACCESS_DENIED)?;
     st.vfs_opens.insert(path.to_owned(), origin);
+    if let Some(name) = watched(&st.watched_opens, path) {
+        st.opens.push(Opened {
+            name: name.clone(),
+            host: host.clone(),
+            bytes: file.metadata().map_or(0, |md| md.len()),
+        });
+    }
     let h = st.handles.insert(Object::File(FileObj {
         file,
         guest_path: path.to_owned(),

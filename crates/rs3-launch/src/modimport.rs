@@ -539,7 +539,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         if profiles.iter().any(|p: &ModProfile| p.name == name) {
             return Err(format!("two mods map to profile {name}"));
         }
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), made_by_setup: false });
+        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), features: None, made_by_setup: false });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -575,6 +575,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
             mod_keyword: "RavenShield".into(),
             layers: vec!["ect".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         });
     }
@@ -1332,7 +1333,7 @@ mod tests {
     #[test]
     fn a_new_profile_never_replaces_a_file_made_meanwhile() {
         let data = tmp("cn-data");
-        let p = ModProfile { name: "x".into(), mod_keyword: "X".into(), layers: vec![], hidden_gadgets: vec![], made_by_setup: true };
+        let p = ModProfile { name: "x".into(), mod_keyword: "X".into(), layers: vec![], hidden_gadgets: vec![], features: None, made_by_setup: true };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");
         assert!(!p.save_new(&data).unwrap());

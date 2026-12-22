@@ -14,7 +14,7 @@ mod gdi32;
 mod handles;
 pub mod heap;
 mod kernel32;
-pub use kernel32::file::{io_stats, log_tap};
+pub use kernel32::file::{Opened, failed_opens, io_stats, log_tap, take_opens, watch_opens};
 pub use kernel32::sync::SyncObj;
 pub use kernel32::time::{first_wall_read, reset_wall_clock};
 mod oleaut32;
@@ -167,6 +167,11 @@ pub struct WinState {
     /// Read-only opens of missing files (lowercased absolute guest path): the generation and
     /// the error. Answered from here until the file system changes.
     pub missing_opens: std::collections::HashMap<String, (u64, Win32Error)>,
+    /// File names whose opens are kept ([`watch_opens`]), those opens until taken, and the
+    /// names with a failed one.
+    pub watched_opens: Vec<String>,
+    pub opens: Vec<Opened>,
+    pub failed_opens: Vec<String>,
     pub heaps: heap::Heaps,
     /// Captured guest console output.
     pub stdout: Vec<u8>,
@@ -285,6 +290,9 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         vfs_opens: BTreeMap::new(),
         failed_loads: std::collections::HashMap::new(),
         missing_opens: std::collections::HashMap::new(),
+        watched_opens: Vec::new(),
+        opens: Vec::new(),
+        failed_opens: Vec::new(),
         syncs: std::collections::HashMap::new(),
         heaps: heap::Heaps::default(),
         virt: BTreeMap::new(),

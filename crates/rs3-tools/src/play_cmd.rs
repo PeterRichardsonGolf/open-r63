@@ -115,13 +115,18 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
-    // The profile's hidden gadget descriptions (the gear menus do not offer them).
-    cfg.hidden_gadgets = o
+    // The profile's hidden gadget descriptions (the gear menus do not offer them) and its
+    // feature list, a file next to it if the player has one.
+    let player = rs3_launch::devenv::data_dir();
+    if let Some(p) = o
         .profile
         .as_deref()
-        .and_then(|n| ModProfile::load(&rs3_launch::devenv::data_dir(), n).ok())
-        .map(|p| p.hidden_gadgets)
-        .unwrap_or_default();
+        .and_then(|n| ModProfile::load(&player, n).ok())
+    {
+        cfg.hidden_gadgets = p.hidden_gadgets;
+        cfg.features = p.features;
+        cfg.features_from = Some(player);
+    }
     // `--window WxH` also sizes a headless run's in-memory window (diagnostics at 1080p).
     let headless_size = o
         .window
@@ -649,6 +654,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["base".into(), "pack".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         }
         .save(d.path())
@@ -691,7 +697,7 @@ mod tests {
     #[test]
     fn mods_list_prints_one_line_per_profile() {
         let d = tempfile::tempdir().unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
             .save(d.path())
             .unwrap();
         assert_eq!(
@@ -704,7 +710,7 @@ mod tests {
     fn headless_profile_keeps_layers_but_not_the_players_overlay() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
             .save(d.path())
             .unwrap();
         let run = std::path::Path::new(".run");

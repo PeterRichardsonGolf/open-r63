@@ -1,7 +1,8 @@
 //! A renderer on its own thread, as DXVK records and submits off the game's thread: every
 //! [`Renderer`] call becomes a command, sent in order (in batches) to a render thread that owns
-//! the real renderer. Calls that return data wait for the reply. `present` lets the game run at
-//! most one frame ahead of the frame being rendered (a two-deep swap chain).
+//! the real renderer. Calls that return data wait for the reply, but for `read_back_later`, whose
+//! reply comes with a later present. `present` lets the game run at most one frame ahead of the frame
+//! being rendered (a two-deep swap chain).
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use std::thread::JoinHandle;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
-use crate::renderer::{DrawCall, Image, Rect, Renderer, TexDesc};
+use crate::renderer::{DrawCall, Image, LateImage, Rect, Renderer, TexDesc};
 
 /// Commands per batch: one wake of the render thread per batch, not per call.
 const BATCH: usize = 128;
@@ -50,6 +51,7 @@ enum Cmd {
     Draw(DrawCall),
     Present(bool),
     ReadBack(Sender<Option<Image>>),
+    ReadBackLater(Sender<LateImage>),
     ReadBackRect(Rect, Sender<Option<Image>>),
     Overlay(Option<Image>),
     Wheel(Option<Image>, u32, u32),
@@ -92,6 +94,7 @@ pub struct ThreadedRenderer {
     presents: u64,
     caches_geometry: bool,
     hit_batching: bool,
+    reads_back_later: bool,
     /// The inner renderer's [`Renderer::surface_instance`]: surfaces are made on this thread.
     instance: Option<wgpu::Instance>,
     attached: bool,
@@ -137,6 +140,7 @@ fn run(r: &mut dyn Renderer, cmd: Cmd, shared: &Shared) {
         Cmd::ReadBack(reply) => {
             reply.send(r.read_back()).ok();
         }
+        Cmd::ReadBackLater(reply) => r.read_back_later(reply),
         Cmd::ReadBackRect(rect, reply) => {
             reply.send(r.read_back_rect(rect)).ok();
         }
@@ -165,6 +169,7 @@ impl ThreadedRenderer {
     pub fn new<R: Renderer + Send + 'static>(inner: R) -> Self {
         let caches_geometry = inner.caches_geometry();
         let hit_batching = inner.hit_batching();
+        let reads_back_later = inner.reads_back_later();
         let instance = inner.surface_instance();
         let (tx, rx) = channel::<Vec<Cmd>>();
         let (spare_tx, spare) = channel();
@@ -210,6 +215,7 @@ impl ThreadedRenderer {
             presents: 0,
             caches_geometry,
             hit_batching,
+            reads_back_later,
             instance,
             attached: false,
         }
@@ -395,6 +401,14 @@ impl Renderer for ThreadedRenderer {
 
     fn read_back(&mut self) -> Option<Image> {
         self.ask(Cmd::ReadBack)
+    }
+
+    fn reads_back_later(&self) -> bool {
+        self.reads_back_later
+    }
+
+    fn read_back_later(&mut self, reply: Sender<LateImage>) {
+        self.push(Cmd::ReadBackLater(reply));
     }
 
     fn read_back_rect(&mut self, rect: Rect) -> Option<Image> {

@@ -53,6 +53,7 @@ pub use script::Script;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use devenv::features::recorder::Recorder;
 use x86_jit::{DirSource, ExecError, Machine, ModuleSource};
 
 pub use d3d8::Image;
@@ -87,6 +88,12 @@ pub struct PlayConfig {
     /// Weapon attachment descriptions the gear menus must not offer (class names, see
     /// [`gadget_hide`]): the profile's `hidden_gadgets`; `RS3_HIDE_GADGETS` replaces them.
     pub hidden_gadgets: Vec<String>,
+    /// The feature list the session records the use of (see `devenv::features`): the profile's
+    /// `features`. `RS3_FEATURES=0` turns it off, and it needs [`PlayConfig::data_dir`].
+    pub features: Option<String>,
+    /// The data folder the profile came from, whose `features/` can hold the list. None:
+    /// [`PlayConfig::data_dir`].
+    pub features_from: Option<PathBuf>,
     pub backend: Backend,
     pub renderer: RendererKind,
     /// Stop after this many frames (None: until the game exits).
@@ -224,6 +231,8 @@ impl PlayConfig {
             layers: Vec::new(),
             start_mod: None,
             hidden_gadgets: Vec::new(),
+            features: None,
+            features_from: None,
             backend: Backend::Winit,
             renderer: RendererKind::Null,
             max_frames: None,
@@ -1099,6 +1108,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         contrast: cfg.settings.contrast,
         saturation: cfg.settings.saturation,
     });
+    // Owned here, so an error or a panic in `run` leaves what was recorded.
+    let lists = cfg.features_from.as_deref().or(cfg.data_dir.as_deref());
+    let mut feature_log = Recorder::open(cfg.features.as_deref(), lists, session.as_ref());
     devenv::crash::install_panic_capture();
     let _ = devenv::crash::take_panic_info();
     let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1111,6 +1123,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             &mut times,
             &mut windows,
             &mut test_out,
+            &mut feature_log,
         )
     }))
     .unwrap_or_else(|p| {
@@ -1124,6 +1137,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     });
     // What the engine's log writer still buffers (a crash, a panic, a close on a busy game never
     // gives it the chance to flush) goes into the file first, so every reader sees the true end.
+    if let Some(log) = &feature_log {
+        features_guard("the last log lines", || log.log_tail(&m));
+    }
     let flushed = win_api::flush_unflushed(&mut m);
     if flushed > 0 {
         eprintln!("[rs3] flushed {flushed} bytes the game's log writer had not written");
@@ -1153,6 +1169,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
                 s.write_atomic("maps.txt", &maps);
             }
         }
+        if exit.is_ok() {
+            finish_features(&mut m, &mut feature_log, None, s, frames);
+        }
         s.event(
             "exit",
             serde_json::json!({
@@ -1175,6 +1194,8 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 write_crash(&mut m, &cfg, s, &e.to_string(), &host_calls, frames)
             }));
+            // After the bundle: a failed write turns the session's writing off.
+            finish_features(&mut m, &mut feature_log, Some(e), s, frames);
             Some(r.unwrap_or_else(|_| s.path("crash.txt")))
         }
         _ => None,
@@ -1209,6 +1230,26 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         crash,
         test_run: test_out,
     }
+}
+
+/// Runs a step of the feature log after the run. A panic in it must not escape `play`, which
+/// still has the crash bundle to write.
+fn features_guard(what: &str, f: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        eprintln!("[features] {what}: failed");
+    }
+}
+
+/// Ends the feature log.
+fn finish_features(
+    m: &mut Machine,
+    log: &mut Option<Recorder>,
+    error: Option<&ExecError>,
+    s: &devenv::Session,
+    frame: u64,
+) {
+    let Some(log) = log else { return };
+    features_guard("the end", || log.finish(m, error, s, frame));
 }
 
 /// Engine.dll's base, `UObject::StaticFindObject` and `UFont`'s class: how the HUD hooks find a
@@ -1312,6 +1353,7 @@ fn live_now(
     host: &devenv::hostmem::Second,
     pawns: Option<&devenv::pawn_count::Counts>,
     objects: Option<&serde_json::Value>,
+    features: Option<(usize, usize)>,
 ) -> serde_json::Value {
     let mut v = devenv::live::snapshot(
         frame,
@@ -1632,6 +1674,9 @@ fn live_now(
             "ramp": z.state, "rate": z.rate, "fov_angle": z.fov_angle, "desired_fov": z.desired_fov,
         });
     }
+    if let Some((seen, listed)) = features {
+        v["features"] = serde_json::json!({"seen": seen, "listed": listed});
+    }
     let (missing, cleared) = reticle_watch::counters();
     v["hud"]["reticle_watch"] = serde_json::json!({"missing_episodes": missing, "guard_clears": cleared});
     let fit = hudfit::stats(m);
@@ -1826,7 +1871,7 @@ fn write_crash(
             unresolved.join("\n")
         ));
     }
-    s.write_atomic("crash.txt", text.as_bytes());
+    s.write_anyway("crash.txt", text.as_bytes());
     // Input delivered since the loop's last flush (the frame that crashed).
     let mut rec = devenv::InputRecorder::new(Some(s));
     for e in win_api::window::take_input_log(m) {
@@ -1866,6 +1911,7 @@ fn run(
     times: &mut (std::time::Duration, std::time::Duration),
     windows: &mut Vec<String>,
     test_out: &mut Option<testrun::drive::TestRunOutcome>,
+    feature_log: &mut Option<Recorder>,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
     if let Some(s) = session {
@@ -1967,6 +2013,9 @@ fn run(
     devenv::logtap::install();
     let _tap = LogTapGuard;
     win_api::install(m, pc);
+    if let Some(log) = feature_log.as_mut() {
+        log.start(m, &cfg.layers, &cfg.overlay_dir);
+    }
     // Host ports turn on after their first calls matched the original; the ports verified on
     // this machine are kept in the player's cache (`RS3_HLE_VERIFIED=<file>` names another
     // store; without a data folder, this run only).
@@ -2496,8 +2545,15 @@ fn run(
             reticle_tried = true;
             let centre = std::env::var("RS3_RETICLE_SLIDE").as_deref() != Ok("1");
             // The per-tick hook also carries the FOV setting, so it goes in for that alone.
-            if centre || fov::is_on(m) {
-                match aim::hook_controller(m, base, centre) {
+            let wanted = centre || fov::is_on(m);
+            if wanted || feature_log.is_some() {
+                let hooked = if wanted { aim::hook_controller(m, base, centre) } else { aim::hook_watch_only(m, base) };
+                if !matches!(hooked, Ok(true))
+                    && let Some(log) = feature_log.as_ref()
+                {
+                    log.no_player(session, *frames);
+                }
+                match hooked {
                     Ok(true) if centre => eprintln!("[aim] the reticle stays centred under auto-aim"),
                     Ok(true) => eprintln!("[aim] controller hook installed (reticle slides)"),
                     Ok(false) => eprintln!("[aim] R6Engine.dll is not 1.60 build 412: controller hook skipped"),
@@ -3144,6 +3200,9 @@ fn run(
                 }
             }
         }
+        if let (Some(log), Some(s)) = (feature_log.as_mut(), session) {
+            log.step(m, pawn_count.as_ref(), s, *frames);
+        }
         let t1 = Instant::now();
         if input.is_on() {
             for e in win_api::window::take_input_log(m) {
@@ -3252,6 +3311,9 @@ fn run(
                     pawn_count = devenv::pawn_count::PawnCount::new(m);
                     if let Some(pc) = pawn_count.as_mut() {
                         pc.casualty_on = devenv::casualty::enabled(headless_run);
+                        if let Some(log) = feature_log.as_ref() {
+                            pc.also_find(log.scan_classes());
+                        }
                     }
                 }
                 if object_watch.is_none() {
@@ -3288,7 +3350,7 @@ fn run(
                     }
                 }
                 let stats = stats_on.then(|| stats_second.last());
-                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
@@ -3386,7 +3448,7 @@ fn run(
             if let Some(s) = session {
                 marks += 1;
                 let stats = stats_on.then(|| stats_second.last());
-                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
                 let log = game_log_live(m, &cfg.overlay_dir).unwrap_or_default();
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = lines[lines.len().saturating_sub(200)..].join("\n");
@@ -3449,6 +3511,9 @@ fn run(
             }
             lines.extend(script_prof.lines(12));
             lines.extend(pawns_last.iter().map(devenv::pawn_count::PawnCount::line));
+            if let Some((seen, listed)) = feature_log.as_ref().map(Recorder::counts) {
+                lines.push(format!("features {seen}/{listed}"));
+            }
             if let Some(st) = devenv::logtap::search_state().filter(|st| st["teams"].as_i64().unwrap_or(0) > 0) {
                 lines.push(devenv::logtap::search_overlay_line(&st));
             }
@@ -3495,7 +3560,7 @@ fn run(
             s.event(&kind, fields);
         }
         let stats = stats_on.then(|| stats_second.last());
-        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
         s.write_atomic("live.json", live.to_string().as_bytes());
         // The script profile: the last part-second, then every level's tables.
         for (kind, ev) in script_prof.set_on(m, false, *frames) {
@@ -3618,11 +3683,69 @@ pub fn save_screenshot(dir: &Path, img: &Image) -> Result<PathBuf, String> {
 /// Writes `img` as a PNG.
 pub fn save_png(path: &Path, img: &Image) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.w, img.h);
+    write_png(std::io::BufWriter::new(file), img)
+}
+
+fn write_png(mut to: impl std::io::Write, img: &Image) -> Result<(), String> {
+    let mut enc = png::Encoder::new(&mut to, img.w, img.h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    w.write_image_data(&img.rgba).map_err(|e| e.to_string())
+    w.write_image_data(&img.rgba).map_err(|e| e.to_string())?;
+    // Dropped instead, the writer and the buffer below it would lose the errors of their last bytes.
+    w.finish().map_err(|e| e.to_string())?;
+    to.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod session_file_tests {
+    use super::*;
+
+    /// A disk with room for this many more bytes.
+    struct Full(usize);
+
+    impl std::io::Write for Full {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let n = b.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_png_cut_short_at_any_byte_is_an_error() {
+        let img = Image { w: 2, h: 2, rgba: vec![7; 16] };
+        let mut whole = Vec::new();
+        write_png(&mut whole, &img).unwrap();
+        for room in 0..whole.len() {
+            assert!(write_png(Full(room), &img).is_err(), "{room} of {} bytes", whole.len());
+            // The bytes still buffered at the end count too.
+            let buffered = std::io::BufWriter::new(Full(room));
+            assert!(write_png(buffered, &img).is_err(), "buffered, {room} bytes");
+        }
+        assert!(write_png(Full(whole.len()), &img).is_ok());
+    }
+
+    #[test]
+    fn a_failed_feature_write_does_not_stop_the_crash_report() {
+        let d = tempfile::tempdir().unwrap();
+        let session = devenv::Session::create(d.path(), 5);
+        // A folder in its place: the rename onto it fails.
+        std::fs::create_dir_all(session.path("features.json/x")).unwrap();
+        devenv::features::Features::new(Vec::new()).write(&session);
+        assert!(session.is_off());
+        let mut m = Machine::new(guest_mem::GuestMemory::new().unwrap()).unwrap();
+        let cfg = PlayConfig::new(d.path(), d.path().join("overlay"));
+        let crash = write_crash(&mut m, &cfg, &session, "guest fault", &[], 7);
+        let text = std::fs::read_to_string(crash).expect("crash.txt");
+        assert!(text.contains("guest fault"), "{text}");
+    }
 }
 
 #[cfg(test)]

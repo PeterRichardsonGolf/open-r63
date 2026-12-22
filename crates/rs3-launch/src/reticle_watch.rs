@@ -16,11 +16,12 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use x86_jit::{ExecError, Machine};
 
+use crate::devenv::features::player::{PlayerWatch, Use};
 use crate::devenv::guest_reflect::{PropKind, Reflect, layout};
 
 /// Hidden this long with the player alive and not zoomed: `reticle_missing`.
@@ -145,6 +146,10 @@ impl Watch {
 
 /// Events for the session log, taken by the frame loop.
 static EVENTS: Mutex<Vec<(&'static str, serde_json::Value)>> = Mutex::new(Vec::new());
+static WATCH_PLAYER: AtomicBool = AtomicBool::new(false);
+/// The found colour settings, class object in the high half and its class in the low; 0 for none.
+static COLOURS: AtomicU64 = AtomicU64::new(0);
+static USES: Mutex<Vec<Use>> = Mutex::new(Vec::new());
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_POSSESSION_FRAME: AtomicU64 = AtomicU64::new(0);
 static CLEARS: AtomicU64 = AtomicU64::new(0);
@@ -153,6 +158,22 @@ static MISSING: AtomicU64 = AtomicU64::new(0);
 /// The frame loop tells the hook which frame it is.
 pub fn set_frame(frame: u64) {
     FRAME.store(frame, Ordering::Relaxed);
+}
+
+/// Turns the player's weapon and sight sampling on (a feature list is active) or off.
+pub fn watch_player(on: bool) {
+    WATCH_PLAYER.store(on, Ordering::Relaxed);
+}
+
+/// Where the last scan found the reticle colour settings
+/// ([`COLOURS`](crate::devenv::features::player::COLOURS)): (class object, its class).
+pub fn watch_colours(at: Option<(u32, u32)>) {
+    COLOURS.store(at.map_or(0, |(o, c)| u64::from(o) << 32 | u64::from(c)), Ordering::Relaxed);
+}
+
+/// The weapon and sight uses since the last call.
+pub fn take_uses() -> Vec<Use> {
+    USES.lock().map_or_else(|_| Vec::new(), |mut u| std::mem::take(&mut *u))
 }
 
 /// Events since the last call: (kind, fields). The caller adds nothing; `frame` is in them.
@@ -182,6 +203,9 @@ pub struct Hooks {
     pub aim_centre: bool,
     pub aim_held: u64,
     pub aim_ticks: u64,
+    /// The hook is there for the feature log alone: only the player's weapon and sight are read,
+    /// with no guard (it writes the flag), no events and no scan of the object table.
+    pub watch_only: bool,
 }
 
 /// A property resolved on a class.
@@ -234,6 +258,8 @@ struct Watcher {
     /// The next vision-state sample (watcher clock) and the last one logged.
     vision_next: f64,
     vision_last: Option<serde_json::Value>,
+    /// The player's weapon and sight, for the feature log.
+    player: PlayerWatch,
 }
 
 fn resolve(r: &Reflect, m: &mut Machine, class: u32, name: &str, kind: PropKind) -> Option<P> {
@@ -293,6 +319,7 @@ pub fn on_tick(m: &mut Machine, this: u32, hooks: Hooks, posture: Option<rs3_pad
             body_due: Vec::new(),
             vision_next: 0.0,
             vision_last: None,
+            player: PlayerWatch::default(),
         });
     }
     if m.ext::<Watcher>().is_some_and(|w| w.reflect.is_none()) {
@@ -307,6 +334,29 @@ pub fn on_tick(m: &mut Machine, this: u32, hooks: Hooks, posture: Option<rs3_pad
         w.reflect = Some(r);
     }
     res
+}
+
+/// The player's weapon and sight for the feature log: what `pawn` (0 for none) holds this tick.
+fn sample_player(m: &mut Machine, r: &Reflect, pawn: u32, now: f64) {
+    let w = m.ext_mut::<Watcher>().expect("set by on_tick");
+    // The gap that restarts the timers, also when this tick has no pawn.
+    if w.watch.last_now.is_some_and(|t| now - t > GAP_RESET) {
+        w.player.forget();
+    }
+    if pawn == 0 {
+        w.player.forget();
+        return;
+    }
+    let mut player = std::mem::take(&mut w.player);
+    let at = COLOURS.load(Ordering::Relaxed);
+    let colours = (at != 0).then_some(((at >> 32) as u32, at as u32));
+    let used = player.step(m, r, pawn, colours);
+    m.ext_mut::<Watcher>().expect("set by on_tick").player = player;
+    if !used.is_empty()
+        && let Ok(mut u) = USES.lock()
+    {
+        u.extend(used);
+    }
 }
 
 fn tick_with(
@@ -341,6 +391,14 @@ fn tick_with(
     };
     let now = m.ext::<Watcher>().map_or(0.0, |w| w.t0.elapsed().as_secs_f64());
     let pawn = reference(m, this, c.pawn).unwrap_or(0);
+    if hooks.watch_only {
+        if WATCH_PLAYER.load(Ordering::Relaxed) {
+            sample_player(m, r, pawn, now);
+        }
+        // For the gap check; the timers' own tick sets it otherwise.
+        m.ext_mut::<Watcher>().expect("set above").watch.last_now = Some(now);
+        return Ok(());
+    }
     let (last_pawn, settled_due) = m.ext::<Watcher>().map_or((0, None), |w| (w.last_pawn, w.settled_due));
     // The last pawn is kept across a gap with none (a death), so the next one is a possession.
     let possession = pawn != 0 && last_pawn != 0 && pawn != last_pawn;
@@ -375,6 +433,9 @@ fn tick_with(
             m.ext_mut::<Watcher>().expect("set above").vision_last = Some(v.clone());
             push("vision_state", v);
         }
+    }
+    if WATCH_PLAYER.load(Ordering::Relaxed) {
+        sample_player(m, r, pawn, now);
     }
     let heavy = hide || possession || due;
     // Without a reason to look closer, only the flag matters.
@@ -837,6 +898,10 @@ mod guest_tests {
     }
 
     fn tick(sc: &mut Scene, t: f64) {
+        tick_as(sc, t, Hooks::default());
+    }
+
+    fn tick_as(sc: &mut Scene, t: f64, hooks: Hooks) {
         let (m, r) = (&mut sc.w.m, &sc.r);
         if m.ext::<Watcher>().is_none() {
             m.set_ext(Watcher {
@@ -851,11 +916,12 @@ mod guest_tests {
                 body_due: Vec::new(),
                 vision_next: 0.0,
                 vision_last: None,
+                player: PlayerWatch::default(),
             });
         }
         // Time is driven by the test: shift the watcher's origin.
         m.ext_mut::<Watcher>().unwrap().t0 = Instant::now() - std::time::Duration::from_secs_f64(t);
-        tick_with(m, sc.ctrl, Hooks::default(), None, r).unwrap();
+        tick_with(m, sc.ctrl, hooks, None, r).unwrap();
     }
 
     fn hide(sc: &Scene) -> u32 {
@@ -912,6 +978,170 @@ mod guest_tests {
         let next: Vec<_> = take_events().into_iter().filter(|(k, _)| *k == "vision_state").collect();
         assert_eq!(next.len(), 1, "{next:?}");
         assert_eq!(next[0].1["sniper_mode"], true);
+    }
+
+    /// The scene with a round count on its gun, 30 in it.
+    fn armed_scene() -> (Scene, u32) {
+        let mut sc = scene();
+        let by = sc.w.byte_prop;
+        let gun = sc.w.m.mem().read_u32(sc.weapon + 0x24).unwrap();
+        sc.w.prop(gun, "m_iNbBulletsInWeapon", by, 0x60, 0);
+        sc.w.set(sc.weapon + 0x60, 30);
+        (sc, gun)
+    }
+
+    #[test]
+    fn the_feature_watch_sees_only_the_players_shots() {
+        use crate::devenv::features::player::Use;
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut sc, gun) = armed_scene();
+        // A teammate with a gun of the same class.
+        let pc = sc.w.m.mem().read_u32(sc.pawn + 0x24).unwrap();
+        let mate = sc.w.object("Pawn1", pc);
+        let mate_gun = sc.w.object("mpNormalMP5A4_1", gun);
+        sc.w.set(mate + 0x40, mate_gun);
+        sc.w.set(mate_gun + 0x60, 30);
+        let shot = || vec![Use::Fired("mpNormalMP5A4".into())];
+        let _ = take_uses();
+        tick(&mut sc, 0.0);
+        sc.w.set(sc.weapon + 0x60, 29);
+        tick(&mut sc, 0.02);
+        assert_eq!(take_uses(), Vec::new(), "off until a feature list asks");
+        watch_player(true);
+        tick(&mut sc, 0.04);
+        sc.w.set(mate_gun + 0x60, 20);
+        tick(&mut sc, 0.06);
+        assert_eq!(take_uses(), Vec::new(), "a teammate fires");
+        sc.w.set(sc.weapon + 0x60, 28);
+        tick(&mut sc, 0.08);
+        assert_eq!(take_uses(), shot());
+        sc.w.set(sc.ctrl + 0x48, mate);
+        tick(&mut sc, 0.10);
+        assert_eq!(take_uses(), Vec::new(), "a switch to an operator with fewer rounds");
+        sc.w.set(mate_gun + 0x60, 19);
+        tick(&mut sc, 0.12);
+        watch_player(false);
+        assert_eq!(take_uses(), shot(), "now the player's operator");
+    }
+
+    #[test]
+    fn watch_only_sees_the_shot_and_tells_nothing_else() {
+        use crate::devenv::features::player::Use;
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut sc, gun) = armed_scene();
+        let shot = || vec![Use::Fired("mpNormalMP5A4".into())];
+        let look = |sc: &mut Scene, t| tick_as(sc, t, Hooks { watch_only: true, ..Hooks::default() });
+        let _ = (take_uses(), take_events());
+        watch_player(true);
+        look(&mut sc, 0.0);
+        sc.w.set(sc.weapon + 0x60, 29);
+        look(&mut sc, 0.5);
+        let fired = take_uses();
+        // The same after a load: fewer rounds are not a shot.
+        sc.w.set(sc.weapon + 0x60, 28);
+        look(&mut sc, 5.0);
+        let after_gap = take_uses();
+        // A possession, then the hide flag up for longer than the guard and the report wait.
+        let pc = sc.w.m.mem().read_u32(sc.pawn + 0x24).unwrap();
+        let mate = sc.w.object("Pawn1", pc);
+        let mate_gun = sc.w.object("mpNormalMP5A4_1", gun);
+        sc.w.set(mate + 0x40, mate_gun);
+        sc.w.set(sc.ctrl + 0x48, mate);
+        for i in 0..40 {
+            look(&mut sc, 5.1 + f64::from(i) * 0.1);
+        }
+        watch_player(false);
+        assert_eq!((fired, after_gap, take_uses()), (shot(), Vec::new(), Vec::new()));
+        assert_eq!(take_events(), Vec::new());
+        assert_eq!(hide(&sc), 1, "the flag is left alone");
+    }
+
+    #[test]
+    fn a_colour_change_is_seen_once_the_settings_are_found() {
+        use crate::devenv::features::player::Use;
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut sc, gun) = armed_scene();
+        let (o, int) = (sc.w.obj_prop, sc.w.class("IntProperty", 0));
+        sc.w.prop(gun, "m_SelectedWeaponGadget", o, 0x64, 0);
+        let sight_class = sc.w.class("Opticsrmr", 0);
+        sc.w.prop(sight_class, "RuntimeColorSerial", int, 0x48, 0);
+        let sight = sc.w.object("Sight0", sight_class);
+        sc.w.set(sc.weapon + 0x64, sight);
+        let meta = sc.w.m.mem().read_u32(sc.w.base + layout::OBJ_CLASS).unwrap();
+        let settings = sc.w.class("ReticleSettings", 0);
+        sc.w.set(settings + layout::OBJ_CLASS, meta);
+        sc.w.prop(settings, "Preset", int, 0x40, 0);
+        sc.w.prop(settings, "EXPSChoice", int, 0x70, 0);
+        let data = sc.w.give_defaults(settings, 0x74);
+        let _ = take_uses();
+        watch_player(true);
+        watch_colours(None);
+        tick(&mut sc, 0.0);
+        watch_colours(Some((settings, meta)));
+        tick(&mut sc, 0.02);
+        let found = take_uses();
+        // From the gear menu, then with the key.
+        sc.w.set(data + 0x40 + 4 * 3, 8);
+        tick(&mut sc, 0.04);
+        let menu = take_uses();
+        sc.w.set(sight + 0x48, 1);
+        tick(&mut sc, 0.06);
+        sc.w.set(data + 0x40 + 4 * 3, 9);
+        tick(&mut sc, 0.08);
+        watch_player(false);
+        watch_colours(None);
+        let class = || "Opticsrmr".to_string();
+        assert_eq!((found, menu), (Vec::new(), Vec::new()));
+        assert_eq!(take_uses(), [Use::ColourTap(class()), Use::ColourChanged(class())]);
+    }
+
+    #[test]
+    fn fewer_rounds_after_a_gap_in_the_ticks_are_not_a_shot() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut sc, _) = armed_scene();
+        let _ = take_uses();
+        watch_player(true);
+        tick(&mut sc, 0.0);
+        // A level load: no ticks, then the same addresses.
+        sc.w.set(sc.weapon + 0x60, 29);
+        tick(&mut sc, 5.0);
+        let after_gap = take_uses();
+        // The same with no pawn yet on the first tick after the gap.
+        sc.w.set(sc.ctrl + 0x48, 0);
+        tick(&mut sc, 10.0);
+        sc.w.set(sc.ctrl + 0x48, sc.pawn);
+        sc.w.set(sc.weapon + 0x60, 28);
+        tick(&mut sc, 10.02);
+        watch_player(false);
+        assert_eq!((after_gap, take_uses()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn fewer_rounds_after_a_tick_with_no_gun_are_not_a_shot() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut sc, _) = armed_scene();
+        let _ = take_uses();
+        watch_player(true);
+        tick(&mut sc, 0.0);
+        // No pawn, then a pawn with no weapon, then a weapon that is gone; no gap in the ticks.
+        let (ctrl, pawn, weapon) = (sc.ctrl, sc.pawn, sc.weapon);
+        let ways = [
+            (ctrl + 0x48, 0, pawn),
+            (pawn + 0x40, 0, weapon),
+            (weapon + layout::OBJ_FLAGS, layout::RF_DESTROYED, 0),
+        ];
+        let mut uses = Vec::new();
+        for (i, (at, without, with)) in (0u32..).zip(ways) {
+            let now = 0.1 * f64::from(i);
+            sc.w.set(at, without);
+            tick(&mut sc, now + 0.02);
+            sc.w.set(at, with);
+            sc.w.set(weapon + 0x60, 29 - i);
+            tick(&mut sc, now + 0.04);
+            uses.push(take_uses());
+        }
+        watch_player(false);
+        assert_eq!(uses, [Vec::new(), Vec::new(), Vec::new()]);
     }
 
     #[test]

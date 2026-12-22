@@ -100,6 +100,23 @@ fn before_any_rest_position_is_known_the_native_is_left_alone() {
 }
 
 #[test]
+fn the_watch_only_hook_changes_nothing() {
+    let (mut m, start) = machine();
+    assert!(aim::hook_watch_only(&mut m, BASE).unwrap());
+    // A crouched pawn, which the full hook would tell the pad about.
+    m.mem_mut().write_u32(CTRL + 0x3d8, DATA + 0x1000).unwrap();
+    m.mem_mut().write_u32(DATA + 0x1000 + 0x3e0, u32::MAX).unwrap();
+    for mode in [0, 1] {
+        m.mem_mut().write_u32(MODE, mode).unwrap();
+        m.call(start, &[]).unwrap();
+    }
+    assert_eq!(f32_at(&m, CTRL + LOCK_X), 500.0);
+    assert_eq!(f32_at(&m, CTRL + CUR_X), 400.0);
+    assert_eq!(aim::posture_now(), None);
+    assert_eq!((aim::reticle_stats(&m), aim::lock_stats(&m)), (None, None), "no `aim` in live.json");
+}
+
+#[test]
 fn other_code_at_the_call_site_is_not_patched() {
     let (mut m, _) = machine();
     m.mem_mut().write_bytes(BASE + 0x33298, &[0x90; 5]).unwrap();

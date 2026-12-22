@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 pub use shader::generate_wgsl;
 
-use crate::renderer::{DrawCall, Image, Rect, Renderer, TexDesc};
+use crate::renderer::{DrawCall, Image, LateImage, Rect, Renderer, TexDesc};
 use crate::state::StateKey;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -126,7 +126,46 @@ struct Window {
     sampler: wgpu::Sampler,
 }
 
+/// A copy of the back buffer on its way to the CPU.
+struct Late {
+    copy: Copied,
+    reply: std::sync::mpsc::Sender<LateImage>,
+    /// Whether the buffer could be mapped, once it is.
+    mapped: std::sync::mpsc::Receiver<bool>,
+    asked: std::time::Instant,
+}
+
+/// After this long a read-back is given up.
+const LATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Pixels copied into a buffer the CPU can map.
+struct Copied {
+    buf: wgpu::Buffer,
+    /// Bytes per row in the buffer.
+    row: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Copied {
+    /// The image, once the buffer is mapped.
+    fn image(self) -> Option<Image> {
+        let Copied { buf, row, w, h } = self;
+        let data = buf.get_mapped_range(..).ok()?;
+        let mut rgba = Vec::with_capacity((4 * w * h) as usize);
+        for y in 0..h {
+            let start = (y * row) as usize;
+            rgba.extend_from_slice(&data[start..start + (4 * w) as usize]);
+        }
+        drop(data);
+        buf.unmap();
+        Some(Image { w, h, rgba })
+    }
+}
+
 pub struct WgpuRenderer {
+    /// Read-backs whose copy the GPU has not reported done ([`Renderer::read_back_later`]).
+    late: Vec<Late>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -509,6 +548,7 @@ impl WgpuRenderer {
             mapped_at_creation: false,
         });
         Self {
+            late: Vec::new(),
             instance,
             adapter,
             device,
@@ -1929,12 +1969,31 @@ impl Renderer for WgpuRenderer {
         if visible {
             self.show();
         }
+        if !self.late.is_empty() {
+            self.collect_late();
+        }
     }
 
     fn read_back(&mut self) -> Option<Image> {
         self.flush();
         let (w, h) = self.size;
         self.read_texture(&self.color, w, h)
+    }
+
+    fn reads_back_later(&self) -> bool {
+        true
+    }
+
+    fn read_back_later(&mut self, reply: std::sync::mpsc::Sender<LateImage>) {
+        self.flush();
+        let (w, h) = self.size;
+        let copy = self.copy_out(&self.color, Rect { x: 0, y: 0, w, h });
+        let (tell, mapped) = std::sync::mpsc::channel();
+        copy.buf.map_async(wgpu::MapMode::Read, .., move |r| {
+            tell.send(r.is_ok()).ok();
+        });
+        let asked = std::time::Instant::now();
+        self.late.push(Late { copy, reply, mapped, asked });
     }
 
     fn read_back_rect(&mut self, rect: Rect) -> Option<Image> {
@@ -2065,6 +2124,31 @@ impl WgpuRenderer {
 
     /// `rect` of an RGBA8 texture (it needs `COPY_SRC`).
     fn read_texture_rect(&self, tex: &wgpu::Texture, rect: Rect) -> Option<Image> {
+        let copy = self.copy_out(tex, rect);
+        copy.buf.map_async(wgpu::MapMode::Read, .., |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        copy.image()
+    }
+
+    /// Hands over the read-backs the GPU is done with; never waits for it.
+    fn collect_late(&mut self) {
+        self.device.poll(wgpu::PollType::Poll).ok();
+        for late in std::mem::take(&mut self.late) {
+            match late.mapped.try_recv() {
+                Ok(true) => {
+                    let copy = late.copy;
+                    late.reply.send(Box::new(move || copy.image())).ok();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if late.asked.elapsed() < LATE_LIMIT => {
+                    self.late.push(late);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Submits a copy of `rect` of an RGBA8 texture into a buffer to map.
+    fn copy_out(&self, tex: &wgpu::Texture, rect: Rect) -> Copied {
         let Rect { x, y, w, h } = rect;
         let row = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -2096,17 +2180,7 @@ impl WgpuRenderer {
             },
         );
         self.queue.submit([enc.finish()]);
-        buf.map_async(wgpu::MapMode::Read, .., |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let data = buf.get_mapped_range(..).ok()?;
-        let mut rgba = Vec::with_capacity((4 * w * h) as usize);
-        for y in 0..h {
-            let start = (y * row) as usize;
-            rgba.extend_from_slice(&data[start..start + (4 * w) as usize]);
-        }
-        drop(data);
-        buf.unmap();
-        Some(Image { w, h, rgba })
+        Copied { buf, row, w, h }
     }
 }
 

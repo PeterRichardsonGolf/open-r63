@@ -300,7 +300,7 @@ mod tests {
         let d = tmp("install");
         let pkg = d.join("SmartTarget.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), made_by_setup: false }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
             .save(&d)
             .unwrap();
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");

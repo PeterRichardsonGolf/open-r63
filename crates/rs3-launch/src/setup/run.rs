@@ -501,6 +501,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
         mod_keyword: current_mod(game).unwrap_or_else(|| "RavenShield".into()),
         layers: vec![layer_name.clone()],
         hidden_gadgets: Vec::new(),
+        features: None,
         made_by_setup: true,
     };
     let mut plan = if folder.has_changed_stock() {
@@ -540,7 +541,8 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
 /// setup's) and its overlay is later filled from `saves`. One made earlier in this run (from
 /// another source) is kept without a question. One setup made in an earlier run is refreshed
 /// only when the player agrees, keeping the layers the player added to it (after the new ones;
-/// layers any setup import wrote, such as another source's, are dropped) and its hidden gadgets; one the player made is never touched. A layer already in the data
+/// layers any setup import wrote, such as another source's, are dropped) and its hidden gadgets and
+/// feature list; one the player made is never touched. A layer already in the data
 /// folder is replaced only when every profile using it is one the player agreed to refresh; a
 /// profile file that cannot be read counts as one that did not agree (with the layers it names,
 /// or every layer when even those cannot be read). Names match in any case.
@@ -587,6 +589,9 @@ fn install_plan(
                     }
                 }
                 p.hidden_gadgets = old.hidden_gadgets.clone();
+                if old.features.is_some() {
+                    p.features = old.features.clone();
+                }
                 p.name = on_disk.clone();
                 written.push(p);
             }
@@ -937,6 +942,7 @@ mod tests {
             mod_keyword: "Zombies".into(),
             layers: vec!["mine".into(), "zombies".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         };
         mine.save(&f.data).unwrap();
@@ -1181,7 +1187,7 @@ mod tests {
         assert!(e.contains("run `rs3 setup` again"), "{e}");
     }
     #[test]
-    fn a_refresh_keeps_the_layers_and_hidden_gadgets_the_player_added() {
+    fn a_refresh_keeps_the_layers_hidden_gadgets_and_feature_list_the_player_added() {
         let f = fixture();
         add_mod(&f.game, "Zombies", "v1");
         run(&f, &mut yes);
@@ -1189,6 +1195,7 @@ mod tests {
         let mut p = ModProfile::load(&f.data, "zombies").unwrap();
         p.layers.push("ect-fix".into());
         p.hidden_gadgets = vec!["LegacyDescHolo".into()];
+        p.features = Some("ce-2.6".into());
         p.save(&f.data).unwrap();
         write(&f.data, "mods/ect-fix/System/Fix.u", b"fix");
         add_mod(&f.game, "Zombies", "version 2");
@@ -1197,6 +1204,7 @@ mod tests {
         let p = ModProfile::load(&f.data, "zombies").unwrap();
         assert_eq!(p.layers, ["steam-ce-base", "steam-zombies", "ect-fix"]);
         assert_eq!(p.hidden_gadgets, ["LegacyDescHolo"]);
+        assert_eq!(p.features.as_deref(), Some("ce-2.6"));
         assert_eq!(read(f.data.join("mods/ect-fix/System/Fix.u")), "fix");
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "version 2");
     }
@@ -1268,6 +1276,7 @@ mod tests {
             mod_keyword: "Zombies".into(),
             layers: vec!["steam-ce-base".into(), "steam-zombies".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: true,
         };
         made.save(&f.data).unwrap();

@@ -2,6 +2,7 @@
 //! game executables translated.
 
 mod conformance;
+mod features_cmd;
 mod glibc_compat;
 mod inspect;
 mod natives_cmd;
@@ -167,6 +168,15 @@ enum Command {
         /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
         #[arg(long)]
         game: Option<PathBuf>,
+    },
+    /// Print which of a mod pack's listed features the player used: seen, not seen or problem.
+    /// See "Feature log" in `docs/devenv.md`.
+    Features {
+        /// Session names or folders, joined into one table (default: the newest session).
+        sessions: Vec<String>,
+        /// Everything as one JSON object, also the missing functions that were never called.
+        #[arg(long)]
+        json: bool,
     },
     /// Launch profiles (mod layers + mod keyword + private overlay).
     Mods {
@@ -367,6 +377,7 @@ fn main() -> ExitCode {
         Command::Testrun { args, pending, profile, window, game } => {
             testrun_cmd::run(testrun_cmd::Options { args, pending, profile, window, game }).map_err(Into::into)
         }
+        Command::Features { sessions, json } => features_cmd::run(&sessions, json).map_err(Into::into),
         Command::Mods { command: ModsCommand::List } => play_cmd::mods_list().map_err(Into::into),
         Command::Mods { command: ModsCommand::EctFix { profile, package, as_name } } => {
             play_cmd::mods_ect_fix(&profile, &package, as_name.as_deref()).map_err(Into::into)
