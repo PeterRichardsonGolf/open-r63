@@ -26,6 +26,21 @@ fn rs3() -> Command {
 }
 
 #[test]
+fn version_names_the_release_and_the_commit() {
+    let out = rs3().arg("--version").assert().success().get_output().stdout.clone();
+    let s = String::from_utf8(out).unwrap();
+    let commit = s
+        .trim_end()
+        .strip_prefix(concat!("rs3 ", env!("CARGO_PKG_VERSION"), " ("))
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{s}"));
+    assert!(
+        commit == "unknown" || (commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit())),
+        "{s}"
+    );
+}
+
+#[test]
 fn inspect_summary_line() {
     let dir = tempfile::tempdir().unwrap();
     let f = write(dir.path(), "a.u", &sample_package());

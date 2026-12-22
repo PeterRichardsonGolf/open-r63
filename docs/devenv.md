@@ -419,6 +419,50 @@ found`).
   2.43) and lists the offending symbols. Run it on every build you copy to another machine. If a new symbol appears, find the crate that calls it
   (`grep -rn` in `$CARGO_HOME/registry/src`; `CARGO_HOME` defaults to `$HOME/.cargo`) and pin it the same way, or avoid the call.
 
+## Release archives
+
+`.github/workflows/release.yml` builds the Linux and Windows downloads. A pushed tag `v*` makes a
+draft pre-release; a manual run only keeps the files as artifacts. The tag must be `v` + the version
+of `crates/rs3-tools`. The same steps by hand:
+
+    cargo build --release --locked -p rs3-tools --features steam-controller-bundled
+    tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release/rs3 dist
+
+`package.sh` allows glibc 2.35 at most, so a build from a newer system is refused; the workflow
+builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through.
+
+For Windows (needs the mingw-w64 C and C++ compilers):
+
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+    cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+      --target x86_64-pc-windows-gnu
+    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release/rs3.exe dist
+
+The compilers link parts of their runtime libraries into the program, so `package.sh` adds the notices
+of those libraries. It reads them where Debian and Ubuntu keep them and fails when one is missing. On
+another system, name the files yourself: `GCC_NOTICES` (GCC's copyright file, with the runtime library
+exception; for Windows the default is `/usr/share/doc/gcc-mingw-w64-base/copyright`), `MINGW_NOTICES`
+(Windows; the default is `/usr/share/doc/mingw-w64-x86-64-dev/copyright`), `LIBC_NOTICES` (Linux; the
+default is `/usr/share/doc/libc6-dev/copyright`) and `COMMON_LICENSES` (the folder with the licence
+texts they point to; the default is `/usr/share/common-licenses`).
+
+`package.sh` also writes `SOURCES.txt`: the commit, the Rust version and the source packages of GCC,
+glibc and mingw-w64, read from git, `rustc` and `dpkg-query`. Where it cannot read one, it stops and
+names the variable to set; the top of the script lists them.
+
+Before the first tag is pushed, add a tag ruleset for `v*` in the repository settings that blocks
+updates and deletions. The workflow compares the tag with the built commit only when it makes the
+draft, so without the ruleset the tag could still move before the draft is published.
+
+`package.sh` checks the tag against the source's version, but it does not run the binary, so it cannot
+tell whether the binary has that version. The workflow's start checks do that. Do not publish an
+archive built by hand: the program holds the folder paths of the machine that built it. Publish the
+workflow's files.
+
+`tools/third-party-licenses.py` collects the licence texts. When it fails for a new crate that ships
+no licence file, add the project's own text as `tools/release/licenses/<crate>.txt`. A new SDL version needs a new
+`sdl3-src-<version>-notices.txt` there: the notices that stand only in SDL's source files.
+
 ## Tracing sound and capturing movies
 
 - `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play`.

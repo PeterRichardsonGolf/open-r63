@@ -65,7 +65,7 @@ function by function). The asset and map viewers were dropped.
 | Steam Controller | done (SC only) | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1 |
 | R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI, first-run flow, Windows hardware, macOS not done |
 | R6 multiplayer (original 1.60 protocol) | not started | `win-api/src/winsock.rs` named traps; `WSASocketA/W` fail offline |
-| R7 distribution | barely started | `tools/check-glibc.sh`; no Steam finder or build check. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
+| R7 distribution | started | Steam finder and build check in `rs3 setup`; release workflow (`.github/workflows/release.yml`), not run yet; `tools/check-glibc.sh`. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
 | R7+ function-by-function rewrite | begun | On the host, exact under `RS3_HLE_CHECK`: skinning, Core math, triangle sort, `FConvexVolume` Box/SphereCheck, D3DDrv block copy and array constructor, the octree walk (slower, see Priorities). Collision leaves and the ray-box leaf alone lost (parked / reverted) |
 
 ## Design decisions
