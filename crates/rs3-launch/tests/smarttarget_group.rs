@@ -123,10 +123,10 @@ fn smart_command_routes_by_group_and_leaves_the_ungrouped_path_alone() {
     let cmd = body(CA, "SmartCommandNow");
     // The door branch is DoorTap (shared with the command list's Stack & Check since 2026-12-03).
     let tap = body(CA, "DoorTap");
-    assert!(cmd.contains("DoorTap(Q, D)"), "the door tap:\n{cmd}");
-    assert!(tap.contains("GroupStackAt("), "a door with a group goes to the group:\n{tap}");
+    assert!(cmd.contains("DoorTap(Q, D, bFast)"), "the door tap:\n{cmd}");
+    assert!(tap.contains("GroupDoorTap(D)") && body(CA, "GroupDoorTap").contains("GroupStackAt("), "a door with a group goes to the group:\n{tap}");
     assert!(cmd.contains("GroupMoveTo("), "a floor with a group goes to the group:\n{cmd}");
-    assert!(tap.contains("StackAt(Q, D)"), "no group: the team stack as before:\n{tap}");
+    assert!(tap.contains("StackAt(Q, D, true)"), "no group: the team stacks and checks for traps:\n{tap}");
     assert!(cmd.contains("TeamActionRequest(Q)"), "{cmd}");
     assert!(cmd.contains("RegroupOnMe()"), "{cmd}");
 }
@@ -210,7 +210,7 @@ fn door_ahead_ignores_doors_on_other_floors() {
 /// A second LB tap at the door a group is stacked on opens and enters with that group alone: the
 /// nearest member opens the door (the pawn's own door action), then each member walks in by itself.
 /// It must never touch the team-wide entry state (`m_Door`, `m_bEntryInProgress`, which ECT's slot-based
-/// roles read) or give a team order; the whole-team second tap in `StackAt` stays as it was.
+/// roles read) or give a team order; the whole-team second tap has its own order.
 #[test]
 fn a_second_tap_at_a_group_door_breaches_with_the_group_only() {
     let b = body(CA, "GroupBreach");
@@ -224,13 +224,12 @@ fn a_second_tap_at_a_group_door_breaches_with_the_group_only() {
 {t}");
         }
     }
-    let tap = body(CA, "DoorTap");
+    let tap = body(CA, "GroupDoorTap");
     assert!(tap.contains("GroupBreach("), "{tap}");
     assert!(body(CA, "PostRender").contains("GroupBreachTick("), "the entry is timed from PostRender");
-    // The team's own second tap is Stack & Check's look again, not Open & Clear: the
-    // entries are on the team key's wheel.
-    let st = body(CA, "StackAt");
-    assert!(st.contains("StackCheck(") && !st.contains("CA_OpenAndClear"), "{st}");
+    // The team's own second tap is Ease Open & Clear, never the stock Open & Clear.
+    let st = body(CA, "DoorTap");
+    assert!(st.contains("EaseClearOrder(") && !st.contains("CA_OpenAndClear"), "{st}");
 }
 
 /// Play report (Embassy, group of 3, LB at a hallway carpet): "No target" three times. The group

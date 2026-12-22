@@ -389,6 +389,7 @@ static function MoveOut(SmartTargetCA CA)
         CA.ShowHud("No target");
         return;
     }
+    CA.BreachCancel(CA.m_Player.m_TeamManager, "order");
     log("[SmartTarget] command: team move to" @ vFloor);
     CA.m_vOrderPoint = vFloor;
     CA.m_fOrderAt = CA.m_Player.Level.TimeSeconds;
@@ -452,6 +453,7 @@ static function Hold(SmartTargetCA CA)
         T = CA.m_Player.m_TeamManager;
         if (!T.m_bLeaderIsAPlayer)
             return;
+        CA.BreachCancel(T, "order");
         if (!T.m_bTeamIsSeparatedFromLeader)
         {
             T.InstructPlayerTeamToHoldPosition(false);
