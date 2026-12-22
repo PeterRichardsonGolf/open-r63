@@ -10,6 +10,9 @@ description = "Steam Controller to keyboard and mouse input: pure mapping logic,
 [features]
 # The SDL3 polling layer. The mapping logic never needs it.
 sdl = ["dep:sdl3", "dep:sdl3-sys"]
+# The same, with SDL3 built from its crate's source and linked in: no system SDL3 is needed.
+# Release builds use it. Building needs cmake and a C compiler.
+steam-controller-bundled = ["sdl", "sdl3-sys/build-from-source-static"]
 
 [dependencies]
 sdl3 = { version = "0.22.1", optional = true }
