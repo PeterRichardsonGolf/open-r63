@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use guest_mem::{GuestMemory, MemError, Prot};
 use object::LittleEndian as LE;
-use object::pe::{IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_HIGHLOW, ImageNtHeaders32};
+use object::pe::{
+    IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_HIGHLOW, ImageNtHeaders32,
+};
 use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, ImageThunkData, PeFile32};
 use thiserror::Error;
 
@@ -57,6 +59,22 @@ pub struct LoadedImage {
     /// `#n` for a forward by ordinal). Proxy DLLs such as the DARE chain are made of these.
     pub forwarders: HashMap<String, (String, String)>,
     pub imports: Vec<Import>,
+    /// The image's static thread-local storage (`__declspec(thread)`), if it has any.
+    pub tls: Option<StaticTls>,
+}
+
+/// An image's TLS directory: what every thread needs a private copy of, as guest addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaticTls {
+    /// The initialised bytes a thread's copy starts with.
+    pub template: u32,
+    pub template_len: u32,
+    /// Zero bytes after them.
+    pub zero_fill: u32,
+    /// Where the loader stores the module's TLS index.
+    pub index_at: u32,
+    /// The zero-terminated list of callbacks (0: none).
+    pub callbacks: u32,
 }
 
 pub fn load_image(
@@ -180,6 +198,25 @@ pub fn load_image(
         }
     }
 
+    // Read back from the mapped image: its addresses are relocated with everything else.
+    let tls = match pe
+        .data_directory(IMAGE_DIRECTORY_ENTRY_TLS)
+        .map(|d| d.virtual_address.get(LE))
+    {
+        None | Some(0) => None,
+        Some(rva) => {
+            let field = |i: u32| mem.read_u32(base + rva + 4 * i);
+            let (start, end) = (field(0)?, field(1)?);
+            Some(StaticTls {
+                template: start,
+                template_len: end.saturating_sub(start),
+                index_at: field(2)?,
+                callbacks: field(3)?,
+                zero_fill: field(4)?,
+            })
+        }
+    };
+
     let entry = match opt.address_of_entry_point() {
         0 => None,
         rva => Some(base + rva),
@@ -195,6 +232,7 @@ pub fn load_image(
         exports,
         forwarders,
         imports,
+        tls,
     })
 }
 

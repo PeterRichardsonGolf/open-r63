@@ -94,3 +94,111 @@ fn pixels_read_back_and_dib_queries_succeed() {
     m.mem_mut().write_u32(bi, 40).unwrap();
     assert_eq!(gdi(&mut m, "GetDIBits", &[dc, bmp, 0, 8, 0, bi, 0]), 1);
 }
+
+/// The matrix of `GetGlyphOutline` that changes nothing: 16.16 ones on the diagonal.
+fn identity(m: &mut Machine) -> u32 {
+    let b: Vec<u8> = [0x1_0000u32, 0, 0, 0x1_0000]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    scratch(m, &b)
+}
+
+#[test]
+fn glyph_outline_size_then_bitmap() {
+    const GRAY8_UNHINTED: u32 = 0x106;
+    const GDI_ERROR: u32 = u32::MAX;
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let dc = gdi(&mut m, "CreateCompatibleDC", &[0]);
+    let mat = identity(&mut m);
+    let gm = scratch(&mut m, &[0u8; 20]);
+    let ch = u32::from(b'L');
+    let size = gdi(
+        &mut m,
+        "GetGlyphOutlineW",
+        &[dc, ch, GRAY8_UNHINTED, gm, 0, 0, mat],
+    );
+    let word = |m: &Machine, i: u32| m.mem().read_u32(gm + 4 * i).unwrap();
+    let (w, h, x, y) = (word(&m, 0), word(&m, 1), word(&m, 2), word(&m, 3));
+    assert!(
+        w > 2 && w <= 8 && h > 8 && h <= 16 && x + w <= 8 && y <= 13,
+        "{w}x{h} at {x},{y}"
+    );
+    assert_eq!(word(&m, 4), 8, "gmCellIncX, and gmCellIncY 0");
+    let stride = w.next_multiple_of(4);
+    assert_eq!(size, stride * h, "rows padded to dwords");
+
+    let buf = scratch(&mut m, &vec![0xEE; size as usize + 1]);
+    assert_eq!(
+        gdi(
+            &mut m,
+            "GetGlyphOutlineW",
+            &[dc, ch, GRAY8_UNHINTED, gm, size - 1, buf, mat]
+        ),
+        GDI_ERROR
+    );
+    assert_eq!(
+        gdi(
+            &mut m,
+            "GetGlyphOutlineW",
+            &[dc, ch, GRAY8_UNHINTED, gm, size, buf, mat]
+        ),
+        size
+    );
+    let mut px = vec![0u8; size as usize + 1];
+    m.mem().read_bytes(buf, &mut px).unwrap();
+    assert_eq!(px[size as usize], 0xEE, "nothing past the end");
+    let ink = |y: u32| {
+        (0..w)
+            .filter(|x| px[(y * stride + x) as usize] == 64)
+            .count() as u32
+    };
+    assert_eq!(ink(h - 1), w, "an L has its foot at the bottom");
+    assert!(ink(0) < w && ink(h / 2) < w && ink(0) > 0);
+
+    // A blank has metrics and no bitmap; outlines and transforms are not offered.
+    assert_eq!(
+        gdi(
+            &mut m,
+            "GetGlyphOutlineW",
+            &[dc, 32, GRAY8_UNHINTED, gm, 0, 0, mat]
+        ),
+        0
+    );
+    assert_eq!((word(&m, 0), word(&m, 1), word(&m, 4)), (1, 1, 8));
+    assert_eq!(
+        gdi(&mut m, "GetGlyphOutlineW", &[dc, ch, 2, gm, 0, 0, mat]),
+        GDI_ERROR,
+        "GGO_NATIVE"
+    );
+    m.mem_mut().write_u32(mat, 0x2_0000).unwrap();
+    assert_eq!(
+        gdi(
+            &mut m,
+            "GetGlyphOutlineW",
+            &[dc, ch, GRAY8_UNHINTED, gm, 0, 0, mat]
+        ),
+        GDI_ERROR
+    );
+}
+
+#[test]
+fn the_selected_face_is_told_truthfully() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let dc = gdi(&mut m, "CreateCompatibleDC", &[0]);
+    let arial = guest_wstr(&mut m, "Arial");
+    let font = gdi(
+        &mut m,
+        "CreateFontW",
+        &[40, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, arial],
+    );
+    gdi(&mut m, "SelectObject", &[dc, font]);
+    let buf = scratch(&mut m, &[0xEE; 64]);
+    assert_eq!(gdi(&mut m, "GetTextFaceW", &[dc, 32, buf]), 7);
+    assert_eq!(win_api::read_wstr(&m, buf).unwrap(), "System");
+    assert_eq!(gdi(&mut m, "GetTextFaceW", &[dc, 4, buf]), 4);
+    assert_eq!(win_api::read_wstr(&m, buf).unwrap(), "Sys");
+    assert_eq!(gdi(&mut m, "GetTextFaceW", &[dc, 0, 0]), 7, "the size");
+}

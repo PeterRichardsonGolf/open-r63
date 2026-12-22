@@ -303,6 +303,18 @@ pub(crate) fn disable_thread_library_calls(m: &mut Machine) -> Result<HostRet, E
 /// when another thread blocks.
 pub(crate) fn create_thread(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (start, param, flags, tid_p) = (m.arg(2)?, m.arg(3)?, m.arg(4)?, m.arg(5)?);
+    let h = start_thread(m, start, param, flags, tid_p)?;
+    ret_const(m, h, 6)
+}
+
+/// Makes the thread and its handle; stores the id at `tid_p` unless that is null.
+pub(crate) fn start_thread(
+    m: &mut Machine,
+    start: u32,
+    param: u32,
+    flags: u32,
+    tid_p: u32,
+) -> Result<u32, ExecError> {
     let tid = crate::thread::spawn(m, start, param, flags)?;
     let st = state_mut(m);
     st.threads_created += 1;
@@ -312,7 +324,7 @@ pub(crate) fn create_thread(m: &mut Machine) -> Result<HostRet, ExecError> {
     if tid_p != 0 {
         m.mem_mut().write_u32(tid_p, tid)?;
     }
-    ret_const(m, h, 6)
+    Ok(h)
 }
 
 /// The thread id behind a thread handle.
@@ -321,6 +333,79 @@ pub(crate) fn thread_tid(m: &Machine, h: u32) -> Option<u32> {
         Some(crate::Object::Thread { tid, .. }) => Some(*tid),
         _ => None,
     }
+}
+
+/// `DWORD GetThreadId(HANDLE)`: 0 for anything that is not a thread.
+pub(crate) fn get_thread_id(m: &mut Machine) -> Result<HostRet, ExecError> {
+    const CURRENT_THREAD: u32 = 0xFFFF_FFFE;
+    let h = m.arg(0)?;
+    let tid = if h == CURRENT_THREAD {
+        Some(state(m).threads.current_tid())
+    } else {
+        thread_tid(m, h)
+    };
+    if tid.is_none() {
+        set_last_error(m, Win32Error::INVALID_HANDLE.0)?;
+    }
+    ret_const(m, tid.unwrap_or(0), 1)
+}
+
+/// `DWORD GetActiveProcessorCount(WORD group)`: the one processor of `GetSystemInfo`, in group 0.
+pub(crate) fn get_active_processor_count(m: &mut Machine) -> Result<HostRet, ExecError> {
+    const ALL_PROCESSOR_GROUPS: u32 = 0xFFFF;
+    let known = matches!(m.arg(0)? & 0xFFFF, 0 | ALL_PROCESSOR_GROUPS);
+    if !known {
+        set_last_error(m, Win32Error::INVALID_PARAMETER.0)?;
+    }
+    ret_const(m, u32::from(known), 1)
+}
+
+const FORMAT_MESSAGE_ALLOCATE_BUFFER: u32 = 0x100;
+const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x1000;
+const ERROR_MR_MID_NOT_FOUND: u32 = 317;
+
+/// The system's text for the errors this layer sets most.
+fn system_message(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0 => "The operation completed successfully.",
+        2 => "The system cannot find the file specified.",
+        3 => "The system cannot find the path specified.",
+        5 => "Access is denied.",
+        6 => "The handle is invalid.",
+        8 => "Not enough memory resources are available to process this command.",
+        87 => "The parameter is incorrect.",
+        122 => "The data area passed to a system call is too small.",
+        126 => "The specified module could not be found.",
+        127 => "The specified procedure could not be found.",
+        1460 => "This operation returned because the timeout period expired.",
+        10038 => "An operation was attempted on something that is not a socket.",
+        10050 => "A socket operation encountered a dead network.",
+        11001 => "No such host is known.",
+        _ => return None,
+    })
+}
+
+/// `DWORD FormatMessageA(DWORD flags, LPCVOID source, DWORD id, DWORD language, LPSTR buffer,
+/// DWORD size, va_list*)`: system messages without inserts. Anything else has no message here:
+/// 0 with `ERROR_MR_MID_NOT_FOUND`, as for an unknown id.
+pub(crate) fn format_message_a(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (flags, id, buf, size) = (m.arg(0)?, m.arg(2)?, m.arg(4)?, m.arg(5)?);
+    let Some(text) = system_message(id).filter(|_| flags & FORMAT_MESSAGE_FROM_SYSTEM != 0) else {
+        set_last_error(m, ERROR_MR_MID_NOT_FOUND)?;
+        return ret_const(m, 0, 7);
+    };
+    let bytes = format!("{text}\r\n\0").into_bytes();
+    if flags & FORMAT_MESSAGE_ALLOCATE_BUFFER != 0 {
+        // The buffer argument is where the pointer goes; the caller frees it with `LocalFree`.
+        let p = crate::alloc_guest(m, &bytes)?;
+        m.mem_mut().write_u32(buf, p)?;
+    } else if bytes.len() > size as usize {
+        set_last_error(m, ERROR_INSUFFICIENT_BUFFER)?;
+        return ret_const(m, 0, 7);
+    } else {
+        m.mem_mut().write_bytes(buf, &bytes)?;
+    }
+    ret_const(m, bytes.len() as u32 - 1, 7)
 }
 
 /// `DWORD ResumeThread(HANDLE)`: the previous suspend count.

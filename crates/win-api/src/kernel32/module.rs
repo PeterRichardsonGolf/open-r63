@@ -261,6 +261,41 @@ pub(crate) fn free_library(m: &mut Machine) -> Result<HostRet, ExecError> {
     Ok(HostRet::RetN(4))
 }
 
+/// `BOOL K32EnumProcessModules(HANDLE, HMODULE*, DWORD cb, LPDWORD needed)`: the translated modules,
+/// the executable first. Hosted DLLs have no image to look at and are left out.
+pub(crate) fn enum_process_modules(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (out, cb, needed) = (m.arg(1)?, m.arg(2)?, m.arg(3)?);
+    let mut found: Vec<(bool, u32)> = m.modules().iter().map(|i| (i.is_dll, i.base)).collect();
+    found.sort_by_key(|&(is_dll, _)| is_dll);
+    for (i, &(_, base)) in found.iter().take(cb as usize / 4).enumerate() {
+        m.mem_mut().write_u32(out + 4 * i as u32, base)?;
+    }
+    m.mem_mut().write_u32(needed, 4 * found.len() as u32)?;
+    m.set_eax(1);
+    Ok(HostRet::RetN(16))
+}
+
+/// kernel32 functions newer than Windows XP, the version the guest is told it runs on. A module that
+/// imports one gets it, but `GetProcAddress` does not find it: the C runtimes of older DLLs ask for
+/// some of these by name and would leave their XP path.
+pub(crate) const NOT_IN_XP: &[&str] = &[
+    "AcquireSRWLockExclusive",
+    "AcquireSRWLockShared",
+    "FlsAlloc",
+    "FlsGetValue",
+    "FlsSetValue",
+    "GetActiveProcessorCount",
+    "GetThreadId",
+    "InitOnceExecuteOnce",
+    "K32EnumProcessModules",
+    "ReleaseSRWLockExclusive",
+    "ReleaseSRWLockShared",
+    "SleepConditionVariableSRW",
+    "TryAcquireSRWLockExclusive",
+    "WakeAllConditionVariable",
+    "WakeConditionVariable",
+];
+
 /// `FARPROC GetProcAddress(HMODULE, LPCSTR)`. On a hosted DLL only implemented functions are
 /// found, so callers take their fallback path instead of reaching a trap.
 pub(crate) fn get_proc_address(m: &mut Machine) -> Result<HostRet, ExecError> {
@@ -271,6 +306,7 @@ pub(crate) fn get_proc_address(m: &mut Machine) -> Result<HostRet, ExecError> {
         read_cstr(m, p)?
     };
     let addr = match pseudo_name(h) {
+        Some("kernel32.dll") if NOT_IN_XP.contains(&name.as_str()) => None,
         Some(dll) => m.guest_stub(dll, &name).or_else(|| m.host_thunk(dll, &name)),
         None => m.get_proc_address(h, &name),
     };

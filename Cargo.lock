@@ -3494,6 +3494,7 @@ dependencies = [
 name = "win-api"
 version = "0.1.0"
 dependencies = [
+ "font8x8",
  "guest-mem",
  "raw-window-handle",
  "thiserror 2.0.21",

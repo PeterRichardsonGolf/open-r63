@@ -218,6 +218,42 @@ fn open(
     Ok((h, existed))
 }
 
+/// How the C runtime opens a stream.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StreamMode {
+    /// `r`, and `r+` with `update`: the file must exist.
+    Read { update: bool },
+    /// `w`: a new or emptied file.
+    Create,
+    /// `a`: a new file, or writes at the end.
+    Append,
+}
+
+/// Opens a file for the C runtime by the same rules as `CreateFile`; the caller owns it, there is
+/// no handle.
+pub(crate) fn open_stream(
+    m: &mut Machine,
+    path: &str,
+    mode: StreamMode,
+) -> Result<std::fs::File, Win32Error> {
+    use std::io::Seek;
+    let (access, disposition) = match mode {
+        StreamMode::Read { update: false } => (GENERIC_READ, OPEN_EXISTING),
+        StreamMode::Read { update: true } => (GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING),
+        StreamMode::Create => (GENERIC_READ | GENERIC_WRITE, CREATE_ALWAYS),
+        StreamMode::Append => (GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS),
+    };
+    let st = crate::state_mut(m);
+    let (h, _) = open(st, path, access, disposition)?;
+    let Some(Object::File(mut f)) = st.handles.close(h) else {
+        return Err(Win32Error::INVALID_HANDLE);
+    };
+    if matches!(mode, StreamMode::Append) {
+        let _ = f.file.seek(std::io::SeekFrom::End(0));
+    }
+    Ok(f.file)
+}
+
 /// `BOOL CloseHandle(HANDLE)`
 pub(crate) fn close_handle(m: &mut Machine) -> Result<HostRet, ExecError> {
     let h = m.arg(0)?;

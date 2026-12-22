@@ -264,3 +264,27 @@ fn testrun_lint_fails_on_a_duplicate_test_id() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.contains("duplicate test id"), "{text}");
 }
+
+#[test]
+fn host_exports_lists_what_a_mod_dll_can_import() {
+    let out = Command::cargo_bin("rs3")
+        .unwrap()
+        .arg("host-exports")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for want in [
+        "kernel32.dll AcquireSRWLockShared",
+        "steam_api.dll SteamInternal_SteamAPI_Init",
+        "d3d8.dll Direct3DCreate8",
+        "dsound.dll DirectSoundCreate8",
+    ] {
+        assert!(lines.contains(&want), "{want}");
+    }
+    assert!(
+        !lines.iter().any(|l| l.starts_with("rs3 ")),
+        "our own hooks are not listed"
+    );
+}

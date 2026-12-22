@@ -441,3 +441,224 @@ fn no_network_adapters_are_reported() {
         232
     );
 }
+
+const ADV: &str = "advapi32.dll";
+const WS: &str = "ws2_32.dll";
+
+fn hex(m: &Machine, at: u32, n: usize) -> String {
+    let mut b = vec![0u8; n];
+    m.mem().read_bytes(at, &mut b).unwrap();
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn provider(m: &mut Machine, ty: u32) -> u32 {
+    const VERIFYCONTEXT: u32 = 0xF000_0000;
+    let out = scratch(m, &[0u8; 4]);
+    assert_eq!(
+        call(
+            m,
+            ADV,
+            "CryptAcquireContextW",
+            &[out, 0, 0, ty, VERIFYCONTEXT]
+        ),
+        1
+    );
+    m.mem().read_u32(out).unwrap()
+}
+
+#[test]
+fn crypt_hash_of_abc() {
+    const SHA_256: u32 = 0x800C;
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let prov = provider(&mut m, 24);
+    // The published vectors of one and of two blocks.
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    for (text, want) in [
+        (
+            "abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            long,
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+    ] {
+        let (out, data) = (scratch(&mut m, &[0u8; 4]), guest_str(&mut m, text));
+        assert_eq!(
+            call(&mut m, ADV, "CryptCreateHash", &[prov, SHA_256, 0, 0, out]),
+            1
+        );
+        let hash = m.mem().read_u32(out).unwrap();
+        // In two pieces, as a file is read.
+        assert_eq!(call(&mut m, ADV, "CryptHashData", &[hash, data, 1, 0]), 1);
+        assert_eq!(
+            call(
+                &mut m,
+                ADV,
+                "CryptHashData",
+                &[hash, data + 1, text.len() as u32 - 1, 0]
+            ),
+            1
+        );
+        let (value, len) = (
+            scratch(&mut m, &[0u8; 32]),
+            scratch(&mut m, &31u32.to_le_bytes()),
+        );
+        assert_eq!(
+            call(&mut m, ADV, "CryptGetHashParam", &[hash, 2, value, len, 0]),
+            0
+        );
+        assert_eq!(last_error(&m), 234, "ERROR_MORE_DATA");
+        assert_eq!(m.mem().read_u32(len).unwrap(), 32);
+        assert_eq!(
+            call(&mut m, ADV, "CryptGetHashParam", &[hash, 2, value, len, 0]),
+            1
+        );
+        assert_eq!(hex(&m, value, 32), want);
+        assert_eq!(
+            call(&mut m, ADV, "CryptHashData", &[hash, data, 1, 0]),
+            0,
+            "it has ended"
+        );
+        assert_eq!(call(&mut m, ADV, "CryptDestroyHash", &[hash]), 1);
+        assert_eq!(call(&mut m, ADV, "CryptDestroyHash", &[hash]), 0);
+    }
+    // An algorithm we do not have fails; it does not hash with another one.
+    let out = scratch(&mut m, &[0u8; 4]);
+    assert_eq!(
+        call(&mut m, ADV, "CryptCreateHash", &[prov, 0x8003, 0, 0, out]),
+        0
+    );
+    assert_eq!(last_error(&m), 0x8009_0008, "NTE_BAD_ALGID");
+}
+
+#[test]
+fn crypt_gen_random_fills() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let prov = provider(&mut m, 1);
+    let (a, b) = (scratch(&mut m, &[0u8; 100]), scratch(&mut m, &[0u8; 100]));
+    assert_eq!(call(&mut m, ADV, "CryptGenRandom", &[prov, 99, a]), 1);
+    assert_eq!(call(&mut m, ADV, "CryptGenRandom", &[prov, 99, b]), 1);
+    let (x, y) = (hex(&m, a, 100), hex(&m, b, 100));
+    assert_ne!(x, y, "two draws differ");
+    assert_eq!(&x[198..], "00", "nothing past the end");
+    let zeros = |s: &str| s.as_bytes().chunks(2).filter(|p| p == b"00").count();
+    assert!(zeros(&x) < 10 && zeros(&y) < 10, "{x} {y}");
+    assert_eq!(call(&mut m, ADV, "CryptReleaseContext", &[prov, 0]), 1);
+    assert_eq!(
+        call(&mut m, ADV, "CryptGenRandom", &[prov, 99, a]),
+        0,
+        "released"
+    );
+}
+
+#[test]
+fn inet_pton_and_ntop_round_trip() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    for (family, text, bytes) in [
+        (2, "127.0.0.1", "7f000001"),
+        (23, "::1", "00000000000000000000000000000001"),
+    ] {
+        let (s, addr, buf) = (
+            guest_str(&mut m, text),
+            scratch(&mut m, &[0u8; 16]),
+            scratch(&mut m, &[0u8; 46]),
+        );
+        assert_eq!(call(&mut m, WS, "inet_pton", &[family, s, addr]), 1);
+        assert_eq!(hex(&m, addr, bytes.len() / 2), bytes);
+        assert_eq!(call(&mut m, WS, "inet_ntop", &[family, addr, buf, 46]), buf);
+        assert_eq!(win_api::read_cstr(&m, buf).unwrap(), text);
+        assert_eq!(
+            call(
+                &mut m,
+                WS,
+                "inet_ntop",
+                &[family, addr, buf, text.len() as u32]
+            ),
+            0,
+            "no room for the end"
+        );
+    }
+    let bad = guest_str(&mut m, "300.1.1.1");
+    let addr = scratch(&mut m, &[0u8; 16]);
+    assert_eq!(call(&mut m, WS, "inet_pton", &[2, bad, addr]), 0);
+    assert_eq!(call(&mut m, WS, "inet_pton", &[99, bad, addr]), u32::MAX);
+    assert_eq!(
+        call(&mut m, WS, "WSAGetLastError", &[]),
+        10047,
+        "WSAEAFNOSUPPORT"
+    );
+}
+
+#[test]
+fn getaddrinfo_fails_offline() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let (name, out) = (
+        guest_str(&mut m, "example.com"),
+        scratch(&mut m, &[0xEE; 4]),
+    );
+    assert_eq!(call(&mut m, WS, "getaddrinfo", &[name, 0, 0, out]), 11001);
+    assert_eq!(m.mem().read_u32(out).unwrap(), 0, "no result to free");
+    assert_eq!(call(&mut m, WS, "WSAGetLastError", &[]), 11001);
+}
+
+#[test]
+fn messages_files_and_memory_for_newer_mods() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let k = "kernel32.dll";
+    // FORMAT_MESSAGE_ALLOCATE_BUFFER | FROM_SYSTEM | IGNORE_INSERTS
+    let out = scratch(&mut m, &[0u8; 4]);
+    let n = call(&mut m, k, "FormatMessageA", &[0x1300, 0, 2, 0, out, 0, 0]);
+    let text = m.mem().read_u32(out).unwrap();
+    assert_eq!(
+        win_api::read_cstr(&m, text).unwrap(),
+        "The system cannot find the file specified.\r\n"
+    );
+    assert_eq!(n, 44);
+    assert_eq!(call(&mut m, k, "LocalFree", &[text]), 0);
+    assert_eq!(
+        call(
+            &mut m,
+            k,
+            "FormatMessageA",
+            &[0x1300, 0, 0x1234_5678, 0, out, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(last_error(&m), 317, "ERROR_MR_MID_NOT_FOUND");
+
+    let (path, data) = (
+        guest_wstr(&mut m, r"C:\RS3\System\Core.u"),
+        scratch(&mut m, &[0xEE; 36]),
+    );
+    assert_eq!(call(&mut m, k, "GetFileAttributesExW", &[path, 0, data]), 1);
+    assert_eq!(m.mem().read_u32(data + 32).unwrap(), 4, "nFileSizeLow");
+    assert_eq!(m.mem().read_u32(data + 28).unwrap(), 0);
+    let missing = guest_wstr(&mut m, r"C:\RS3\System\Nope.u");
+    assert_eq!(
+        call(&mut m, k, "GetFileAttributesExW", &[missing, 0, data]),
+        0
+    );
+    assert_eq!(last_error(&m), 2);
+
+    let (old, new) = (
+        scratch(&mut m, &[9, 0, 0, 0, 1, 0, 0, 0]),
+        scratch(&mut m, &[1, 0, 0, 0, 2, 0, 0, 0]),
+    );
+    assert_eq!(call(&mut m, k, "CompareFileTime", &[old, new]) as i32, -1);
+    assert_eq!(call(&mut m, k, "CompareFileTime", &[new, new]), 0);
+
+    let g = call(&mut m, k, "GlobalAlloc", &[0, 16]);
+    assert_eq!(call(&mut m, k, "GlobalLock", &[g]), g);
+    assert_eq!(call(&mut m, k, "GlobalUnlock", &[g]), 1);
+    assert_eq!(call(&mut m, k, "GetActiveProcessorCount", &[0]), 1);
+
+    let s = guest_wstr(&mut m, "a\u{e9}z");
+    assert_eq!(call(&mut m, "user32.dll", "CharUpperBuffW", &[s, 2]), 2);
+    assert_eq!(win_api::read_wstr(&m, s).unwrap(), "A\u{c9}z");
+}

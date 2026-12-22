@@ -327,6 +327,41 @@ pub(crate) fn global_free(m: &mut Machine) -> Result<HostRet, ExecError> {
     Ok(HostRet::RetN(4))
 }
 
+/// `HLOCAL LocalFree(HLOCAL)`: local and global memory are the same heap.
+pub(crate) fn local_free(m: &mut Machine) -> Result<HostRet, ExecError> {
+    global_free(m)
+}
+
+/// Whether `h` is memory from [`global_alloc`]; sets the last error if not.
+fn known_global(m: &mut Machine, h: u32) -> Result<bool, ExecError> {
+    let heap = m
+        .ext::<WinState>()
+        .expect("win-api installed")
+        .heaps
+        .process;
+    let known = heap::size(m, heap, h).is_ok();
+    if !known {
+        set_last_error(m, Win32Error::INVALID_HANDLE.0)?;
+    }
+    Ok(known)
+}
+
+/// `LPVOID GlobalLock(HGLOBAL)`: the memory is fixed, so its handle is its address.
+pub(crate) fn global_lock(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let h = m.arg(0)?;
+    let known = known_global(m, h)?;
+    m.set_eax(if known { h } else { 0 });
+    Ok(HostRet::RetN(4))
+}
+
+/// `BOOL GlobalUnlock(HGLOBAL)`: TRUE, as documented for fixed memory.
+pub(crate) fn global_unlock(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let h = m.arg(0)?;
+    let known = known_global(m, h)?;
+    m.set_eax(u32::from(known));
+    Ok(HostRet::RetN(4))
+}
+
 /// `void GlobalMemoryStatus(LPMEMORYSTATUS)`: a 512 MiB machine with a 2 GiB user space.
 pub(crate) fn global_memory_status(m: &mut Machine) -> Result<HostRet, ExecError> {
     let out = m.arg(0)?;

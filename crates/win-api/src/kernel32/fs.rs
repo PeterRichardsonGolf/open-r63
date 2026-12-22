@@ -156,6 +156,42 @@ pub(crate) fn get_file_attributes_w(m: &mut Machine) -> Result<HostRet, ExecErro
     get_file_attributes(m, true)
 }
 
+/// `BOOL GetFileAttributesExW(LPCWSTR, GET_FILEEX_INFO_LEVELS, WIN32_FILE_ATTRIBUTE_DATA*)`: the
+/// modification time stands for all three times.
+pub(crate) fn get_file_attributes_ex_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    const GET_FILE_EX_INFO_STANDARD: u32 = 0;
+    let p = path_arg(m, 0, true)?;
+    let (level, out) = (m.arg(1)?, m.arg(2)?);
+    let vfs = &state(m).vfs;
+    let r = if level != GET_FILE_EX_INFO_STANDARD {
+        Err(Win32Error::INVALID_PARAMETER)
+    } else {
+        vfs.resolve_read(&p)
+            .and_then(|h| std::fs::metadata(h).ok())
+            .ok_or_else(|| vfs.missing_error(&p))
+    };
+    let r = match r {
+        Ok(meta) => {
+            let (kind, size) = if meta.is_dir() {
+                (FILE_ATTRIBUTE_DIRECTORY, 0)
+            } else {
+                (FILE_ATTRIBUTE_ARCHIVE, meta.len())
+            };
+            let time = file_time(&meta);
+            let mem = m.mem_mut();
+            mem.write_u32(out, kind)?;
+            for i in 0..3 {
+                mem.write_u64(out + 4 + 8 * i, time)?;
+            }
+            mem.write_u32(out + 28, (size >> 32) as u32)?;
+            mem.write_u32(out + 32, size as u32)?;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
+    bool_ret(m, r, 3)
+}
+
 fn set_file_attributes(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let p = path_arg(m, 0, wide)?;
     let vfs = &state(m).vfs;

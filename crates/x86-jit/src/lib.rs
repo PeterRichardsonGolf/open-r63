@@ -33,7 +33,8 @@ pub use lift::{
     BlockFn, CodeStats, SPEC_CW, SPEC_CW_MASK, X87Fuse, X87Spec, is_spec_cw, x87_fuse_mismatches,
     x87_spec_mismatches,
 };
-pub use link::{DirSource, ModuleSource, UnresolvedImport, module_key};
+pub use link::{DirSource, ModuleSource, TlsHook, UnresolvedImport, module_key};
+pub use pe_loader::StaticTls;
 pub use seh::SehStack;
 /// The guest clock: nanoseconds, what `rdtsc` returns to the guest.
 pub use x87::{
@@ -937,6 +938,18 @@ impl Machine {
             .f
             .is_some()
             .then_some(THUNK_BASE + 16 * idx)
+    }
+
+    /// Every function a host module implements, as `(dll, name)`, sorted.
+    pub fn host_functions(&self) -> Vec<(String, String)> {
+        let mut v: Vec<_> = self
+            .thunks
+            .iter()
+            .filter(|t| t.f.is_some())
+            .map(|t| (t.dll.clone(), t.name.clone()))
+            .collect();
+        v.sort();
+        v
     }
 
     /// Makes imports of `dll!name` (and `GetProcAddress` for it) bind to guest code at `addr`

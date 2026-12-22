@@ -77,3 +77,117 @@ pub fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out.sort();
     out
 }
+
+/// One step of a guest routine made by [`routine`].
+pub enum Op<'a> {
+    /// Calls a hosted stdcall function with constant arguments.
+    Std(&'a str, &'a str, &'a [u32]),
+    /// `++*addr`
+    Inc(u32),
+    /// `*addr = eax`
+    Save(u32),
+    /// `*addr = *addr * 10 + digit`: the order things ran in, as a decimal number.
+    Digit(u32, u8),
+}
+
+/// Guest code that runs `ops`, returns `result` and pops `pops` bytes of arguments.
+pub fn routine(m: &mut Machine, ops: &[Op], result: u32, pops: u16) -> u32 {
+    let mut code = Vec::new();
+    for op in ops {
+        match *op {
+            Op::Std(dll, name, args) => {
+                for a in args.iter().rev() {
+                    code.push(0x68); // push imm32
+                    code.extend(a.to_le_bytes());
+                }
+                code.push(0xB8); // mov eax, thunk; call eax
+                code.extend(m.thunk_for(dll, name).to_le_bytes());
+                code.extend([0xFF, 0xD0]);
+            }
+            Op::Inc(addr) => {
+                code.extend([0xFF, 0x05]);
+                code.extend(addr.to_le_bytes());
+            }
+            Op::Save(addr) => {
+                code.push(0xA3);
+                code.extend(addr.to_le_bytes());
+            }
+            Op::Digit(addr, digit) => {
+                code.extend([0x6B, 0x05]); // imul eax, [addr], 10; add eax, digit; mov [addr], eax
+                code.extend(addr.to_le_bytes());
+                code.extend([10, 0x83, 0xC0, digit, 0xA3]);
+                code.extend(addr.to_le_bytes());
+            }
+        }
+    }
+    code.push(0xB8);
+    code.extend(result.to_le_bytes());
+    code.push(0xC2);
+    code.extend(pops.to_le_bytes());
+    win_api::testing::scratch(m, &code)
+}
+
+pub const PE_BASE: u32 = 0x1000_0000;
+/// Where [`tiny_dll`] puts its code, its imported function's address and its thread-local data.
+pub const PE_CODE: u32 = PE_BASE + 0x1000;
+pub const PE_IAT: u32 = PE_BASE + 0x1208;
+pub const PE_TLS_INDEX: u32 = PE_BASE + 0x1300;
+
+/// A DLL without an entry point: `code` at [`PE_CODE`], one import (`dll!name`) at [`PE_IAT`] and,
+/// with `tls`, static thread-local storage that starts as those bytes and 4 zero ones.
+pub fn tiny_dll(code: &[u8], import: (&str, &str), tls: Option<&[u8]>) -> Vec<u8> {
+    fn put(b: &mut [u8], at: usize, v: &[u8]) {
+        b[at..at + v.len()].copy_from_slice(v);
+    }
+    let u32s = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut b = vec![0u8; 0x800];
+    put(&mut b, 0, b"MZ");
+    put(&mut b, 0x3C, &0x40u32.to_le_bytes());
+    put(&mut b, 0x40, b"PE\0\0");
+    // File header: i386, one section, a 224-byte optional header, executable 32-bit DLL.
+    put(&mut b, 0x44, &[0x4C, 1, 1, 0]);
+    put(&mut b, 0x54, &[224, 0, 0x02, 0x21]);
+    let opt = 0x58;
+    put(&mut b, opt, &[0x0B, 1]);
+    // Image base, section and file alignment; image and header sizes; 16 data directories.
+    put(&mut b, opt + 28, &u32s(&[PE_BASE, 0x1000, 0x200]));
+    put(&mut b, opt + 40, &[4, 0, 0, 0, 0, 0, 0, 0, 4]);
+    put(&mut b, opt + 56, &u32s(&[0x2000, 0x200]));
+    put(&mut b, opt + 92, &u32s(&[16]));
+    put(&mut b, opt + 96 + 8, &u32s(&[0x1180, 40]));
+    // The one section: 0x600 bytes at 0x1000, readable, writable and executable.
+    let section = opt + 224;
+    put(&mut b, section, b".all");
+    put(&mut b, section + 8, &u32s(&[0x1000, 0x1000, 0x600, 0x200]));
+    put(&mut b, section + 36, &u32s(&[0xE000_0020]));
+
+    let at = |rva: usize| rva - 0x1000 + 0x200;
+    put(&mut b, at(0x1000), code);
+    // Import descriptor, lookup table, address table, names.
+    put(&mut b, at(0x1180), &u32s(&[0x1200, 0, 0, 0x1240, 0x1208]));
+    put(&mut b, at(0x1200), &u32s(&[0x1260, 0, 0x1260, 0]));
+    put(&mut b, at(0x1240), import.0.as_bytes());
+    put(&mut b, at(0x1262), import.1.as_bytes());
+    if let Some(data) = tls {
+        put(&mut b, opt + 96 + 9 * 8, &u32s(&[0x1320, 24]));
+        put(&mut b, at(0x1300), &u32s(&[0xDEAD_BEEF]));
+        let start = PE_BASE + 0x1360;
+        put(
+            &mut b,
+            at(0x1320),
+            &u32s(&[start, start + data.len() as u32, PE_TLS_INDEX, 0, 4, 0]),
+        );
+        put(&mut b, at(0x1360), data);
+    }
+    b
+}
+
+/// Writes `bytes` as `mod.dll`, lets the guest `LoadLibrary` it, and returns the module handle.
+pub fn load_dll(m: &mut Machine, d: &Dirs, bytes: &[u8]) -> u32 {
+    let dir = d.root.join("dlls");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mod.dll"), bytes).unwrap();
+    m.set_module_source(Box::new(x86_jit::DirSource::new(&dir)));
+    let name = win_api::testing::guest_str(m, "mod.dll");
+    win_api::testing::stdcall(m, "kernel32.dll", "LoadLibraryA", &[name]).unwrap()
+}

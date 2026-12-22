@@ -697,6 +697,8 @@ newest one.
   never opened, or a call of a missing function (which ended that run). Missing functions that were
   only linked are one count line; `--json` names them. The totals count called ones apart from the
   listed features.
+- `tools/missing-imports.py <mod DLL>...` finds missing functions without a run: it prints
+  `dll function` for each import of those DLLs that nothing hosts, checked against `rs3 host-exports`.
 - `uses` is `-` for a package, whose `count` is file opens; the detail names the layer it came from.
 - `first` is the time into the session. With several sessions it starts with the session's number
   in the lines above the table.

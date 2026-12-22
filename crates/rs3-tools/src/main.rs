@@ -49,6 +49,9 @@ enum Command {
         #[arg(required = true)]
         dlls: Vec<PathBuf>,
     },
+    /// Print `dll function` for every function the hosted DLLs offer (see `tools/missing-imports.py`).
+    #[command(hide = true)]
+    HostExports,
     /// Parse every package under a directory; exit non-zero on any failure.
     Conformance {
         #[arg(long, default_value = "game")]
@@ -296,6 +299,13 @@ enum ModsCommand {
     },
 }
 
+fn host_exports() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    for (dll, name) in rs3_launch::host_exports()? {
+        println!("{dll} {name}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Plan { command } => return plan_cmd::run(command),
@@ -317,6 +327,7 @@ fn main() -> ExitCode {
             },
         ),
         Command::Natives { dlls } => natives_cmd::run(&dlls),
+        Command::HostExports => host_exports(),
         Command::Conformance { game, json } => conformance::run(&game, json),
         Command::OracleLog { log } => oracle_cmd::run(&log),
         Command::Play {

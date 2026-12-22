@@ -46,7 +46,7 @@ pub mod keynames;
 pub mod sparks;
 pub mod setup;
 
-pub use media::{HIDDEN, HidingSource, install_media_stubs};
+pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};
 pub use script::Script;
 
