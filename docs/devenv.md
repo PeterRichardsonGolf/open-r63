@@ -5,7 +5,8 @@ says where the record goes and how to use it.
 
 ## Folders
 
-The player folder is `$RS3_DATA_DIR`, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3`.
+The player folder is `$RS3_DATA_DIR`, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3`. The launcher's Setup can
+choose another folder: `data-folder.txt` in the usual one names it (`$RS3_DATA_DIR` still wins).
 
 | Path | What |
 |---|---|

@@ -30,5 +30,5 @@ pub mod wheel;
 mod paths;
 mod session;
 
-pub use paths::{data_dir, data_dir_from, migrate_legacy};
+pub use paths::{can_choose_data_dir, choose_data_dir, data_dir, data_dir_from, migrate_legacy};
 pub use session::{InputRecorder, Session, local_date, stamp};
