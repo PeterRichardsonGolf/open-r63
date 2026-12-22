@@ -491,7 +491,6 @@ fn the_keyboard_fits_every_window() {
             "{w}x{h}: {bottom}"
         );
     }
-    // The caret is behind the name, also when the name is longer than the field.
     // DONE is grey without a name.
     for (w, h) in [(1280, 720), (390, 844)] {
         let brightest = |name: &str| {
@@ -510,6 +509,7 @@ fn the_keyboard_fits_every_window() {
         assert!(brightest("keyboard") > Some(220), "{w}x{h}");
         assert!(brightest("keyboard-empty") < Some(170), "{w}x{h}");
     }
+    // The caret is behind the name, also when the name is longer than the field.
     for (w, h, field) in [(1280, 720, 346..832), (390, 844, 40..249)] {
         // It blinks: half a second on, half a second off.
         let seen = (0..15).any(|_| {

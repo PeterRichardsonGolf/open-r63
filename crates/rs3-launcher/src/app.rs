@@ -386,10 +386,12 @@ impl Launcher {
     }
 
     fn hear_pads(self: &Rc<Self>) {
-        let Some(polled) = self.reader.borrow_mut().as_mut().map(|r| r.poll()) else {
+        // Hidden is no case of its own: the window is hidden for the game only, and then no pad is
+        // open.
+        let active = self.view.app.get_active() && !self.view.app.window().is_minimized();
+        let Some(polled) = self.reader.borrow_mut().as_mut().map(|r| r.poll(active)) else {
             return;
         };
-        let active = self.view.app.get_active() && !self.view.app.window().is_minimized();
         let every = if polled.is_empty() {
             PAD_AWAITED
         } else if !active {
@@ -561,7 +563,7 @@ pub fn beside(name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use rs3_pad::PadState;
@@ -651,16 +653,19 @@ mod tests {
     static CLOSED: AtomicUsize = AtomicUsize::new(0);
     /// Their buttons.
     static HELD: AtomicU32 = AtomicU32::new(0);
+    /// Whether they were asked for the window in front.
+    static IN_FRONT: AtomicBool = AtomicBool::new(false);
 
     struct MadeUp;
 
     impl PadReader for MadeUp {
-        fn poll(&mut self) -> Vec<Polled> {
+        fn poll(&mut self, active: bool) -> Vec<Polled> {
+            IN_FRONT.store(active, Relaxed);
             let state = PadState {
                 buttons: HELD.load(Relaxed),
                 ..PadState::default()
             };
-            vec![(1, PadNow::new(0x28DE, 0x1302, false), state)]
+            vec![(1, PadNow::new(0x28DE, 0x1302, false), Some(state))]
         }
     }
 
@@ -778,6 +783,7 @@ mod tests {
         l.hear_pads();
         assert_eq!(l.state.borrow().input, Input::Pad);
         assert_eq!(l.pad_timer.interval(), PAD_IN_USE);
+        assert!(IN_FRONT.load(Relaxed));
         let window_active = |on| {
             let w = l.view.app.window();
             w.dispatch_event(WindowEvent::WindowActiveChanged(on));
@@ -788,10 +794,14 @@ mod tests {
         l.hear_pads();
         assert_eq!(l.state.borrow().screen, Screen::Home);
         assert_eq!(l.pad_timer.interval(), Duration::from_millis(250));
+        assert!(!IN_FRONT.load(Relaxed), "the desktop has its mouse");
         // In front again they are looked at at once.
         window_active(true);
         slint::platform::update_timers_and_animations();
         assert_eq!(l.pad_timer.interval(), PAD_IN_USE);
+        assert!(IN_FRONT.load(Relaxed));
+        l.hear_pads();
+        assert_eq!(l.state.borrow().screen, Screen::Home, "held from before");
         LAUNCHER.set(None);
     }
 

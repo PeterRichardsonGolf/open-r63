@@ -46,9 +46,11 @@ fn facts() -> Facts {
 struct Desk {
     state: State,
     pads: Pads,
-    connected: Vec<Polled>,
+    connected: Vec<(u32, PadNow, PadState)>,
     now: f64,
     active: bool,
+    /// The pads are open.
+    opened: bool,
 }
 
 impl Desk {
@@ -60,6 +62,7 @@ impl Desk {
             connected: connected.collect(),
             now: 0.0,
             active: true,
+            opened: true,
         };
         assert_eq!(d.look(), []);
         d
@@ -69,7 +72,11 @@ impl Desk {
     fn look(&mut self) -> Vec<Effect> {
         self.now += 0.008;
         let mut out = Vec::new();
-        for h in self.pads.hear(self.now, &self.connected, self.active) {
+        let polled = self.connected.iter();
+        let polled: Vec<Polled> = polled
+            .map(|(id, what, state)| (*id, *what, self.opened.then(|| state.clone())))
+            .collect();
+        for h in self.pads.hear(self.now, &polled, self.active) {
             match h {
                 Heard::Used(p) => self.state.pad_used(p),
                 Heard::Unplugged => self.state.pad_unplugged(),
@@ -539,6 +546,24 @@ fn a_pad_does_nothing_while_the_window_is_in_the_background() {
     d.hold(0, &[]);
     assert_eq!(d.press(Btn::DDown), []);
     assert_eq!(seen(&d.state, &[]), "Home Zombies List0");
+}
+
+/// A pad is listened to a moment after the window comes to the front. What is held by then is no
+/// press, and the pad is still the one in use.
+#[test]
+fn a_button_held_while_its_pad_is_opened_is_no_press() {
+    let mut d = Desk::new(home(), &[STEAM]);
+    d.press(Btn::DDown);
+    d.opened = false;
+    assert_eq!(d.look(), []);
+    assert_eq!(d.hold(0, &[Btn::South]), []);
+    d.opened = true;
+    for _ in 0..100 {
+        assert_eq!(d.look(), []);
+    }
+    d.hold(0, &[]);
+    assert_eq!(first_hint(&d), "A");
+    assert_eq!(d.press(Btn::South), [Effect::Play("Zombies".into())]);
 }
 
 /// The pads are closed for the game and opened again after it. Until then there are only keys.

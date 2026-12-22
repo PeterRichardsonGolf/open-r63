@@ -43,19 +43,21 @@ pub fn act_of_key(text: &str, ctrl: bool, shift: bool, repeat: bool) -> Option<A
     (moves || !repeat).then_some(act)
 }
 
-/// A pad: a number that it keeps while it is connected, what it is and what it says.
-pub type Polled = (u32, PadNow, PadState);
+/// A pad: a number that it keeps while it is connected, what it is and what it says. It says
+/// nothing (`None`) while it is not listened to.
+pub type Polled = (u32, PadNow, Option<PadState>);
 
 /// Where the pads are read. Dropping it closes them.
 pub trait PadReader {
-    /// The pads that are connected now.
-    fn poll(&mut self) -> Vec<Polled>;
+    /// The pads that are connected now. While the window is not the `active` one, a pad that is
+    /// also the desktop's mouse is left to it.
+    fn poll(&mut self, active: bool) -> Vec<Polled>;
 }
 
 #[cfg(feature = "steam-controller")]
 impl PadReader for rs3_pad::sdl::MenuPads {
-    fn poll(&mut self) -> Vec<Polled> {
-        rs3_pad::sdl::MenuPads::poll(self)
+    fn poll(&mut self, active: bool) -> Vec<Polled> {
+        rs3_pad::sdl::MenuPads::poll(self, active)
     }
 }
 
@@ -113,10 +115,10 @@ impl Pads {
                 self.menus.len() - 1
             });
             let menu = &mut self.menus[at].1;
-            if !active {
+            let Some(state) = state.as_ref().filter(|_| active) else {
                 *menu = PadMenu::default();
                 continue;
-            }
+            };
             let acts = menu.update(now, state);
             if !acts.is_empty() && self.in_use.is_none_or(|(used, _)| used != *id) {
                 self.in_use = Some((*id, *what));

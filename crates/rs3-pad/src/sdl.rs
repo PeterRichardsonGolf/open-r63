@@ -367,7 +367,7 @@ impl SdlPad {
 /// Dropping it closes them all and SDL, so that the game can have its own.
 pub struct MenuPads {
     pads: Vec<MenuPad>,
-    /// Held while a Steam Controller is open, or its presses would come as keys too.
+    /// Held while the menus are in front, or a Steam Controller's presses would come as keys too.
     pub lizard: crate::lizard::LizardHold,
     since: std::time::Instant,
     pump: sdl3::EventPump,
@@ -379,12 +379,30 @@ pub struct MenuPads {
 struct MenuPad {
     id: JoystickId,
     now: PadNow,
+    open: Option<OpenPad>,
+}
+
+struct OpenPad {
     pad: Gamepad,
     buttons: Vec<(Button, Btn)>,
+    since: std::time::Instant,
+}
+
+/// A pad that was just opened looks as if nothing were held until its first report is in.
+const FIRST_REPORT: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl OpenPad {
+    fn new(pad: Gamepad) -> Self {
+        Self {
+            buttons: labelled(pad.raw()),
+            pad,
+            since: std::time::Instant::now(),
+        }
+    }
 }
 
 impl MenuPads {
-    /// Starts SDL and opens the pads that are there. Call it on the window's thread.
+    /// Starts SDL and finds the pads that are there. Call it on the window's thread.
     pub fn open() -> Result<Self, String> {
         // SDL would take SIGTERM and Ctrl+C for itself, and the program would not end on them.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
@@ -403,7 +421,6 @@ impl MenuPads {
         for id in pads.gamepads.gamepads().map_err(|e| e.to_string())? {
             pads.add(id);
         }
-        pads.hold_lizard();
         Ok(pads)
     }
 
@@ -432,23 +449,36 @@ impl MenuPads {
             pad.name().unwrap_or_default(),
             now.kind
         );
-        self.pads.push(MenuPad {
-            id,
-            now,
-            buttons: labelled(pad.raw()),
-            pad,
-        });
+        // A Steam Controller is opened when the menus are in front.
+        let open = (now.kind != PadKind::SteamController).then(|| OpenPad::new(pad));
+        self.pads.push(MenuPad { id, now, open });
     }
 
-    fn hold_lizard(&mut self) {
-        let steam = |p: &&MenuPad| p.now.kind == PadKind::SteamController;
-        let pads: Vec<u32> = self.pads.iter().filter(steam).map(|p| p.id.raw()).collect();
-        self.lizard.keep(self.since.elapsed().as_secs_f64(), &pads);
+    /// Takes the Steam Controllers for the menus, or gives them back to the desktop, where they
+    /// may be the player's mouse. That needs both: the devices of their mouse and keys, and no
+    /// open pad, as SDL keeps the mouse and the keys of an open one switched off.
+    fn hold(&mut self, active: bool) {
+        let steam = |p: &&mut MenuPad| p.now.kind == PadKind::SteamController;
+        let mut steam: Vec<_> = self.pads.iter_mut().filter(steam).collect();
+        let now = self.since.elapsed().as_secs_f64();
+        if !active {
+            self.lizard.keep(now, &[]);
+            for p in steam {
+                p.open = None;
+            }
+            return;
+        }
+        let ids: Vec<u32> = steam.iter().map(|p| p.id.raw()).collect();
+        if self.lizard.keep(now, &ids) {
+            for p in steam.iter_mut().filter(|p| p.open.is_none()) {
+                p.open = self.gamepads.open(p.id).ok().map(OpenPad::new);
+            }
+        }
     }
 
     /// The pads that are connected, each with a number that it keeps while it is, and what they
-    /// say now.
-    pub fn poll(&mut self) -> Vec<(u32, PadNow, PadState)> {
+    /// say now: nothing at all while the menus are not `active`, or while a pad is being opened.
+    pub fn poll(&mut self, active: bool) -> Vec<(u32, PadNow, Option<PadState>)> {
         let mut edges = Vec::new();
         let mut added = Vec::new();
         // All events are taken, or SDL's queue would fill up.
@@ -468,28 +498,41 @@ impl MenuPads {
                 _ => {}
             }
         }
-        self.pads.retain(|p| p.pad.connected());
+        // One that is not open cannot say that it is gone.
+        let there = if self.pads.iter().any(|p| p.open.is_none()) {
+            self.gamepads.gamepads().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.pads.retain(|p| match &p.open {
+            Some(o) => o.pad.connected(),
+            None => there.contains(&p.id),
+        });
         for id in added {
             self.add(id);
         }
-        self.hold_lizard();
-        let state = |p: &MenuPad| PadState {
-            lx: axis(&p.pad, Axis::LeftX),
-            ly: axis(&p.pad, Axis::LeftY),
-            buttons: p
-                .buttons
-                .iter()
-                .filter(|(sdl, _)| p.pad.button(*sdl))
-                .fold(0, |all, (_, ours)| all | ours.bit()),
-            edges: edges
-                .iter()
-                .filter(|e| e.0 == p.id)
-                .filter_map(|e| {
-                    let (_, ours) = p.buttons.iter().find(|(sdl, _)| *sdl == e.1)?;
-                    Some((*ours, e.2, e.3 as f64 / 1e9))
-                })
-                .collect(),
-            ..PadState::default()
+        self.hold(active);
+        let state = |p: &MenuPad| {
+            let open = p.open.as_ref();
+            let open = open.filter(|o| active && o.since.elapsed() >= FIRST_REPORT)?;
+            Some(PadState {
+                lx: axis(&open.pad, Axis::LeftX),
+                ly: axis(&open.pad, Axis::LeftY),
+                buttons: open
+                    .buttons
+                    .iter()
+                    .filter(|(sdl, _)| open.pad.button(*sdl))
+                    .fold(0, |all, (_, ours)| all | ours.bit()),
+                edges: edges
+                    .iter()
+                    .filter(|e| e.0 == p.id)
+                    .filter_map(|e| {
+                        let (_, ours) = open.buttons.iter().find(|(sdl, _)| *sdl == e.1)?;
+                        Some((*ours, e.2, e.3 as f64 / 1e9))
+                    })
+                    .collect(),
+                ..PadState::default()
+            })
         };
         self.pads
             .iter()
