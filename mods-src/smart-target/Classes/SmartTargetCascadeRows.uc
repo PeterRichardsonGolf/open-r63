@@ -47,10 +47,12 @@ const CODE_CAREFUL = 7002;
 
 const NYA = "Not yet available";
 const NOTHING = "Nothing to order here";
+const WONT_FOLLOW = "Civilian: won't follow";
 const M_PEEK_CLEAR_OPEN = 10; // the open-door Peek & Clear (SmartTargetBreach)
 
 static function int CodeSub()  { return CODE_SUB; }
 static function int CodeExit() { return CODE_EXIT; }
+static function string WontFollow() { return WONT_FOLLOW; }
 
 // ------------------------------------------------------------------ paths
 static function int PathLen(string sPath)
@@ -401,7 +403,16 @@ static function BuildRoot(SmartTargetCmdCtx X, SmartTargetCmdPage P, bool bSmall
                 P.Add(2, "Comply", CODE_COMPLY, false, X.sComplyWhy);
             break;
         case CTX_CIVILIAN:
-            if (X.bDynOps)
+            if (X.bWontFollow)
+            {
+                // The hostage's line keeps its place, greyed: the game takes the order and drops it.
+                i = Max(FirstSlot(X), 0);
+                if (X.SlotLabel[i] != "")
+                    P.Add(1, X.SlotLabel[i], CODE_SLOT + i * 10, false, WONT_FOLLOW);
+                else
+                    P.Add(1, "Come With Me", CODE_NONE, false, WONT_FOLLOW);
+            }
+            else if (X.bDynOps)
             {
                 AddSlot(X, P, 1, FirstSlot(X), "Restrain");
                 P.Add(2, "Comply", CODE_COMPLY, false, X.sComplyWhy);
@@ -933,6 +944,12 @@ static function SelfTest()
     LogRow("terrorist-dynops-nokey root", Row(X, "", false));
     X.sComplyWhy = "Compliance rule off";
     LogRow("terrorist-dynops-off root", Row(X, "", false));
+    // An ordinary civilian (R6Hostage.m_bCivilian): the hostage's line, greyed, under the civilian's title.
+    X = NewCtx(CTX_CIVILIAN);
+    X.bWontFollow = true;
+    SlotSample(X, 0, 1, "Come With Me");
+    LogRow("civilian-ordinary root", Row(X, "", false));
+    LogRow("civilian-ordinary header", Header(X));
     // A target that changes under the cascade keeps the longest path that still exists.
     Y = Named("open-door");
     LogRow("keep closed->open 5.2", KeepPath(Y, "5.2", new(None) class'SmartTargetCmdPage'));

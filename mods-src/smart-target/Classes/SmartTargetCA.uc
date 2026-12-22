@@ -95,6 +95,7 @@ var float   m_fApprMovedAt;        // the last time an AI member of the team mov
 var float   m_fApprSpeedMax;       // the top ground speed of an AI member (uu/s)
 var int     m_iApprMove[4];        // frames each member (team index) moved
 var int     m_iApprRun[4];         // of those, frames he ran (not walking)
+var SmartTargetDeviceRetry m_DeviceRetry;  // a second try for a refused order on a device
 var SmartTargetCQB m_Cqb;           // SPIKE: the closed-door Open, Grenade & Clear as a crack-peek-throw-flood entry
 var float   m_fTestOpenWheelDoorAt;  // test scaffolding (CmdOpenWheelDoor_EX): swing the wheel's door at this time  // test scaffolding (CmdCheckCrack_EX): ignore a carried heartbeat sensor
 var float   m_fTagMargin;        // uu above the head point for the group tag
@@ -381,6 +382,14 @@ function bool RetryMove()
     return true;
 }
 
+// The team refused an order: an order on a device gets one more try from a spot the man can reach.
+function bool RetryDevice(R6Pawn P)
+{
+    if (m_DeviceRetry == None)
+        m_DeviceRetry = new(None) class'SmartTargetDeviceRetry';
+    return m_DeviceRetry.Refused(self, P);
+}
+
 // Inside the 0.4 s after a retry, the game's repeated acknowledgements are dropped.
 function bool RetryingNow()
 {
@@ -572,6 +581,8 @@ function PostRender(Canvas C)
     CloseJobTick();
     if (m_Cqb != None)
         m_Cqb.Tick();
+    if (m_DeviceRetry != None)
+        m_DeviceRetry.Tick();
     // (Waits for the wheel to be up: on a loaded machine the arm's 0.6 s can pass before the next key opens it.)
     if (m_fTestOpenWheelDoorAt > 0.0 && m_Player != None && m_Player.Level.TimeSeconds >= m_fTestOpenWheelDoorAt
         && CmdWheel() != None && CmdWheel().bVisible)
@@ -848,9 +859,34 @@ function ActionKeyPressed()
         Super.ActionKeyPressed();
 }
 
+// An ordinary civilian: the game offers him the hostage's orders (R6Hostage.R6QueryCircumstantialAction) and
+// then drops them without a word (R6HostageAI.Order_Process returns for m_bCivilian). Dynamic Ops' own civilian
+// answers the Action key (Restrain), so he is not one.
+static function bool WontFollow(Actor T)
+{
+    local R6Hostage H;
+
+    H = R6Hostage(T);
+    return H != None && H.m_bCivilian && H.IsAlive() && !H.m_bExtracted && !H.IsA('DynamicCivilian');
+}
+
+// The civilian an Action press would order now; None when it does something else (a rose is up, no action on offer).
+function Actor CivilianAhead()
+{
+    local R6CircumstantialActionQuery Q;
+
+    if (bVisible || m_Player == None || m_Player.m_pawn == None || !m_Player.m_pawn.IsAlive())
+        return None;
+    Q = m_Player.m_CurrentCircumstantialAction;
+    if (Q == None || Q.iHasAction != 1 || !WontFollow(Q.aQueryTarget))
+        return None;
+    return Q.aQueryTarget;
+}
+
 function ActionKeyReleased()
 {
     local vector vSaved;
+    local Actor Civ;
 
     // The player's door rose took this press; its own handler acts on the release.
     // This interaction gets the Action key first and consumes it, so the release is passed on.
@@ -862,6 +898,7 @@ function ActionKeyReleased()
         return;
     }
 
+    Civ = CivilianAhead();
     if (m_bSmartActive && m_Player != None)
     {
         vSaved = m_Player.m_vDefaultLocation;
@@ -871,6 +908,11 @@ function ActionKeyReleased()
     }
     else
         Super.ActionKeyReleased();
+    if (Civ != None)
+    {
+        log("[SmartTarget] action on a civilian:" @ Civ);
+        ShowHud(class'SmartTargetCascadeRows'.static.WontFollow());
+    }
 }
 
 //-----------------------------------------------------------------------------

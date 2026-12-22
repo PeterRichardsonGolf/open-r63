@@ -303,6 +303,33 @@ static function TrapPlace(SmartTargetCA CA)
     log("[TrapTest] placed=" $ A @ "door=" $ D.Name);
 }
 
+// CmdDeviceRaised_EX, CmdDeviceFarUp_EX: a test device fUp over the player's own height, 200 units ahead, and the
+// stock team order on it. At 110 the stock order's spot hangs in the air over a floor the team can reach (an intel
+// laptop on a table); at 700 there is no floor to work it from.
+static function DeviceOrder(SmartTargetCA CA, float fUp)
+{
+    local R6CircumstantialActionQuery Q;
+    local SmartTargetTestTrap A;
+    local rotator R;
+
+    Q = CA.m_Player.m_CurrentCircumstantialAction;
+    if (Q == None)
+        return;
+    R.Yaw = CA.m_Player.m_pawn.Rotation.Yaw;
+    A = CA.m_Player.Spawn(class'SmartTargetTestTrap', , , CA.m_Player.m_pawn.Location + vector(R) * 200.0 + vect(0,0,1) * fUp, R);
+    if (A == None)
+    {
+        log("[DeviceTest] no device");
+        return;
+    }
+    A.SetCollision(false, false, false);
+    log("[DeviceTest] order up=" $ int(fUp) @ "at" @ A.Location);
+    Q.aQueryTarget = A;
+    Q.iHasAction = 1;
+    CA.m_Player.SetRequestedCircumstantialAction();
+    CA.m_Player.m_TeamManager.TeamActionRequest(Q);
+}
+
 // CmdTrapRemove_EX: every test trap (SmartTargetTestTrap) is taken away, so a later scene at the same door
 // sees it untrapped.
 static function TrapRemove(SmartTargetCA CA)

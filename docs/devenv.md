@@ -1265,7 +1265,8 @@ columns for synthetic contexts. live.json's `commands` block adds `team_opens`, 
 
 Test scaffolding commands: `CmdTeamOrder_EX` (the next `SmartTargetCA.TeamOrderPlan` item, `code:mask[:z]`),
 `CmdTeamProbe_EX` (`[TeamTest] probe ...`), `CmdTeamKill_EX`, `CmdTeamZuluArm_EX`, `CmdTeamPlanArm_EX`,
-`CmdTrapPlace_EX` (a `SmartTargetTestTrap` at the door ahead), `CmdTrapCheck_EX`, `CmdTrapDefuse_EX`,
+`CmdTrapPlace_EX` (a `SmartTargetTestTrap` at the door ahead), `CmdDeviceRaised_EX` and `CmdDeviceFarUp_EX`
+(the same device in the air ahead, and the stock team order on it), `CmdTrapCheck_EX`, `CmdTrapDefuse_EX`,
 `CmdComplyProbe_EX` (the `SmartTargetComplyProbe` HUD stand-in), `CmdComplyNow_EX`, `CmdFaceMember_EX`,
 `CmdFaceAiMember_EX`, `CmdFaceTerrorist_EX` (press the cascade key in the same frame: the aid turns the player
 from a closed door ahead, finds a clear line to the pawn and drops the stale circumstantial query),
