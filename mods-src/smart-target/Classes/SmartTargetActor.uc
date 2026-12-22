@@ -12,6 +12,7 @@ class SmartTargetActor extends Actor;
 
 var bool m_bLogged;
 var bool m_bNoCanted;
+var bool m_bCantedAttached;
 var Actor m_Canted;
 
 function PostBeginPlay()
@@ -47,8 +48,12 @@ event Timer()
 // Community Edition 2.6's canted-sights menu raises its gear screen button four times a second, from
 // CantedMenuActor's timer and from CantedMenuHook's PreRender (R6CantedSights). UWindow raises every
 // parent with it, so the gear screen covers an open Save, Load or message window and takes its
-// keyboard focus. The hook does the same work, so the timer is stopped once the hook exists, and
+// keyboard focus. The hook does the same work, so the timer is stopped once the hook is attached, and
 // the hook is switched off (not visible: no PreRender) while such a window is open.
+//
+// The hook outlives a level change and lets go of the old level's actor there. Only the new actor's
+// timer attaches it again: it sets the actor's Hook and the hook's Manager together. So the timer must
+// run until this level's actor has its Hook; a hook in the player's list says nothing.
 function Tick(float Delta)
 {
     local PlayerController PC;
@@ -65,7 +70,7 @@ function Tick(float Delta)
         m_bNoCanted = (m_Canted == None);
         return;
     }
-    if (m_Canted.bDeleteMe)
+    if (m_Canted.bDeleteMe || !CantedAttached())
         return;
     foreach AllActors(class'PlayerController', PC)
     {
@@ -83,6 +88,19 @@ function Tick(float Delta)
         Hook.bVisible = !PlanWindowOpen(Root);
         return;
     }
+}
+
+// Read as text: no compile dependency on the pack. Empty if a later pack has no such variable.
+function bool CantedAttached()
+{
+    local string sHook;
+
+    if (!m_bCantedAttached)
+    {
+        sHook = m_Canted.GetPropertyText("Hook");
+        m_bCantedAttached = sHook != "" && sHook != "None";
+    }
+    return m_bCantedAttached;
 }
 
 function FindCanted()

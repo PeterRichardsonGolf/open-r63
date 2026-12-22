@@ -268,6 +268,11 @@ pub fn run_probe(name: &str, script: &str, gpu: bool, size: (u32, u32), binds: &
     run_core(name, script, gpu, size, binds, screen, Vec::new(), None, None, None, Some(probe))
 }
 
+/// [`run_mod_gpu`] with a frame probe.
+pub fn run_mod_probe(name: &str, script: &str, gpu: bool, layers: Vec<PathBuf>, start_mod: &str, probe: rs3_launch::FrameProbe) -> Run {
+    run_core(name, script, gpu, (640, 480), &[], None, layers, None, Some(start_mod), None, Some(probe))
+}
+
 /// The overhaul profile's layers under `RS3_OVERHAUL_DATA` (ECT and the ect-fix through the OpenRVS install
 /// path), the smart-target layer replaced by the one under test, and its mod keyword; `None` without them.
 pub fn overhaul_layers() -> Option<(Vec<std::path::PathBuf>, String)> {

@@ -11,8 +11,9 @@
 //! `possession_reticle` / `reticle_missing` pair from a play session confirms it.)
 //!
 //! The guard clears the flag only when it has been true since the last possession, the player is
-//! alive, not zoomed, in no menu, and the gun has been idle for [`GUARD_SETTLE`]. A hide set later
-//! (a cheat toggle, a scope, a gadget) is never touched. `RS3_RETICLE_GUARD=0` turns it off.
+//! alive, not zoomed, in no menu, the view is on his own pawn, and the gun has been idle for
+//! [`GUARD_SETTLE`]. A hide set later (a cheat toggle, a scope, a gadget) is never touched.
+//! `RS3_RETICLE_GUARD=0` turns it off.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -47,6 +48,9 @@ pub struct Sample {
     /// Zoomed in any way (bZooming, sniper mode, scope zoom, helmet camera).
     pub zoomed: bool,
     pub menu: bool,
+    /// The view is on something other than the player's pawn, such as a mission's camera shot,
+    /// which hides the reticle for its length.
+    pub away: bool,
     /// The weapon is a gun in the empty state with no raise, reload, fire or change under way.
     pub idle_gun: bool,
 }
@@ -118,7 +122,7 @@ impl Watch {
         if !self.reported && self.missing_since.is_none() && !self.stale {
             self.stale = self.possession_at.is_some_and(|t| now - t <= POSSESSION_WINDOW);
         }
-        let eligible = s.alive && !s.zoomed && !s.menu;
+        let eligible = s.alive && !s.zoomed && !s.menu && !s.away;
         if !eligible {
             self.missing_since = None;
             self.idle_since = None;
@@ -224,6 +228,7 @@ struct CtrlProps {
     helmet: Option<P>,
     menu: Option<P>,
     pawn: Option<P>,
+    view_target: Option<P>,
 }
 
 /// The body snapshot is taken at a possession and this many more times, this far apart.
@@ -379,6 +384,7 @@ fn tick_with(
                 helmet: resolve(r, m, class, "m_bHelmetCameraOn", PropKind::Bool),
                 menu: resolve(r, m, class, "m_bAMenuIsDisplayed", PropKind::Bool),
                 pawn: resolve(r, m, class, "Pawn", PropKind::Object),
+                view_target: resolve(r, m, class, "ViewTarget", PropKind::Object),
             };
             if let Some(w) = m.ext_mut::<Watcher>() {
                 w.ctrl.insert(class, c.clone());
@@ -446,6 +452,7 @@ fn tick_with(
         let zoomed = [c.zooming, c.sniper, c.scope_zoom, c.helmet].into_iter().any(|p| flag(m, this, p) == Some(true));
         sample.zoomed = zoomed;
         sample.menu = flag(m, this, c.menu) == Some(true);
+        sample.away = reference(m, this, c.view_target).is_some_and(|v| v != pawn);
         if pawn != 0 {
             let pclass = m.mem().read_u32(pawn + layout::OBJ_CLASS)?;
             let cached = m.ext::<Watcher>().and_then(|w| w.pawn.get(&pclass).cloned());
@@ -744,6 +751,7 @@ mod tests {
             Sample { zoomed: true, ..s(true) },
             Sample { menu: true, ..s(true) },
             Sample { alive: false, ..s(true) },
+            Sample { away: true, ..s(true) },
         ] {
             let mut w = Watch::new(false);
             assert!(run(&mut w, 0.0, 5.0, 0.1, false, smp).is_empty(), "{smp:?}");
@@ -956,6 +964,30 @@ mod guest_tests {
         assert_eq!(poss.1["weapon_state"], "None");
         assert_eq!(poss.1["weapon"], "mpNormalMP5A4");
         let _ = sc.wstate;
+    }
+
+    #[test]
+    fn a_camera_shot_is_not_a_missing_reticle() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sc = scene();
+        let o = sc.w.obj_prop;
+        let cc = sc.w.m.mem().read_u32(sc.ctrl + 0x24).unwrap();
+        sc.w.prop(cc, "ViewTarget", o, 0x4c, 0);
+        let cam = sc.w.object("CECamera0", cc);
+        let missing = |ev: Vec<(&'static str, serde_json::Value)>| ev.iter().filter(|(k, _)| *k == "reticle_missing").count();
+        let _ = take_events();
+        // Three seconds of a shot, the flag up.
+        sc.w.set(sc.ctrl + 0x4c, cam);
+        for i in 0..30 {
+            tick(&mut sc, f64::from(i) * 0.1);
+        }
+        assert_eq!(missing(take_events()), 0, "the shot hid it");
+        // Back on the pawn, and still hidden.
+        sc.w.set(sc.ctrl + 0x4c, sc.pawn);
+        for i in 30..40 {
+            tick(&mut sc, f64::from(i) * 0.1);
+        }
+        assert_eq!(missing(take_events()), 1, "hidden with the view on the pawn");
     }
 
     #[test]
