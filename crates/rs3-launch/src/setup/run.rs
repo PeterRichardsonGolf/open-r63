@@ -673,8 +673,10 @@ pub struct Preview {
     pub shared: Amount,
     /// The player's saves and key binds that the profiles do not have yet.
     pub saves: Amount,
-    /// All of it that is still to be copied, with a refresh of every profile that has other files.
+    /// What the new profiles still need copied, with the saves.
     pub to_copy: Amount,
+    /// What a refresh of the profiles that have other files copies besides, at the most.
+    pub refresh: Amount,
     /// The free space of the player data folder's drive, when it can be told.
     pub free: Option<u64>,
     /// The pack folders that are offered.
@@ -735,7 +737,7 @@ pub fn preview(
         amount.files == 0
             || layer_dir(&mods, name).is_some_and(|dir| SourceRecord::of(l).is_ok_and(|r| r.holds(&dir)))
     };
-    let mut wanted = BTreeSet::new();
+    let (mut wanted, mut again) = (BTreeSet::new(), BTreeSet::new());
     for p in &plan.profiles {
         let have = match there.iter().find(|n| n.eq_ignore_ascii_case(&p.name)).map(|n| ModProfile::load(data, n)) {
             Some(Ok(old)) if old.made_by_setup && p.layers.iter().all(has_files) => Have::Same,
@@ -744,12 +746,12 @@ pub fn preview(
             None if own_layer(p).is_some_and(|l| made_layers.contains(&l)) => Have::LeftOut,
             None => Have::Nothing,
         };
-        if matches!(have, Have::Nothing | Have::Other) {
-            // A layer that is there stays as it is, except in a refresh.
-            let copied = |l: &&String| have == Have::Other || layer_dir(&mods, l).is_none();
-            wanted.extend(p.layers.iter().filter(copied).cloned());
+        if have == Have::Other {
+            again.extend(p.layers.iter().filter(|l| !has_files(l)).cloned());
         }
         if have == Have::Nothing {
+            // A layer that is there stays as it is.
+            wanted.extend(p.layers.iter().filter(|l| layer_dir(&mods, l).is_none()).cloned());
             let to = data.join("overlays").join(&p.name).join("Save");
             for s in &saves {
                 out.saves += missing_from(s, &to);
@@ -766,9 +768,9 @@ pub fn preview(
             out.shared += *amount;
         }
     }
-    for l in &wanted {
-        out.to_copy += layers.get(l.as_str()).map(|(_, a)| *a).unwrap_or_default();
-    }
+    let size = |l: &String| layers.get(l.as_str()).map(|(_, a)| *a).unwrap_or_default();
+    wanted.iter().for_each(|l| out.to_copy += size(l));
+    again.difference(&wanted).for_each(|l| out.refresh += size(l));
     out.to_copy += out.saves;
     Ok(out)
 }
@@ -1528,7 +1530,8 @@ mod tests {
         add_mod(&f.game, "Zombies", "zombies, version 2");
         let p = see();
         assert_eq!(of(&p), [("merc".into(), Have::LeftOut, 2), ("zombies".into(), Have::Other, 2)]);
-        assert!(p.to_copy.bytes >= 18);
+        assert_eq!(p.to_copy, Amount::default());
+        assert_eq!((p.refresh.files, p.refresh.bytes), (2, 20 + 18), "its own layer only");
         fs::remove_file(f.game.join("System/Core.u")).unwrap();
         assert_eq!(preview(&f.game, &f.data, &f.stock, Part::Folder), Err(CheckError::NotAGameFolder));
     }

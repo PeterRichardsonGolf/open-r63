@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rs3_launch::setup::run::{Ask, Part, Progress, SetupReport, run_setup};
+use rs3_launch::setup::size_text;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::steam::{find_installs, steam_roots};
 use rs3_launch::setup::stocklist::StockList;
@@ -251,19 +252,6 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A size for the player: `under 1 MB`, `640 MB`, `1.1 GB`.
-fn size_text(bytes: u64) -> String {
-    const MB: f64 = 1_000_000.0;
-    let b = bytes as f64;
-    if b < MB {
-        "under 1 MB".into()
-    } else if b < 1000.0 * MB {
-        format!("{:.0} MB", b / MB)
-    } else {
-        format!("{:.1} GB", b / (1000.0 * MB))
-    }
-}
-
 /// What setup did, in plain words. Paths in the data folder `data` are shown relative to it.
 fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
     let f = &r.folder;
@@ -410,13 +398,6 @@ mod tests {
         let typed = "\"/games/Rainbow Six 3 Gold\"\n";
         assert_eq!(ask(Answers::Ask, typed, |p| p.path("Where?")).0, Some(PathBuf::from("/games/Rainbow Six 3 Gold")));
         assert_eq!(ask(Answers::Ask, "\n", |p| p.path("Where?")).0, None);
-    }
-
-    #[test]
-    fn sizes_read_in_mb_and_gb() {
-        assert_eq!(size_text(1), "under 1 MB");
-        assert_eq!(size_text(640_400_000), "640 MB");
-        assert_eq!(size_text(1_120_000_000), "1.1 GB");
     }
 
     #[test]
