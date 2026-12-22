@@ -1,51 +1,42 @@
 //! Changes to one key of the player's `settings.toml` that leave the rest of the file as it is.
 //! Lines are read as `crate::settings` reads them: `key = value`, with `#` starting a comment.
 
-/// `text` with the top-level `key` set to `value` (written as given), or with `None` taken out.
-/// Every other byte stays, a comment behind the value included.
+/// `text` with `key` set to `value` (written as given), or with `None` taken out. Every other
+/// byte stays, a comment behind the value included.
 ///
-/// The settings reader takes the last line of a key written twice, so that is the one that
-/// changes; taking the key out removes every line of it. A key that is not there yet goes to the
-/// end, or before the first `[table]`, since behind that header it would belong to the table.
+/// The settings reader skips a `[table]` header and takes the keys below it as any other, and
+/// of a key written twice the last line counts. So the last line of the key changes, wherever it
+/// stands, and taking the key out removes every line of it. A key that is not there yet goes to
+/// the end, or before the first header.
 pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let (top, tables) = lines.split_at(
-        lines
-            .iter()
-            .position(|l| is_table(l))
-            .unwrap_or(lines.len()),
-    );
     let is_key = |line: &str| {
         code(line)
             .split_once('=')
             .is_some_and(|(k, _)| k.trim() == key)
     };
     let Some(value) = value else {
-        return top
-            .iter()
-            .filter(|l| !is_key(l))
-            .chain(tables)
-            .copied()
-            .collect();
+        return lines.into_iter().filter(|l| !is_key(l)).collect();
     };
-    let mut out = String::with_capacity(text.len() + key.len() + value.len() + 5);
-    if let Some(at) = top.iter().rposition(|l| is_key(l)) {
-        out.extend(top[..at].iter().copied());
-        out.push_str(&with_value(top[at], value));
-        out.extend(top[at + 1..].iter().copied());
-    } else {
-        let eol = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        out.extend(top.iter().copied());
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push_str(eol);
-        }
-        out.push_str(&format!("{key} = {value}{eol}"));
+    if let Some(at) = lines.iter().rposition(|l| is_key(l)) {
+        let changed = with_value(lines[at], value);
+        return [&lines[..at], &[changed.as_str()], &lines[at + 1..]]
+            .concat()
+            .concat();
     }
-    out.extend(tables.iter().copied());
+    let eol = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let header = lines.iter().position(|l| is_table(l));
+    let (top, tables) = lines.split_at(header.unwrap_or(lines.len()));
+    let mut out = top.concat();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    out.push_str(&format!("{key} = {value}{eol}"));
+    out.push_str(&tables.concat());
     out
 }
 
@@ -142,14 +133,39 @@ mod tests {
     }
 
     #[test]
-    fn a_table_is_left_alone_and_new_keys_go_before_it() {
-        let text = "msaa = 4\n[mine] # notes\nfov = 90\n[more]\nfov = 80\n";
+    fn a_new_key_goes_before_the_first_table() {
         assert_eq!(
-            set_key(text, "fov", Some("75")),
-            "msaa = 4\nfov = 75\n[mine] # notes\nfov = 90\n[more]\nfov = 80\n"
+            set_key("msaa = 4\n[mine] # notes\nsmaa = 1\n", "fov", Some("75")),
+            "msaa = 4\nfov = 75\n[mine] # notes\nsmaa = 1\n"
         );
-        assert_eq!(set_key(text, "fov", None), text);
         assert_eq!(set_key("[mine]\n", "fov", Some("75")), "fov = 75\n[mine]\n");
+    }
+
+    #[test]
+    fn the_reader_gets_the_new_value_wherever_the_key_stands() {
+        let default = parse("").0.fov;
+        for (text, set, out) in [
+            (
+                "fov = 90\n[mine]\nmsaa = 4\n",
+                "fov = 75\n[mine]\nmsaa = 4\n",
+                "[mine]\nmsaa = 4\n",
+            ),
+            (
+                "msaa = 4\n[mine]\nfov = 90 # wide\n",
+                "msaa = 4\n[mine]\nfov = 75 # wide\n",
+                "msaa = 4\n[mine]\n",
+            ),
+            (
+                "fov = 90\n[mine]\nfov = 100\n[more]\nmsaa = 4\n",
+                "fov = 90\n[mine]\nfov = 75\n[more]\nmsaa = 4\n",
+                "[mine]\n[more]\nmsaa = 4\n",
+            ),
+        ] {
+            assert_eq!(set_key(text, "fov", Some("75")), set);
+            assert_eq!(parse(set).0.fov, 75, "{set}");
+            assert_eq!(set_key(text, "fov", None), out);
+            assert_eq!(parse(out).0.fov, default, "{out}");
+        }
     }
 
     #[test]
