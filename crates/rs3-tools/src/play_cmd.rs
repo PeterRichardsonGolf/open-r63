@@ -300,6 +300,9 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     cfg.args = o.args;
     let started = std::time::Instant::now();
     let shots_dir = overlay.clone();
+    if !o.headless {
+        rs3_launch::launcher::note_played(&shots_dir);
+    }
     last.game_started();
     let out = rs3_launch::play(cfg);
     last.record(&out);

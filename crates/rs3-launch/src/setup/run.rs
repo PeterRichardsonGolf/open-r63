@@ -458,6 +458,23 @@ pub fn run_setup_in(
     })
 }
 
+/// Reads the game folder again after the player ran Steam's Verify, and remembers whether vanilla
+/// can run now. Files that are new since the last setup stay new: only a setup run makes profiles
+/// of them. Nothing is copied.
+pub fn check_again(data: &Path, stock: &StockList) -> Result<FolderReport, String> {
+    let mut state = SetupState::load(data).ok_or("There is no setup to check. Run setup first.")?;
+    check_game(&state.game_dir, stock).map_err(|e| check_error_text(&e))?;
+    let folder = classify(&state.game_dir, stock)?;
+    let mut now =
+        scan_folder(&state.game_dir).map_err(|e| format!("{}: {e}", state.game_dir.display()))?;
+    now.retain(|path, _| state.scan.contains_key(path));
+    state.scan = now;
+    state.verify_confirmed = true;
+    state.vanilla_ready = !folder.has_changed_stock();
+    state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
+    Ok(folder)
+}
+
 /// Asks the player and keeps the questions for the report.
 struct Asker<'a> {
     answer: &'a mut dyn FnMut(&Ask) -> bool,
@@ -901,6 +918,30 @@ mod tests {
         write(&f.game, "Maps/Peaks.rsm", &package(3, 7, 277, 500));
         let r = run(&f, &mut |_| false);
         assert!(r.vanilla_ready && r.asks.is_empty(), "{:?}", r.asks);
+    }
+
+    #[test]
+    fn check_again_unblocks_vanilla_and_leaves_new_mods_new() {
+        let f = fixture();
+        write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
+        run(&f, &mut |_| false);
+        let profiles = ModProfile::list(&f.data);
+        add_mod(&f.game, "Zombies", "z");
+        let r = check_again(&f.data, &f.stock).unwrap();
+        assert_eq!(r.changed, ["Maps/Peaks.rsm"]);
+        assert!(!SetupState::load(&f.data).unwrap().vanilla_ready);
+
+        write(&f.game, "Maps/Peaks.rsm", &package(3, 7, 277, 500));
+        let r = check_again(&f.data, &f.stock).unwrap();
+        assert!(r.changed.is_empty() && r.mods == ["Zombies"], "{r:?}");
+        let s = SetupState::load(&f.data).unwrap();
+        assert!(s.vanilla_ready && s.folder_changed(), "the new mod is still to be set up");
+        assert!(!s.scan.keys().any(|k| k.contains("Zombies")));
+        assert_eq!(ModProfile::list(&f.data), profiles, "no profile is made");
+
+        std::fs::remove_dir_all(&f.game).unwrap();
+        assert!(check_again(&f.data, &f.stock).is_err());
+        assert!(SetupState::load(&f.data).unwrap().vanilla_ready, "the state stays as it was");
     }
 
     #[test]

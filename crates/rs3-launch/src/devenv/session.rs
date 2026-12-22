@@ -42,6 +42,41 @@ pub fn stamp(t: SystemTime) -> String {
     )
 }
 
+/// `14 Dec 2026`: the day of a time, for the player, so on the computer's own clock.
+pub fn local_date(t: SystemTime) -> String {
+    let secs = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (y, m, d) = civil_from_days((secs + utc_offset(secs)).div_euclid(86_400));
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{d} {} {y}", MONTHS[m as usize - 1])
+}
+
+/// How far the computer's clock was ahead of UTC at a time, in seconds; 0 when it cannot be told.
+fn utc_offset(secs: i64) -> i64 {
+    let at = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // Both only write to `tm`.
+    #[cfg(unix)]
+    let known = unsafe { !libc::localtime_r(&at, &mut tm).is_null() };
+    #[cfg(windows)]
+    let known = unsafe { libc::localtime_s(&mut tm, &at) == 0 };
+    if !known {
+        return 0;
+    }
+    let days = days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64);
+    let clock = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
+    days * 86_400 + clock - secs
+}
+
+/// The other way round than [`civil_from_days`].
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
 /// Whether the process that named a session folder (`...-<pid>`) is still running.
 fn alive(name: &str) -> bool {
     let Some(pid) = name.rsplit('-').next().and_then(|p| p.parse::<u32>().ok()) else {

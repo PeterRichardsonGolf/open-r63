@@ -76,7 +76,7 @@ impl CopyReport {
 
 /// The entry of `dir` named `name` in any case (the game reads its files in any case): the exact
 /// name first, else the first entry whose name matches ignoring ASCII case.
-pub(crate) fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
+pub fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
     let name = name.as_ref();
     let exact = dir.join(name);
     if exact.symlink_metadata().is_ok() {

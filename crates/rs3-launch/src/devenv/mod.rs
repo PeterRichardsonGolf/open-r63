@@ -31,4 +31,4 @@ mod paths;
 mod session;
 
 pub use paths::{data_dir, data_dir_from, migrate_legacy};
-pub use session::{InputRecorder, Session, stamp};
+pub use session::{InputRecorder, Session, local_date, stamp};

@@ -108,13 +108,31 @@ impl LastRun {
             })
     }
 
+    /// What the last run wrote.
+    pub fn read(data: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::path(data)).ok()?).ok()
+    }
+
     /// What the run named `run` wrote, if it did.
     fn of_run(data: &Path, run: &str) -> Option<Self> {
-        let text = std::fs::read(Self::path(data)).ok()?;
-        serde_json::from_slice::<Self>(&text)
-            .ok()
-            .filter(|l| l.run.as_deref() == Some(run))
+        Self::read(data).filter(|l| l.run.as_deref() == Some(run))
     }
+}
+
+/// The file in a profile's overlay whose modified time says when the profile was last played. It
+/// moves with the overlay when the profile is renamed, removed or restored.
+const PLAYED: &str = ".last-played";
+
+/// Notes that the profile with this overlay is being played now. A note that cannot be written
+/// only leaves the old one.
+pub fn note_played(overlay: &Path) {
+    let _ = std::fs::create_dir_all(overlay)
+        .and_then(|()| std::fs::write(overlay.join(PLAYED), "The profile was last played then.\n"));
+}
+
+/// When the profile with this overlay was last played, if it was.
+pub fn last_played(overlay: &Path) -> Option<SystemTime> {
+    overlay.join(PLAYED).metadata().ok()?.modified().ok()
 }
 
 /// Runs the game and waits until it has ended.
@@ -505,5 +523,16 @@ mod tests {
             1,
             "no temporary file left"
         );
+    }
+
+    #[test]
+    fn playing_a_profile_is_noted_in_its_overlay() {
+        let d = tempfile::tempdir().unwrap();
+        let overlay = d.path().join("overlays/Zombies");
+        assert_eq!(last_played(&overlay), None);
+        note_played(&overlay);
+        let played = last_played(&overlay).expect("a time");
+        let ago = SystemTime::now().duration_since(played);
+        assert!(ago.map_or(true, |a| a.as_secs() < 60));
     }
 }

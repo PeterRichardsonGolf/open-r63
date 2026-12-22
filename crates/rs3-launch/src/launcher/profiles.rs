@@ -946,7 +946,8 @@ fn half_moved(e: &Entry) -> String {
 
 /// Deletes the profiles removed 30 days ago or earlier, and does nothing while the game runs. A
 /// wrong clock must not delete anything, so the first purge that sees one that old only notes the
-/// time, and one a day or more later deletes it if it is still that old.
+/// time, and one a day or more later deletes it if it is still that old. What fails is logged and
+/// tried again by the next purge.
 pub fn purge_old(data: &Path, now: SystemTime) {
     if !real_dir(&data.join(HOLDING)) && !exists(&data.join(RENAMING)) {
         return;
@@ -967,14 +968,18 @@ pub fn purge_old(data: &Path, now: SystemTime) {
                 None => e.old_since = Some(today),
                 Some(seen) if seen > today => e.old_since = None,
                 Some(seen) if today - seen >= DAY => {
-                    let _ = delete_entry(data, &dir);
+                    if let Err(why) = delete_entry(data, &dir) {
+                        eprintln!("[launcher] {}, removed long ago, is still there: {why}", e.name);
+                    }
                     continue;
                 }
                 Some(_) => {}
             }
         }
-        if (e.when, e.old_since) != before {
-            let _ = write_json(&dir.join(ENTRY), &e);
+        if (e.when, e.old_since) != before
+            && let Err(why) = write_json(&dir.join(ENTRY), &e)
+        {
+            eprintln!("[launcher] {}: {why}", dir.join(ENTRY).display());
         }
     }
 }
@@ -1026,6 +1031,55 @@ pub fn is_only_copy(data: &Path, name: &str) -> bool {
             l.to_lowercase().starts_with(STEAM_PREFIX) || (source.is_some() && source == game);
         !record.files.is_empty() && (from_game || !source.is_some_and(|s| s.is_dir()))
     })
+}
+
+/// Where a profile's mod files came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub folder: PathBuf,
+    /// It is the game's own folder.
+    pub is_game: bool,
+    /// When they were copied.
+    pub when: SystemTime,
+}
+
+/// Where the profile's own mod files came from: its last layer whose source is known (the ones
+/// before it are shared).
+pub fn origin(data: &Path, p: &ModProfile) -> Option<Origin> {
+    let game = SetupState::load(data).map(|s| s.game_dir);
+    p.layers.iter().rev().find_map(|l| {
+        let record = SourceRecord::read(&data.join("mods"), l)?;
+        let folder = PathBuf::from(record.source?);
+        let nanos: u64 = record.made.split('-').next()?.parse().ok()?;
+        Some(Origin {
+            is_game: game
+                .as_deref()
+                .is_some_and(|g| g == folder || canonical(g).is_some_and(|g| g == folder)),
+            folder,
+            when: UNIX_EPOCH + Duration::from_nanos(nanos),
+        })
+    })
+}
+
+/// The mod files of the profile that are missing or are not as they were copied: what
+/// [`repair`] would put back. Paths in their layer, with `/`.
+pub fn damaged(data: &Path, name: &str) -> Vec<String> {
+    let mods = data.join("mods");
+    let Ok(p) = open_profile(data, name) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for l in &p.layers {
+        let Some(record) = SourceRecord::read(&mods, l) else {
+            continue;
+        };
+        let dir = layer_dir(&mods, l).unwrap_or_else(|| mods.join(l));
+        let bad = |f: &SourceFile| {
+            !find_in(&dir, &f.path).is_ok_and(|p| is_as_recorded(&p, &f.id))
+        };
+        out.extend(record.files.into_iter().filter(bad).map(|f| f.path));
+    }
+    out
 }
 
 // ---- Source records and repair
@@ -2522,6 +2576,27 @@ mod tests {
                 ("Mods/Zombies.mod", 20, None),
                 ("Mods/Zombies/System/Zombies.u", 300, Some(guid.as_str()))
             ]
+        );
+    }
+
+    #[test]
+    fn a_profile_tells_where_its_files_came_from_and_which_are_damaged() {
+        let f = packs();
+        let before = SystemTime::now();
+        import(&f, &not_asked).unwrap();
+        let data = &f.data;
+        let p = ModProfile::load(data, "zombies").unwrap();
+        let from = origin(data, &p).unwrap();
+        assert_eq!((from.folder.as_path(), from.is_game), (f.pack.as_path(), false));
+        assert!(from.when >= before && from.when <= SystemTime::now());
+        assert_eq!(origin(data, &ModProfile::vanilla()), None);
+        assert!(damaged(data, "zombies").is_empty() && damaged(data, "vanilla").is_empty());
+
+        put(data, ZOMBIES_U, package(9, 5, 412, 300));
+        fs::remove_file(data.join("mods/ce-base/System/New.u")).unwrap();
+        assert_eq!(
+            damaged(data, "zombies"),
+            ["System/New.u", "Mods/Zombies/System/Zombies.u"]
         );
     }
 
