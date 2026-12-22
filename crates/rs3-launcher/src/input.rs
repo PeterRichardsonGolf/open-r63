@@ -92,8 +92,6 @@ pub enum Heard {
 pub struct Pads {
     menus: Vec<(u32, PadMenu)>,
     in_use: Option<(u32, PadNow)>,
-    /// The one that was in use when they were closed.
-    before: Option<PadNow>,
 }
 
 impl Pads {
@@ -101,13 +99,6 @@ impl Pads {
     /// mean nothing: the player may be using them in another program.
     pub fn hear(&mut self, now: f64, polled: &[Polled], active: bool) -> Vec<Heard> {
         let mut out = Vec::new();
-        if let Some(before) = self.before.take() {
-            let same = polled.iter().find(|p| p.1 == before);
-            self.in_use = same.map(|p| (p.0, p.1));
-            if same.is_none() {
-                out.push(Heard::Unplugged);
-            }
-        }
         if let Some((id, _)) = self.in_use
             && !polled.iter().any(|p| p.0 == id)
         {
@@ -136,9 +127,8 @@ impl Pads {
         out
     }
 
-    /// The pads were closed, for the game.
+    /// The pads were closed, for the game. None is in use until one is pressed again.
     pub fn closed(&mut self) {
-        self.menus.clear();
-        self.before = self.in_use.take().map(|p| p.1).or(self.before);
+        *self = Self::default();
     }
 }

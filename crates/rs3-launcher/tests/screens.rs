@@ -153,10 +153,12 @@ const HOME: [&str; 17] = [
 ];
 
 /// The player writes a name, over the Mods page.
-const WRITING: [&str; 5] = [
+const WRITING: [&str; 7] = [
     "keyboard",
     "keyboard-shapes",
     "keyboard-done",
+    "keyboard-empty",
+    "keyboard-keys",
     "keyboard-mouse",
     "name-without-keyboard",
 ];
@@ -214,7 +216,11 @@ fn state(name: &str) -> State {
         }
         "error-repair-source-gone" => s.repaired("Iron Wrath", f, Err(RepairError::SourceGone)),
         "crashed" => s.ended(name_of, crash, None),
-        "already-running" => s.ended(name_of, Ended::AlreadyRunning, None),
+        "already-running" => {
+            // The pads are the game's while it runs.
+            s.pad_unplugged();
+            s.ended(name_of, Ended::AlreadyRunning, None);
+        }
         "could-not-start" => {
             let why = "The program that runs the game is missing: /opt/open-r63/rs3. Unpack the \
                        whole download again.";
@@ -252,10 +258,18 @@ fn state(name: &str) -> State {
             }
             s.ask_text(ask);
             if name == "keyboard-done" {
-                // From G down to SPACE, and on.
-                for act in [Act::Down, Act::Down, Act::Right, Act::Right] {
-                    s.act(act, Input::Pad);
-                }
+                // On DONE, in either layout. With no text it does nothing there.
+                let text = s.typed("").to_string() + "Community Edition De";
+                let keys = s.entry_view().keys;
+                let done = keys.iter().position(|k| k.label == "DONE");
+                s.click(ui::Area::Key, done.expect("DONE"));
+                s.typed(&text);
+                s.input = Input::Pad;
+            } else if name == "keyboard-empty" {
+                s.click(ui::Area::Clear, 0);
+                s.input = Input::Pad;
+            } else if name == "keyboard-keys" {
+                s.typed("Community Edition De");
             } else if name == "keyboard-mouse" {
                 s.pointer();
             }
@@ -478,6 +492,24 @@ fn the_keyboard_fits_every_window() {
         );
     }
     // The caret is behind the name, also when the name is longer than the field.
+    // DONE is grey without a name.
+    for (w, h) in [(1280, 720), (390, 844)] {
+        let brightest = |name: &str| {
+            let u = rs3_launcher::scale::unit(w as f32, h as f32);
+            let p = shot(Screen::Mods, &mut state("keyboard-done"), w, h);
+            let (left, right) = columns(&p, w / 4..w, h / 2..h, CYAN).expect("brackets");
+            let last = (h / 2..h).rev().find(|y| near(at(&p, right, *y), CYAN, 12));
+            let (last, inside) = (last.expect("brackets"), (8.0 * u) as u32);
+            let p = shot(Screen::Mods, &mut state(name), w, h);
+            // The word, left of the button's sign.
+            let xs = left + inside..left + (right - left) / 2;
+            xs.flat_map(|x| (last - 3 * inside..last - inside).map(move |y| (x, y)))
+                .map(|(x, y)| at(&p, x, y)[0])
+                .max()
+        };
+        assert!(brightest("keyboard") > Some(220), "{w}x{h}");
+        assert!(brightest("keyboard-empty") < Some(170), "{w}x{h}");
+    }
     for (w, h, field) in [(1280, 720, 346..832), (390, 844, 40..249)] {
         // It blinks: half a second on, half a second off.
         let seen = (0..15).any(|_| {

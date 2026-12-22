@@ -586,7 +586,8 @@ impl State {
         self.pad = Some(pad);
     }
 
-    /// The pad in use is gone. The focus stays, and the hints show keys.
+    /// The pad in use is gone, or the pads were closed for the game. The focus stays, and the
+    /// hints show keys.
     pub fn pad_unplugged(&mut self) {
         self.pad = None;
         if self.input == Input::Pad {
@@ -909,20 +910,27 @@ impl State {
         let Some(e) = &self.entry else {
             return ui::EntryView::default();
         };
-        let pad = self.input == Input::Pad;
         let key = |k: osk::GridKey| {
-            let (label, button) = match k.does {
-                Does::Type(a, b) => (if e.shift { b } else { a }.to_string(), ""),
-                Does::Shift => ("SHIFT".into(), ""),
-                Does::Space => ("SPACE".into(), "Y"),
-                Does::Delete => ("DELETE".into(), "X"),
-                Does::Done => ("DONE".into(), MENU),
+            // With the pad's button and the keyboard's key that do the same.
+            let (label, button, cap) = match k.does {
+                Does::Type(a, b) => (if e.shift { b } else { a }.to_string(), "", ""),
+                Does::Shift => ("SHIFT".into(), "", ""),
+                Does::Space => ("SPACE".into(), "Y", ""),
+                Does::Delete => ("DELETE".into(), "X", ""),
+                Does::Cancel => ("CANCEL".into(), "B", "Esc"),
+                Does::Done => ("DONE".into(), MENU, "Enter"),
             };
             ui::GridKeyView {
                 label: label.into(),
                 letter: matches!(k.does, Does::Type(..)),
                 on: k.does == Does::Shift && e.shift,
-                button: pad_key(if pad { button } else { "" }),
+                off: k.does == Does::Done && !e.can_save(),
+                button: match self.input {
+                    Input::Pad => pad_key(button),
+                    // The wide layout has them in its hint row, and little room here.
+                    Input::Keys if self.stacked => cap_key(cap),
+                    _ => ui::Key::default(),
+                },
                 row: k.row as i32,
                 col: k.col as i32,
                 span: k.span as i32,
@@ -1183,10 +1191,7 @@ impl State {
             let of = if pad { face } else { keys };
             let key = |label: &&str| match pad {
                 true => pad_key(label),
-                false => ui::Key {
-                    kind: ui::KeyKind::Cap,
-                    label: (*label).into(),
-                },
+                false => cap_key(label),
             };
             ui::Hint {
                 keys: model(of.iter().map(key).collect()),
@@ -1218,6 +1223,7 @@ impl State {
                             Does::Shift => "Shift",
                             Does::Space => "Space",
                             Does::Delete => "Delete",
+                            Does::Cancel => "Cancel",
                             Does::Done => "Done",
                         },
                         _ => "Select",
@@ -1288,6 +1294,14 @@ impl State {
 
 /// The Menu button's sign.
 const MENU: &str = "\u{2261}";
+
+/// A key of the keyboard.
+fn cap_key(label: &str) -> ui::Key {
+    ui::Key {
+        kind: ui::KeyKind::Cap,
+        label: label.into(),
+    }
+}
 
 /// A button of the pad, by its name; `+` is the D-pad.
 fn pad_key(button: &str) -> ui::Key {

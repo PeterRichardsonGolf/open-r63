@@ -84,6 +84,11 @@ export component App inherits Window {
 
     /// The window is the one in use: a pad's presses are for it.
     out property <bool> active: keys.has-focus || (Shown.entry.open && Logic.field-active);
+    changed active => {
+        if (self.active) {
+            Logic.in-front();
+        }
+    }
     property <bool> writing: Shown.entry.open;
     changed writing => {
         if (!self.writing) {

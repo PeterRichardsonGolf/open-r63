@@ -541,24 +541,24 @@ fn a_pad_does_nothing_while_the_window_is_in_the_background() {
     assert_eq!(seen(&d.state, &[]), "Home Zombies List0");
 }
 
-/// The pads are closed for the game and opened again after it.
+/// The pads are closed for the game and opened again after it. Until then there are only keys.
 #[test]
-fn after_the_game_the_pad_is_still_the_one_in_use() {
+fn after_the_game_the_next_press_brings_the_pad_back() {
     let mut d = Desk::new(home(), &[DUALSENSE]);
     d.press(Btn::DDown);
     d.pads.closed();
+    d.state.pad_unplugged();
+    assert_eq!(first_hint(&d), "Enter");
     d.connected[0].0 = 9;
     // The button that left the game is still down.
     assert_eq!(d.hold(0, &[Btn::South]), []);
     assert_eq!(d.look(), []);
+    d.hold(0, &[]);
+    assert_eq!(first_hint(&d), "Enter", "not before it is pressed");
+    d.press(Btn::DUp);
     assert_eq!(first_hint(&d), "A");
     assert!(d.state.shapes());
-    d.hold(0, &[]);
-    assert_eq!(d.look(), []);
-    d.pads.closed();
-    d.connected.clear();
-    d.look();
-    assert_eq!(first_hint(&d), "Enter", "it was unplugged during the game");
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
 }
 
 // ---- A pad that the game cannot use
@@ -634,6 +634,14 @@ fn rename() -> TextAsk {
     }
 }
 
+/// The number of a wide key of the on-screen keyboard.
+fn wide(d: &Desk, label: &str) -> usize {
+    let keys = d.state.entry_view().keys;
+    keys.iter()
+        .position(|k| k.label == label)
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
 fn written(text: &str) -> [Effect; 1] {
     [Effect::Written(text.into())]
 }
@@ -645,7 +653,7 @@ fn the_on_screen_keyboard_with_a_pad() {
     d.state.ask_text(rename());
     let text = |d: &Desk| d.state.entry_view().text.to_string();
     let v = d.state.entry_view();
-    assert_eq!(v.keys.row_count(), 44);
+    assert_eq!(v.keys.row_count(), 45);
     assert_eq!(v.text, "Community Edition", "the name it has");
     let hints: Vec<String> = d.state.hints().iter().map(|h| h.text.to_string()).collect();
     assert_eq!(hints, ["Type", "Delete", "Space", "Done", "Cancel"]);
@@ -702,14 +710,76 @@ fn the_on_screen_keyboard_opens_after_pad_input_only() {
     assert_eq!(d.state.entry_view().keys.row_count(), 0);
     d.press(Btn::South);
     let v = d.state.entry_view();
-    assert_eq!(v.keys.row_count(), 44, "now it does");
+    assert_eq!(v.keys.row_count(), 45, "now it does");
     assert_eq!(v.text, "Community Edition", "and types nothing yet");
     // Its keys can be clicked, and it stays for that.
     d.state.pointer();
     d.state.click(Area::Key, 0);
     assert_eq!(d.state.entry_view().text, "Community Edition1");
     d.state.click(Area::Clear, 0);
-    assert_eq!(d.state.click(Area::Key, 43), [], "no empty name");
+    let done = wide(&d, "DONE");
+    assert_eq!(d.state.click(Area::Key, done), [], "no empty name");
     d.state.typed("Z");
-    assert_eq!(d.state.click(Area::Key, 43), written("Z"));
+    assert_eq!(d.state.click(Area::Key, done), written("Z"));
+}
+
+#[test]
+fn done_is_off_while_there_is_no_name() {
+    for stacked in [false, true] {
+        let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+        d.state.set_stacked(stacked);
+        d.press(Btn::DDown);
+        d.state.ask_text(rename());
+        let off = |d: &Desk| {
+            let keys = d.state.entry_view().keys;
+            let off = keys.iter().filter(|k| k.off);
+            off.map(|k| k.label.to_string()).collect::<Vec<_>>()
+        };
+        assert!(off(&d).is_empty());
+        d.state.click(Area::Clear, 0);
+        assert_eq!(off(&d), ["DONE"], "stacked: {stacked}");
+        d.press(Btn::North);
+        assert_eq!(off(&d), ["DONE"], "a space is no name");
+        d.state.typed("Z");
+        assert!(off(&d).is_empty());
+    }
+}
+
+#[test]
+fn the_on_screen_keyboard_has_a_cancel_key() {
+    use Btn::{DDown, DRight};
+    for (stacked, way) in [(false, [DDown, DDown, DRight]), (true, [DDown; 3])] {
+        let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+        d.state.set_stacked(stacked);
+        d.press(DDown);
+        d.state.ask_text(rename());
+        let cancel = wide(&d, "CANCEL");
+        let shown = |d: &Desk| {
+            let key = d.state.entry_view().keys.row_data(cancel).unwrap();
+            key.button.label.to_string()
+        };
+        assert_eq!(shown(&d), "B");
+        for b in way {
+            d.press(b);
+        }
+        assert_eq!(d.state.focus().index as usize, cancel);
+        assert_eq!(d.press(Btn::South), []);
+        assert!(!d.state.entry_view().open, "stacked: {stacked}");
+
+        d.state.ask_text(rename());
+        d.state.typed("Z");
+        assert_eq!(shown(&d), if stacked { "Esc" } else { "" });
+        let hints = d.state.hints();
+        let last = hints.last().unwrap().keys.row_data(0).unwrap();
+        assert_eq!(last.label, "Esc");
+        d.state.pointer();
+        assert_eq!(shown(&d), "");
+        assert_eq!(d.state.click(Area::Key, cancel), []);
+        assert!(!d.state.entry_view().open);
+
+        d.state.input = Input::Pad;
+        d.state.ask_text(rename());
+        assert_eq!(d.key(key(Key::Escape)), []);
+        assert!(!d.state.entry_view().open);
+    }
 }

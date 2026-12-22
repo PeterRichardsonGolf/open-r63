@@ -4,7 +4,7 @@
 use rs3_pad::menu::Act;
 
 /// What the player is asked to write.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TextAsk {
     pub title: String,
     /// Under the field.
@@ -15,6 +15,18 @@ pub struct TextAsk {
     pub limit: usize,
 }
 
+impl Default for TextAsk {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            note: String::new(),
+            text: String::new(),
+            // Enough for a name. With none it would take no letter at all.
+            limit: 40,
+        }
+    }
+}
+
 /// What a key of the on-screen keyboard does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Does {
@@ -23,6 +35,7 @@ pub enum Does {
     Shift,
     Space,
     Delete,
+    Cancel,
     Done,
 }
 
@@ -59,11 +72,17 @@ pub fn keys(stacked: bool) -> Vec<GridKey> {
         }
     }
     let places = if stacked {
-        [(4, 0, 5), (4, 5, 5), (5, 0, 5), (5, 5, 5)]
+        [(4, 0, 2), (4, 2, 4), (4, 6, 4), (5, 0, 5), (5, 5, 5)]
     } else {
-        [(4, 0, 2), (4, 2, 4), (4, 6, 2), (4, 8, 2)]
+        [(4, 0, 2), (4, 2, 2), (4, 4, 2), (4, 6, 2), (4, 8, 2)]
     };
-    let wide = [Does::Shift, Does::Space, Does::Delete, Does::Done];
+    let wide = [
+        Does::Shift,
+        Does::Space,
+        Does::Delete,
+        Does::Cancel,
+        Does::Done,
+    ];
     out.extend(
         wide.into_iter()
             .zip(places)
@@ -220,6 +239,7 @@ impl Entry {
                 Some(Does::Shift) => self.shift = !self.shift,
                 Some(Does::Space) => self.write(' '),
                 Some(Does::Delete) => self.delete(),
+                Some(Does::Cancel) => return Outcome::Cancelled,
                 Some(Does::Done) => return self.done(),
                 None => {}
             },
@@ -412,6 +432,15 @@ mod tests {
             Entry::new(ask("a"), false).act(Act::Back, true, false),
             Outcome::Cancelled
         );
+    }
+
+    #[test]
+    fn without_a_limit_of_its_own_it_takes_a_name() {
+        let mut e = Entry::new(TextAsk::default(), true);
+        e.press(Place::Key(letter('z')));
+        assert_eq!(e.text, "Z");
+        e.typed("Community Edition");
+        assert_eq!(e.text, "Community Edition");
     }
 
     #[test]

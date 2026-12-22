@@ -49,6 +49,8 @@ export global Logic {
     callback page(index: int);
     /// The pointer is here, in the window.
     callback pointer(x: length, y: length);
+    /// The window is the active one again.
+    callback in-front();
     /// The window went to the other layout.
     callback layout();
 }

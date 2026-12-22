@@ -62,6 +62,16 @@ fn any_pad_is_read_plugged_and_unplugged() {
         assert_eq!(of(second).1.kind, PadKind::SteamController);
         assert!(of(second).1.game_supports);
         assert_eq!(of(second).2.edges.len(), 1, "only its own");
+        // Another Steam Controller: its keys and mouse are looked for too.
+        let looks = pads.lizard.looks;
+        assert!(looks > 0);
+        let third = plug(0x28DE, 0x1302);
+        pads.poll();
+        assert_eq!(pads.lizard.looks, looks + 1);
+        // SAFETY: a virtual pad of ours.
+        unsafe {
+            joy::SDL_DetachVirtualJoystick(third);
+        }
 
         // SAFETY: both ids are virtual pads of ours.
         unsafe {

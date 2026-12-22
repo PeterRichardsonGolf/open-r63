@@ -198,7 +198,9 @@ struct Launcher {
     playing: Cell<bool>,
     pointer: Cell<Pointer>,
     pads: RefCell<Pads>,
-    /// The open pads. They are closed while the game runs, which has its own.
+    /// The open pads. They are closed while the game runs: they are the game's then. So a pad
+    /// alone cannot answer a dialog that this window shows during a game; that takes the mouse or
+    /// the keyboard, and the hints show keys.
     reader: RefCell<Option<Box<dyn PadReader>>>,
     pad_timer: Timer,
     /// The pads' clock.
@@ -210,6 +212,9 @@ struct Launcher {
 /// How often the pads are read, and how often it is looked for one when there is none.
 const PAD_IN_USE: Duration = Duration::from_millis(8);
 const PAD_AWAITED: Duration = Duration::from_millis(500);
+/// The same while another window is in front, or this one is hidden: nothing is done then with
+/// what they say.
+const PAD_IN_BACKGROUND: Duration = Duration::from_millis(250);
 
 /// Where the pointer was last seen since the window opened.
 #[derive(Clone, Copy, Default)]
@@ -307,6 +312,12 @@ impl Launcher {
             true
         });
         let l = Rc::downgrade(self);
+        logic.on_in_front(move || {
+            if let Some(l) = l.upgrade() {
+                l.hear_pads();
+            }
+        });
+        let l = Rc::downgrade(self);
         logic.on_typed(move |text| {
             let Some(l) = l.upgrade() else { return text };
             let text = l.state.borrow_mut().typed(&text);
@@ -356,8 +367,6 @@ impl Launcher {
     fn open_pads(self: &Rc<Self>) {
         self.reader.replace((self.work.pads)());
         if self.reader.borrow().is_none() {
-            // Also when they were open before the game.
-            self.change(State::pad_unplugged);
             return;
         }
         let l = Rc::downgrade(self);
@@ -373,14 +382,18 @@ impl Launcher {
         self.pad_timer.stop();
         self.reader.replace(None);
         self.pads.borrow_mut().closed();
+        self.change(State::pad_unplugged);
     }
 
     fn hear_pads(self: &Rc<Self>) {
         let Some(polled) = self.reader.borrow_mut().as_mut().map(|r| r.poll()) else {
             return;
         };
+        let active = self.view.app.get_active() && !self.view.app.window().is_minimized();
         let every = if polled.is_empty() {
             PAD_AWAITED
+        } else if !active {
+            PAD_IN_BACKGROUND
         } else {
             PAD_IN_USE
         };
@@ -388,7 +401,6 @@ impl Launcher {
             self.pad_timer.set_interval(every);
         }
         let now = self.since.elapsed().as_secs_f64();
-        let active = self.view.app.get_active();
         let heard = self.pads.borrow_mut().hear(now, &polled, active);
         for h in heard {
             match h {
@@ -735,6 +747,7 @@ mod tests {
             ..FAILS
         };
         let l = launcher(quits, d.path());
+        l.listen();
         l.view
             .app
             .window()
@@ -746,6 +759,12 @@ mod tests {
         l.hear_pads();
         assert!(l.playing.get() && l.reader.borrow().is_none());
         l.hear_pads();
+        // No pad can answer what is shown now, so nothing says it could.
+        l.second_start();
+        let title = l.state.borrow().dialog_view().title;
+        assert_eq!(title, "THE GAME IS ALREADY RUNNING");
+        assert_eq!(l.state.borrow().input, Input::Keys);
+        l.input(|s| s.act(Act::Back, Input::Keys));
         answer_of(&events, "a game");
         assert!(!l.playing.get() && !l.state.borrow().dialog_view().open);
         assert_eq!(opened_and_closed(), (2, 1), "opened again");
@@ -754,13 +773,25 @@ mod tests {
         // In the background they are not listened to.
         HELD.store(0, Relaxed);
         l.hear_pads();
-        l.view
-            .app
-            .window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assert_eq!(l.state.borrow().input, Input::Keys, "until it is pressed");
+        HELD.store(Btn::DRight.bit(), Relaxed);
+        l.hear_pads();
+        assert_eq!(l.state.borrow().input, Input::Pad);
+        assert_eq!(l.pad_timer.interval(), PAD_IN_USE);
+        let window_active = |on| {
+            let w = l.view.app.window();
+            w.dispatch_event(WindowEvent::WindowActiveChanged(on));
+        };
+        window_active(false);
+        slint::platform::update_timers_and_animations();
         HELD.store(Btn::RShoulder.bit(), Relaxed);
         l.hear_pads();
         assert_eq!(l.state.borrow().screen, Screen::Home);
+        assert_eq!(l.pad_timer.interval(), Duration::from_millis(250));
+        // In front again they are looked at at once.
+        window_active(true);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(l.pad_timer.interval(), PAD_IN_USE);
         LAUNCHER.set(None);
     }
 
@@ -858,6 +889,43 @@ mod tests {
             press(Key::UpArrow.into());
             assert!(l.view.app.get_active());
         }
+        // A key that is held since before the field was there.
+        let event = |e: WindowEvent| {
+            l.view.app.window().dispatch_event(e);
+            settle();
+        };
+        for pad in [false, true] {
+            for text in [Key::Return.into(), SharedString::from(" ")] {
+                // It answered a dialog.
+                l.input(|s| s.act(Act::AskQuit, Input::Keys));
+                settle();
+                event(WindowEvent::KeyPressed { text: text.clone() });
+                assert!(!l.state.borrow().dialog_view().open);
+                ask(pad);
+                for _ in 0..3 {
+                    event(WindowEvent::KeyPressRepeated { text: text.clone() });
+                }
+                assert_eq!((view().open, view().text.as_str()), (true, "Zombies"));
+                event(WindowEvent::KeyReleased { text });
+                // One that is pressed in the field repeats there.
+                let text = SharedString::from(" ");
+                event(WindowEvent::KeyPressed { text: text.clone() });
+                event(WindowEvent::KeyPressRepeated { text: text.clone() });
+                event(WindowEvent::KeyReleased { text });
+                assert_eq!(view().text, "Zombies  ");
+                press(Key::Return.into());
+                assert!(!view().open);
+            }
+        }
+        // CLEAR with a held Space gives the field back, and nothing is written in it.
+        ask(false);
+        press(Key::Tab.into());
+        event(WindowEvent::KeyPressed { text: " ".into() });
+        event(WindowEvent::KeyPressRepeated { text: " ".into() });
+        assert_eq!((view().typing, view().text.as_str()), (true, ""));
+        event(WindowEvent::KeyReleased { text: " ".into() });
+        press(Key::Escape.into());
+
         ask(false);
         press(Key::Escape.into());
         assert!(!view().open);

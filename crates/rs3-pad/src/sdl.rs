@@ -368,7 +368,8 @@ impl SdlPad {
 pub struct MenuPads {
     pads: Vec<MenuPad>,
     /// Held while a Steam Controller is open, or its presses would come as keys too.
-    lizard: Option<crate::lizard::LizardGrab>,
+    pub lizard: crate::lizard::LizardHold,
+    since: std::time::Instant,
     pump: sdl3::EventPump,
     gamepads: sdl3::GamepadSubsystem,
     // SDL goes last.
@@ -393,7 +394,8 @@ impl MenuPads {
         let gamepads = sdl.gamepad().map_err(|e| e.to_string())?;
         let mut pads = Self {
             pads: Vec::new(),
-            lizard: None,
+            lizard: Default::default(),
+            since: std::time::Instant::now(),
             pump: sdl.event_pump().map_err(|e| e.to_string())?,
             gamepads,
             _sdl: sdl,
@@ -439,15 +441,9 @@ impl MenuPads {
     }
 
     fn hold_lizard(&mut self) {
-        let steam = self
-            .pads
-            .iter()
-            .any(|p| p.now.kind == PadKind::SteamController);
-        if steam && self.lizard.is_none() {
-            self.lizard = Some(crate::lizard::LizardGrab::grab());
-        } else if !steam {
-            self.lizard = None;
-        }
+        let steam = |p: &&MenuPad| p.now.kind == PadKind::SteamController;
+        let pads: Vec<u32> = self.pads.iter().filter(steam).map(|p| p.id.raw()).collect();
+        self.lizard.keep(self.since.elapsed().as_secs_f64(), &pads);
     }
 
     /// The pads that are connected, each with a number that it keeps while it is, and what they
@@ -472,15 +468,11 @@ impl MenuPads {
                 _ => {}
             }
         }
-        let before = self.pads.len();
         self.pads.retain(|p| p.pad.connected());
-        let changed = self.pads.len() != before || !added.is_empty();
         for id in added {
             self.add(id);
         }
-        if changed {
-            self.hold_lizard();
-        }
+        self.hold_lizard();
         let state = |p: &MenuPad| PadState {
             lx: axis(&p.pad, Axis::LeftX),
             ly: axis(&p.pad, Axis::LeftY),

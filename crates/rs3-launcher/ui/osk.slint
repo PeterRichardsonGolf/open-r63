@@ -1,4 +1,4 @@
-import { Area, Button, FocusFrame, Hit, Key, KeyCap, Logic, Panel, Veil } from "components.slint";
+import { Area, Button, FocusFrame, Hit, Key as PadKey, KeyCap, Logic, Panel, Veil } from "components.slint";
 import { Caps, Line, Para, Theme } from "theme.slint";
 
 /// A key of the on-screen keyboard. The grid is ten columns wide.
@@ -7,8 +7,10 @@ export struct GridKeyView {
     letter: bool,
     /// SHIFT, while it holds.
     on: bool,
-    /// The pad's button that does the same; no label for none.
-    button: Key,
+    /// It does nothing now.
+    off: bool,
+    /// The pad's button or the key that does the same; no label for none.
+    button: PadKey,
     row: int,
     col: int,
     span: int,
@@ -31,20 +33,22 @@ component GridKey inherits Rectangle {
     in property <GridKeyView> key;
     in property <bool> focused;
     callback clicked();
-    property <color> colour: root.focused || root.key.on || hit.has-hover ? Theme.cyan : Theme.white;
+    property <color> colour: root.key.off ? #96A0B0
+        : root.focused || root.key.on || hit.has-hover ? Theme.cyan : Theme.white;
 
     accessible-role: AccessibleRole.button;
     accessible-label: root.key.label;
+    accessible-enabled: !root.key.off;
     accessible-action-default => { root.clicked(); }
 
-    background: #1E2A3CE6;
+    background: root.key.off ? #0E121CAA : #1E2A3CE6;
     FocusFrame {
         focused: root.focused;
         plate: #81D1EF3C;
     }
     Rectangle {
         border-width: Theme.line(1);
-        border-color: root.focused || root.key.on ? Theme.cyan : #708098;
+        border-color: root.key.off ? #566276 : root.focused || root.key.on ? Theme.cyan : #708098;
     }
     if root.key.letter: Line {
         width: 100%;
@@ -64,9 +68,13 @@ component GridKey inherits Rectangle {
             colour: root.colour;
             accessible-role: AccessibleRole.none;
         }
-        if root.key.button.label != "": KeyCap { key: root.key.button; }
+        if root.key.button.label != "": KeyCap {
+            key: root.key.button;
+            opacity: root.key.off ? 0.5 : 1;
+        }
     }
     hit := Hit {
+        enabled: !root.key.off;
         clicked => { root.clicked(); }
     }
 }
@@ -111,6 +119,9 @@ component Field inherits Rectangle {
         property <length> offset;
         /// Where the caret is, in design pixels.
         property <float> caret;
+        /// Space was pressed here. One that is held since before the field had the keys is not
+        /// written.
+        property <bool> space;
         // A long text moves so that the caret stays in view.
         function follow() {
             if (self.caret * Theme.px(1) + self.offset < 0) {
@@ -138,6 +149,19 @@ component Field inherits Rectangle {
                 // What is too long is cut.
                 root.keep(Logic.typed(self.text));
             }
+            // A held Enter saves nothing: it may be the one that opened the field.
+            key-pressed(e) => {
+                if (e.text == " " && !e.repeat) {
+                    view.space = true;
+                }
+                return e.repeat && (e.text == Key.Return || (e.text == " " && !view.space)) ? accept : reject;
+            }
+            key-released(e) => {
+                if (e.text == " ") {
+                    view.space = false;
+                }
+                return reject;
+            }
             accepted => { Logic.written(); }
             cursor-position-changed(at) => {
                 view.caret = at.x / Theme.px(1);
@@ -145,6 +169,7 @@ component Field inherits Rectangle {
             }
             changed has-focus => {
                 Logic.field-active = self.has-focus;
+                view.space = false;
                 // By a click.
                 if (self.has-focus && !root.typing) {
                     Logic.click(Area.field, 0);
