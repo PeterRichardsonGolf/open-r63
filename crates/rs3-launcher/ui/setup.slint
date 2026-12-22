@@ -1,0 +1,917 @@
+// Setup: the steps at the left, the step that is on in the big panel. In the one-column layout
+// they stand one under the other and the page scrolls.
+
+import { Area, ButtonFlow, CapsItem, FocusFrame, Hit, Icon, Logic, Panel, PathText, Tag } from "components.slint";
+import { Focus, Pair } from "home.slint";
+import { Caps, Line, Native, Para, Theme } from "theme.slint";
+
+export struct Step { name: string, now: bool, past: bool, tick: bool, warning: string, note: string }
+export struct SetupRow {
+    name: string,
+    detail: string,
+    right: string,
+    tick: bool,
+    warn: bool,
+    selected: bool,
+    index: int,
+}
+/// Buttons that stand together. `first` is the number of the first one among all of the page.
+export struct ButtonGroup { labels: [string], off: [bool], primary: int, first: int }
+export struct TableRow {
+    name: string,
+    files: string,
+    size: string,
+    state: string,
+    /// Amber, after the name.
+    tag: string,
+    tick: bool,
+    quiet: bool,
+    warn: bool,
+    strong: bool,
+}
+/// `state-room`: the last column has a mark or a number (0), two or three words (1), or more (2).
+export struct SetupTable { title: string, columns: [string], rows: [TableRow], more: string, state-room: int }
+/// One of the things to do in order.
+export struct Task {
+    text: string,
+    note: string,
+    /// Beside its buttons.
+    beside: string,
+    under: string,
+    locked: bool,
+    off: bool,
+    tick: bool,
+    strong: bool,
+    has-bar: bool,
+    bar: float,
+    /// Not one of the numbered ones.
+    apart: bool,
+    buttons: ButtonGroup,
+}
+export struct SetupView {
+    done: bool,
+    lead-in: string,
+    steps: [Step],
+    files: [string],
+    back: string,
+    title: string,
+    lead: string,
+    intro: string,
+    help: string,
+    box-text: string,
+    box-amber: bool,
+    pairs: [Pair],
+    rows: [SetupRow],
+    /// The rows are the folders of the launcher's own list, from the `first` of `total`.
+    folders: bool,
+    first: int,
+    total: int,
+    todo: string,
+    bullets: [string],
+    /// The table and the tasks side by side.
+    work: bool,
+    table: SetupTable,
+    space: string,
+    space-amber: bool,
+    extra: [string],
+    after: string,
+    tasks: [Task],
+    foot: ButtonGroup,
+    boxed: ButtonGroup,
+    under-table: ButtonGroup,
+}
+
+/// A group of buttons; it says where the one with the focus is.
+component Buttons inherits Rectangle {
+    in property <ButtonGroup> group;
+    in property <float> high: 36;
+    in property <bool> spread;
+    /// The number of the button with the focus; -1 for none.
+    in property <int> focus-at: -1;
+    /// Goes up when it has to say it once more.
+    in property <int> again;
+    /// The top of the part that scrolls: what moves in it is brought into view once more.
+    in property <length> origin;
+    callback reveal(top: length, high: length);
+    property <length> place: root.at - root.origin;
+    property <int> here: root.focus-at - root.group.first;
+    property <bool> has: root.focus-at >= 0 && root.here >= 0 && root.here < root.group.labels.length;
+    property <length> at: self.absolute-position.y + flow.focus-y;
+    height: flow.wanted;
+    function tell() {
+        if (root.has) {
+            root.reveal(root.at, Theme.px(root.high));
+        }
+    }
+    changed focus-at => { root.tell(); }
+    changed has => { root.tell(); }
+    changed again => { root.tell(); }
+    changed place => { root.tell(); }
+    init => { root.tell(); }
+    flow := ButtonFlow {
+        width: root.width;
+        height: self.wanted;
+        labels: root.group.labels;
+        off: root.group.off;
+        primary-at: root.group.primary;
+        first: root.group.first;
+        high: root.high;
+        spread: root.spread;
+        focus-at: root.has ? root.here : -1;
+    }
+}
+
+component Bullets inherits VerticalLayout {
+    in property <[string]> lines;
+    spacing: Theme.px(7);
+    for line in root.lines: HorizontalLayout {
+        spacing: Theme.px(10);
+        Rectangle {
+            width: Theme.px(5);
+            Rectangle {
+                y: Theme.px(8);
+                width: Theme.px(5);
+                height: self.width;
+                background: Theme.label;
+            }
+        }
+        Para {
+            text: line;
+            size: 16;
+            pitch: 21;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+component StepsPanel inherits Panel {
+    in property <[Step]> steps;
+    in property <float> pitch: 38;
+    title: @tr("STEPS");
+    out property <length> wanted: root.strip-height + Theme.px(8) + root.steps.length * Theme.px(root.pitch);
+    for step[i] in root.steps: Rectangle {
+        x: Theme.px(6);
+        y: root.strip-height + Theme.px(4) + i * Theme.px(root.pitch);
+        width: root.width - 2 * Theme.px(6);
+        height: Theme.px(root.pitch);
+        background: step.now ? #81D1EF1A : transparent;
+        accessible-role: AccessibleRole.text;
+        accessible-label: (i + 1) + ". " + step.name + (step.warning != "" ? ", " + step.warning : step.note != "" ? ", " + step.note
+            : step.tick ? @tr(", done") : step.now ? @tr(", now") : "");
+        Line {
+            x: Theme.px(10);
+            width: Theme.px(20);
+            height: 100%;
+            text: i + 1;
+            size: 17;
+            font-weight: 700;
+            color: step.past ? Theme.white : Theme.rest;
+        }
+        Line {
+            x: Theme.px(32);
+            width: parent.width - self.x - side.width - Theme.px(16);
+            height: 100%;
+            text: step.name;
+            size: 17;
+            font-weight: 700;
+            color: step.past ? Theme.white : Theme.rest;
+        }
+        side := HorizontalLayout {
+            x: parent.width - self.width - Theme.px(10);
+            width: self.preferred-width;
+            spacing: Theme.px(5);
+            alignment: end;
+            if step.warning != "": VerticalLayout {
+                alignment: center;
+                Icon { size: 16; source: @image-url("icons/warning.svg"); colour: Theme.amber; }
+            }
+            if step.warning != "" || step.note != "": Line {
+                height: parent.height;
+                text: step.warning != "" ? step.warning : step.note;
+                size: 16;
+                font-weight: step.warning != "" ? 700 : 400;
+                color: step.warning != "" ? Theme.amber : Theme.muted;
+            }
+            if step.tick && step.warning == "": VerticalLayout {
+                alignment: center;
+                Icon { size: 15; source: @image-url("icons/tick.svg"); }
+            }
+        }
+    }
+}
+
+component FilesPanel inherits Panel {
+    in property <[string]> lines;
+    title: @tr("YOUR FILES");
+    out property <length> wanted: root.strip-height + Theme.px(26) + words.preferred-height;
+    words := Bullets {
+        x: Theme.px(16);
+        y: root.strip-height + Theme.px(13);
+        width: root.width - 2 * Theme.px(16);
+        height: self.preferred-height;
+        lines: root.lines;
+    }
+}
+
+/// A message about the whole page: amber when the player has something to do about it.
+component Note inherits Rectangle {
+    in property <string> text;
+    in property <bool> amber;
+    in property <bool> strong: !root.amber;
+    background: root.amber ? Theme.amber-fill : #28384C80;
+    border-width: Theme.line(1);
+    border-color: root.amber ? Theme.amber : Theme.frame;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    HorizontalLayout {
+        padding: Theme.px(8);
+        spacing: Theme.px(6);
+        VerticalLayout {
+            alignment: start;
+            padding-top: Theme.px(3);
+            Icon {
+                size: 15;
+                source: root.amber ? @image-url("icons/warning.svg") : @image-url("icons/tick.svg");
+                colour: root.amber ? Theme.amber : Theme.white;
+            }
+        }
+        Para {
+            text: root.text;
+            size: 16;
+            pitch: 21;
+            font-weight: root.strong ? 700 : 400;
+            color: root.amber ? Theme.amber-text : Theme.white;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+component Caption inherits Caps {
+    size: 16;
+    colour: Theme.muted;
+}
+
+/// A caption at the left of its box.
+component LeftCaption inherits Rectangle {
+    in property <string> text;
+    height: Theme.px(24);
+    Caption {
+        x: 0;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.text;
+    }
+}
+
+component RightCaption inherits Rectangle {
+    in property <string> text;
+    Caption {
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.text;
+    }
+}
+
+component Table inherits VerticalLayout {
+    in property <SetupTable> table;
+    property <length> state-w: root.table.state-room == 2 ? Theme.px(Theme.stacked ? 130 : 210)
+        : Theme.px(root.table.state-room == 1 ? 88 : 52);
+    /// In the one column the words need the room of the file counts.
+    property <bool> counts: root.numbers && (root.table.state-room == 0 || !Theme.stacked);
+    property <bool> numbers: root.table.columns.length > 1 && root.table.columns[1] != "";
+    property <length> files-w: root.counts ? Theme.px(root.table.state-room == 1 ? 46 : 54) : 0px;
+    property <length> size-w: root.numbers ? Theme.px(84) : 0px;
+    HorizontalLayout {
+        height: Theme.px(26);
+        LeftCaption { horizontal-stretch: 1; height: Theme.px(26); text: root.table.columns.length > 0 ? root.table.columns[0] : ""; }
+        RightCaption { width: root.files-w; text: root.counts ? root.table.columns[1] : ""; }
+        RightCaption { width: root.size-w; text: root.numbers ? root.table.columns[2] : ""; }
+        RightCaption { width: root.state-w; text: root.table.columns.length > 3 ? root.table.columns[3] : ""; }
+    }
+    Rectangle { height: 1phx; background: #96A4BA; }
+    for row in root.table.rows: Rectangle {
+        height: Theme.px(26);
+        accessible-role: AccessibleRole.text;
+        accessible-label: row.name + ", " + row.files + ", " + row.size + (row.tick ? @tr(", done") : ", " + row.state + row.tag);
+        property <color> ink: row.quiet ? Theme.muted : Theme.white;
+        name := Line {
+            x: 0;
+            width: min(self.preferred-width, parent.width - root.files-w - root.size-w - root.state-w - Theme.px(6)
+                - (row.tag != "" ? tag.width + Theme.px(8) : 0px));
+            height: 100%;
+            text: row.name;
+            size: 16;
+            font-weight: row.strong ? 700 : 400;
+            color: parent.ink;
+        }
+        tag := HorizontalLayout {
+            visible: row.tag != "";
+            x: name.width + Theme.px(8);
+            width: self.preferred-width;
+            spacing: Theme.px(5);
+            VerticalLayout {
+                alignment: center;
+                Icon { size: 14; source: @image-url("icons/warning.svg"); colour: Theme.amber; }
+            }
+            Line { text: row.tag; size: 16; font-weight: 700; color: Theme.amber; }
+        }
+        Line {
+            x: parent.width - root.state-w - root.size-w - self.width;
+            width: root.files-w;
+            height: 100%;
+            visible: root.counts;
+            text: row.files;
+            size: 16;
+            font-weight: row.strong ? 700 : 400;
+            horizontal-alignment: right;
+            color: parent.ink;
+        }
+        Line {
+            x: parent.width - root.state-w - self.width;
+            width: root.size-w;
+            height: 100%;
+            text: row.size;
+            size: 16;
+            font-weight: row.strong ? 700 : 400;
+            horizontal-alignment: right;
+            color: parent.ink;
+        }
+        if row.tick: Icon {
+            x: parent.width - self.width;
+            size: 14;
+            source: @image-url("icons/tick.svg");
+        }
+        if !row.tick && row.state != "": state := Line {
+            x: parent.width - self.width;
+            width: min(self.preferred-width, parent.width - name.width);
+            height: 100%;
+            text: row.state;
+            size: 16;
+            font-weight: row.warn ? 700 : 400;
+            color: row.warn ? Theme.amber : parent.ink;
+            if row.warn: Icon {
+                x: -self.width - Theme.px(5);
+                y: (parent.height - self.height) / 2;
+                size: 14;
+                source: @image-url("icons/warning.svg");
+                colour: Theme.amber;
+            }
+        }
+        if !row.strong: Rectangle { y: parent.height - 1phx; height: 1phx; background: Theme.rule; }
+    }
+    if root.table.more != "": Line {
+        height: Theme.px(28);
+        text: root.table.more;
+        size: 16;
+        color: Theme.muted;
+    }
+}
+
+component State inherits HorizontalLayout {
+    in property <SetupRow> entry;
+    height: Theme.px(23);
+    spacing: Theme.px(5);
+    alignment: start;
+    if root.entry.tick || root.entry.warn: VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 14;
+            source: root.entry.tick ? @image-url("icons/tick.svg") : @image-url("icons/warning.svg");
+            colour: root.entry.tick ? Theme.white : Theme.amber;
+        }
+    }
+    Line {
+        text: root.entry.right;
+        size: 16;
+        color: root.entry.warn ? Theme.amber : root.entry.tick ? Theme.white : Theme.muted;
+    }
+}
+
+/// A folder of the game, or one of the launcher's own list.
+component Choice inherits Rectangle {
+    in property <SetupRow> entry;
+    in property <bool> focused;
+    in property <bool> folder;
+    callback reveal(top: length, high: length);
+    height: root.folder ? Theme.px(32) : words.preferred-height + 2 * Theme.px(8);
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.entry.name + " " + root.entry.detail + " " + root.entry.right;
+    accessible-item-selected: root.entry.selected;
+    accessible-action-default => { Logic.click(Area.list, root.entry.index); }
+    init => {
+        if (root.focused) {
+            root.reveal(self.absolute-position.y, self.height);
+        }
+    }
+    property <color> ink: root.focused || hit.has-hover ? Theme.cyan : Theme.white;
+    if !root.folder: Rectangle { border-width: Theme.line(1); border-color: root.focused ? transparent : Theme.steel; }
+    FocusFrame { focused: root.focused; selected: root.entry.selected; }
+    hit := Hit {
+        clicked => { Logic.click(Area.list, root.entry.index); }
+        // Over the list of folders the wheel goes through it.
+        scroll-event(e) => {
+            if (!root.folder) {
+                return reject;
+            }
+            Logic.scroll(e.delta-y > 0 ? -3 : 3);
+            return accept;
+        }
+    }
+    if root.folder: Line {
+        x: Theme.px(12);
+        width: root.width - 2 * Theme.px(12);
+        height: 100%;
+        text: root.entry.name;
+        size: 17;
+        color: root.ink;
+    }
+    words := VerticalLayout {
+        visible: !root.folder;
+        x: Theme.px(14);
+        y: Theme.px(8);
+        width: root.width - 2 * Theme.px(14);
+        height: self.preferred-height;
+        spacing: Theme.px(1);
+        Line {
+            height: Theme.px(23);
+            text: root.entry.name;
+            size: 17;
+            font-weight: 700;
+            color: root.ink;
+        }
+        if Theme.stacked: State { entry: root.entry; }
+        PathText { text: root.entry.detail; }
+    }
+    if !Theme.stacked && !root.folder: State {
+        x: root.width - self.width - Theme.px(14);
+        y: Theme.px(8);
+        width: self.preferred-width;
+        entry: root.entry;
+    }
+}
+
+component TaskBox inherits Rectangle {
+    in property <[Task]> tasks;
+    in property <int> number;
+    in property <int> focus-at: -1;
+    in property <int> again;
+    in property <length> origin;
+    callback reveal(top: length, high: length);
+    property <bool> there: root.number < root.tasks.length;
+    property <Task> task: root.tasks[root.number];
+    property <bool> dim: root.task.locked || root.task.off;
+    property <length> in: root.task.apart ? 0px : Theme.px(22);
+    visible: root.there;
+    height: root.there ? all.preferred-height : 0px;
+    if root.there && !root.task.apart: Line {
+        x: 0;
+        y: 0;
+        width: Theme.px(18);
+        height: Theme.px(22);
+        text: root.number + 1;
+        size: 16;
+        font-weight: 700;
+        color: root.dim ? Theme.muted-off : Theme.white;
+    }
+    if root.task.apart && root.there: Rectangle { y: 0; height: 1phx; background: Theme.rule; }
+    all := VerticalLayout {
+        x: root.in;
+        y: 0;
+        width: root.width - root.in;
+        height: self.preferred-height;
+        spacing: Theme.px(5);
+        padding-top: root.task.apart ? Theme.px(10) : 0px;
+        padding-bottom: Theme.px(9);
+        if root.task.text != "": HorizontalLayout {
+            spacing: Theme.px(7);
+            alignment: start;
+            words := Para {
+                max-width: root.width - root.in - (root.task.locked || root.task.tick ? Theme.px(24) : 0px);
+                text: root.task.text;
+                size: 16;
+                pitch: 21;
+                font-weight: root.task.strong ? 700 : 400;
+                color: root.dim ? Theme.muted-off : Theme.white;
+            }
+            if root.task.locked || root.task.tick: VerticalLayout {
+                alignment: start;
+                padding-top: Theme.px(3);
+                Icon {
+                    size: 15;
+                    source: root.task.tick ? @image-url("icons/tick.svg") : @image-url("icons/lock.svg");
+                    colour: root.dim ? Theme.muted-off : Theme.white;
+                }
+            }
+        }
+        if root.task.note != "": Line {
+            height: Theme.px(20);
+            text: root.task.note;
+            size: 16;
+            color: Theme.muted-off;
+        }
+        if root.task.has-bar: Rectangle {
+            height: Theme.px(17);
+            border-width: Theme.line(1);
+            border-color: Theme.frame;
+            accessible-role: AccessibleRole.progress-indicator;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: 1;
+            accessible-value: root.task.bar;
+            Rectangle {
+                x: Theme.px(3);
+                y: Theme.px(3);
+                width: (parent.width - 2 * Theme.px(3)) * root.task.bar;
+                height: parent.height - 2 * Theme.px(3);
+                background: Theme.frame;
+            }
+        }
+        if root.task.under != "": Para { text: root.task.under; size: 16; pitch: 21; color: Theme.label; }
+        buttons := Buttons {
+            group: root.task.buttons;
+            focus-at: root.there ? root.focus-at : -1;
+            again: root.again;
+            origin: root.origin;
+            reveal(t, h) => { root.reveal(t, h); }
+        }
+        if root.task.beside != "": Line {
+            height: Theme.px(20);
+            text: root.task.beside;
+            size: 16;
+            color: root.task.off ? Theme.muted-off : Theme.label;
+        }
+    }
+}
+
+/// All of the big panel but the buttons at its foot.
+component Content inherits Rectangle {
+    in property <SetupView> view;
+    in property <int> button: -1;
+    in property <bool> row-focused;
+    in property <int> again;
+    callback reveal(top: length, high: length);
+    property <bool> beside: root.view.work && !Theme.stacked;
+    property <length> gap: Theme.px(24);
+    property <length> col-w: root.beside ? (root.width - root.gap) * 0.49 : root.width;
+    out property <length> wanted: root.beside ? max(left.y + left.height, right.y + right.height)
+        : root.view.work ? right.y + right.height : left.y + left.height;
+
+    top := VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: self.preferred-height;
+        spacing: Theme.px(8);
+        if root.view.lead != "": Para {
+            text: root.view.lead;
+            size: 22;
+            pitch: 28;
+            font-weight: 700;
+        }
+        if root.view.intro != "": Para {
+            text: root.view.intro;
+            size: root.view.work ? 16 : 17;
+            pitch: 22;
+        }
+    }
+    left := VerticalLayout {
+        x: 0;
+        y: top.height + (top.height > 0 ? Theme.px(root.view.work ? 6 : 12) : 0px);
+        width: root.col-w;
+        height: self.preferred-height;
+        spacing: Theme.px(10);
+        if !root.view.work && root.view.box-text != "": Note { text: root.view.box-text; amber: root.view.box-amber; strong: true; }
+        for pair in root.view.pairs: VerticalLayout {
+            HorizontalLayout {
+                spacing: Theme.px(12);
+                if !Theme.stacked: LeftCaption { width: Theme.px(142); text: pair.key; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    if Theme.stacked: LeftCaption { text: pair.key; }
+                    Para {
+                        text: pair.value;
+                        size: 16;
+                        pitch: 22;
+                        wrap: pair.key == "FOLDER" || pair.key == "FOUND AT" ? char-wrap : word-wrap;
+                    }
+                }
+            }
+        }
+        for row in root.view.rows: Choice {
+            entry: row;
+            folder: root.view.folders;
+            focused: root.row-focused && row.selected;
+            reveal(t, h) => { root.reveal(t, h); }
+        }
+        if root.view.folders && root.view.total > 0: Line {
+            height: Theme.px(20);
+            text: root.view.first + root.view.rows.length < root.view.total
+                ? @tr("{} more below", root.view.total - root.view.first - root.view.rows.length) : @tr("End of the list");
+            size: 16;
+            color: Theme.muted;
+        }
+        if root.view.todo != "": Rectangle { height: 1phx; background: Theme.rule; }
+        if root.view.todo != "": LeftCaption { text: root.view.todo; }
+        if root.view.bullets.length > 0: Bullets { lines: root.view.bullets; }
+        if root.view.table.rows.length > 0: VerticalLayout {
+            if root.view.table.title != "": LeftCaption { text: root.view.table.title; }
+            Table { table: root.view.table; }
+        }
+        if root.view.space != "" && root.view.space-amber: Note { text: root.view.space; amber: true; strong: true; }
+        if root.view.space != "" && !root.view.space-amber: HorizontalLayout {
+            spacing: Theme.px(8);
+            alignment: start;
+            Line { height: Theme.px(22); text: root.view.space; size: 16; color: Theme.label; }
+            VerticalLayout {
+                alignment: center;
+                Icon { size: 14; source: @image-url("icons/tick.svg"); }
+            }
+        }
+        if root.view.extra.length > 0: VerticalLayout {
+            for line in root.view.extra: Para { text: line; size: 16; pitch: 21; color: Theme.label; }
+        }
+        if root.view.after != "": Para { text: root.view.after; size: 16; pitch: 22; }
+        Buttons {
+            group: root.view.under-table;
+            focus-at: root.button;
+            again: root.again;
+            origin: root.absolute-position.y;
+            reveal(t, h) => { root.reveal(t, h); }
+        }
+    }
+    right := VerticalLayout {
+        visible: root.view.work;
+        x: root.beside ? root.col-w + root.gap : 0px;
+        y: root.beside ? left.y : left.y + left.height + Theme.px(8);
+        width: root.beside ? root.width - self.x : root.width;
+        height: root.view.work ? self.preferred-height : 0px;
+        spacing: Theme.px(8);
+        LeftCaption { text: @tr("DO THIS IN ORDER"); }
+        if root.view.work && root.view.box-text != "": Note { text: root.view.box-text; amber: root.view.box-amber; }
+        Buttons {
+            group: root.view.boxed;
+            high: 32;
+            focus-at: root.button;
+            again: root.again;
+            origin: root.absolute-position.y;
+            reveal(t, h) => { root.reveal(t, h); }
+        }
+        VerticalLayout {
+            t0 := TaskBox { tasks: root.view.tasks; number: 0; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
+            t1 := TaskBox { tasks: root.view.tasks; number: 1; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
+            t2 := TaskBox { tasks: root.view.tasks; number: 2; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
+            t3 := TaskBox { tasks: root.view.tasks; number: 3; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
+        }
+    }
+}
+
+/// The end: who the player can be now, with the game's own picture.
+component DoneContent inherits Rectangle {
+    in property <SetupView> view;
+    property <length> art: Theme.stacked ? 0px : Theme.px(230);
+    property <length> dx: Theme.stacked ? 0px : root.art + Theme.px(26);
+    out property <length> wanted: max(root.art, words.height);
+    if !Theme.stacked: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.art;
+        height: root.art;
+        background: #04060C96;
+        border-width: 1phx;
+        border-color: #96A4BA;
+        Image {
+            width: Theme.snap(root.art * 0.96);
+            height: self.width;
+            source: Native.emblem(Theme.count(self.width), Native.serial);
+        }
+    }
+    words := VerticalLayout {
+        x: root.dx;
+        y: -Theme.px(2);
+        width: root.width - root.dx;
+        height: self.preferred-height;
+        Para { text: root.view.lead; size: 32; pitch: 36; font-weight: 700; }
+        for pair in root.view.pairs: VerticalLayout {
+            padding-top: Theme.px(12);
+            LeftCaption { text: pair.key; }
+            Para { text: pair.value; size: 18; pitch: 23; }
+        }
+    }
+}
+
+export component SetupPage inherits Rectangle {
+    in property <SetupView> view;
+    in property <Focus> focus-on;
+    in property <bool> covered;
+    property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
+    property <length> top: root.view.done ? Theme.px(150) : Theme.px(98);
+    property <bool> shown: root.focus-on.shown && !root.covered;
+    property <int> button: root.shown && root.focus-on.area == Area.preview ? root.focus-on.index : -1;
+    property <bool> row-focused: root.shown && root.focus-on.area == Area.list;
+    property <bool> at-top: root.shown && root.focus-on.area == Area.add;
+    changed at-top => {
+        if (root.at-top) {
+            flick.content-y = 0;
+        }
+    }
+    property <string> stage: root.view.title;
+    property <int> again;
+    changed stage => {
+        flick.content-y = 0;
+        self.again += 1;
+    }
+    property <length> seen-h: flick.height;
+    changed seen-h => { self.again += 1; }
+    changed width => { self.again += 1; }
+
+    // For the tests: where the page is scrolled to, and how far it can be.
+    out property <length> scrolled: -flick.content-y;
+    out property <length> beyond: flick.content-height - flick.height;
+    out property <length> view-top: flick.y;
+    out property <length> view-end: flick.y + flick.height;
+
+    // Brings a part into view; `top` is where it is in the window.
+    function reveal(top: length, high: length) {
+        if (top - Theme.px(10) < flick.absolute-position.y) {
+            flick.content-y = min(0px, flick.content-y + flick.absolute-position.y - top + Theme.px(10));
+        } else if (top + high + Theme.px(10) > flick.absolute-position.y + flick.height) {
+            flick.content-y -= top + high + Theme.px(10) - flick.absolute-position.y - flick.height;
+        }
+    }
+
+    if !root.view.done: Line {
+        x: root.m;
+        y: Theme.px(34) - self.height / 2;
+        width: root.width - 2 * root.m - Theme.px(170);
+        height: Theme.px(24);
+        text: root.view.lead-in;
+        size: Theme.stacked ? 15 : 18;
+        color: Theme.label;
+    }
+    if !root.view.done: Caps {
+        x: root.width - self.width - Theme.px(Theme.stacked ? 12 : 20);
+        y: Theme.px(36) - self.height / 2;
+        width: self.preferred-width;
+        text: @tr("SETUP");
+        size: Theme.stacked ? 36 : 44;
+    }
+    if root.view.done: Caps {
+        x: root.m;
+        y: Theme.px(Theme.stacked ? 112 : 40) - self.height / 2;
+        width: self.preferred-width;
+        text: @tr("SETUP COMPLETE");
+        size: 26;
+        shadow: true;
+    }
+    if root.view.done && !Theme.stacked: Line {
+        x: root.m;
+        y: Theme.px(72) - self.height / 2;
+        width: min(self.preferred-width, root.width / 2);
+        height: Theme.px(24);
+        text: @tr("From here on the launcher uses your game's own art and font.");
+        size: 17;
+        color: Theme.label;
+    }
+
+    if !Theme.stacked: steps := StepsPanel {
+        x: root.m;
+        y: root.top;
+        width: Theme.px(300);
+        height: self.wanted + Theme.px(8);
+        pitch: root.view.done ? 34 : 38;
+        steps: root.view.steps;
+        FilesPanel {
+            x: 0;
+            y: parent.height + Theme.px(12);
+            width: parent.width;
+            height: root.height - Theme.px(124) - root.top - self.y;
+            lines: root.view.files;
+        }
+    }
+
+    property <length> main-x: Theme.stacked ? root.m : Theme.px(360);
+    property <length> main-w: root.width - root.m - root.main-x;
+    property <length> pad: Theme.stacked ? Theme.px(14) : Theme.px(20);
+    property <length> foot-h: root.view.foot.labels.length > 0 ? foot.height + Theme.px(root.view.done ? 20 : 22) : 0px;
+
+    panel := Panel {
+        visible: !Theme.stacked;
+        x: root.main-x;
+        y: root.top;
+        width: root.main-w;
+        height: root.height - Theme.px(124) - self.y;
+        title: root.view.title;
+        notch: true;
+    }
+    flick := Flickable {
+        x: root.main-x;
+        y: Theme.stacked ? (root.view.done ? Theme.px(134) : Theme.px(84)) : panel.y + panel.strip-height;
+        width: root.main-w;
+        height: Theme.stacked ? root.height - Theme.px(66) - self.y - root.foot-h
+            : panel.height - panel.strip-height - root.foot-h - Theme.line(1);
+        content-height: max(self.height, Theme.stacked ? files2.y + files2.height + Theme.px(6)
+            : root.view.done ? done.y + done.wanted + Theme.px(6) : content.y + content.wanted + Theme.px(12));
+
+        steps2 := StepsPanel {
+            visible: Theme.stacked;
+            y: Theme.px(4);
+            width: root.main-w;
+            height: self.wanted;
+            pitch: 30;
+            steps: root.view.steps;
+        }
+        panel2 := Panel {
+            visible: Theme.stacked;
+            y: steps2.y + steps2.height + Theme.px(12);
+            width: root.main-w;
+            height: self.strip-height + 2 * root.pad + (root.view.done ? done.wanted : content.wanted);
+            title: root.view.title;
+        }
+        content := Content {
+            visible: !root.view.done;
+            x: root.pad;
+            y: root.pad + (Theme.stacked ? panel2.y + panel2.strip-height : 0px);
+            width: root.main-w - 2 * root.pad;
+            height: self.wanted;
+            view: root.view;
+            button: root.button;
+            row-focused: root.row-focused;
+            again: root.again;
+            reveal(t, h) => { root.reveal(t, h); }
+        }
+        done := DoneContent {
+            visible: root.view.done;
+            x: root.pad;
+            y: content.y;
+            width: content.width;
+            height: self.wanted;
+            view: root.view;
+        }
+        help2 := Rectangle {
+            visible: Theme.stacked;
+            y: panel2.y + panel2.height + Theme.px(12);
+            width: root.main-w;
+            height: words.height + 2 * Theme.px(10);
+            background: #080C14B0;
+            border-width: Theme.line(1);
+            border-color: #70809A;
+            words := Para {
+                x: Theme.px(14);
+                y: Theme.px(10);
+                width: parent.width - 2 * Theme.px(14);
+                height: self.preferred-height;
+                text: root.view.help;
+                size: 16;
+                pitch: 21;
+            }
+        }
+        files2 := FilesPanel {
+            visible: Theme.stacked;
+            y: help2.y + help2.height + Theme.px(12);
+            width: root.main-w;
+            height: self.wanted;
+            lines: root.view.files;
+        }
+    }
+
+    foot := Buttons {
+        x: root.main-x + (Theme.stacked ? 0px : root.pad);
+        y: Theme.stacked ? root.height - Theme.px(62) - self.height : panel.y + panel.height - self.height - Theme.px(20);
+        width: root.main-w - (Theme.stacked ? 0px : 2 * root.pad);
+        high: 38;
+        spread: root.view.done;
+        group: root.view.foot;
+        focus-at: root.button;
+    }
+
+    if root.view.back != "": CapsItem {
+        x: root.m;
+        y: root.height - (Theme.stacked ? Theme.px(42) : Theme.px(79)) - self.height / 2;
+        width: self.preferred-width;
+        text: root.view.back;
+        size: Theme.stacked ? 20 : 24;
+        focused: root.shown && root.focus-on.area == Area.quit;
+        clicked => { Logic.click(Area.quit, 0); }
+    }
+    if !Theme.stacked: Rectangle {
+        x: root.m + Theme.px(150);
+        y: root.height - Theme.px(106);
+        width: root.width - root.m - self.x;
+        height: Theme.px(54);
+        background: #080C14B0;
+        border-width: Theme.line(1);
+        border-color: #70809A;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.view.help;
+        Para {
+            x: Theme.px(16);
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 2 * Theme.px(16);
+            height: min(self.preferred-height, Theme.px(42));
+            text: root.view.help;
+            size: 16;
+            pitch: 21;
+            max-lines: 2;
+        }
+    }
+}

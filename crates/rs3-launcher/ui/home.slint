@@ -30,6 +30,8 @@ export struct HomeView {
     notice-amber: bool,
     /// The game folder is missing.
     off: bool,
+    /// PLAY waits for work that is being done.
+    waits: bool,
     preview: Preview,
     help: Help,
 }
@@ -362,6 +364,7 @@ export component HomePage inherits Rectangle {
         width: Theme.stacked ? root.width - 2 * root.m : Theme.px(232);
         height: Theme.stacked ? Theme.px(92) - Theme.px(34) : Theme.px(106) - Theme.px(52);
         text: @tr("PLAY");
+        enabled: !root.view.waits;
         size: Theme.stacked ? 28 : 30;
         primary: true;
         focused: root.focus-on.shown && root.focus-on.area == Area.play;

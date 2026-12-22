@@ -31,12 +31,19 @@ slint = { version = "1.19.1", default-features = false, features = [
 # needs no fontconfig development files.
 fontique = { version = "0.12.0", features = ["fontconfig-dlopen"] }
 
-[target.'cfg(windows)'.dependencies]
+# The system's window for picking a folder. On Linux it asks the desktop's portal over D-Bus,
+# whose library it opens when the program runs.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = { version = "0.18.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 
 [build-dependencies]
 slint-build = "1.19.1"
 
 [dev-dependencies]
+# The numbers of the game's Core.dll, for made-up game folders.
+x86-jit = { path = "../x86-jit" }
 tempfile = "3"
 ue-package = { path = "../ue-package", features = ["testing"] }

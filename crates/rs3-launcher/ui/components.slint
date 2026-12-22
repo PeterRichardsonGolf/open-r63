@@ -51,6 +51,8 @@ export global Logic {
     callback pointer(x: length, y: length);
     /// The window is the active one again.
     callback in-front();
+    /// The wheel over a list of the program's: how many rows on.
+    callback scroll(rows: int);
     /// The window went to the other layout.
     callback layout();
 }
@@ -211,7 +213,14 @@ export component Button inherits Rectangle {
 /// of the box.
 export component ButtonFlow inherits Rectangle {
     in property <[string]> labels;
+    /// The ones that cannot be pressed; the one that is drawn as the main one; the number of the
+    /// first one when there are more on the page.
+    in property <[bool]> off;
+    in property <int> primary-at: -1;
+    in property <int> first;
     in property <float> high: 38;
+    /// The second of two stands at the right end.
+    in property <bool> spread;
     in property <Area> area: Area.preview;
     /// The button with the focus; -1 for none.
     in property <int> focus-at: -1;
@@ -229,7 +238,7 @@ export component ButtonFlow inherits Rectangle {
     property <length> w1: root.labels.length > 1 ? b1.wanted : 0px;
     property <length> w2: root.labels.length > 2 ? b2.wanted : 0px;
     property <int> r1: root.labels.length > 1 && root.w0 + root.gap + root.w1 > root.width ? 1 : 0;
-    property <length> x1: root.r1 == 0 ? root.w0 + root.gap : 0px;
+    property <length> x1: root.r1 != 0 ? 0px : root.spread ? root.width - root.w1 : root.w0 + root.gap;
     property <int> r2: root.labels.length > 2 && root.x1 + root.w1 + root.gap + root.w2 > root.width ? root.r1 + 1 : root.r1;
     property <length> x2: root.r2 == root.r1 ? root.x1 + root.w1 + root.gap : 0px;
     property <int> last: root.r2;
@@ -242,21 +251,27 @@ export component ButtonFlow inherits Rectangle {
         x: 0; y: root.top(0); width: root.w0; height: root.h;
         text: root.labels.length > 0 ? root.labels[0] : "";
         focused: root.focus-at == 0;
-        clicked => { Logic.click(root.area, 0); }
+        enabled: root.off.length <= 0 || !root.off[0];
+        primary: root.primary-at == 0;
+        clicked => { Logic.click(root.area, root.first + 0); }
     }
     b1 := Button {
         visible: root.labels.length > 1;
         x: root.x1; y: root.top(root.r1); width: root.w1; height: root.h;
         text: root.labels.length > 1 ? root.labels[1] : "";
         focused: root.focus-at == 1;
-        clicked => { Logic.click(root.area, 1); }
+        enabled: root.off.length <= 1 || !root.off[1];
+        primary: root.primary-at == 1;
+        clicked => { Logic.click(root.area, root.first + 1); }
     }
     b2 := Button {
         visible: root.labels.length > 2;
         x: root.x2; y: root.top(root.r2); width: root.w2; height: root.h;
         text: root.labels.length > 2 ? root.labels[2] : "";
         focused: root.focus-at == 2;
-        clicked => { Logic.click(root.area, 2); }
+        enabled: root.off.length <= 2 || !root.off[2];
+        primary: root.primary-at == 2;
+        clicked => { Logic.click(root.area, root.first + 2); }
     }
 }
 

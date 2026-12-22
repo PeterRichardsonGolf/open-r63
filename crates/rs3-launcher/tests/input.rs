@@ -12,6 +12,9 @@ use rs3_pad::layout::Btn;
 use slint::platform::Key;
 use slint::{Model, SharedString};
 
+mod setup_states;
+use setup_states::setup_state;
+
 const XBOX: PadNow = PadNow {
     kind: PadKind::Other,
     game_supports: false,
@@ -217,7 +220,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             missing,
             South,
             vec![enter.clone()],
-            "Setup",
+            "Setup Setup(1, Find)",
         ),
         (
             "a dialog",
@@ -290,7 +293,36 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             changed,
             North,
             vec![key(Key::F5)],
-            "Setup",
+            "Setup Setup(1, Check(\"/games/rs3\"))",
+        ),
+        // Setup
+        (
+            "Setup, a folder is found",
+            || setup_state("setup-find", Input::Keys).state,
+            South,
+            vec![enter.clone(), space.clone()],
+            r#"Setup Setup(2, Check("/data/player/Steam/steamapps/common/Rainbow Six 3 Gold"))"#,
+        ),
+        (
+            "Setup, no folder is found",
+            || setup_state("setup-find-none", Input::Keys).state,
+            North,
+            vec![key(Key::F5)],
+            "Setup Setup(2, Find)",
+        ),
+        (
+            "Setup, the pack is offered",
+            || setup_state("setup-pack", Input::Keys).state,
+            West,
+            vec![key(Key::F2)],
+            r#"Setup Setup(5, Decline("/data/player/Games/Rainbow Six 3 Community Edition"))"#,
+        ),
+        (
+            "Setup, copying",
+            || setup_state("setup-copying", Input::Keys).state,
+            East,
+            vec![esc.clone()],
+            "Setup [STOP COPYING?]",
         ),
         // LB and RB
         ("Home", home, RShoulder, vec![tab(), ctrl("2")], "Mods"),

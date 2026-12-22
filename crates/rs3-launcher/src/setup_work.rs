@@ -1,0 +1,197 @@
+//! What Setup has done on the disk, each [`Job`] on a thread of its own. Nothing of the window.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use rs3_launch::setup::check::{CheckError, check_game};
+use rs3_launch::setup::copy::free_space;
+use rs3_launch::setup::run::{
+    self, Ask, Part, Preview, Progress, check_error_text, decline_pack, guard_data, run_setup,
+};
+use rs3_launch::setup::steam::{find_installs, steam_roots};
+use rs3_launch::setup::stocklist::StockList;
+
+use crate::folder_pick::{self, Picked};
+use crate::setup_flow::{Copied, Did, Found, Job, library_name};
+use crate::single::{self, First};
+
+/// How often the window hears of the copy.
+const EVERY: Duration = Duration::from_millis(100);
+
+/// What the jobs work with.
+#[derive(Clone)]
+pub struct Worker {
+    pub data: PathBuf,
+    pub stock: Arc<StockList>,
+    /// Where Steam may be.
+    pub roots: Vec<PathBuf>,
+    /// Set to stop the copy.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Worker {
+    pub fn new(data: &Path) -> Self {
+        Self {
+            data: data.to_path_buf(),
+            stock: Arc::new(StockList::load_builtin()),
+            roots: steam_roots(|k| std::env::var_os(k)),
+            stop: Arc::default(),
+        }
+    }
+
+    /// Does the job and says what became of it.
+    pub fn work(&self, job: Job, mut tell: impl FnMut(Did)) {
+        match job {
+            Job::Find => {
+                let found = |i: rs3_launch::setup::steam::SteamInstall| Found {
+                    name: library_name(&i.library),
+                    dir: i.game_dir,
+                };
+                let found: Vec<Found> = find_installs(&self.roots).into_iter().map(found).collect();
+                let dirs: Vec<PathBuf> = found.iter().map(|f| f.dir.clone()).collect();
+                tell(Did::Found(found));
+                for dir in dirs {
+                    let version = check_game(&dir, &self.stock);
+                    tell(Did::Version(dir, version));
+                }
+            }
+            Job::Check(game) => {
+                let look = self.look(&game, Part::Folder);
+                let no_data = look.as_ref().ok().and_then(|look| {
+                    guard_data(&self.data, &game, &look.packs)
+                        .and_then(|()| can_write(&self.data))
+                        .err()
+                });
+                tell(Did::Checked { look, no_data });
+            }
+            Job::Space => tell(Did::Space(free_space(&self.data))),
+            Job::Copy {
+                game,
+                pack,
+                refresh,
+            } => {
+                let result = self.copy(&game, pack.as_deref(), refresh, &mut tell);
+                tell(Did::Copied(result));
+            }
+            Job::CheckAgain(game) => {
+                let again = run::check_again(&self.data, &self.stock);
+                let look = || {
+                    self.look(&game, Part::Folder)
+                        .map_err(|e| check_error_text(&e))
+                };
+                tell(Did::CheckedAgain(again.and_then(|_| look())));
+            }
+            Job::LookAtPack { game, pack } => {
+                let look = self.look(&game, Part::Pack(&pack));
+                tell(Did::Pack(look.map_err(|e| match e {
+                    CheckError::Unreadable(why) => why,
+                    e => check_error_text(&e),
+                })));
+            }
+            Job::Decline(pack) => {
+                if let Err(e) = decline_pack(&self.data, &pack) {
+                    eprintln!("[launcher] {e}");
+                }
+            }
+            Job::AskSystem { title, start } => {
+                let asked = Instant::now();
+                tell(Did::Picked(
+                    match folder_pick::system_window(title, start.as_deref()) {
+                        Some(dir) => Picked::Folder(dir),
+                        // Nobody closes a window that fast: there was none.
+                        None if asked.elapsed() < Duration::from_secs(1) => Picked::NoWindow,
+                        None => Picked::Cancelled,
+                    },
+                ));
+            }
+            Job::List(dir) => tell(Did::Listed(folder_pick::list(dir.as_deref()))),
+            // The window does these itself.
+            Job::StopCopy | Job::UseData { .. } | Job::Open(_) => {}
+        }
+    }
+
+    fn look(&self, game: &Path, part: Part<'_>) -> Result<Preview, CheckError> {
+        run::preview(game, &self.data, &self.stock, part)
+    }
+
+    fn copy(
+        &self,
+        game: &Path,
+        pack: Option<&Path>,
+        refresh: bool,
+        tell: &mut impl FnMut(Did),
+    ) -> Result<run::SetupReport, run::SetupError> {
+        let started = Instant::now();
+        let mut told: Option<(Instant, String)> = None;
+        let mut progress = |p: Progress<'_>| {
+            let news = told
+                .as_ref()
+                .is_none_or(|(when, layer)| when.elapsed() >= EVERY || layer != p.layer);
+            if news {
+                told = Some((Instant::now(), p.layer.to_string()));
+                tell(Did::Progress(Copied {
+                    layer: p.layer.into(),
+                    files_done: p.files_done,
+                    files: p.files,
+                    bytes_done: p.bytes_done,
+                    bytes: p.bytes,
+                    elapsed: started.elapsed(),
+                }));
+            }
+            !self.stop.load(Relaxed)
+        };
+        let mut answer = |ask: &Ask| match ask {
+            Ask::ImportPack(_) => true,
+            // Setup's next screen is about it.
+            Ask::VerifyInSteam => false,
+            Ask::RefreshMod(_) => refresh,
+        };
+        let part = pack.map_or(Part::Folder, Part::Pack);
+        run_setup(
+            game,
+            &self.data,
+            &self.stock,
+            part,
+            &mut answer,
+            &mut progress,
+        )
+    }
+}
+
+/// Makes the folder when it is not there, and writes in it to see that it can be done.
+fn can_write(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(".can-write");
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&probe, "x"))
+        .and_then(|()| std::fs::remove_file(&probe))
+        .map_err(|e| e.to_string())
+}
+
+/// The folder for the player's data in the one that was picked: that one when it is empty or is
+/// such a folder already, else a new one in it.
+fn data_folder_in(dir: &Path) -> PathBuf {
+    let empty = std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
+    let named = dir.file_name().is_some_and(|n| n == "Open-R63");
+    if empty || named || dir.join("setup.json").is_file() {
+        dir.to_path_buf()
+    } else {
+        dir.join("Open-R63")
+    }
+}
+
+/// Makes the player's data folder in the picked one, becomes its launcher, and has `choose`
+/// remember it.
+pub fn use_data(
+    dir: &Path,
+    game: &Path,
+    choose: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(PathBuf, First), String> {
+    let data = data_folder_in(dir);
+    guard_data(&data, game, &[])?;
+    can_write(&data)?;
+    let first = single::claim(&data).ok_or("Another Open-R63 launcher uses this folder.")?;
+    choose(&data).map_err(|e| e.to_string())?;
+    Ok((data, first))
+}

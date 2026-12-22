@@ -26,6 +26,8 @@ export global Theme {
     in property <float> k: 1;
     in property <float> sf: 1;
     in property <bool> stacked;
+    /// The bundled font for all text: Setup, before the game's own is known to be there.
+    in property <bool> plain;
 
     out property <color> cyan: #81D1EF;
     out property <color> white: #F0F3F6;
@@ -98,7 +100,7 @@ export component Caps inherits Rectangle {
     in property <color> colour: Theme.white;
     in property <bool> shadow;
     property <image> picture: Native.caps(root.text, root.size, Theme.k, Native.serial);
-    property <bool> drawn: root.picture.width > 0;
+    property <bool> drawn: root.picture.width > 0 && !Theme.plain;
     property <int> edge: (9 * Theme.k).round();
 
     accessible-role: AccessibleRole.text;

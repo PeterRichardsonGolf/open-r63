@@ -4,7 +4,7 @@
 //! with the art and the font of `RS3_GAME_DIR` when that is set too. Such pictures show the
 //! game's art, so they never go into the repository.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,12 +14,16 @@ use rs3_launch::launcher::profiles::RepairError;
 use rs3_launcher::app::{Pictures, Screen, View};
 use rs3_launcher::facts::{Facts, NewRelease, Profile, Trouble, VANILLA};
 use rs3_launcher::osk::TextAsk;
+use rs3_launcher::setup_flow::Stage;
 use rs3_launcher::state::{Act, Input, PadKind, PadNow, State};
 use rs3_launcher::ui;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel};
 use ue_package::Rgba;
+
+mod setup_states;
+use setup_states::{SETUP, setup_state};
 
 struct NoDisplay(Rc<MinimalSoftwareWindow>);
 
@@ -28,7 +32,7 @@ impl Platform for NoDisplay {
         Ok(self.0.clone())
     }
     fn duration_since_start(&self) -> Duration {
-        Duration::ZERO
+        Duration::from_millis(CLOCK.get())
     }
 }
 
@@ -38,6 +42,8 @@ struct Bench {
 }
 
 thread_local! {
+    /// The time that the animations see, in milliseconds.
+    static CLOCK: Cell<u64> = const { Cell::new(0) };
     /// A test runs on a thread of its own, and a thread has one window.
     static BENCH: RefCell<Option<Rc<Bench>>> = const { RefCell::new(None) };
 }
@@ -55,8 +61,21 @@ fn bench() -> Rc<Bench> {
     })
 }
 
-/// The window of `w` by `h` with this on it.
+/// The window of `w` by `h` with this on it, when nothing on it moves any more.
 fn shot(screen: Screen, state: &mut State, w: u32, h: u32) -> Rgba {
+    // Only the end of Setup has something that moves.
+    if screen == Screen::Setup && state.setup().stage() == Stage::Done {
+        draw(screen, state, w, h);
+        CLOCK.set(CLOCK.get() + 1000);
+    }
+    draw(screen, state, w, h)
+}
+
+fn setup_shot(name: &str, from: Input, w: u32, h: u32) -> Rgba {
+    shot(Screen::Setup, &mut setup_state(name, from).state, w, h)
+}
+
+fn draw(screen: Screen, state: &mut State, w: u32, h: u32) -> Rgba {
     let b = bench();
     state.screen = screen;
     state.set_stacked(rs3_launcher::scale::stacked(w as f32, h as f32));
@@ -595,7 +614,78 @@ fn every_state_is_drawn_at_every_size() {
             assert!(!seen.contains(&p), "{name} at {w}x{h} looks like another");
             seen.push(p);
         }
+        for name in SETUP {
+            let p = setup_shot(name, Input::Pad, w, h).px;
+            let same = seen.contains(&p);
+            assert!(!same, "{name} at {w}x{h} looks like another");
+            seen.push(p);
+        }
     }
+}
+
+/// What has the focus in Setup is all in view, in every state and at every size, wherever the
+/// player goes.
+#[test]
+fn what_has_the_focus_in_setup_is_all_in_view() {
+    for (w, h) in [(1280, 720), (390, 640), (1000, 700)] {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        for name in SETUP {
+            let mut d = setup_state(name, Input::Pad);
+            if d.state.dialog_view().open {
+                continue;
+            }
+            for act in [
+                Act::Up,
+                Act::Up,
+                Act::Up,
+                Act::Down,
+                Act::Down,
+                Act::Down,
+                Act::Down,
+            ] {
+                let p = shot(Screen::Setup, &mut d.state, w, h);
+                let f = d.state.focus();
+                if f.area != ui::Area::Add {
+                    // The brackets: as many of their corners' pixels as they have.
+                    let n = p.px.as_chunks::<4>().0.iter();
+                    let n = n.filter(|c| near([c[0], c[1], c[2]], CYAN, 6)).count() as f32;
+                    let want = 4.0 * (12.0 * 3.0 * 2.0 - 9.0) * u * u;
+                    assert!(
+                        n > want * 0.93,
+                        "{name} at {w}x{h}: {:?} {} shows {n} of {want}",
+                        f.area,
+                        f.index
+                    );
+                }
+                d.act(act);
+            }
+        }
+    }
+}
+
+/// The game's art comes up at the end of Setup in 250 ms.
+#[test]
+fn setup_ends_with_a_fade_to_the_games_art() {
+    let b = bench();
+    let ground = |p: &Rgba| at(p, 8, 50);
+    // Without the art it stays as it is.
+    let plain = setup_shot("setup-done", Input::Pad, 1280, 720);
+    b.view.set_pictures(Pictures::load(made_up_game().path()));
+    let red = |p: &Rgba| ground(p)[0] > 80 && ground(p)[1] < 50;
+    let before = setup_shot("setup-made", Input::Pad, 1280, 720);
+    assert!(!red(&before) && !red(&plain), "no art before the end");
+    let mut done = setup_state("setup-done", Input::Pad).state;
+    let start = ground(&draw(Screen::Setup, &mut done, 1280, 720));
+    assert!(near(start, ground(&before), 3), "{start:?}");
+    CLOCK.set(CLOCK.get() + 125);
+    let half = ground(&draw(Screen::Setup, &mut done, 1280, 720));
+    CLOCK.set(CLOCK.get() + 130);
+    let end = draw(Screen::Setup, &mut done, 1280, 720);
+    assert!(red(&end), "{:?}", ground(&end));
+    assert!(
+        half[0] > start[0] + 10 && half[0] + 10 < ground(&end)[0],
+        "{half:?}"
+    );
 }
 
 #[test]
@@ -652,7 +742,13 @@ fn write_the_pictures() {
                 shot(Screen::Mods, &mut state(name), w, h),
             );
         }
-        for screen in [Screen::Setup, Screen::Mods, Screen::Settings, Screen::News] {
+        for name in SETUP {
+            write(
+                format!("{name}-{w}x{h}"),
+                setup_shot(name, Input::Pad, w, h),
+            );
+        }
+        for screen in [Screen::Mods, Screen::Settings, Screen::News] {
             write(
                 format!("{screen:?}-{w}x{h}"),
                 shot(screen, &mut state("home"), w, h),

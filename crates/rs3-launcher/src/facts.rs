@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rs3_launch::devenv::local_date;
+use rs3_launch::devenv::{can_choose_data_dir, local_date};
 use rs3_launch::launcher::{LastRun, last_played, profiles};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::setup::check::classify;
@@ -63,8 +63,11 @@ pub struct NewRelease {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// Setup has run.
+    /// Setup has run to its end.
     pub set_up: bool,
+    /// The player's data folder, and whether another one can be chosen: nothing is in it yet.
+    pub data: PathBuf,
+    pub can_move_data: bool,
     pub game_dir: PathBuf,
     pub game_missing: bool,
     /// Vanilla first.
@@ -85,14 +88,21 @@ impl Facts {
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
         let Some(state) = SetupState::load(data) else {
-            return Self::default();
+            // The list has Vanilla always, also without a file of it.
+            let empty = ModProfile::list(data).iter().all(|n| n == VANILLA);
+            return Self {
+                data: data.to_path_buf(),
+                can_move_data: empty && can_choose_data_dir(),
+                ..Self::default()
+            };
         };
         let profile = |name| Profile {
             name,
             ..Profile::default()
         };
         Self {
-            set_up: true,
+            set_up: !state.unfinished,
+            data: data.to_path_buf(),
             game_missing: !state.game_dir.is_dir(),
             game_dir: state.game_dir,
             profiles: ModProfile::list(data).into_iter().map(profile).collect(),

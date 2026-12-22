@@ -7,6 +7,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Profile, Trouble, VANILLA};
 use crate::osk::{self, Does, Entry, Outcome, Place, TextAsk};
+use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave};
 use crate::ui;
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::Ended;
@@ -60,11 +61,13 @@ pub enum Effect {
     Repair(String),
     /// The player wrote the text that [`State::ask_text`] asked for.
     Written(String),
+    /// A part of Setup's work, for [`State::setup_did`] with this number.
+    Setup(u64, Job),
 }
 
 /// What a button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub(crate) enum Action {
     OpenSteam,
     CheckAgain,
     ShowChanged,
@@ -79,6 +82,7 @@ enum Action {
     Quit,
     Close,
     Cancel,
+    Setup(Do),
 }
 
 impl Action {
@@ -98,25 +102,28 @@ impl Action {
             Self::Quit => "QUIT",
             Self::Close => "CLOSE",
             Self::Cancel => "CANCEL",
+            Self::Setup(d) => d.in_dialog(),
         }
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Dialog {
-    title: String,
-    text: String,
-    path: Option<String>,
-    lines: Vec<String>,
+pub(crate) struct Dialog {
+    pub title: String,
+    pub text: String,
+    pub path: Option<String>,
+    pub lines: Vec<String>,
     /// The first line of the list that is shown.
-    scroll: usize,
-    buttons: Vec<Action>,
+    pub scroll: usize,
+    pub buttons: Vec<Action>,
     /// The first button is what the player most likely came for.
-    primary: bool,
-    focus: usize,
-    width: f32,
+    pub primary: bool,
+    pub focus: usize,
+    /// What B does; without it the dialog only closes.
+    pub back: Option<Action>,
+    pub width: f32,
     /// The crash report.
-    report: Option<PathBuf>,
+    pub report: Option<PathBuf>,
 }
 
 /// Rows of a dialog's list that are shown at once.
@@ -145,6 +152,7 @@ pub struct State {
     note: Option<(String, String)>,
     /// Something is being done that the game must wait for: what.
     busy: Option<&'static str>,
+    setup: Flow,
 }
 
 impl State {
@@ -172,9 +180,11 @@ impl State {
             trouble: Vec::new(),
             note: None,
             busy: None,
+            setup: Flow::default(),
         };
         s.trouble.extend(facts.trouble.clone());
         s.facts = facts;
+        s.tell_setup();
         s
     }
 
@@ -186,18 +196,142 @@ impl State {
         {
             self.trouble.push((n.clone(), t.clone()));
         }
-        if self.screen == Screen::Setup && facts.set_up && !self.facts.set_up {
-            self.screen = Screen::Home;
-        }
         self.facts = facts;
         let at = self.facts.profiles.iter().position(|p| p.name == name);
         self.selected = at.unwrap_or(0);
         self.keep_spot();
+        self.tell_setup();
+    }
+
+    /// The first thing the launcher does: without a finished setup that is Setup.
+    pub fn begin(&mut self) -> Vec<Effect> {
+        match self.screen {
+            Screen::Setup => self.open_setup(true),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens Setup: at the check of the game folder it knows, or at the search for it.
+    fn open_setup(&mut self, check: bool) -> Vec<Effect> {
+        self.screen = Screen::Setup;
+        self.setup.start(check);
+        self.after_setup()
+    }
+
+    pub fn setup(&self) -> &Flow {
+        &self.setup
+    }
+
+    /// Presses a button of Setup, wherever the focus is.
+    #[doc(hidden)]
+    pub fn press_in_setup(&mut self, d: Do) -> Vec<Effect> {
+        self.setup.run(d, self.input);
+        self.after_setup()
+    }
+
+    /// What Setup needs to know of the rest.
+    fn tell_setup(&mut self) {
+        let f = &self.facts;
+        let mods = f.profiles.iter().filter(|p| p.name != VANILLA);
+        let vanilla = f.profiles.iter().find(|p| p.name == VANILLA);
+        let game = Some(&f.game_dir).filter(|g| g.is_absolute() && !f.game_missing);
+        self.setup.set_around(Around {
+            data: f.data.clone(),
+            can_move_data: f.can_move_data,
+            can_leave: f.set_up,
+            mod_profiles: mods.map(|p| p.title().to_string()).collect(),
+            saves: vanilla.map_or(String::new(), saves),
+            game: game.cloned(),
+            stacked: self.stacked,
+        });
+    }
+
+    /// A part of Setup's work ended, or goes on. Setup hears of it also when another page is open.
+    pub fn setup_did(&mut self, turn: u64, did: Did) -> Vec<Effect> {
+        self.setup.did(turn, did);
+        self.after_setup()
+    }
+
+    /// Does what Setup asked for.
+    fn after_setup(&mut self) -> Vec<Effect> {
+        let out = std::mem::take(&mut self.setup.out);
+        if out.close_dialog && self.screen == Screen::Setup {
+            self.dialog = None;
+        }
+        if let Some(d) = out.dialog {
+            self.dialog = Some(d);
+        }
+        match out.leave {
+            None => {}
+            Some(Leave::Back) => self.leave(),
+            Some(to) => {
+                self.screen = Screen::Home;
+                self.spot = Spot::Row;
+                self.note = None;
+                let profiles = &self.facts.profiles;
+                let last = self.facts.last_profile.as_ref();
+                let is_last = |p: &&Profile| p.name != VANILLA && Some(&p.name) == last;
+                let to = match to {
+                    Leave::Vanilla => profiles.iter().find(|p| p.name == VANILLA),
+                    _ => profiles
+                        .iter()
+                        .find(is_last)
+                        .or(profiles.iter().find(|p| p.name != VANILLA)),
+                };
+                let to = to.map(|p| p.name.clone());
+                self.selected = profiles
+                    .iter()
+                    .position(|p| Some(&p.name) == to.as_ref())
+                    .unwrap_or(0);
+            }
+        }
+        let jobs = out.jobs.into_iter();
+        let mut effects: Vec<Effect> = jobs.map(|(turn, job)| Effect::Setup(turn, job)).collect();
+        if out.open_steam {
+            effects.push(Effect::OpenSteam);
+        }
+        if out.quit {
+            effects.push(Effect::Quit);
+        }
+        effects
+    }
+
+    /// The window is asked to close. Returns whether it may: not in the middle of a copy.
+    pub fn may_close(&mut self) -> bool {
+        if !self.setup.is_copying() {
+            return true;
+        }
+        self.setup.ask_stop(true);
+        self.after_setup();
+        false
+    }
+
+    /// A letter was typed where no text is written. Returns whether it means something here.
+    pub fn letter(&mut self, letter: &str) -> bool {
+        let here = self.screen == Screen::Setup && self.dialog.is_none() && self.entry.is_none();
+        let used = here && self.setup.letter(letter);
+        if used {
+            self.input = Input::Keys;
+        }
+        used
+    }
+
+    /// The wheel over a list, by rows.
+    pub fn scroll(&mut self, by: isize) {
+        self.setup.scroll(by);
+    }
+
+    /// What the game must wait for.
+    fn waits_for(&self) -> Option<&'static str> {
+        let copy = self.setup.is_copying();
+        self.busy
+            .or(copy.then_some("Setup is copying mod files..."))
     }
 
     pub fn set_stacked(&mut self, stacked: bool) {
         self.stacked = stacked;
         self.keep_spot();
+        self.tell_setup();
     }
 
     /// The focus is never on something that is not there any more.
@@ -257,9 +391,17 @@ impl State {
             return self.wrote(how);
         }
         match act {
+            Act::AskQuit if self.setup.is_copying() => {
+                self.setup.ask_stop(true);
+                return self.after_setup();
+            }
             Act::AskQuit => {
                 self.ask_quit();
                 return Vec::new();
+            }
+            _ if self.screen == Screen::Setup => {
+                self.setup.act(act, from);
+                return self.after_setup();
             }
             Act::Tab(i) => self.go(i),
             Act::PrevTab | Act::NextTab => {
@@ -276,9 +418,7 @@ impl State {
     }
 
     fn go(&mut self, page: usize) {
-        if self.screen != Screen::Setup || self.facts.set_up {
-            self.screen = PAGES[page.min(PAGES.len() - 1)];
-        }
+        self.screen = PAGES[page.min(PAGES.len() - 1)];
     }
 
     /// RETURN.
@@ -333,7 +473,7 @@ impl State {
                 if self.facts.game_missing || self.blocked(self.profile()) {
                     return self.run(Action::CheckAgain);
                 } else if self.facts.folder_changed {
-                    self.screen = Screen::Setup;
+                    return self.open_setup(true);
                 }
             }
             _ => {}
@@ -422,7 +562,7 @@ impl State {
     fn play(&mut self) -> Vec<Effect> {
         let p = self.profile();
         let title = p.title().to_uppercase();
-        if p.name.is_empty() || self.busy.is_some() {
+        if p.name.is_empty() || self.waits_for().is_some() {
             return Vec::new();
         }
         if self.facts.game_missing {
@@ -470,7 +610,12 @@ impl State {
         self.dialog = Some(Dialog {
             title: "QUIT OPEN-R63?".into(),
             text: format!(
-                "Your profiles, saves and settings are kept. {back} or Cancel goes back to Profiles."
+                "Your profiles, saves and settings are kept. {back} or Cancel goes back{}.",
+                if self.screen == Screen::Setup {
+                    ""
+                } else {
+                    " to Profiles"
+                }
             ),
             buttons: vec![Action::Quit, Action::Cancel],
             focus: 1,
@@ -492,7 +637,10 @@ impl State {
             Act::Right | Act::Down => d.focus = (d.focus + 1).min(n - 1),
             Act::NextArea => d.focus = (d.focus + 1) % n,
             Act::PrevArea => d.focus = (d.focus + n - 1) % n,
-            Act::Back => self.dialog = None,
+            Act::Back => match d.back {
+                Some(a) => return self.run(a),
+                None => self.dialog = None,
+            },
             Act::Activate => {
                 let a = d.buttons[d.focus];
                 return self.run(a);
@@ -528,6 +676,10 @@ impl State {
             };
             let how = e.press(place);
             return self.wrote(how);
+        }
+        if self.screen == Screen::Setup {
+            self.setup.click(area, index);
+            return self.after_setup();
         }
         if self.screen != Screen::Home {
             self.leave();
@@ -637,7 +789,7 @@ impl State {
                     ..Dialog::default()
                 });
             }
-            Action::FindFolder => self.screen = Screen::Setup,
+            Action::FindFolder => return self.open_setup(false),
             Action::Import | Action::Manage => self.screen = Screen::Mods,
             Action::ShowLog => {
                 let log = self.trouble_of(&name).and_then(|t| t.report.clone());
@@ -647,6 +799,10 @@ impl State {
             Action::PlayAgain | Action::PlayAnyway => return self.play(),
             Action::Quit => return vec![Effect::Quit],
             Action::Close | Action::Cancel => {}
+            Action::Setup(d) => {
+                self.setup.run(d, self.input);
+                return self.after_setup();
+            }
         }
         Vec::new()
     }
@@ -857,6 +1013,7 @@ impl State {
         });
         shown.set_pad(self.input == Input::Pad);
         shown.set_home(self.home());
+        shown.set_setup(self.setup.view());
         shown.set_dialog(self.dialog_view());
         shown.set_entry(self.entry_view());
         shown.set_focus(self.focus());
@@ -874,6 +1031,7 @@ impl State {
         let (area, index) = match (&self.dialog, self.spot) {
             (Some(d), _) => (ui::Area::Dialog, d.focus),
             _ if entry.is_some() => entry.unwrap_or_default(),
+            _ if self.screen == Screen::Setup => self.setup.focus(),
             (_, Spot::Row) => (ui::Area::List, 0),
             (_, Spot::Add) => (ui::Area::Add, 0),
             (_, Spot::Preview(i)) => (ui::Area::Preview, i),
@@ -991,6 +1149,7 @@ impl State {
             notice: notice.into(),
             notice_amber: f.game_missing,
             off: f.game_missing,
+            waits: self.waits_for().is_some(),
             preview: self.preview(),
             help: self.help(),
         }
@@ -1070,9 +1229,12 @@ impl State {
         let (a, x, y) = (self.press("A"), self.press("X"), self.press("Y"));
         let mut amber = true;
         let mut short = None;
-        let (head, text) = if let Some(what) = self.busy {
+        let (head, text) = if let Some(what) = self.waits_for() {
             amber = false;
-            (what.to_string(), "This can take a moment.".to_string())
+            (
+                what.to_string(),
+                "PLAY waits for it: the game needs the same files.".to_string(),
+            )
         } else if f.game_missing {
             short = Some("Raven Shield's game folder is missing.".to_string());
             (
@@ -1236,14 +1398,21 @@ impl State {
                 _ => vec![done("Save"), b("Cancel")],
             };
         }
+        if self.screen == Screen::Setup {
+            let hints = self.setup.hints().into_iter().map(|(key, text)| match key {
+                'A' => hint(&["A"], &["Enter"], &text),
+                'B' => hint(&["B"], &["Esc"], &text),
+                'X' => hint(&["X"], &["F2"], &text),
+                'Y' => hint(&["Y"], &["F5"], &text),
+                // On the keyboard a letter goes to the next name that begins with it.
+                'L' if pad => hint(&["LB", "RB"], &[], &text),
+                'L' => hint(&[], &["A-Z"], "Go to a name"),
+                _ => hint(&["+"], &["←", "→", "↑", "↓"], &text),
+            });
+            return hints.collect();
+        }
         if self.screen != Screen::Home {
-            return if self.facts.set_up && self.screen != Screen::Setup {
-                vec![a("Return"), pages, b("Back")]
-            } else if self.facts.set_up {
-                vec![a("Return"), b("Back")]
-            } else {
-                vec![a("Quit"), b("Quit")]
-            };
+            return vec![a("Return"), pages, b("Back")];
         }
         let p = self.profile();
         let mut out = match self.spot {
@@ -1377,7 +1546,7 @@ fn some_files(files: &[String]) -> String {
 }
 
 /// `1 file`, `2 files`.
-fn count(n: usize, what: &str) -> String {
+pub(crate) fn count(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
     } else {
@@ -1395,7 +1564,7 @@ fn listed(names: &[String]) -> String {
 }
 
 /// `FIND THE FOLDER` as a hint says it: `Find the folder`.
-fn sentence(label: &str) -> String {
+pub(crate) fn sentence(label: &str) -> String {
     let mut chars = label.chars();
     let first = chars.next().map(String::from).unwrap_or_default();
     (first + &chars.as_str().to_lowercase())
@@ -1422,7 +1591,7 @@ fn saves(p: &Profile) -> String {
 
 /// A path that would take more than its three lines loses folders from its middle; the first two
 /// and the last two names stay.
-fn short_path(path: &str) -> String {
+pub(crate) fn short_path(path: &str) -> String {
     const ROOM: usize = 200;
     let sep = if path.contains('\\') { '\\' } else { '/' };
     let parts: Vec<&str> = path.split(sep).collect();
@@ -1446,12 +1615,12 @@ fn short_path(path: &str) -> String {
     joined(from)
 }
 
-fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+pub(crate) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-fn strings<'a>(items: impl Iterator<Item = &'a str>) -> ModelRc<SharedString> {
-    model(items.map(SharedString::from).collect())
+pub(crate) fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> ModelRc<SharedString> {
+    model(items.into_iter().map(SharedString::from).collect())
 }
 
 #[cfg(test)]

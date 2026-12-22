@@ -4293,6 +4293,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
  "percent-encoding",
+ "pollster",
  "raw-window-handle",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4391,6 +4392,7 @@ dependencies = [
  "slint-build",
  "tempfile",
  "ue-package",
+ "x86-jit",
 ]
 
 [[package]]

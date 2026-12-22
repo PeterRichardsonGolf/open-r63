@@ -1,5 +1,6 @@
 import { Area, CapsItem, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Row, Tabs } from "components.slint";
 import { Focus, Help, HomePage, HomeView, Layer, Pair, Preview } from "home.slint";
+import { SetupPage, SetupView } from "setup.slint";
 import { EntryView, GridKeyView, TextDialog } from "osk.slint";
 import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
 
@@ -12,6 +13,7 @@ export global Shown {
     in property <Page> page: Page.home;
     in property <GroundKind> ground: GroundKind.neutral;
     in property <HomeView> home;
+    in property <SetupView> setup;
     in property <DialogView> dialog;
     in property <EntryView> entry;
     in property <Focus> focus;
@@ -26,6 +28,7 @@ component Scale {
     in property <float> k <=> Theme.k;
     in property <float> sf <=> Theme.sf;
     in property <bool> stacked <=> Theme.stacked;
+    in property <bool> plain <=> Theme.plain;
 }
 
 /// A page that has only its name yet.
@@ -33,7 +36,6 @@ component EmptyPage inherits Rectangle {
     in property <int> tab;
     in property <string> title;
     in property <bool> pad;
-    in property <bool> neutral;
     in property <bool> focused;
     property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
     // The stripes are as high as the ground's picture makes them.
@@ -45,9 +47,9 @@ component EmptyPage inherits Rectangle {
         width: self.preferred-width;
         text: root.title;
         size: 52;
-        shadow: !root.neutral;
+        shadow: Shown.ground != GroundKind.neutral;
     }
-    if root.tab > 0: Tabs {
+    Tabs {
         x: root.m;
         y: (Theme.stacked ? Theme.px(112) : Theme.px(102)) - Theme.px(18);
         width: root.width - 2 * root.m;
@@ -76,6 +78,7 @@ export component App inherits Window {
         k: Native.unit(root.width / 1px, root.height / 1px) * (1px / 1phx);
         sf: 1px / 1phx;
         stacked: Native.stacked(root.width / 1px, root.height / 1px);
+        plain: Shown.page == Page.setup && Shown.ground == GroundKind.neutral;
     }
 
     // The program words some things by the layout.
@@ -103,12 +106,27 @@ export component App inherits Window {
         home.play-x, home.play-y, home.play-w, home.play-h,
     ];
 
+    // For the tests: how far Setup's page is scrolled, how far it can be, and what it shows.
+    out property <[length]> setup-boxes: [setup.scrolled, setup.beyond, setup.view-top, setup.view-end];
+
     Image {
         x: 0;
         y: 0;
         width: 100%;
         height: 100%;
         source: Native.ground(Shown.ground, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial);
+    }
+    // At the end of Setup the game's art comes up under it. Slint leaves the animation out when
+    // the desktop asks for less motion.
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        visible: self.opacity > 0 && Shown.page == Page.setup;
+        opacity: Shown.ground == GroundKind.neutral ? 1 : 0;
+        source: self.visible ? Native.ground(GroundKind.neutral, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial) : @image-url("");
+        animate opacity { duration: Shown.page == Page.setup ? 250ms : 0ms; }
     }
     Hit { }
 
@@ -123,12 +141,16 @@ export component App inherits Window {
             focus-on: Shown.focus;
             pad: Shown.pad;
         }
-        if Shown.page != Page.home: EmptyPage {
-            tab: Shown.page == Page.mods ? 1 : Shown.page == Page.settings ? 2 : Shown.page == Page.news ? 3 : 0;
-            title: Shown.page == Page.mods ? @tr("MODS") : Shown.page == Page.settings ? @tr("SETTINGS")
-                : Shown.page == Page.news ? @tr("NEWS") : @tr("SETUP");
+        setup := SetupPage {
+            visible: Shown.page == Page.setup;
+            view: Shown.setup;
+            focus-on: Shown.focus;
+            covered: Shown.dialog.open || Shown.entry.open;
+        }
+        if Shown.page != Page.home && Shown.page != Page.setup: EmptyPage {
+            tab: Shown.page == Page.mods ? 1 : Shown.page == Page.settings ? 2 : 3;
+            title: Shown.page == Page.mods ? @tr("MODS") : Shown.page == Page.settings ? @tr("SETTINGS") : @tr("NEWS");
             pad: Shown.pad;
-            neutral: Shown.ground == GroundKind.neutral;
             focused: Shown.focus.shown && !Shown.dialog.open && !Shown.entry.open;
         }
         if Shown.entry.open: TextDialog {

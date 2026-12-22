@@ -4,11 +4,15 @@ use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use rs3_launch::devenv::choose_data_dir;
 use rs3_launch::launcher::profiles::{RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, profiles};
+use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::run::check_again;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
@@ -18,7 +22,10 @@ use crate::art::{self, Art, Ground};
 use crate::caps::{self, Caps, Strikes};
 use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
+use crate::folder_pick::{Listing, Picked};
 use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
+use crate::setup_flow::{Did, Job, Stage};
+use crate::setup_work::{self, Worker};
 use crate::single::First;
 use crate::state::{Effect, Input, State};
 use crate::{scale, system, ui};
@@ -93,10 +100,12 @@ impl View {
     pub fn show(&self, state: &State) {
         let shown = self.app.global::<ui::Shown>();
         let has_art = self.pictures.borrow().art.is_some();
+        let done = state.setup().stage() == Stage::Done;
         shown.set_ground(match state.screen {
-            Screen::Setup => ui::GroundKind::Neutral,
             _ if !has_art => ui::GroundKind::Neutral,
-            Screen::Home => ui::GroundKind::Home,
+            // The game's art is Setup's last screen's.
+            Screen::Setup if !done => ui::GroundKind::Neutral,
+            Screen::Home | Screen::Setup => ui::GroundKind::Home,
             _ => ui::GroundKind::Page,
         });
         let look = self.app.global::<ui::PadLook>();
@@ -150,6 +159,7 @@ struct Work {
     facts: fn(&Path) -> Facts,
     check: fn(&Path) -> Result<(), String>,
     repair: fn(&Path, &str) -> Result<RepairReport, RepairError>,
+    setup: fn(&Worker, Job, &mut dyn FnMut(Did)),
     /// On the window's thread, as SDL needs it.
     pads: fn() -> Option<Box<dyn PadReader>>,
 }
@@ -160,6 +170,7 @@ const WORK: Work = Work {
     facts: Facts::load,
     check: check_folder,
     repair: repair_profile,
+    setup: |worker, job, tell| worker.work(job, tell),
     pads: input::open_pads,
 };
 
@@ -192,7 +203,11 @@ fn repair_profile(data: &Path, name: &str) -> Result<RepairReport, RepairError> 
 struct Launcher {
     view: View,
     state: RefCell<State>,
-    data: PathBuf,
+    /// Setup can choose another one.
+    data: RefCell<PathBuf>,
+    /// The right to the one that Setup chose.
+    claimed: RefCell<Option<First>>,
+    setup: RefCell<Worker>,
     work: Work,
     /// The game is running and the window waits for it.
     playing: Cell<bool>,
@@ -255,7 +270,9 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
     let launcher = Rc::new(Launcher {
         view: View::new()?,
         state: RefCell::new(State::new(Facts::quick(data))),
-        data: data.to_path_buf(),
+        data: RefCell::new(data.to_path_buf()),
+        claimed: RefCell::new(None),
+        setup: RefCell::new(Worker::new(data)),
         work: WORK,
         playing: Cell::new(false),
         pointer: Cell::default(),
@@ -270,6 +287,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
     first.on_second(|| on_window(|l| l.second_start()));
     launcher.refresh();
     launcher.view.app.show()?;
+    launcher.input(State::begin);
 
     // The rest needs the disk, so it comes when the window is up.
     let (data, game) = (
@@ -278,7 +296,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
     );
     slint::Timer::single_shot(Duration::ZERO, move || {
         on_window(|l| {
-            let data = l.data.clone();
+            let data = l.data.borrow().clone();
             let tidy = std::thread::spawn(move || profiles::purge_old(&data, SystemTime::now()));
             l.tidying.replace(Some(tidy));
             l.open_pads();
@@ -305,8 +323,13 @@ impl Launcher {
         let logic = self.view.app.global::<ui::Logic>();
         let l = Rc::downgrade(self);
         logic.on_key(move |text, ctrl, shift, repeat| {
-            let (Some(l), Some(act)) = (l.upgrade(), act_of_key(&text, ctrl, shift, repeat)) else {
-                return false;
+            let Some(l) = l.upgrade() else { return false };
+            let Some(act) = act_of_key(&text, ctrl, shift, repeat) else {
+                let used = !ctrl && l.state.borrow_mut().letter(&text);
+                if used {
+                    l.refresh();
+                }
+                return used;
             };
             l.input(|s| s.act(act, Input::Keys));
             true
@@ -343,6 +366,12 @@ impl Launcher {
             }
         });
         let l = Rc::downgrade(self);
+        logic.on_scroll(move |rows| {
+            if let Some(l) = l.upgrade() {
+                l.change(|s| s.scroll(rows as isize));
+            }
+        });
+        let l = Rc::downgrade(self);
         logic.on_layout(move || {
             if let Some(l) = l.upgrade() {
                 l.refresh();
@@ -358,10 +387,106 @@ impl Launcher {
                 l.refresh();
             }
         });
-        self.view.app.window().on_close_requested(|| {
+        let l = Rc::downgrade(self);
+        self.view.app.window().on_close_requested(move || {
+            if let Some(l) = l.upgrade()
+                && !l.may_close()
+            {
+                return CloseRequestResponse::KeepWindowShown;
+            }
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         });
+    }
+
+    /// Not in the middle of a copy: that asks the player first, and stops it cleanly.
+    fn may_close(&self) -> bool {
+        let may = self.state.borrow_mut().may_close();
+        self.refresh();
+        may
+    }
+
+    /// Does a part of Setup's work on a thread of its own.
+    fn setup_job(self: &Rc<Self>, turn: u64, job: Job) {
+        let (worker, work) = (self.setup.borrow().clone(), self.work);
+        match job {
+            Job::StopCopy => worker.stop.store(true, Relaxed),
+            Job::Open(dir) => system::open(dir.as_os_str()),
+            Job::UseData { dir, game } => {
+                std::thread::spawn(move || {
+                    let used = guarded(|| setup_work::use_data(&dir, &game, choose_data_dir))
+                        .unwrap_or_else(|| Err(FAULT.into()));
+                    let facts = used.as_ref().ok().map(|(data, _)| Facts::load(data));
+                    on_window(move |l| {
+                        let used = used.map(|(data, first)| l.use_data(data, first));
+                        l.setup_did(turn, facts, Did::Data(used));
+                    });
+                });
+            }
+            job => {
+                let copies = matches!(job, Job::Copy { .. });
+                // The old one stays set for a copy that was told to stop.
+                let worker = if copies {
+                    let stop = Arc::default();
+                    self.setup.borrow_mut().stop = Arc::clone(&stop);
+                    Worker { stop, ..worker }
+                } else {
+                    worker
+                };
+                let failed = failure_of(&job);
+                let tidying = copies.then(|| self.tidying.take()).flatten();
+                std::thread::spawn(move || {
+                    // It holds the lock that the copy needs.
+                    if let Some(t) = tidying {
+                        let _ = t.join();
+                    }
+                    let tell = |did: Did| {
+                        // The profiles are other ones now.
+                        let changes = matches!(did, Did::Copied(_) | Did::CheckedAgain(_));
+                        let facts = changes
+                            .then(|| guarded(|| (work.facts)(&worker.data)))
+                            .flatten();
+                        on_window(move |l| l.setup_did(turn, facts, did));
+                    };
+                    if guarded(|| (work.setup)(&worker, job, &mut |did| tell(did))).is_none()
+                        && let Some(did) = failed
+                    {
+                        tell(did);
+                    }
+                });
+            }
+        }
+    }
+
+    fn setup_did(self: &Rc<Self>, turn: u64, facts: Option<Facts>, did: Did) {
+        // Verify may have put the game's own pictures back.
+        let new_files = matches!(did, Did::Copied(Ok(_)) | Did::CheckedAgain(Ok(_)));
+        self.input(|s| {
+            if let Some(facts) = facts {
+                s.set_facts(facts);
+            }
+            s.setup_did(turn, did)
+        });
+        // Setup ends with the game's own art, and Home needs it.
+        if new_files {
+            let game = self.state.borrow().facts().game_dir.clone();
+            std::thread::spawn(move || {
+                let pictures = Pictures::load(&game);
+                on_window(move |l| {
+                    l.view.set_pictures(pictures);
+                    l.refresh();
+                });
+            });
+        }
+    }
+
+    /// The player's data is here from now on.
+    fn use_data(self: &Rc<Self>, data: PathBuf, mut first: First) -> PathBuf {
+        first.on_second(|| on_window(|l| l.second_start()));
+        self.claimed.replace(Some(first));
+        self.setup.borrow_mut().data.clone_from(&data);
+        self.data.replace(data.clone());
+        data
     }
 
     fn open_pads(self: &Rc<Self>) {
@@ -439,7 +564,7 @@ impl Launcher {
     }
 
     fn do_it(self: &Rc<Self>, effect: Effect) {
-        let (data, work) = (self.data.clone(), self.work);
+        let (data, work) = (self.data.borrow().clone(), self.work);
         match effect {
             Effect::Quit => {
                 let _ = slint::quit_event_loop();
@@ -449,6 +574,7 @@ impl Launcher {
             Effect::Play(profile) => self.play(profile),
             // No page asks for text yet.
             Effect::Written(_) => {}
+            Effect::Setup(turn, job) => self.setup_job(turn, job),
             Effect::CheckAgain => {
                 std::thread::spawn(move || {
                     let result =
@@ -480,17 +606,18 @@ impl Launcher {
             profile,
             game_dir: self.state.borrow().facts().game_dir.clone(),
         };
-        if let Some(mut s) = SetupState::load(&self.data) {
+        let data = self.data.borrow().clone();
+        if let Some(mut s) = SetupState::load(&data) {
             s.last_profile = Some(req.profile.clone());
-            if let Err(e) = s.save(&self.data) {
-                eprintln!("[launcher] {}: {e}", SetupState::path(&self.data).display());
+            if let Err(e) = s.save(&data) {
+                eprintln!("[launcher] {}: {e}", SetupState::path(&data).display());
             }
         }
         self.close_pads();
         if let Err(e) = self.view.app.hide() {
             eprintln!("[launcher] the window stays: {e}");
         }
-        let (data, work) = (self.data.clone(), self.work);
+        let work = self.work;
         let tidying = self.tidying.take();
         std::thread::spawn(move || {
             if let Some(t) = tidying {
@@ -543,6 +670,29 @@ impl Launcher {
     }
 }
 
+/// What a job says when it broke off with a panic.
+fn failure_of(job: &Job) -> Option<Did> {
+    let broken = || CheckError::Unreadable(FAULT.into());
+    Some(match job {
+        Job::Find => Did::Found(Vec::new()),
+        Job::Check(_) => Did::Checked {
+            look: Err(broken()),
+            no_data: None,
+        },
+        Job::Space => Did::Space(None),
+        Job::Copy { .. } => Did::Copied(Err(FAULT.to_string().into())),
+        Job::CheckAgain(_) => Did::CheckedAgain(Err(FAULT.into())),
+        Job::LookAtPack { .. } => Did::Pack(Err(FAULT.into())),
+        Job::AskSystem { .. } => Did::Picked(Picked::NoWindow),
+        Job::List(dir) => Did::Listed(Listing {
+            dir: dir.clone(),
+            error: Some(FAULT.into()),
+            ..Listing::default()
+        }),
+        Job::StopCopy | Job::Decline(_) | Job::UseData { .. } | Job::Open(_) => return None,
+    })
+}
+
 fn play_until_it_ends(mut play: impl FnMut() -> Ended) -> Ended {
     loop {
         match play() {
@@ -576,6 +726,8 @@ mod tests {
     use crate::facts::{Profile, VANILLA};
     use crate::input::{PadNow, Polled};
     use crate::osk::TextAsk;
+    use crate::setup_flow::{Copied, Found};
+    use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError};
 
     type Event = Box<dyn FnOnce() + Send>;
 
@@ -610,6 +762,7 @@ mod tests {
         facts: |_| panic!("facts"),
         check: |_| panic!("check"),
         repair: |_, _| panic!("repair"),
+        setup: |_, _, _| panic!("setup"),
         pads: || None,
     };
 
@@ -633,7 +786,9 @@ mod tests {
         let l = Rc::new(Launcher {
             view: View::new().unwrap(),
             state: RefCell::new(state),
-            data: data.to_path_buf(),
+            data: RefCell::new(data.to_path_buf()),
+            claimed: RefCell::new(None),
+            setup: RefCell::new(Worker::new(data)),
             work,
             playing: Cell::new(false),
             pointer: Cell::default(),
@@ -802,6 +957,96 @@ mod tests {
         assert!(IN_FRONT.load(Relaxed));
         l.hear_pads();
         assert_eq!(l.state.borrow().screen, Screen::Home, "held from before");
+        setup_works_beside_the_window(&events, &d);
+    }
+
+    /// Setup's work is on other threads: the window goes on, asks before it closes in the middle of
+    /// a copy, and hears of work that broke off.
+    fn setup_works_beside_the_window(events: &Receiver<Event>, d: &tempfile::TempDir) {
+        let new = |work| {
+            let l = launcher(work, d.path());
+            l.state.replace(State::new(Facts::default()));
+            l.listen();
+            l
+        };
+        let stage = |l: &Launcher| l.state.borrow().setup().stage();
+        let l = new(FAILS);
+        l.input(State::begin);
+        assert_eq!(stage(&l), Stage::Finding);
+        answer_of(events, "find");
+        assert_eq!(
+            stage(&l),
+            Stage::Find,
+            "it broke off, and nothing was found"
+        );
+
+        // A made-up game with a mod, and a copy that goes on until it is stopped.
+        let work = Work {
+            facts: |_| Facts::default(),
+            setup: |worker, job, tell| match job {
+                Job::Find => tell(Did::Found(vec![Found {
+                    name: "here".into(),
+                    dir: "/game".into(),
+                }])),
+                Job::Check(_) => tell(Did::Checked {
+                    look: Ok(Preview {
+                        profiles: vec![PlannedProfile {
+                            name: "zombies".into(),
+                            have: Have::Nothing,
+                            layers: vec!["zombies".into()],
+                            amount: Amount::default(),
+                        }],
+                        ..Preview::default()
+                    }),
+                    no_data: None,
+                }),
+                Job::Copy { .. } => {
+                    tell(Did::Progress(Copied::default()));
+                    while !worker.stop.load(Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    tell(Did::Copied(Err(SetupError {
+                        stopped: true,
+                        ..SetupError::default()
+                    })));
+                }
+                job => panic!("{job:?}"),
+            },
+            ..FAILS
+        };
+        let l = new(work);
+        l.input(State::begin);
+        answer_of(events, "find");
+        l.input(|s| s.act(Act::Activate, Input::Keys));
+        answer_of(events, "check");
+        assert_eq!(stage(&l), Stage::Ready);
+        for close in [false, true] {
+            l.input(|s| s.act(Act::Activate, Input::Keys));
+            answer_of(events, "progress");
+            assert_eq!(stage(&l), Stage::Copying);
+            if close {
+                l.view
+                    .app
+                    .window()
+                    .dispatch_event(WindowEvent::CloseRequested);
+                assert!(l.view.app.window().is_visible(), "it asks first");
+            } else {
+                l.input(|s| s.act(Act::Back, Input::Keys));
+            }
+            assert!(l.state.borrow().dialog_view().open);
+            assert!(events.try_recv().is_err(), "the copy goes on");
+            l.input(|s| s.act(Act::Left, Input::Keys));
+            l.input(|s| s.act(Act::Activate, Input::Keys));
+            answer_of(events, "the end of the copy");
+            assert_eq!(stage(&l), Stage::Checking);
+            answer_of(events, "check again");
+            assert_eq!(stage(&l), Stage::Ready);
+        }
+        l.view
+            .app
+            .window()
+            .dispatch_event(WindowEvent::CloseRequested);
+        assert!(!l.view.app.window().is_visible());
         LAUNCHER.set(None);
     }
 
