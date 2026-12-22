@@ -37,6 +37,39 @@ case $1 in
   ;;
 esac
 """
+RUST_COMMIT = "a1" * 20
+SOURCE_COMMIT = "b2" * 20
+RUSTC = f"""#!/bin/sh
+[ "$1" != -vV ] || {{ printf 'release: %s\\ncommit-hash: {RUST_COMMIT}\\n' "${{RUSTC_RELEASE-1.99.3}}"; exit; }}
+echo /toolchain
+"""
+GCC = """#!/bin/sh
+case $1 in
+-dumpversion) echo 11.4.0 ;;
+-print-file-name=*) echo "@DIR@/${1#*=}" ;;
+esac
+"""
+# Each file belongs to a package named after it; $DPKG_FAILS names a file that no package owns.
+DPKG_QUERY = """#!/bin/sh
+for last; do :; done
+case $1 in
+-S)
+  case $last in *"${DPKG_FAILS:-nothing}") exit 1 ;; esac
+  case $last in
+  */windows/libmingwex.a) echo "mingw-dev: $last" ;;
+  */windows/*) echo "wincc: $last" ;;
+  */libc_nonshared.a) echo "libc-dev:amd64: $last" ;;
+  *) echo "libgcc-dev:amd64: $last" ;;
+  esac ;;
+-W)
+  case $last in
+  mingw-dev) printf 'mingw-w64 11.0.1-3build1\\n\\n' ;;
+  wincc) printf 'gcc-mingw-w64 26.1\\ngcc-13 (= 13.2.0-6ubuntu1)\\n' ;;
+  libc-dev:amd64) printf 'glibc 2.35-0ubuntu3.8\\n\\n' ;;
+  libgcc-dev:amd64) printf 'gcc-11 11.4.0-1ubuntu1~22.04\\n\\n' ;;
+  esac ;;
+esac
+"""
 COLLECTOR = """import sys
 a = sys.argv[1:]
 at = a.index("--out")
@@ -65,7 +98,11 @@ class ReleasePackage(unittest.TestCase):
         self.write("repo/tools/release/licenses/sdl3-src-3.4.20-notices.txt", "notices\n")
         self.write("repo/tools/third-party-licenses.py", COLLECTOR)
         self.write("bin/objdump", OBJDUMP, 0o755)
-        self.write("bin/gcc", "#!/bin/sh\necho 11.4.0\n", 0o755)
+        for name, gcc in (("bin/gcc", "linux"), ("bin/x86_64-w64-mingw32-gcc", "windows")):
+            self.write(name, GCC.replace("@DIR@", os.path.join(self.root, "lib", gcc)), 0o755)
+            for f in ("libgcc.a", "crtbegin.o", "libc_nonshared.a", "libmingwex.a"):
+                self.write(f"lib/{gcc}/{f}", "x")
+        self.write("bin/dpkg-query", DPKG_QUERY, 0o755)
         # The notices of the runtime libraries, and the licence texts they point to.
         licences = "/usr/share/common-licenses/"
         self.notices = {
@@ -76,8 +113,8 @@ class ReleasePackage(unittest.TestCase):
         }
         for text in ("GPL", "GPL-3", "LGPL-2.1"):
             self.write(f"common/{text}", "text\n")
-        self.write("bin/rustc", "#!/bin/sh\necho /toolchain\n", 0o755)
-        self.binary = self.write("rs3", "program libudev.so.1\n")
+        self.write("bin/rustc", RUSTC, 0o755)
+        self.binary = self.write("rs3", f"program libudev.so.1 /rustc/{RUST_COMMIT}/library\n")
 
     def write(self, rel, text, mode=0o644):
         path = os.path.join(self.root, *rel.split("/"))
@@ -94,7 +131,7 @@ class ReleasePackage(unittest.TestCase):
     def run_tool(self, tool, *args, **env):
         base = {k: v for k, v in os.environ.items() if k != "RS3_MAX_GLIBC"}
         env = {**base, "PATH": os.path.join(self.root, "bin") + os.pathsep + os.environ["PATH"],
-               "OBJDUMP_P": LINUX, "SOURCE_DATE_EPOCH": "1700000000", **self.notices, **env}
+               "OBJDUMP_P": LINUX, "SOURCE_DATE_EPOCH": "1700000000", "SOURCE_COMMIT": SOURCE_COMMIT, **self.notices, **env}
         p = subprocess.run([os.path.join(self.repo, "tools", "release", tool), *args], env=env,
                            capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
@@ -130,9 +167,10 @@ class ReleasePackage(unittest.TestCase):
             members = {m.name: m for m in t.getmembers()}
             licences = t.extractfile(f"{name}/THIRD-PARTY-LICENSES.txt").read().decode()
             readme = t.extractfile(f"{name}/README.txt").read().decode()
+            sources = t.extractfile(f"{name}/SOURCES.txt").read().decode()
         self.assertEqual(sorted(n for n, m in members.items() if m.isfile()), sorted(f"{name}/{f}" for f in (
-            "70-rs3-steam-controller.rules", "CREDITS.md", "LICENSE", "README.txt", "THIRD-PARTY-LICENSES.txt",
-            "mods/ECTFix.u", "mods/SmartTarget.int", "mods/SmartTarget.u", "rs3")))
+            "70-rs3-steam-controller.rules", "CREDITS.md", "LICENSE", "README.txt", "SOURCES.txt",
+            "THIRD-PARTY-LICENSES.txt", "mods/ECTFix.u", "mods/SmartTarget.int", "mods/SmartTarget.u", "rs3")))
         self.assertEqual({m.name.split("/")[0] for m in members.values()}, {name})
         for m in members.values():
             self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", 1700000000), m.name)
@@ -146,6 +184,11 @@ class ReleasePackage(unittest.TestCase):
         self.assertIn("common/GPL-3", licences)
         self.assertIn("common/LGPL-2.1", licences)
         self.assertNotIn("mingw", licences)
+        for text in ("Open-R63 v0.2.0-pre.1 (linux-x64)", f"/open-r63/tree/{SOURCE_COMMIT}\n", "cargo vendor --locked",
+                     f"Rust 1.99.3, commit {RUST_COMMIT}\n", "/rustc-1.99.3-src.tar.xz\n",
+                     "gcc-11 11.4.0-1ubuntu1~22.04\n", "glibc 2.35-0ubuntu3.8\n"):
+            self.assertIn(text, sources)
+        self.assertNotIn("mingw", sources)
 
     def test_windows_archive(self):
         code, text = self.package("windows-x64", OBJDUMP_P=WINDOWS)
@@ -156,11 +199,15 @@ class ReleasePackage(unittest.TestCase):
             files = sorted(n for n in z.namelist() if not n.endswith("/"))
             licences = z.read(f"{name}/THIRD-PARTY-LICENSES.txt").decode()
             bat = z.read(f"{name}/play.bat").decode()
+            sources = z.read(f"{name}/SOURCES.txt").decode()
         self.assertEqual(files, sorted(f"{name}/{f}" for f in (
-            "CREDITS.md", "LICENSE", "README.txt", "THIRD-PARTY-LICENSES.txt", "mods/ECTFix.u",
+            "CREDITS.md", "LICENSE", "README.txt", "SOURCES.txt", "THIRD-PARTY-LICENSES.txt", "mods/ECTFix.u",
             "mods/SmartTarget.int", "mods/SmartTarget.u", "play.bat", "rs3.exe")))
         self.assertEqual(bat, "tools/windows/play.bat\r\nv0.2.0-pre.1\r\n")
         self.assertIn("--target x86_64-pc-windows-gnu", licences)
+        for text in ("gcc-mingw-w64 26.1\r\n", "gcc-13 13.2.0-6ubuntu1\r\n", "mingw-w64 11.0.1-3build1\r\n"):
+            self.assertIn(" " + text, sources)
+        self.assertNotIn("glibc", sources)
         self.assertIn("The mingw-w64 runtime=" + self.notices["MINGW_NOTICES"], licences)
         self.assertIn("GCC's runtime library=" + self.notices["GCC_NOTICES"], licences)
         for text in ("GPL", "GPL-3", "LGPL-2.1"):
@@ -200,6 +247,44 @@ class ReleasePackage(unittest.TestCase):
             self.assert_refused(refused(COMMON_LICENSES="/nowhere"), "no licence text /nowhere/GPL")
         plain = self.write("doc/plain", "GPL only\n")
         self.assert_refused(self.package(GCC_NOTICES=plain), "lacks the GCC Runtime Library Exception")
+
+    def test_a_source_that_cannot_be_read_is_refused(self):
+        def windows(**env):
+            return self.package("windows-x64", OBJDUMP_P=WINDOWS, **env)
+        for refused, env, variable in (
+            (self.package, {"SOURCE_COMMIT": ""}, "SOURCE_COMMIT"), (self.package, {"SOURCE_COMMIT": "main"}, "SOURCE_COMMIT"),
+            (self.package, {"RUSTC_RELEASE": ""}, "RUST_SOURCE"), (self.package, {"DPKG_FAILS": "libgcc.a"}, "GCC_SOURCE"),
+            (self.package, {"DPKG_FAILS": "libc_nonshared.a"}, "LIBC_SOURCE"), (windows, {"DPKG_FAILS": "crtbegin.o"}, "GCC_SOURCE"),
+            (windows, {"DPKG_FAILS": "libmingwex.a"}, "MINGW_SOURCE"),
+        ):
+            self.assert_refused(refused(**env), f"set {variable} ")
+        self.write("rs3", "program libudev.so.1 /rustc/another/library\n")
+        self.assert_refused(self.package(), "was not built with this rustc (1.99.3)")
+
+    def test_sources_named_by_hand(self):
+        code, text = self.package(RUSTC_RELEASE="", DPKG_FAILS=".a", RUST_SOURCE="Rust from elsewhere",
+                                  GCC_SOURCE="gcc 16.2.0 (other)", LIBC_SOURCE="glibc 2.43 (other)")
+        self.assertEqual(code, 0, text)
+        name = "open-r63-v0.2.0-pre.1-linux-x64"
+        with tarfile.open(os.path.join(self.out, name + ".tar.gz")) as t:
+            sources = t.extractfile(f"{name}/SOURCES.txt").read().decode()
+        for given in ("Rust from elsewhere", "gcc 16.2.0 (other)", "glibc 2.43 (other)"):
+            self.assertIn(f" {given}\n", sources)
+
+    def test_the_commit_comes_from_this_repository_only(self):
+        def git(at, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "core.hooksPath=/dev/null", "-C", at, *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        git(self.root, "init", "-q")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "parent")
+        self.assert_refused(self.package(SOURCE_COMMIT=""), "set SOURCE_COMMIT ")
+        git(self.repo, "init", "-q")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "own")
+        self.assertEqual(self.package(SOURCE_COMMIT="")[0], 0)
+        name = "open-r63-v0.2.0-pre.1-linux-x64"
+        with tarfile.open(os.path.join(self.out, name + ".tar.gz")) as t:
+            self.assertIn(git(self.repo, "rev-parse", "HEAD"), t.extractfile(f"{name}/SOURCES.txt").read().decode())
 
     def test_the_wrong_kind_of_binary_is_refused(self):
         self.assert_refused(self.package(OBJDUMP_P=WINDOWS), "is not in the elf64-x86-64 format")

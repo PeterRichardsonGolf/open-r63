@@ -19,6 +19,14 @@
 #   LIBC_NOTICES      (Linux) glibc's copyright file
 #   MINGW_NOTICES     (Windows) mingw-w64's copyright file
 #   COMMON_LICENSES   the folder with the licence texts those files point to (GPL-3, LGPL-2.1, ...)
+#
+# SOURCES.txt in the archive says where the source code of every part is. The versions in it are read
+# from git, rustc and the package database. Where one cannot be read, give the text yourself:
+#   SOURCE_COMMIT     the full commit of this source code, when it is not a git checkout
+#   RUST_SOURCE       the Rust version and where its source is
+#   GCC_SOURCE        the source package and version of GCC (of the Windows compiler for Windows)
+#   LIBC_SOURCE       (Linux) the source package and version of glibc
+#   MINGW_SOURCE      (Windows) the source package and version of mingw-w64
 set -euo pipefail
 
 die() {
@@ -125,6 +133,94 @@ for text in $texts; do
   [ -s "$common/$text" ] || die "no licence text $common/$text, which the notices of the runtime libraries point to"
   notices+=(--extra "/usr/share/common-licenses/$text=$common/$text")
 done
+
+# The source packages of the installed files $2..., as "name version" lines; $1 is an override.
+# A package can hold code of another one (Ubuntu's Windows compiler is built from the gcc-13
+# package): its Built-Using field names that one.
+packages_of() {
+  local given=$1 file owner found all=
+  shift
+  if [ -n "$given" ]; then
+    printf '%s\n' "$given"
+    return
+  fi
+  for file in "$@"; do
+    file=$(realpath -e "$file") && owner=$(dpkg-query -S "$file") || return 1
+    found=$(dpkg-query -W -f '${source:Package} ${source:Version}\n${Built-Using}\n' "${owner%%: *}") || return 1
+    all+=$found$'\n'
+  done
+  all=$(tr ',' '\n' <<<"$all" | sed -E 's/\(= *([^)]*)\)/\1/; s/^ +//; s/ +$//; /^$/d' | sort -u)
+  grep -Eqv '^[a-z0-9][a-z0-9.+-]* +[0-9][A-Za-z0-9.+:~-]*$' <<<"$all" && return 1
+  # Ubuntu keeps every version of its source packages at a fixed address.
+  # shellcheck source=/dev/null
+  if (. /etc/os-release && [ "$ID" = ubuntu ]) 2>/dev/null; then
+    all=$(sed -E 's|^([^ ]+) +(.*)$|\1 \2\n      https://launchpad.net/ubuntu/+source/\1/\2|' <<<"$all")
+  fi
+  printf '%s\n' "$all"
+}
+unread() { die "cannot read $1: set $2 (see the top of this script)"; }
+
+commit=${SOURCE_COMMIT:-}
+if [ -z "$commit" ] && [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" -ef "$root" ]; then
+  commit=$(git -C "$root" rev-parse HEAD) || commit=
+fi
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || unread "the commit of this source code" SOURCE_COMMIT
+
+rust=${RUST_SOURCE:-}
+if [ -z "$rust" ]; then
+  about=$(rustc -vV) || about=
+  release=$(sed -n 's/^release: //p' <<<"$about")
+  rust_commit=$(sed -n 's/^commit-hash: //p' <<<"$about")
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $rust_commit =~ ^[0-9a-f]{40}$ ]] || unread "the Rust version" RUST_SOURCE
+  # The standard library leaves the commit it was built from in the program.
+  grep -aqF "/rustc/$rust_commit/" "$binary" || die "$binary was not built with this rustc ($release)"
+  rust="Rust $release, commit $rust_commit
+      https://github.com/rust-lang/rust/tree/$release
+      https://static.rust-lang.org/dist/rustc-$release-src.tar.xz"
+fi
+
+if [ "$platform" = linux-x64 ]; then
+  gcc=gcc c_library="The GNU C library" c_variable=LIBC_SOURCE c_given=${LIBC_SOURCE:-} c_file=libc_nonshared.a
+else
+  gcc=x86_64-w64-mingw32-gcc c_library="mingw-w64" c_variable=MINGW_SOURCE c_given=${MINGW_SOURCE:-} c_file=libmingwex.a
+fi
+gcc_source=$(packages_of "${GCC_SOURCE:-}" "$($gcc -print-file-name=libgcc.a)" "$($gcc -print-file-name=crtbegin.o)") ||
+  unread "the source package of GCC" GCC_SOURCE
+c_source=$(packages_of "$c_given" "$($gcc -print-file-name=$c_file)") ||
+  unread "the source package of $c_library" "$c_variable"
+# shellcheck source=/dev/null
+system=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}") || system=
+indent() { sed 's/^\([^ ]\)/      \1/'; }
+{
+  cat <<EOF
+Source code of Open-R63 $tag ($platform)
+
+1. Open-R63 itself, with the scripts that build and pack it: commit $commit
+      https://github.com/PeterRichardsonGolf/open-r63/tree/$commit
+   This is the tag $tag. If the two ever differ, the commit is right.
+
+2. The libraries from crates.io (SDL3 is one). The file Cargo.lock in that source code names each
+   one with its exact version and checksum. This command, run in the source code, downloads the
+   source of all of them (it needs Rust, https://rustup.rs):
+      cargo vendor --locked
+
+3. The Rust standard library. It is in the folder "library" of Rust's own source code, and
+   the Cargo.lock files there name the libraries it uses.
+EOF
+  indent <<<"$rust"
+  cat <<EOF
+
+4. The small parts of the C compiler and the C library that are linked into every program. These
+   are the source packages and versions of the system that built this one${system:+ ($system)}.
+   GCC:
+EOF
+  indent <<<"$gcc_source"
+  echo "   $c_library:"
+  indent <<<"$c_source"
+} >"$work/$name/SOURCES.txt"
+if [ "$platform" = windows-x64 ]; then sed -i 's/$/\r/' "$work/$name/SOURCES.txt"; fi
+chmod 644 "$work/$name/SOURCES.txt"
+
 python3 "$root/tools/third-party-licenses.py" --target "$target" --features steam-controller-bundled \
   --out "$work/$name/THIRD-PARTY-LICENSES.txt" "${notices[@]}"
 chmod 644 "$work/$name/THIRD-PARTY-LICENSES.txt"

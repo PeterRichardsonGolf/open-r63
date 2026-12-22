@@ -74,16 +74,9 @@ controllers are not supported yet.
 
 Source code
 -----------
-The source code of this program is the repository at the tag @TAG@, with the scripts that
-build and pack it:
-
-    https://github.com/PeterRichardsonGolf/open-r63/tree/@TAG@
-
-The libraries built into it (SDL3 is one) come from crates.io. The file Cargo.lock at that tag names
-each one with its exact version and checksum. To download the source of all of them, run this in the
-unpacked source code (it needs Rust, https://rustup.rs):
-
-    cargo vendor --locked
+SOURCES.txt says where to get the exact source code of this build (@TAG@): Open-R63 itself, the
+libraries from crates.io, the Rust standard library, and the parts of the C compiler and C library
+that are linked in.
 
 Help and licences
 -----------------

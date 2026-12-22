@@ -446,6 +446,14 @@ exception; for Windows the default is `/usr/share/doc/gcc-mingw-w64-base/copyrig
 default is `/usr/share/doc/libc6-dev/copyright`) and `COMMON_LICENSES` (the folder with the licence
 texts they point to; the default is `/usr/share/common-licenses`).
 
+`package.sh` also writes `SOURCES.txt`: the commit, the Rust version and the source packages of GCC,
+glibc and mingw-w64, read from git, `rustc` and `dpkg-query`. Where it cannot read one, it stops and
+names the variable to set; the top of the script lists them.
+
+Before the first tag is pushed, add a tag ruleset for `v*` in the repository settings that blocks
+updates and deletions. The workflow compares the tag with the built commit only when it makes the
+draft, so without the ruleset the tag could still move before the draft is published.
+
 `package.sh` checks the tag against the source's version, but it does not run the binary, so it cannot
 tell whether the binary has that version. The workflow's start checks do that. Do not publish an
 archive built by hand: the program holds the folder paths of the machine that built it. Publish the
