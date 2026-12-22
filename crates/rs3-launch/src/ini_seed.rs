@@ -74,17 +74,21 @@ fn game_console(game: &Path, sys: &str) -> String {
 /// Whether Twi's console is to be dropped: the smart-target layer is on, and `RS3_KEEP_TWI_CONSOLE=1`
 /// (for testing the mod's fallback with his console active) is not set.
 fn drop_twi_console(layers: &[PathBuf]) -> bool {
-    drop_twi_console_with(layers, std::env::var("RS3_KEEP_TWI_CONSOLE").as_deref() == Ok("1"))
+    drop_twi_console_with(layers, keep_twi_console())
+}
+
+fn keep_twi_console() -> bool {
+    std::env::var("RS3_KEEP_TWI_CONSOLE").as_deref() == Ok("1")
 }
 
 fn drop_twi_console_with(layers: &[PathBuf], keep: bool) -> bool {
     crate::smarttarget::enabled(layers) && !keep
 }
 
-/// The seed text for a start: windowed, and without Twi's console when the smart-target layer is on.
-fn seed_text(text: &str, game: &Path, sys: &str, layers: &[PathBuf]) -> String {
+/// The seed text for a start: windowed, and without Twi's console when `drop` says so.
+fn seed_text(text: &str, game: &Path, sys: &str, drop: bool) -> String {
     let w = windowed(text);
-    if drop_twi_console(layers) { without_twi_console(&w, &game_console(game, sys)) } else { w }
+    if drop { without_twi_console(&w, &game_console(game, sys)) } else { w }
 }
 
 /// With the smart-target layer on, an overlay `RavenShield.ini` that still names Twi's console (the
@@ -246,7 +250,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
     let (src, from) = seed_source(game, layers, &rel)
         .or_else(|| default_ini(game, &sys))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{sys}/{INI} not found")))?;
-    let wanted = seed_text(&read_text(&src)?, game, &sys, layers);
+    let wanted = seed_text(&read_text(&src)?, game, &sys, drop_twi_console(layers));
     let write = |text: &str, from: &str| -> io::Result<()> {
         std::fs::create_dir_all(&out_dir)?;
         std::fs::write(&out, text)?;
@@ -262,7 +266,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
         seed_source(game, &[], &rel)
             .or_else(|| default_ini(game, &sys))
             .and_then(|(p, _)| read_text(&p).ok())
-            .map(|v| seed_text(&v, game, &sys, layers))
+            .map(|v| seed_text(&v, game, &sys, drop_twi_console(layers)))
     };
     // Ours and unchanged: the record says so. Without a record (a file from before records) it
     // is ours when it is exactly the vanilla seed the old launcher wrote.
@@ -465,13 +469,20 @@ impl Reseed {
 
 /// Plans the merge of the layers' `RavenShield.ini` with the player's changes in the overlay's.
 pub fn plan_reseed(game: &Path, layers: &[PathBuf], overlay: &Path) -> Result<Reseed, String> {
+    plan_reseed_with(game, layers, overlay, crate::smarttarget::enabled(layers))
+}
+
+/// [`plan_reseed`] where the caller knows whether SmartTarget plays: for a preview its layer may not be
+/// written yet (see [`crate::builtin_layers::preview_layers`]).
+pub fn plan_reseed_with(game: &Path, layers: &[PathBuf], overlay: &Path, smart_target: bool) -> Result<Reseed, String> {
+    let drop = smart_target && !keep_twi_console();
     let sys = system_name(game);
     let rel = [sys.as_str(), INI];
     let (src, from) = seed_source(game, layers, &rel).ok_or_else(|| format!("{sys}/{INI} not found"))?;
     let (vanilla_path, _) = seed_source(game, &[], &rel).ok_or_else(|| format!("game {sys}/{INI} not found"))?;
     let io = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
-    let layer = seed_text(&read_text(&src).map_err(|e| io(&src, e))?, game, &sys, layers);
-    let vanilla = seed_text(&read_text(&vanilla_path).map_err(|e| io(&vanilla_path, e))?, game, &sys, layers);
+    let layer = seed_text(&read_text(&src).map_err(|e| io(&src, e))?, game, &sys, drop);
+    let vanilla = seed_text(&read_text(&vanilla_path).map_err(|e| io(&vanilla_path, e))?, game, &sys, drop);
     let file = overlay.join(&sys).join(INI);
     let current = if file.exists() { read_text(&file).map_err(|e| io(&file, e))? } else { String::new() };
     let merged = if current.is_empty() { layer } else { merge_player_changes(&layer, &vanilla, &current) };

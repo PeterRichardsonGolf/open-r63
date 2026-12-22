@@ -71,7 +71,7 @@ rs3 mods list
 rs3 play --game "/path/to/Rainbow Six 3 Gold" --profile <name>
 ```
 
-**Our own script mods** are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the squad orders below), and a profile that runs Elite Counter-Terror's squad AI, such as the pack's main one, plays with ECTFix too. Vanilla always stays as it is.
+**Our own script mods** are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the squad orders below), and a profile whose `.mod` sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI`, such as the pack's main one, plays with ECTFix too. ECTFix patches only that build of Elite Counter-Terror's squad AI, not ECT 2.074. Vanilla always stays as it is.
 
 To play without them, put this line in `settings.toml` in the player folder, or set `RS3_SQUAD_ORDERS=off` for one run:
 

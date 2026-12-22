@@ -33,6 +33,8 @@ pub const TEAM_ROSE_ALIAS: &str = "SmartTeamRose";
 pub const COMMAND_ALIAS: &str = "SmartCommand";
 /// The aim sample an LB tap sends first, bound to [`rs3_pad::layout::AIM_KEY`].
 pub const AIM_ALIAS: &str = rs3_pad::layout::SMART_AIM_ACTION;
+/// What the game binds to the aim key: a multiplayer drawing tool. The key is ours while the layer is on.
+pub const AIM_KEY_STOCK: &str = "DrawingTool";
 /// The weapon rose alias, bound to [`rs3_pad::layout::GUN_ROSE_KEY`].
 pub const GUN_ROSE_ALIAS: &str = "SmartGunRose";
 /// The point-aim toggle's alias (`TogglePointAim` in the gun rose), bound to its own key.

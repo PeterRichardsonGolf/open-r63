@@ -53,7 +53,11 @@ const SMART_TARGET: BuiltIn = BuiltIn {
         ("SmartTarget.u", SMART_TARGET_U),
         ("SmartTarget.int", SMART_TARGET_INT),
     ],
-    released: &[&[0x7255_df4b_1878_ecdc, 0xc553_f7bd_9a60_8da5]],
+    released: &[
+        &[0x7255_df4b_1878_ecdc, 0xc553_f7bd_9a60_8da5],
+        // The same release from a clone that converted the `.int` to CRLF line endings.
+        &[0x7255_df4b_1878_ecdc, 0xab08_6063_bf64_425a],
+    ],
     write: |data| smarttarget::write_layer(data, SMART_TARGET_U, Some(SMART_TARGET_INT)),
 };
 
@@ -112,22 +116,16 @@ impl BuiltIn {
 
     /// Whether the layer is missing, or an older one of ours that nobody changed.
     fn wants_writing(&self, dir: &Path) -> io::Result<bool> {
-        match std::fs::read_dir(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-            Err(e) => return Err(e),
-            Ok(mut entries) => {
-                if entries.next().is_none() {
-                    return Ok(true);
-                }
-            }
-        }
         match std::fs::read_to_string(dir.join(STAMP_FILE)) {
             Ok(text) => Ok(self.read_stamp(&text).is_some_and(|(version, written)| {
                 version == 0 || (version < VERSION && self.on_disk_is(dir, &written))
             })),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Ok(self.is_current(dir) || self.released.iter().any(|r| self.on_disk_is(dir, r)))
-            }
+            // No marker and no package either: not a layer yet. A first write that was stopped
+            // before its stamp leaves such a folder.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((!dir.join(self.marker).exists()
+                && !self.has_package(dir))
+                || self.is_current(dir)
+                || self.released.iter().any(|r| self.on_disk_is(dir, r))),
             Err(e) => Err(e),
         }
     }
@@ -165,6 +163,14 @@ impl BuiltIn {
         replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())
     }
 
+    /// Whether a newer version of the program wrote the layer and nobody changed it since.
+    fn is_newer(&self, dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join(STAMP_FILE))
+            .ok()
+            .and_then(|text| self.read_stamp(&text))
+            .is_some_and(|(version, written)| version > VERSION && self.on_disk_is(dir, &written))
+    }
+
     /// Whether `layer` is this one: by its folder name or its marker file.
     fn is(&self, layer: &Path) -> bool {
         layer
@@ -177,13 +183,19 @@ impl BuiltIn {
         find_ci(layer, &["system", self.package]).is_some_and(|p| p.is_file())
     }
 
+    /// Whether a start can play the layer in `dir`. A `preview` also counts what the start writes.
+    fn is_usable(&self, dir: &Path, preview: bool) -> bool {
+        (dir.join(self.marker).is_file() && self.has_package(dir))
+            || (preview && self.wants_writing(dir).unwrap_or(false))
+    }
+
     /// Puts the layer on top of `layers`, unless one of them is it or has its package already.
-    fn add_to(&self, layers: &mut Vec<PathBuf>, data: &Path) {
+    fn add_to(&self, layers: &mut Vec<PathBuf>, data: &Path, preview: bool) {
         if layers.iter().any(|l| self.is(l) || self.has_package(l)) {
             return;
         }
         let dir = self.dir(data);
-        if dir.join(self.marker).is_file() && self.has_package(&dir) {
+        if self.is_usable(&dir, preview) {
             layers.push(dir);
         } else {
             eprintln!(
@@ -192,6 +204,65 @@ impl BuiltIn {
             );
         }
     }
+}
+
+/// One line for each of our layers in `layers` that is the player's own copy and differs from the
+/// built-in one, so that a kept older copy is no surprise.
+fn kept_notes(layers: &[PathBuf], data: &Path) -> Vec<String> {
+    let kept = |b: &&&BuiltIn| {
+        let dir = b.dir(data);
+        layers.contains(&dir) && !b.is_current(&dir) && !b.is_newer(&dir)
+    };
+    let note = |b: &BuiltIn| {
+        format!(
+            "squad orders: {} holds your own copy, which is not updated; delete that folder to get the built-in one",
+            b.dir(data).display()
+        )
+    };
+    [&SMART_TARGET, &ECT_FIX]
+        .iter()
+        .filter(kept)
+        .map(|b| note(b))
+        .collect()
+}
+
+/// The line for a layer that `off` leaves out although it also holds files that are not ours.
+fn left_out_note(layer: &Path) -> Option<String> {
+    let ours = |rel: &Path| {
+        let rel = rel
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let stamp = STAMP_FILE.to_ascii_lowercase();
+        rel.starts_with(&stamp)
+            || rel == format!("system/{}", ectfix::INI_FILE).to_ascii_lowercase()
+            || [&SMART_TARGET, &ECT_FIX].iter().any(|b| {
+                rel == b.marker.to_ascii_lowercase()
+                    || b.files
+                        .iter()
+                        .any(|(f, _)| rel == format!("system/{f}").to_ascii_lowercase())
+            })
+    };
+    let mut folders = vec![layer.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // A link counts as a file: it is not followed.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                folders.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(layer).unwrap_or(&path);
+            if !ours(rel) {
+                return Some(format!(
+                    "warning: squad_orders = off leaves out all of {}, which also holds files that are not ours ({}); move them to a layer of their own to keep them",
+                    layer.display(),
+                    rel.display()
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Writes our layers from the program itself when missing or older; a player's own newer or changed
@@ -233,17 +304,36 @@ pub fn with_squad_orders(
     data: &Path,
     on: bool,
 ) -> Result<Vec<PathBuf>, String> {
+    orders(p, layers, data, on, false)
+}
+
+fn orders(
+    p: &ModProfile,
+    layers: Vec<PathBuf>,
+    data: &Path,
+    on: bool,
+    preview: bool,
+) -> Result<Vec<PathBuf>, String> {
     let mut layers = layers;
     if p.name == "vanilla" {
         return Ok(layers);
     }
     if !on {
-        layers.retain(|l| !SMART_TARGET.is(l) && !ECT_FIX.is(l));
+        layers.retain(|l| {
+            let ours = SMART_TARGET.is(l) || ECT_FIX.is(l);
+            if ours
+                && !preview
+                && let Some(note) = left_out_note(l)
+            {
+                eprintln!("{note}");
+            }
+            !ours
+        });
         return Ok(layers);
     }
-    SMART_TARGET.add_to(&mut layers, data);
+    SMART_TARGET.add_to(&mut layers, data, preview);
     if sets_ect_ai(&layers, &p.mod_keyword)? {
-        ECT_FIX.add_to(&mut layers, data);
+        ECT_FIX.add_to(&mut layers, data, preview);
     }
     Ok(layers)
 }
@@ -261,7 +351,18 @@ pub fn play_layers(
     {
         eprintln!("warning: squad orders: cannot write our script mods: {e}");
     }
-    // A layer of ours that the profile lists but the folder lacks is no reason not to start.
+    let layers = orders(p, listed_layers(p, data)?, data, squad_orders, false)?;
+    if squad_orders && p.name != "vanilla" {
+        for note in kept_notes(&layers, data) {
+            eprintln!("{note}");
+        }
+    }
+    Ok(layers)
+}
+
+/// The profile's own layers, checked to exist. A layer of ours that it lists but the folder lacks is
+/// left out: no reason not to start.
+fn listed_layers(p: &ModProfile, data: &Path) -> Result<Vec<PathBuf>, String> {
     let mut there = p.clone();
     there.layers.retain(|l| {
         let ours = [&SMART_TARGET, &ECT_FIX]
@@ -269,7 +370,22 @@ pub fn play_layers(
             .any(|b| l.eq_ignore_ascii_case(b.layer));
         !ours || data.join("mods").join(l).is_dir()
     });
-    with_squad_orders(p, there.resolve_layers(data)?, data, squad_orders)
+    there.resolve_layers(data)
+}
+
+/// [`play_layers`] for a preview, which writes nothing: a layer of ours that a start would write is in
+/// the list although its folder may not be there yet (then on top, wherever the profile lists it). Also whether SmartTarget plays.
+pub fn preview_layers(
+    p: &ModProfile,
+    data: &Path,
+    squad_orders: bool,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    let layers = orders(p, listed_layers(p, data)?, data, squad_orders, true)?;
+    let smart = smarttarget::enabled(&layers)
+        || layers
+            .iter()
+            .any(|l| *l == SMART_TARGET.dir(data) && SMART_TARGET.is_usable(l, true));
+    Ok((layers, smart))
 }
 
 /// Whether the `.mod` the profile starts (keyword `kw`) names the Elite Counter-Terror squad AI that
@@ -625,6 +741,108 @@ mod tests {
             ),
             ["ect"]
         );
+    }
+
+    /// A clone with converted line endings has the release's package and a CRLF `.int`.
+    #[test]
+    fn the_release_is_known_with_converted_line_endings_too() {
+        let int = String::from_utf8_lossy(SMART_TARGET_INT);
+        assert!(!int.contains('\r'));
+        let package = SMART_TARGET.released[0][0];
+        for text in [int.to_string(), int.replace('\n', "\r\n")] {
+            let row = [package, fingerprint(text.as_bytes())];
+            assert!(
+                SMART_TARGET.released.contains(&row.as_slice()),
+                "{:x?} (SmartTarget.int is still the release's; when it changes, pin these two)",
+                row
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_copy_of_the_players_is_named_at_the_start() {
+        let d = data();
+        let p = profile("sd", "SupplyDrop", &["ect"]);
+        let notes = || kept_notes(&play_layers(&p, d.path(), true).unwrap(), d.path());
+        assert!(notes().is_empty(), "both are the built-in ones");
+        let dir = SMART_TARGET.dir(d.path());
+        fs::write(dir.join("system/SmartTarget.u"), "mine").unwrap();
+        let n = notes();
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(
+            n[0].contains(&dir.display().to_string()) && n[0].contains("delete"),
+            "{n:?}"
+        );
+        // A newer program wrote it: nothing to say.
+        let stamp = format!(
+            "version {}\nSmartTarget.u {:016x}\nSmartTarget.int {:016x}\n",
+            VERSION + 1,
+            fingerprint(b"mine"),
+            fingerprint(SMART_TARGET_INT)
+        );
+        fs::write(dir.join(STAMP_FILE), stamp).unwrap();
+        assert!(notes().is_empty());
+        // Not played: not named.
+        fs::write(ECT_FIX.dir(d.path()).join("system/ECTFix.u"), "mine").unwrap();
+        let z = play_layers(&profile("z", "Zombies", &["plain"]), d.path(), true).unwrap();
+        assert!(kept_notes(&z, d.path()).is_empty());
+        assert_eq!(notes().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_left_by_a_first_write_that_was_cut_short_is_written() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = b.dir(d.path());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{STAMP_FILE}.123.new")), "vers").unwrap();
+            ensure_layers(d.path()).unwrap();
+            assert!(
+                b.is_current(&dir) && dir.join(b.marker).is_file(),
+                "{}",
+                b.layer
+            );
+        }
+    }
+
+    #[test]
+    fn off_names_a_layer_that_also_holds_other_files() {
+        let d = data();
+        ensure_layers(d.path()).unwrap();
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let dir = b.dir(d.path());
+            assert_eq!(left_out_note(&dir), None, "only our files");
+            fs::create_dir_all(dir.join("textures")).unwrap();
+            fs::write(dir.join("textures/Mine.utx"), "x").unwrap();
+            let note = left_out_note(&dir).unwrap();
+            assert!(
+                note.contains(&dir.display().to_string()) && note.contains("Mine.utx"),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_names_the_layers_of_a_start_and_writes_nothing() {
+        let d = data();
+        let p = profile("sd", "SupplyDrop", &["ect", "smart-target"]);
+        let (seen, smart) = preview_layers(&p, d.path(), true).unwrap();
+        assert!(!SMART_TARGET.dir(d.path()).exists() && !ECT_FIX.dir(d.path()).exists());
+        let mods = d.path().join("mods");
+        assert_eq!(
+            seen,
+            ["ect", "smart-target", "ect-fix"].map(|l| mods.join(l))
+        );
+        assert!(smart);
+        let (off, smart) = preview_layers(&p, d.path(), false).unwrap();
+        assert!(off == [mods.join("ect")] && !smart);
+        assert_eq!(
+            preview_layers(&ModProfile::vanilla(), d.path(), true).unwrap(),
+            (vec![], false)
+        );
+        // After a start the preview is the same.
+        play_layers(&p, d.path(), true).unwrap();
+        assert!(preview_layers(&p, d.path(), true).unwrap().1);
     }
 
     /// A changed package needs a new [`VERSION`], or the layers already on players' disks stay old.

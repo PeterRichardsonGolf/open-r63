@@ -508,11 +508,10 @@ pub fn reseed_ini(
     let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
     let game = game.as_path();
     let p = ModProfile::load(&data, profile)?;
-    let layers = rs3_launch::builtin_layers::play_layers(&p, &data, squad_orders(&data))?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    for line in reseed_ini_report(game, &layers, &overlay, apply)? {
+    for line in reseed_profile_ini(&p, &data, squad_orders(&data), game, &overlay, apply)? {
         // A closed pipe (`| head`) is not an error worth a panic.
         if writeln!(out, "{line}").is_err() {
             break;
@@ -521,15 +520,33 @@ pub fn reseed_ini(
     Ok(ExitCode::SUCCESS)
 }
 
+/// [`reseed_ini_report`] for a profile. Without `apply` nothing is written, our script mods included.
+fn reseed_profile_ini(
+    p: &ModProfile,
+    data: &std::path::Path,
+    squad_orders: bool,
+    game: &std::path::Path,
+    overlay: &std::path::Path,
+    apply: bool,
+) -> Result<Vec<String>, String> {
+    use rs3_launch::builtin_layers;
+    if apply {
+        builtin_layers::play_layers(p, data, squad_orders)?;
+    }
+    let (layers, smart_target) = builtin_layers::preview_layers(p, data, squad_orders)?;
+    reseed_ini_report(game, &layers, overlay, smart_target, apply)
+}
+
 /// The report lines of [`reseed_ini`]; with `apply` the merged file is written too.
 fn reseed_ini_report(
     game: &std::path::Path,
     layers: &[PathBuf],
     overlay: &std::path::Path,
+    smart_target: bool,
     apply: bool,
 ) -> Result<Vec<String>, String> {
     use rs3_launch::ini_seed;
-    let plan = ini_seed::plan_reseed(game, layers, overlay)?;
+    let plan = ini_seed::plan_reseed_with(game, layers, overlay, smart_target)?;
     let diff = plan.diff();
     let mut out = vec![format!(
         "{} (layer ini from {}; your changed keys kept)",
@@ -689,19 +706,42 @@ mod tests {
         std::fs::write(game.join("system/RavenShield.ini"), "[A]\nX=1\nW=800\n").unwrap();
         std::fs::write(layer.join("system/RavenShield.ini"), "[A]\nX=2\nW=800\n").unwrap();
         std::fs::write(overlay.join("system/RavenShield.ini"), "[A]\nX=1\nW=1920\n").unwrap();
-        let shown = reseed_ini_report(&game, std::slice::from_ref(&layer), &overlay, false).unwrap();
+        let shown = reseed_ini_report(&game, std::slice::from_ref(&layer), &overlay, false, false).unwrap();
         assert!(shown.iter().any(|l| l == "  + 2"), "{shown:?}");
         assert!(shown.last().unwrap().contains("--apply"));
         assert_eq!(
             std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap(),
             "[A]\nX=1\nW=1920\n"
         );
-        let done = reseed_ini_report(&game, &[layer], &overlay, true).unwrap();
+        let done = reseed_ini_report(&game, &[layer], &overlay, false, true).unwrap();
         assert!(done.last().unwrap().starts_with("written; the old file is"), "{done:?}");
         assert_eq!(
             std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap(),
             "[A]\nX=2\nW=1920\n"
         );
+    }
+
+    /// The preview of a profile that never started says what `--apply` does, and writes nothing.
+    #[test]
+    fn a_reseed_preview_writes_no_layer_and_shows_what_apply_does() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, layer, overlay) = (d.path().join("game"), d.path().join("mods/base"), d.path().join("ov"));
+        for dir in [&game, &layer] {
+            std::fs::create_dir_all(dir.join("system")).unwrap();
+        }
+        let ini = |console: &str| format!("[Engine.Engine]\nPlayerConsole={console}\n");
+        std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
+        std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        let run = |apply| reseed_profile_ini(&p, d.path(), true, &game, &overlay, apply).unwrap();
+        let shown = run(false);
+        assert!(!d.path().join("mods/smart-target").exists() && !d.path().join("mods/ect-fix").exists());
+        assert!(!overlay.exists());
+        assert!(shown.iter().any(|l| l.contains("R6Game.R6Console")), "{shown:?}");
+        assert!(!shown.iter().any(|l| l.contains("AdvancedConsole")), "{shown:?}");
+        let done = run(true);
+        assert!(d.path().join("mods/smart-target/system/SmartTarget.u").is_file());
+        assert_eq!(shown[..shown.len() - 1], done[..done.len() - 1], "the same diff");
     }
 
     #[test]

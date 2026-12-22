@@ -594,7 +594,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.overlay_dir,
         rs3_pad::layout::AIM_KEY.ini_name(),
         smarttarget::AIM_ALIAS,
-        &["DrawingTool"],
+        &[smarttarget::AIM_KEY_STOCK],
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
     profile_ini::seed_bindings(
@@ -686,6 +686,12 @@ fn has_smart_target(cfg: &PlayConfig) -> bool {
 fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     if has_smart_target(cfg) {
         return Ok(());
+    }
+    let aim_key = rs3_pad::layout::AIM_KEY.ini_name();
+    if profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
+        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?
+    {
+        eprintln!("launch: smart-target layer is off: {aim_key} is {} again", smarttarget::AIM_KEY_STOCK);
     }
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
@@ -4124,6 +4130,35 @@ mod start_mod_tests {
                 assert_eq!(fs::read_to_string(overlay.join("System/SDDefines.ini")).unwrap(), defs);
             }
         }
+    }
+
+    #[test]
+    fn turning_the_smart_target_layer_off_gives_f4_back_to_the_drawing_tool() {
+        let (game, overlay) = dirs("smart-off-f4");
+        fs::write(game.join("Mods/RavenShield.mod"), "[Engine.R6Mod]\r\nm_szKeyword=RavenShield\r\n[Engine.GameEngine]\r\n").unwrap();
+        fs::write(game.join("System/R6ClassDefines.ini"), "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n").unwrap();
+        fs::create_dir_all(game.join("Save/Profiles")).unwrap();
+        fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nF4=DrawingTool\r\nF5=\r\n").unwrap();
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        let user = overlay.join("Save/Profiles/user.ini");
+        seed_smart_target(&cfg).unwrap();
+        assert!(!user.exists(), "off from the start writes nothing");
+        cfg.layers = vec![layer];
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"));
+        let on = std::mem::take(&mut cfg.layers);
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"));
+        cfg.layers = on;
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "on again");
+        cfg.layers.clear();
+        fs::write(&user, "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read_to_string(&user).unwrap(), "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n", "the player's");
     }
 
     /// Without the mod its keys in the profile do nothing, so the pad must not send them.
