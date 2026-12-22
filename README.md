@@ -1,19 +1,28 @@
 # Open-R63
 
-Open-R63 is an open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with Windows and macOS planned.
+Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. Windows and macOS are planned.
 
-It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten over time. No game code is included here, and your install is left untouched. The program is called `rs3`.
+It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. The program is called `rs3`.
 
-## Status
+**It is early.** There is no download yet, so for now you [build it yourself](#build-and-run).
 
-- **Single player and the mods work well.** Missions and Terrorist Hunt play on the stock game and with the Community Edition pack and Elite Counter-Terror. The full campaign loop (new campaign, save, reload) has no automated test yet.
-- **Online play is not built yet.** Networking is switched off on purpose: the multiplayer menu opens with no servers. We would love help from people who know networking. See [Online play: help wanted](docs/online-help-wanted.md).
-- **Platforms tested today:** Linux on x86-64 PCs.
-  - Steam Deck runs x86-64 Linux, so the Linux build is expected to work, but it has not been tested on a Deck yet. The Deck's built-in controls have no native support yet.
-  - Windows: the code builds for Windows but has not been tested on Windows hardware.
-  - macOS: planned, and we need help. None of us has a Mac, so this port depends on people who do. See [Help wanted](#help-wanted).
+## What works
 
-The plan of record, with every open item, is [`docs/roadmap.md`](docs/roadmap.md).
+| | Today |
+|---|---|
+| **Single player and Terrorist Hunt** | Playable |
+| **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
+| **Linux** (x86-64 PC) | Tested |
+| **Steam Deck** | Should run, not tested yet. Its built-in controls are not supported yet |
+| **Windows** | Builds, not tested on a real PC yet |
+| **macOS** | Planned. [We need people with a Mac](#help-wanted) |
+| **Steam Controller** | Supported, with gyro aiming |
+| **Xbox and DualSense controllers** | Planned |
+| **Online play** | Not there yet. The first step is the original networking with OpenRVS servers |
+
+The full campaign loop (new campaign, save, reload) has no automated test yet.
+
+**Coming next:** a launcher with first-time setup, and ready-made downloads. Every open item is in the [roadmap](docs/roadmap.md).
 
 ## Community Edition compatibility
 
@@ -59,26 +68,17 @@ target/release/rs3 setup
 target/release/rs3 play
 ```
 
-`rs3 setup` finds the game in your Steam libraries (or asks for its folder, the one that holds `System/` and `Maps/`; `--game <folder>` names it). It checks that the folder holds version 1.60, makes a mod profile for each mod it finds there, offers to import a Community Edition pack found next to the game, and remembers the folder, so `rs3 play` needs no `--game`. Add-on DLLs in the game folder (such as a `d3d8.dll` or an `.asi` plugin) are turned off for Open-R63, since they would replace parts of it. If stock files were changed, vanilla starts only after Steam's "Verify integrity of game files" and another `rs3 setup`. `--yes` answers every question yes, except copying a mod profile's files again, which needs an answer typed in. Run `rs3 setup` again after adding mods or a Steam update; `rs3 play` says when the folder changed. Each run also fills in save files missing from the profiles setup made, so a save deleted in Open-R63 can come back after `rs3 setup`.
+`rs3 setup` finds the game in your Steam libraries (or asks for its folder), checks its version, and makes a mod profile for each mod it finds. It also offers to import a Community Edition pack found next to the game. The game folder is never written.
 
-`rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
-
-**Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
+**Mods.** Each mod gets its own **mod profile**. Import an extracted Community Edition pack, then start a profile by name:
 
 ```sh
-rs3 mods import "/path/to/Rainbow Six 3 Community Edition" --game "/path/to/Rainbow Six 3 Gold"
-rs3 mods list
-rs3 play --game "/path/to/Rainbow Six 3 Gold" --profile <name>
+target/release/rs3 mods import "/path/to/Rainbow Six 3 Community Edition"
+target/release/rs3 mods list
+target/release/rs3 play --profile <name>
 ```
 
-**Our own script mods** come prebuilt in `data/prebuilt/`. Add each to a mod profile:
-
-```sh
-rs3 mods smart-target <name> data/prebuilt/SmartTarget.u
-rs3 mods ect-fix <name> data/prebuilt/ECTFix.u
-```
-
-The form is `rs3 mods smart-target <profile> <package> [--as <new profile>]`, and the same for `ect-fix`. A `SmartTarget.int` next to the package (SmartTarget's own strings) is installed with it. The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. ECTFix patches the squad AI of Elite Counter-Terror's Supply Drops build, which the pack's main profile runs.
+[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, Elite Counter-Terror, and how to add our own script mods (SmartTarget and ECTFix).
 
 **Steam Controller** (optional, needs SDL3):
 
@@ -108,7 +108,7 @@ target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoo
 - **Menus work from the pad:** it acts as the mouse while a menu is open.
 
 ### Squad command
-These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It needs a mod profile (see "Our own script mods" above).
+These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It needs a mod profile ([how to add it](docs/setup.md#our-own-script-mods)).
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
@@ -134,11 +134,12 @@ Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](do
 
 ## Help wanted
 
-- **Mac owners and developers.** We have no Mac to build or test on. Nobody has tried building Open-R63 on one yet, so even "it fails here, with this error" is useful. Developers are welcome to take on the port: the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
-- **Networking people.** Online play is not built yet. See [Online play: help wanted](docs/online-help-wanted.md).
-- **Testers on Windows and Steam Deck.** Both are untested on real hardware.
+- **Testers.** Windows, Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
+- **Mac owners and developers.** We have no Mac to build or test on. Even "it fails here, with this error" is useful. For a port, the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
+- **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
+- **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.
 
-Say hello in GitHub Discussions, or look for issues labelled `help wanted`.
+**The best way to reach us is here on GitHub:** [Discussions](https://github.com/PeterRichardsonGolf/open-r63/discussions) for questions and ideas, [Issues](https://github.com/PeterRichardsonGolf/open-r63/issues) for bugs. In a bug report, please name your system, your graphics card and any mods you use.
 
 ## Contributing
 
