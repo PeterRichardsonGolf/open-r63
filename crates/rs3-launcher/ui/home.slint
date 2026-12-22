@@ -54,16 +54,31 @@ component ProfileList inherits Panel {
     accessible-role: AccessibleRole.list;
 
     property <length> sel-top: root.top + root.view.selected * root.row-h;
-    /// Brings the selected row into view.
+    /// What of the list has the focus: the row, the button below the rows or one of the preview's.
+    /// -1 when it is elsewhere.
+    property <int> focus-key: root.focus-on.area == Area.list ? 0 : root.focus-on.area == Area.add ? 1
+        : root.focus-on.area == Area.preview && root.actions ? 2 + root.focus-on.index : -1;
+    /// The part to bring into view: that, else the selected row.
+    property <length> want-top: root.focus-key == 1 ? add.y - Theme.px(8)
+        : root.focus-key > 1 ? flow.y + flow.focus-y - Theme.px(8) : root.sel-top - root.top;
+    property <length> want-end: root.focus-key == 1 ? add.y + add.height + Theme.px(8)
+        : root.focus-key > 1 ? flow.y + flow.focus-y + Theme.px(38) + Theme.px(8)
+        : root.sel-top + root.row-h + root.open-more + Theme.px(8);
     function reveal() {
-        if (root.sel-top - root.top < -list.content-y) {
-            list.content-y = -(root.sel-top - root.top);
-        } else if (root.sel-top + root.row-h + root.open-more + Theme.px(8) > list.height - list.content-y) {
-            list.content-y = list.height - root.sel-top - root.row-h - root.open-more - Theme.px(8);
+        if (root.want-top < -list.content-y) {
+            list.content-y = -root.want-top;
+        } else if (root.want-end > list.height - list.content-y) {
+            list.content-y = list.height - root.want-end;
         }
     }
     changed sel-top => { root.reveal(); }
     changed height => { root.reveal(); }
+    // When the focus leaves the list, the list stays where it is.
+    changed focus-key => {
+        if (root.focus-key >= 0) {
+            root.reveal();
+        }
+    }
 
     list := Flickable {
         x: 0;

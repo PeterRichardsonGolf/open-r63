@@ -214,6 +214,11 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     pub fn facts(&self) -> &Facts {
         &self.facts
     }
@@ -599,7 +604,9 @@ impl State {
                 report,
                 reached_menu,
             } => {
-                if !reached_menu {
+                if reached_menu {
+                    self.trouble.retain(|(n, _)| n != profile);
+                } else {
                     mark(Trouble {
                         report: report.clone(),
                         ..trouble.unwrap_or_default()
@@ -653,10 +660,10 @@ impl State {
         });
     }
 
-    /// The game folder was read again, or could not be: why.
-    pub fn checked(&mut self, facts: Facts, result: Result<(), String>) {
+    /// The game folder was read again, or could not be: why. Without `facts` the old ones stay.
+    pub fn checked(&mut self, facts: impl Into<Option<Facts>>, result: Result<(), String>) {
         self.busy = None;
-        self.set_facts(facts);
+        self.set_facts_if_any(facts.into());
         self.note = None;
         if let Err(why) = result {
             self.note = Some(("The game folder could not be checked.".into(), why));
@@ -668,18 +675,25 @@ impl State {
         }
     }
 
-    /// A repair of the profile ended.
+    fn set_facts_if_any(&mut self, facts: Option<Facts>) {
+        if let Some(facts) = facts {
+            self.set_facts(facts);
+        }
+    }
+
+    /// A repair of the profile ended. Without `facts` the old ones stay.
     pub fn repaired(
         &mut self,
         name: &str,
-        facts: Facts,
+        facts: impl Into<Option<Facts>>,
         result: Result<RepairReport, RepairError>,
     ) {
         self.busy = None;
+        let facts = facts.into();
         match result {
             Ok(r) => {
                 self.trouble.retain(|(n, _)| n != name);
-                self.set_facts(facts);
+                self.set_facts_if_any(facts);
                 self.spot = Spot::Row;
                 self.note = Some((
                     format!("Repaired: {} copied back.", count(r.copied.len(), "file")),
@@ -690,13 +704,13 @@ impl State {
                 if let Some((_, t)) = self.trouble.iter_mut().find(|(n, _)| n == name) {
                     t.source_gone = true;
                 }
-                self.set_facts(facts);
+                self.set_facts_if_any(facts);
                 if self.profile().name == name && !self.actions().is_empty() {
                     self.spot = Spot::Preview(0);
                 }
             }
             Err(RepairError::Io(why)) => {
-                self.set_facts(facts);
+                self.set_facts_if_any(facts);
                 self.dialog = Some(Dialog {
                     title: "THE REPAIR STOPPED".into(),
                     text: why,
@@ -1664,6 +1678,16 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_after_the_menu_takes_the_mark_of_an_earlier_one() {
+        let mut s = home(facts(&THREE));
+        s.ended("Zombies", crashed(false, None), None);
+        assert_eq!(s.home().preview.status, "WON'T START");
+        s.ended("Zombies", crashed(true, None), None);
+        assert_eq!(s.home().preview.status, "", "it got to its menu since");
+        assert_eq!(s.dialog_view().title, "THE GAME CRASHED");
+    }
+
+    #[test]
     fn a_game_that_never_started_says_why() {
         let mut s = home(facts(&THREE));
         s.ended("Zombies", Ended::AlreadyRunning, None);
@@ -1702,7 +1726,10 @@ mod tests {
         );
         assert_eq!(sentence("OPEN IN STEAM"), "Open in Steam");
         assert_eq!(short_path("/games/me/game"), "/games/me/game");
-        let long = format!("/games/me/{}/common/Game", vec!["folder-name"; 30].join("/"));
+        let long = format!(
+            "/games/me/{}/common/Game",
+            vec!["folder-name"; 30].join("/")
+        );
         let short = short_path(&long);
         assert!(
             short.starts_with("/games/me/…/") && short.ends_with("/common/Game"),

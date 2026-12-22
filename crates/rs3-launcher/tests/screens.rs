@@ -131,7 +131,7 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 14] = [
+const HOME: [&str; 15] = [
     "home",
     "home-mouse",
     "home-vanilla-only",
@@ -139,6 +139,7 @@ const HOME: [&str; 14] = [
     "home-folder-changed",
     "home-quit-confirm",
     "error-folder-gone-home",
+    "error-folder-gone-check",
     "error-folder-gone-play",
     "error-profile-wont-start",
     "error-repair-source-gone",
@@ -167,7 +168,9 @@ fn state(name: &str) -> State {
             f.folder_changed = true;
             f.new_mods = vec!["Zombies 2".into(), "Merc2".into()];
         }
-        "error-folder-gone-home" | "error-folder-gone-play" => f.game_missing = true,
+        "error-folder-gone-home" | "error-folder-gone-check" | "error-folder-gone-play" => {
+            f.game_missing = true
+        }
         "error-profile-wont-start" | "error-repair-source-gone" => {
             f.last_profile = Some("Iron Wrath".into());
             let t = Trouble {
@@ -189,6 +192,10 @@ fn state(name: &str) -> State {
     match name {
         "home-mouse" => s.input = Input::Mouse,
         "home-quit-confirm" => drop(s.act(Act::AskQuit, Input::Pad)),
+        "error-folder-gone-check" => {
+            s.act(Act::Right, Input::Pad);
+            s.act(Act::Right, Input::Pad);
+        }
         "error-folder-gone-play" => {
             s.click(ui::Area::Play, 0);
             s.input = Input::Pad;
@@ -314,6 +321,63 @@ fn the_brackets_are_around_what_has_the_focus() {
     assert!(!near(at(&p, x, y), CYAN, 40), "none for the pointer");
     let p = shot(Screen::Home, &mut state("home-quit-confirm"), 1280, 720);
     assert!(!near(at(&p, x, y), CYAN, 40), "none under a dialog");
+}
+
+/// In the one-column layout the list scrolls to what has the focus, its buttons too.
+#[test]
+fn what_has_the_focus_in_the_list_is_all_in_view() {
+    for (w, h) in [(390, 844), (390, 640), (1000, 700)] {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let mut seen = Vec::new();
+        for name in HOME {
+            let mut s = state(name);
+            s.input = Input::Pad;
+            use Act::{Back, NextArea, Right, Up};
+            let walk = [
+                Right, Right, Right, Back, NextArea, NextArea, NextArea, Up, Up, Up, Up,
+            ];
+            for act in walk {
+                let p = shot(Screen::Home, &mut s, w, h);
+                let f = s.focus();
+                // From the brackets' first row to their last.
+                let high = match f.area {
+                    ui::Area::List => 133.0 + 8.0,
+                    ui::Area::Add | ui::Area::Preview => 38.0 + 10.0,
+                    _ => 0.0,
+                };
+                if high > 0.0 {
+                    seen.push((f.area, f.index));
+                    let list: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+                    let (x, y, right) =
+                        (list[0] as u32, list[1] as u32, (list[0] + list[2]) as u32);
+                    let has = |y: &u32| (x + 1..right - 1).any(|x| near(at(&p, x, *y), CYAN, 12));
+                    let mut rows = (y + (30.0 * u) as u32..y + list[3] as u32 - 1).filter(has);
+                    let first = rows.next().unwrap_or(0);
+                    let last = rows.next_back().unwrap_or(0);
+                    let drawn = (last + 1).saturating_sub(first) as f32;
+                    assert!(
+                        (drawn - high * u).abs() <= if u == 1.0 { 0.0 } else { 2.0 },
+                        "{name} at {w}x{h}: {:?} {} is at {first}..={last}",
+                        f.area,
+                        f.index
+                    );
+                }
+                s.act(act, Input::Pad);
+            }
+        }
+        for want in [
+            (ui::Area::List, 0),
+            (ui::Area::Add, 0),
+            (ui::Area::Preview, 0),
+            (ui::Area::Preview, 1),
+            (ui::Area::Preview, 2),
+        ] {
+            assert!(
+                seen.contains(&want),
+                "{w}x{h}: {want:?} never had the focus"
+            );
+        }
+    }
 }
 
 #[test]

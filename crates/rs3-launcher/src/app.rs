@@ -1,11 +1,13 @@
 //! The window: it draws what [`State`] says, gives it the player's input and does what it answers.
 
 use std::cell::{Cell, RefCell};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
+use rs3_launch::launcher::profiles::{RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, profiles};
 use rs3_launch::setup::run::check_again;
 use rs3_launch::setup::state::SetupState;
@@ -15,7 +17,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Image};
 
 use crate::art::{self, Art, Ground};
 use crate::caps::{self, Caps, Strikes};
-use crate::facts::{Facts, trouble};
+use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
 use crate::single::First;
 use crate::state::{Act, Effect, Input, State};
@@ -167,11 +169,55 @@ fn act_of(text: &str, ctrl: bool, shift: bool) -> Option<Act> {
     .find_map(|(k, act)| is(k).then_some(act))
 }
 
+/// What the launcher has done on other threads. The tests put failures in its place.
+#[derive(Clone, Copy)]
+struct Work {
+    play: fn(&PlayRequest) -> Ended,
+    trouble: fn(&Path, &str, Option<PathBuf>) -> Trouble,
+    facts: fn(&Path) -> Facts,
+    check: fn(&Path) -> Result<(), String>,
+    repair: fn(&Path, &str) -> Result<RepairReport, RepairError>,
+}
+
+const WORK: Work = Work {
+    play: launcher::play,
+    trouble,
+    facts: Facts::load,
+    check: check_folder,
+    repair: repair_profile,
+};
+
+/// Does a part of a thread's work. A panic in it must not end the thread: the window, which may be
+/// hidden, waits for the answer. The panic itself is in the log.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
+/// What the player reads after a panic.
+const FAULT: &str = "The launcher made an error of its own. Nothing is known about how it ended. \
+                     The launcher's log says more.";
+
+fn check_folder(data: &Path) -> Result<(), String> {
+    // A folder that is still gone shows itself.
+    if SetupState::load(data).is_none_or(|s| !s.game_dir.is_dir()) {
+        return Ok(());
+    }
+    check_again(data, &StockList::load_builtin()).map(drop)
+}
+
+fn repair_profile(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
+    let report = profiles::repair(data, name)?;
+    // The last run said that the profile does not start. That is over.
+    let _ = std::fs::remove_file(launcher::LastRun::path(data));
+    Ok(report)
+}
+
 /// The launcher while it runs.
 struct Launcher {
     view: View,
     state: RefCell<State>,
     data: PathBuf,
+    work: Work,
     /// The game is running and the window waits for it.
     playing: Cell<bool>,
     pointer: Cell<Pointer>,
@@ -219,6 +265,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         view: View::new()?,
         state: RefCell::new(State::new(Facts::quick(data))),
         data: data.to_path_buf(),
+        work: WORK,
         playing: Cell::new(false),
         pointer: Cell::default(),
         tidying: RefCell::new(None),
@@ -325,7 +372,7 @@ impl Launcher {
     }
 
     fn do_it(self: &Rc<Self>, effect: Effect) {
-        let data = self.data.clone();
+        let (data, work) = (self.data.clone(), self.work);
         match effect {
             Effect::Quit => {
                 let _ = slint::quit_event_loop();
@@ -335,25 +382,17 @@ impl Launcher {
             Effect::Play(profile) => self.play(profile),
             Effect::CheckAgain => {
                 std::thread::spawn(move || {
-                    let gone = SetupState::load(&data).is_none_or(|s| !s.game_dir.is_dir());
-                    // A folder that is still gone shows itself.
-                    let result = if gone {
-                        Ok(())
-                    } else {
-                        check_again(&data, &StockList::load_builtin()).map(drop)
-                    };
-                    let facts = Facts::load(&data);
+                    let result =
+                        guarded(|| (work.check)(&data)).unwrap_or_else(|| Err(FAULT.into()));
+                    let facts = guarded(|| (work.facts)(&data));
                     on_window(|l| l.change(|s| s.checked(facts, result)));
                 });
             }
             Effect::Repair(name) => {
                 std::thread::spawn(move || {
-                    let result = profiles::repair(&data, &name);
-                    if result.is_ok() {
-                        // The last run said that the profile does not start. That is over.
-                        let _ = std::fs::remove_file(launcher::LastRun::path(&data));
-                    }
-                    let facts = Facts::load(&data);
+                    let result = guarded(|| (work.repair)(&data, &name))
+                        .unwrap_or_else(|| Err(RepairError::Io(FAULT.into())));
+                    let facts = guarded(|| (work.facts)(&data));
                     on_window(move |l| l.change(|s| s.repaired(&name, facts, result)));
                 });
             }
@@ -381,26 +420,30 @@ impl Launcher {
         if let Err(e) = self.view.app.hide() {
             eprintln!("[launcher] the window stays: {e}");
         }
-        let data = self.data.clone();
+        let (data, work) = (self.data.clone(), self.work);
         let tidying = self.tidying.take();
         std::thread::spawn(move || {
             if let Some(t) = tidying {
                 let _ = t.join();
             }
-            let how = play_until_it_ends(|| launcher::play(&req));
-            let known = match &how {
+            let how = guarded(|| play_until_it_ends(|| (work.play)(&req)))
+                .unwrap_or_else(|| Ended::CouldNotStart(FAULT.into()));
+            let known = guarded(|| match &how {
                 Ended::Crashed {
                     report,
                     reached_menu: false,
-                } => Some(trouble(&data, &req.profile, report.clone())),
-                Ended::CouldNotStart(_) => Some(trouble(&data, &req.profile, None)),
+                } => Some((work.trouble)(&data, &req.profile, report.clone())),
+                Ended::CouldNotStart(_) => Some((work.trouble)(&data, &req.profile, None)),
                 _ => None,
-            };
-            let facts = Facts::load(&data);
+            })
+            .flatten();
+            let facts = guarded(|| (work.facts)(&data));
             on_window(move |l| {
                 l.playing.set(false);
                 l.change(|s| {
-                    s.set_facts(facts);
+                    if let Some(facts) = facts {
+                        s.set_facts(facts);
+                    }
                     s.ended(&req.profile, how, known);
                 });
                 l.to_front();
@@ -449,7 +492,140 @@ pub fn beside(name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::Duration;
+
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
+    use slint::{EventLoopError, PlatformError};
+
     use super::*;
+    use crate::facts::{Profile, VANILLA};
+
+    type Event = Box<dyn FnOnce() + Send>;
+
+    /// A window on no display; the test does what other threads ask of its thread.
+    struct NoDisplay(Rc<MinimalSoftwareWindow>, Sender<Event>);
+
+    impl Platform for NoDisplay {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+            Some(Box::new(Proxy(self.1.clone())))
+        }
+    }
+
+    struct Proxy(Sender<Event>);
+
+    impl EventLoopProxy for Proxy {
+        fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+            Ok(())
+        }
+        fn invoke_from_event_loop(&self, event: Event) -> Result<(), EventLoopError> {
+            self.0
+                .send(event)
+                .map_err(|_| EventLoopError::EventLoopTerminated)
+        }
+    }
+
+    const FAILS: Work = Work {
+        play: |_| panic!("play"),
+        trouble: |_, _, _| panic!("trouble"),
+        facts: |_| panic!("facts"),
+        check: |_| panic!("check"),
+        repair: |_, _| panic!("repair"),
+    };
+
+    fn launcher(work: Work, data: &Path) -> Rc<Launcher> {
+        let profile = |name: &str| Profile {
+            name: name.into(),
+            ..Profile::default()
+        };
+        let damaged = Trouble {
+            damaged: vec!["System/Zombies.u".into()],
+            ..Trouble::default()
+        };
+        let mut state = State::new(Facts {
+            set_up: true,
+            profiles: vec![profile(VANILLA), profile("Zombies")],
+            last_profile: Some("Zombies".into()),
+            trouble: Some(("Zombies".into(), damaged)),
+            ..Facts::default()
+        });
+        state.input = Input::Pad;
+        let l = Rc::new(Launcher {
+            view: View::new().unwrap(),
+            state: RefCell::new(state),
+            data: data.to_path_buf(),
+            work,
+            playing: Cell::new(false),
+            pointer: Cell::default(),
+            tidying: RefCell::new(None),
+        });
+        LAUNCHER.set(Some(l.clone()));
+        l.view.app.show().unwrap();
+        l
+    }
+
+    /// Does what a thread asks for when its work is over.
+    fn answer_of(events: &Receiver<Event>, what: &str) {
+        let event = events.recv_timeout(Duration::from_secs(10));
+        event.unwrap_or_else(|_| panic!("{what}: the window heard nothing"))();
+    }
+
+    /// One test, because a process has one window system.
+    #[test]
+    fn work_that_panics_brings_the_window_back() {
+        let (send, events) = channel();
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(NoDisplay(window, send))).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let open = |l: &Launcher| l.view.app.window().is_visible();
+
+        let l = launcher(FAILS, d.path());
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        assert!(l.playing.get() && !open(&l));
+        answer_of(&events, "play");
+        assert!(!l.playing.get() && open(&l));
+        assert_eq!(l.state.borrow().dialog_view().title, "ZOMBIES CAN'T START");
+        l.input(|s| s.act(Act::Back, Input::Pad));
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        assert!(l.playing.get(), "PLAY works again");
+        answer_of(&events, "play again");
+
+        // How the game ended is kept when what comes after it fails.
+        let crashes = Work {
+            play: |_| Ended::Crashed {
+                report: None,
+                reached_menu: false,
+            },
+            ..FAILS
+        };
+        let l = launcher(crashes, d.path());
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        answer_of(&events, "a crash");
+        assert!(!l.playing.get() && open(&l));
+        assert_eq!(l.state.borrow().dialog_view().title, "THE GAME CRASHED");
+
+        let l = launcher(FAILS, d.path());
+        l.input(|s| s.act(Act::Edit, Input::Pad));
+        assert!(l.state.borrow().is_busy());
+        answer_of(&events, "repair");
+        assert!(!l.state.borrow().is_busy());
+        assert_eq!(l.state.borrow().dialog_view().title, "THE REPAIR STOPPED");
+        l.input(|s| s.act(Act::Back, Input::Pad));
+
+        // Vanilla is blocked.
+        l.input(|s| s.act(Act::Up, Input::Pad));
+        l.input(|s| s.act(Act::Check, Input::Pad));
+        assert!(l.state.borrow().is_busy());
+        answer_of(&events, "check");
+        assert!(!l.state.borrow().is_busy());
+        let help = l.state.borrow().home().help.head;
+        assert_eq!(help, "The game folder could not be checked.");
+        LAUNCHER.set(None);
+    }
 
     #[test]
     fn a_window_that_opens_under_the_pointer_is_no_move() {

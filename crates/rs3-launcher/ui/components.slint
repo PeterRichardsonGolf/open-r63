@@ -205,6 +205,9 @@ export component ButtonFlow inherits Rectangle {
     out property <length> wanted: root.labels.length == 0 ? 0px
         : (root.last + 1) * root.h + root.last * root.row-gap;
 
+    /// Where the button with the focus is in it, from the top.
+    out property <length> focus-y: root.focus-at == 1 ? b1.y : root.focus-at == 2 ? b2.y : b0.y;
+
     property <length> gap: Theme.px(12);
     property <length> row-gap: Theme.px(10);
     property <length> h: Theme.px(root.high);
