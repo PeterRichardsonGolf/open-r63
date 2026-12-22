@@ -1135,10 +1135,6 @@ The mask bits are 128 sent, 256 refused, 512 breach, held 0.15 s by the script.
 The game log has `[SmartTarget] signal COM_<Go|Cover|Hold|FollowMe|Regroup>: <text> by <pawn>` when a team
 mate plays the hand signal for an order.
 
-The `SmartShiftHeld` key (the launcher seeds NumPad2) keeps the team chips up while a keyboard player holds
-it. The pad never holds it and the mod draws no shift legend (removed 2026-12-01: it showed behind the
-operative selector).
-
 The wheel rule: a wheel offers only entries valid for the gun and the moment. The game log says
 `[SmartTarget] rose closed: no valid entry <class>` when a rose opened with nothing to show, and
 `rose closed: empty sub-wheel <class>` when a submenu had no entry on the reopen. The gun rose labels
@@ -1292,8 +1288,9 @@ Test scaffolding commands:
 remaining `decide-test condition ...` rows. live.json's `commands` block counts them:
 `{"wheel_opens","list_opens","list_backs","cancels","orders":{label:n},"refusals":{why:n},"checks":{method:n}}`.
 
-Team chips: `chips: G=<condition> R=<...> Y=<...> ROE=<AAA> tags=<n> scope=<0-3>` (the team chip strip changed)
-and `chip <i> box x y w h`.
+Teams: `chips: R=<condition> G=<...> Y=<...> ROE=<AAA> tags=<n> scope=<0-3>`, on every change. Nothing is drawn: the
+team chips at the left edge of the HUD, and the `SmartShiftHeld` key that kept them up, are gone. An older profile that
+still binds the key does nothing with it.
 
 Tags: `tag cap <n> members` (debug helper), `tag placed <k> of <cap> <pawn>`, `tags free <n>`, `tag refused: tags
 full (<k> of <cap>)`, `tag removed <k> <pawn>`. A team holds as many tags as it has living members; a tag on a dead

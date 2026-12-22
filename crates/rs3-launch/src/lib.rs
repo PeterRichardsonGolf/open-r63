@@ -631,14 +631,6 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::SHIFT_HELD_KEY.ini_name(),
-        smarttarget::SHIFT_HELD_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
         rs3_pad::layout::PAD_HINT_KEY.ini_name(),
         smarttarget::PAD_HINT_ALIAS,
     )

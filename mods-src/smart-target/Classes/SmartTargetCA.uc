@@ -38,13 +38,10 @@ var float   m_fRetryAt;
 var int     m_iMoveTry;
 var string  m_sVoiceKind;       // the last order voiced, for the rate limit (SmartTargetVoice)
 var float   m_fVoiceAt;
-var bool    m_bShiftHeld;       // the SmartShiftHeld key is held (a keyboard key): keep the team chips up
 var bool    m_bPadHint;         // the SmartPadHint key is held: the pad is in use, hints name pad inputs
 var int     m_iScopeTeam;       // the order wheel's scope: 0 the own team, 1 to 3 Green, Red, Gold
-var string  m_sChipSig;         // the team chips' text as last built; a change shows them for a moment
-var float   m_fChipUntil;
-var float   m_fNextChip;
-var bool    m_bChipsLogged;
+var string  m_sTeamSig;         // the teams' state as last logged (LogTeams)
+var float   m_fNextTeamLog;
 var bool    m_bTeamRoseOpen;    // the vanilla team rose was opened by that key
 var bool    m_bDoorRoseHandled; // a held Action opened the player's door rose: skip the vanilla release
 var float   m_fActionDownAt;
@@ -597,17 +594,15 @@ function PostRender(Canvas C)
         DrawStatus(C);
     if (m_Player != None && m_Player.m_TeamManager != None && !bVisible && !m_Player.m_bAMenuIsDisplayed)
         DrawFastArm(C);
-    DrawChips(C);
+    LogTeams();
 }
 
 //-----------------------------------------------------------------------------
-// The team chips: one per team, in the team's colour, with its letter, its
-// condition as the fill, the rules of engagement when not Assault, the tags out, and a tick for each
-// member. Hidden with one team. Shown while the shift key is held, while a wheel scope is set, and for
-// three seconds after anything on them changes.
+// The teams' state for the log: each team's condition, the rules of engagement, the tags out and the
+// wheel's scope, one line whenever any of it changes. Nothing is drawn.
 //-----------------------------------------------------------------------------
 
-function string ChipLetter(int i)
+function string TeamLetter(int i)
 {
     switch (i)
     {
@@ -617,13 +612,13 @@ function string ChipLetter(int i)
     return "Y";
 }
 
-function R6RainbowTeam ChipTeam(int i)
+function R6RainbowTeam TeamOfSlot(int i)
 {
     return R6RainbowTeam(R6AbstractGameInfo(m_Player.Level.Game).GetRainbowTeam(i));
 }
 
 // Condition of a team from its members' health (see SmartTargetDecide).
-function int ChipCondition(R6RainbowTeam T, out int nMembers)
+function int TeamCondition(R6RainbowTeam T, out int nMembers)
 {
     local int i, nW, nI, nD;
 
@@ -645,7 +640,7 @@ function int ChipCondition(R6RainbowTeam T, out int nMembers)
     return class'SmartTargetDecide'.static.Condition(nMembers, nW, nI, nD);
 }
 
-function string ChipRoe(R6RainbowTeam T)
+function string RoeLetter(R6RainbowTeam T)
 {
     if (T == None)
         return "-";
@@ -657,75 +652,33 @@ function string ChipRoe(R6RainbowTeam T)
     return "A";
 }
 
-function DrawChips(Canvas C)
+function LogTeams()
 {
-    local int i, n, nTeams, iCond, v;
+    local int i, n, iCond;
     local R6RainbowTeam T;
     local string sSig, sRoe;
-    local float k, X, Y, W, H, fNow;
-    local Color Col, Edge;
+    local float fNow;
 
     if (m_Player == None || m_Player.m_TeamManager == None || m_Player.Level == None || m_Player.m_pawn == None)
         return;
     fNow = m_Player.Level.TimeSeconds;
-    if (fNow >= m_fNextChip)
+    if (fNow >= m_fNextTeamLog)
     {
-        m_fNextChip = fNow + 0.25;
-        sSig = "";
-        sRoe = "";
+        m_fNextTeamLog = fNow + 0.25;
         for (i = 0; i < 3; i++)
         {
-            T = ChipTeam(i);
-            iCond = ChipCondition(T, n);
-            if (n > 0)
-                nTeams++;
-            sSig = sSig $ ChipLetter(i) $ "=" $ class'SmartTargetDecide'.static.ConditionName(iCond) $ " ";
-            sRoe = sRoe $ ChipRoe(T);
+            T = TeamOfSlot(i);
+            iCond = TeamCondition(T, n);
+            sSig = sSig $ TeamLetter(i) $ "=" $ class'SmartTargetDecide'.static.ConditionName(iCond) $ " ";
+            sRoe = sRoe $ RoeLetter(T);
         }
         sSig = sSig $ "ROE=" $ sRoe $ " tags=" $ m_Tags.Length $ " scope=" $ m_iScopeTeam;
-        if (sSig != m_sChipSig)
+        if (sSig != m_sTeamSig)
         {
-            m_sChipSig = sSig;
-            m_fChipUntil = fNow + 3.0;
+            m_sTeamSig = sSig;
             log("[SmartTarget] chips:" @ sSig);
         }
     }
-    if (!m_bShiftHeld && m_iScopeTeam == 0 && fNow > m_fChipUntil)
-    {
-        m_bChipsLogged = false;
-        return;
-    }
-    k = C.SizeX / 800.0;
-    C.UseVirtualSize(false);
-    W = 78.0 * k;
-    H = 17.0 * k;
-    X = 8.0 * k;
-    Y = 78.0 * k;
-    for (i = 0; i < 3; i++)
-    {
-        T = ChipTeam(i);
-        iCond = ChipCondition(T, n);
-        if (n <= 0)
-            continue;
-        Col = class'SmartTargetDecide'.static.ConditionColor(iCond);
-        if (m_iScopeTeam == i + 1)
-        {
-            Edge.R = 255; Edge.G = 255; Edge.B = 255; Edge.A = 255;
-            C.Style = 5;
-            C.SetDrawColor(Edge.R, Edge.G, Edge.B, Edge.A);
-            GroupBox(C, X - 2.0 * k, Y - 2.0 * k, W + 4.0 * k, H + 4.0 * k);
-        }
-        C.Style = 5;
-        C.SetDrawColor(Col.R, Col.G, Col.B, Col.A);
-        GroupBox(C, X, Y, W, H);
-        C.SetDrawColor(255, 255, 255, 255);
-        FitFont(C, ChipLetter(i) @ ChipRoe(T) @ n, W, H);
-        DrawTextCenteredInBox(C, ChipLetter(i) @ ChipRoe(T) @ n, X, Y, W, H);
-        if (!m_bChipsLogged)
-            log("[SmartTarget] chip" @ i @ "box" @ int(X) @ int(Y) @ int(W) @ int(H));
-        Y += H + 5.0 * k;
-    }
-    m_bChipsLogged = true;
 }
 
 // Short feedback text for the smart command, in the team colour, above the action icon.
@@ -4345,11 +4298,6 @@ function TextFitLog(Canvas C)
     LogTextFit(C, "fast_arm", "FAST", 120.0 * fS, 28.0 * fS);
     k = class'SmartTargetLayout'.static.Scale(C);
     LogTextFit(C, "fast_rose", "FAST", 60.0 * k, 20.0 * k);
-    sWide = "";
-    fWide = 0.0;
-    for (i = 0; i < 9; i++)
-        Wider(C, ChipLetter(i / 3) @ Mid("AIR", i % 3, 1) @ "4", sWide, fWide);
-    LogTextFit(C, "chip", sWide, 78.0 * fS, 17.0 * fS);
     // A tag's box is its text's size plus a margin (TagRect): it fits by construction.
     C.Font = TextFont(class'SmartTargetText'.static.Pick(C.SizeY));
     C.StrLen("16", fW, fH);
@@ -4484,11 +4432,11 @@ function bool KeyEvent(EInputKey eKey, EInputAction eAction, FLOAT fDelta)
     if (m_Player != None && eAction == IST_Press)
         BreachKeyWatch(eKey);
 
-    // The command list is up: every press but the team key's and the two state keys' (the pad hint, which
-    // the pad presses again at its menu-mode switch, and the chips key) is the list's (its numbers,
+    // The command list is up: every press but the team key's and the pad hint's (which the pad presses
+    // again at its menu-mode switch) is the list's (its numbers,
     // Escape, Backspace, the mouse). Releases still reach the keys below, so none stays down.
     if (m_Player != None && eAction != IST_Release && CmdListUp() && eKey != m_Player.GetKey("SmartTeamRose")
-        && eKey != m_Player.GetKey("SmartPadHint") && eKey != m_Player.GetKey("SmartShiftHeld")
+        && eKey != m_Player.GetKey("SmartPadHint")
         && !(m_Player.Level.NetMode == NM_Standalone && eKey == m_Player.GetKey("SmartGoRose")))
         return false;
 
@@ -4520,15 +4468,6 @@ function bool KeyEvent(EInputKey eKey, EInputAction eAction, FLOAT fDelta)
             log("[SmartTarget] smart command key ignored: the last press was never released");
         else if (eAction == IST_Release)
             m_bCmdKeyDown = false;
-        return true;
-    }
-    // The chips key: while it is held the team chips stay up. The pad no longer holds it (no View shift).
-    if (m_Player != None && eKey == m_Player.GetKey("SmartShiftHeld"))
-    {
-        if (eAction == IST_Press)
-            m_bShiftHeld = true;
-        else if (eAction == IST_Release)
-            m_bShiftHeld = false;
         return true;
     }
     // The ROE key (alias SmartRoe; the pad's D-pad up tap away from a door): the

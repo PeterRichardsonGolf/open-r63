@@ -280,11 +280,6 @@ pub const GEAR_ROSE_KEY: Key = Key::NumPad0;
 /// action (the pad's B).
 pub const ROSE_CANCEL_KEY: Key = Key::F9;
 
-/// The key the launcher binds to `SmartShiftHeld`: while it is held the mod keeps the team chips
-/// up. A keyboard key only; the pad does not hold it (there is no View shift layer).
-pub const SHIFT_HELD_KEY: Key = Key::NumPad2;
-pub const SHIFT_HELD_ACTION: &str = "SmartShiftHeld";
-
 /// The key the launcher binds to `SmartPadHint`: held while the pad has been used lately (the
 /// last [`PAD_HINT_SECS`]), so the mod's on-screen hints name pad inputs; released after, so they
 /// name keys and mouse.
@@ -842,7 +837,7 @@ mod tests {
         assert!(RAW_READ_KEYS.contains(&"F10"));
         // And the keys are all distinct.
         let mut all: Vec<&str> = OUTER_KEYS.iter().map(|k| k.ini_name()).collect();
-        all.extend([GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, POINT_AIM_KEY, ROE_KEY, SHIFT_HELD_KEY, PAD_HINT_KEY].map(|k| k.ini_name()));
+        all.extend([GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, POINT_AIM_KEY, ROE_KEY, PAD_HINT_KEY].map(|k| k.ini_name()));
         let n = all.len();
         all.sort_unstable();
         all.dedup();

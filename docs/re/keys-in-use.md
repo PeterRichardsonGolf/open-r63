@@ -29,7 +29,7 @@ before the bindings. Several of the pack's readers do, so a key they take never 
 | V | pack: `R6DynamicOps` `ComplianceKey` (H in the pack's ini, V in our copy) | Dynamic Ops |
 | `/` | pack: `WeaponCantKey` in `R6ModernHandling.ini` | always |
 | `=` `-` | bound by the pack: `rmr`, `irons`; `-` also skips a song (`R6MenuSong`, menus) | always |
-| keypad 0, 1, 2 | bound by the pack: `fov` presets; ours: 0 `SmartGearRose`, 2 `SmartShiftHeld` where free | always |
+| keypad 0, 1, 2 | bound by the pack: `fov` presets; ours: 0 `SmartGearRose` | always |
 | keypad 3, 4 | ours: `SmartPadHint`, `SmartRoe` | always |
 | keypad 8 | ours: `ToggleRadioSilence` (with ECTFix) | always |
 | keypad `+` | bound: `MapZoomIn` | planning |

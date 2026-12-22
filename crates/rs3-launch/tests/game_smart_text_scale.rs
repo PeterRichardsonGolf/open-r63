@@ -102,7 +102,7 @@ fn every_ca_text_site_follows_the_ladder_and_fits() {
     for (r, lines) in [(at480(), 480), (at1080(), 1080), (at1440(), 1440)] {
         let Some(r) = r else { return };
         let fit = r.lines("[Cmd] text fit ");
-        for site in ["caption", "status", "fast_arm", "fast_rose", "chip", "tag", "defuse_legend", "rose_label"] {
+        for site in ["caption", "status", "fast_arm", "fast_rose", "tag", "defuse_legend", "rose_label"] {
             let l = fit
                 .iter()
                 .find(|l| l.contains(&format!(" site={site} ")))

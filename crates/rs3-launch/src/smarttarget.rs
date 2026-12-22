@@ -41,10 +41,8 @@ pub const POINT_AIM_ALIAS: &str = rs3_pad::layout::POINT_AIM_ACTION;
 pub const GEAR_ROSE_ALIAS: &str = "SmartGearRose";
 /// Closes any open mod rose, bound to [`rs3_pad::layout::ROSE_CANCEL_KEY`].
 pub const ROSE_CANCEL_ALIAS: &str = "SmartRoseCancel";
-/// Held while View is down past the legend time (and by a keyboard player who wants the legend).
 /// Held while the pad is in use (the mod's hints name pad inputs then).
 pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
-pub const SHIFT_HELD_ALIAS: &str = rs3_pad::layout::SHIFT_HELD_ACTION;
 /// The mod's ROE cycle (with a caption), bound to [`rs3_pad::layout::ROE_KEY`]: the pad's D-pad up
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
