@@ -151,7 +151,7 @@ Grouped by area, not by priority.
 | DARE proxy chain, forwarded exports, UCRT/SSE2 in mod DLLs | done | - |
 | PMCCommand and Zombie Extraction textures | done (importer) | - |
 | CE observer helmet camera shows the helmet | done | - |
-| ASI plugins `R6ActiveRagdoll`, `R6TeammateCollision` | not loaded: launcher ASI step or native hooks | M / L |
+| ASI plugin `R6TeammateCollision` | not loaded: launcher ASI step or native hooks | M / L |
 | Pack's `Mods/RavenShield.mod` (OpenRVS, render and smoke fixes) | copy into `ce-base/Mods` | S |
 | Zombies, Merc2, ModU, Iron Wrath 2 in the in-game Mods menu | layer them in, or document the profile switch | S |
 | Guide user.ini aliases (recoil, `hold_zoom`, `irons`) | optional overlay merge | S |
