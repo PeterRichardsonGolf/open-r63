@@ -31,7 +31,7 @@ V17	RB	team	6.5	Blitz	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and
 V17	RB	team	6.6	Normal	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and_speed_value_maps
 V17	RB	team	6.7	Cautious	spec:RB TEAM page	game_smart_team_orders.rs::every_roe_and_speed_value_maps
 V18	KEY	G / D-down hold	-	toggle map	inventory	game_smart_keys_kept.rs::the_map_still_opens
-V19	KEY	F5 / LB tap; Space / pad A	-	the target default order	spec:Goals 1	game_smart_stack_check.rs::a_tap_on_a_door_stacks_then_cracks_it_and_counts_contacts
+V19	KEY	F5 / LB tap; Space / pad A	-	the target default order	spec:Goals 1	game_smart_stack_check.rs::the_first_tap_checks_for_traps_at_a_shut_door_and_the_second_eases_it_open_and_clears
 V20	KEY	RMB / LT on an LB row	-	queue the order on Zulu	spec:Look	game_smart_cmd_list_flow.rs::rmb_queues_the_door_order_on_zulu
 V20	KEY	RMB / LT on a TEAM line	-	queue the line on Zulu per ticked team	spec:RB TEAM page	game_smart_team_orders.rs::a_queued_line_fires_once_per_team_across_partial_zulus
 V21	LB	floor	1	Team Move To	inventory	game_smart_cmd_list_flow.rs::lb_1_on_the_floor_moves_the_team
@@ -105,7 +105,7 @@ X5	NA	-	-	passive input filter	inventory	-
 X6	NA	-	-	multiplayer or no team order	inventory	-
 O1	LB	closed-door	1	Stack Up	inventory	game_smart_cmd_wheel_flow.rs::a_flick_and_release_sends_the_stock_order_to_the_door
 O2	LB	closed-door	3.1	Stack & Check	inventory	game_smart_team_page.rs::lb_3_1_fires_stack_and_check
-O2	KEY	F5 / LB tap at a door	-	Stack & Check	spec:Goals 1	game_smart_stack_check.rs::a_tap_on_a_door_stacks_then_cracks_it_and_counts_contacts
+O2	KEY	F5 / LB tap at a door	-	Stack & Check for Traps, then Ease Open & Clear	spec:Goals 1	game_smart_stack_check.rs::the_first_tap_checks_for_traps_at_a_shut_door_and_the_second_eases_it_open_and_clears
 O3	LB	closed-door	3.2	Peek	inventory	game_breach.rs::peek_cracks_looks_reports_and_closes_the_door_again
 O4	LB	closed-door	4.2	Peek & Clear	inventory	game_breach.rs::peek_and_clear_cracks_looks_then_floods
 O5	LB	closed-door	4.3	Ease Open	inventory	game_breach.rs::ease_open_moves_the_team_sends_the_opener_aside_and_eases_the_door_open

@@ -192,15 +192,15 @@ fn a_zulu_queued_fast_breach_waits_pending_then_runs_fast() {
     assert!(fnum(end, "promoted") > 0.0, "{end}");
 }
 
-/// The tap. F5 with Shift (bound to Run) held on a door is a Fast Stack & Check (token `route=tap`); the same tap
-/// without Shift makes no token.
+/// The tap. F5 with Shift (bound to Run) held on a door is a Fast Stack & Check for Traps (token `route=tap`);
+/// the second tap without Shift is Ease Open & Clear and makes no token.
 #[test]
 fn the_tap_with_shift_is_fast_and_without_shift_is_not() {
     static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
     let Some(r) = ect_run_binds(&RUN, "fast-tap", include_str!("scripts/fast_tap.txt"), TAP_BINDS) else { return };
     let all = r.lines("[Fast]").join("\n");
-    let taps = r.lines("[SmartTarget] smart command");
-    assert!(taps.len() >= 2 || r.lines("[Cmd] stack_check").len() >= 2, "both taps should act:\n{}", r.lines("[SmartTarget]").join("\n"));
+    assert_eq!(r.lines("[Cmd] trap_check ").len(), 1, "the first tap:\n{}", r.lines("[Cmd]").join("\n"));
+    assert!(r.lines("[Breach] order ").iter().any(|l| l.contains("method=EaseClear")), "the second tap:\n{}", r.lines("[Breach]").join("\n"));
     let tok = r.lines("[Fast] token ");
     assert_eq!(tok.len(), 1, "only the tap with Shift makes a token:\n{all}");
     assert!(tok[0].contains("route=tap"), "{all}");
@@ -208,6 +208,21 @@ fn the_tap_with_shift_is_fast_and_without_shift_is_not() {
     assert_eq!(end.len(), 1, "{all}");
     assert!(end[0].contains("why=finish"), "{all}");
     assert!(fnum(end[0], "run_share") >= 0.85, "{}", end[0]);
+}
+
+/// Shift held on the second tap: Ease Open & Clear is Fast too, a breach token that lasts until the team is in.
+#[test]
+fn the_second_tap_with_shift_is_fast_too() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let script = include_str!("scripts/fast_tap.txt").replace("2306 key 0x74 down\n2309 key 0x74 up\n", "2305 key 0x10 down\n2306 key 0x74 down\n2309 key 0x74 up\n2311 key 0x10 up\n");
+    let Some(r) = ect_run_binds(&RUN, "fast-tap-twice", &script, TAP_BINDS) else { return };
+    let all = r.lines("[Fast]").join("\n");
+    let tok = r.lines("[Fast] token ");
+    assert_eq!(tok.len(), 2, "{all}\n{}", r.lines("[Breach]").join("\n"));
+    assert!(tok[0].contains("route=tap") && tok[1].contains("route=breach"), "{all}");
+    let end = r.lines("[Fast] end ");
+    assert!(end.len() == 2 && end[1].contains("why=finish"), "{all}");
+    assert!(r.lines("[Breach] outcome ").iter().any(|l| l.contains("method=EaseClear") && l.contains("outcome=entered")), "{}", r.lines("[Breach]").join("\n"));
 }
 
 /// A Fast Stack Up from the list: the team runs to the stack point; the token ends when it has

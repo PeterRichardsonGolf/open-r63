@@ -198,6 +198,9 @@ fn selftest_the_breach_table_gate_and_geometry() {
             // the open-door Peek & Clear: an open door only, no gear
             "breach-test methods: 0=BreachClear",
             "10=PeekClearOpen:Peek & Clear",
+            // the second door tap: a shut door only, no gear
+            "11=EaseClear:Ease Open & Clear",
+            "breach-test gate ease-clear: closed= open=door open window=window",
             "breach-test gate peek-open: closed=door closed open= window=window",
             // audit R1: the order wording keeps its pulse kind and hand signal (3 = COM_Go)
             "ack-test Open & Clear: breach 3",
@@ -205,6 +208,8 @@ fn selftest_the_breach_table_gate_and_geometry() {
             "ack-test Clear: breach 3",
             "ack-test Stack Up: sent 3",
             "ack-test Stack & Check: sent 3",
+            "ack-test Stack & Check for Traps: sent 3",
+            "ack-test Ease Open & Clear: breach 3",
             "ack-test Not Breach Charge & Clear: refused 0",
             "ack-test Clear selection: refused 0",
             "ack-test Civilian: refused 0",

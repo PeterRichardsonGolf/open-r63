@@ -1,6 +1,7 @@
 # Fast v1 (game_fast_orders.rs): the no-list tap. F6 faces the nearest closed door, F4/F5 (SmartAim,
-# SmartCommand: what an LB tap sends) tap the smart command on it: first with Shift held (a Fast Stack & Check, token
-# route=tap), then, once the team has stacked and checked, again without Shift (no token).
+# SmartCommand: what an LB tap sends) tap the smart command on it: first with Shift held (a Fast Stack & Check for
+# Traps, token route=tap), then, once the team has stacked and checked, again without Shift (Ease Open & Clear, no
+# token). One test holds Shift for the second tap too (frames 2305 to 2311).
 10 map Bank plan Banking House/Mission/BNK_MISSION.pln
 1500 key 0x75 down   # F6: face the nearest closed door
 1503 key 0x75 up
