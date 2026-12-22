@@ -30,7 +30,11 @@ prog:     file format pei-x86-64
 OBJDUMP = """#!/bin/sh
 case $1 in
 -p) printf '%s\\n' "$OBJDUMP_P" ;;
--T) echo "0000 DF *UND* 0000 (GLIBC_${OBJDUMP_GLIBC:-2.34}) some_call" ;;
+-T)
+  [ -z "$OBJDUMP_FAILS" ] || exit 9
+  [ -z "$OBJDUMP_NO_GLIBC" ] || exit 0
+  echo "0000 DF *UND* 0000 (GLIBC_${OBJDUMP_GLIBC:-2.34}) some_call"
+  ;;
 esac
 """
 COLLECTOR = """import sys
@@ -56,11 +60,22 @@ class ReleasePackage(unittest.TestCase):
             "data/prebuilt/ECTFix.u", "data/prebuilt/sources.digest", "tools/udev/70-rs3-steam-controller.rules",
             "tools/release/README-linux.txt", "tools/release/README-windows.txt", "tools/windows/play.bat",
         ):
-            self.write(f"repo/{rel}", f"{rel}\nline two\n")
+            self.write(f"repo/{rel}", f"{rel}\n@TAG@\n")
         self.write("repo/Cargo.lock", '[[package]]\nname = "sdl3-src"\nversion = "3.4.20"\nsource = "x"\n')
         self.write("repo/tools/release/licenses/sdl3-src-3.4.20-notices.txt", "notices\n")
         self.write("repo/tools/third-party-licenses.py", COLLECTOR)
         self.write("bin/objdump", OBJDUMP, 0o755)
+        self.write("bin/gcc", "#!/bin/sh\necho 11.4.0\n", 0o755)
+        # The notices of the runtime libraries, and the licence texts they point to.
+        licences = "/usr/share/common-licenses/"
+        self.notices = {
+            "GCC_NOTICES": self.write("doc/gcc", f"GCC RUNTIME LIBRARY EXCEPTION\nin `{licences}GPL-3'.\n"),
+            "LIBC_NOTICES": self.write("doc/libc", f"in `{licences}LGPL-2.1'.\n"),
+            "MINGW_NOTICES": self.write("doc/mingw", f"found in {licences}GPL. See {licences}LGPL-2.1.\n"),
+            "COMMON_LICENSES": os.path.join(self.root, "common"),
+        }
+        for text in ("GPL", "GPL-3", "LGPL-2.1"):
+            self.write(f"common/{text}", "text\n")
         self.write("bin/rustc", "#!/bin/sh\necho /toolchain\n", 0o755)
         self.binary = self.write("rs3", "program libudev.so.1\n")
 
@@ -79,7 +94,7 @@ class ReleasePackage(unittest.TestCase):
     def run_tool(self, tool, *args, **env):
         base = {k: v for k, v in os.environ.items() if k != "RS3_MAX_GLIBC"}
         env = {**base, "PATH": os.path.join(self.root, "bin") + os.pathsep + os.environ["PATH"],
-               "OBJDUMP_P": LINUX, "SOURCE_DATE_EPOCH": "1700000000", **env}
+               "OBJDUMP_P": LINUX, "SOURCE_DATE_EPOCH": "1700000000", **self.notices, **env}
         p = subprocess.run([os.path.join(self.repo, "tools", "release", tool), *args], env=env,
                            capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
@@ -122,10 +137,15 @@ class ReleasePackage(unittest.TestCase):
         for m in members.values():
             self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", 1700000000), m.name)
             self.assertEqual(bool(m.mode & stat.S_IXUSR), m.isdir() or m.name.endswith("/rs3"), m.name)
-        self.assertEqual(readme, "tools/release/README-linux.txt\nline two\n")
+        self.assertEqual(readme, "tools/release/README-linux.txt\nv0.2.0-pre.1\n")
         self.assertIn("--target x86_64-unknown-linux-gnu --features steam-controller-bundled", licences)
         self.assertIn("licenses/sdl3-src-3.4.20-notices.txt", licences)
         self.assertIn("/toolchain/share/doc/rust/COPYRIGHT-library.html", licences)
+        self.assertIn("GCC's runtime library=" + self.notices["GCC_NOTICES"], licences)
+        self.assertIn("start-up code=" + self.notices["LIBC_NOTICES"], licences)
+        self.assertIn("common/GPL-3", licences)
+        self.assertIn("common/LGPL-2.1", licences)
+        self.assertNotIn("mingw", licences)
 
     def test_windows_archive(self):
         code, text = self.package("windows-x64", OBJDUMP_P=WINDOWS)
@@ -139,9 +159,12 @@ class ReleasePackage(unittest.TestCase):
         self.assertEqual(files, sorted(f"{name}/{f}" for f in (
             "CREDITS.md", "LICENSE", "README.txt", "THIRD-PARTY-LICENSES.txt", "mods/ECTFix.u",
             "mods/SmartTarget.int", "mods/SmartTarget.u", "play.bat", "rs3.exe")))
-        self.assertEqual(bat, "tools/windows/play.bat\r\nline two\r\n")
+        self.assertEqual(bat, "tools/windows/play.bat\r\nv0.2.0-pre.1\r\n")
         self.assertIn("--target x86_64-pc-windows-gnu", licences)
-        self.assertIn("The mingw-w64 runtime=", licences)
+        self.assertIn("The mingw-w64 runtime=" + self.notices["MINGW_NOTICES"], licences)
+        self.assertIn("GCC's runtime library=" + self.notices["GCC_NOTICES"], licences)
+        for text in ("GPL", "GPL-3", "LGPL-2.1"):
+            self.assertIn(f"/usr/share/common-licenses/{text}={self.root}/common/{text}", licences)
 
     def test_the_same_input_gives_the_same_archive(self):
         def packed():
@@ -163,6 +186,20 @@ class ReleasePackage(unittest.TestCase):
         code, text = self.package(OBJDUMP_GLIBC="2.36", RS3_MAX_GLIBC="2.36")
         self.assertEqual(code, 0, text)
         self.assertIn("not for publishing", text)
+
+    def test_an_unreadable_glibc_version_is_refused(self):
+        self.assert_refused(self.package(OBJDUMP_FAILS="1"), "objdump cannot read the symbols")
+        self.assert_refused(self.package(OBJDUMP_NO_GLIBC="1"), "names no glibc version")
+
+    def test_a_missing_runtime_notice_is_refused(self):
+        def windows(**env):
+            return self.package("windows-x64", OBJDUMP_P=WINDOWS, **env)
+        for refused, name in ((self.package, "GCC_NOTICES"), (self.package, "LIBC_NOTICES"),
+                              (windows, "GCC_NOTICES"), (windows, "MINGW_NOTICES")):
+            self.assert_refused(refused(**{name: "/nowhere/copyright"}), "no notices at /nowhere/copyright")
+            self.assert_refused(refused(COMMON_LICENSES="/nowhere"), "no licence text /nowhere/GPL")
+        plain = self.write("doc/plain", "GPL only\n")
+        self.assert_refused(self.package(GCC_NOTICES=plain), "lacks the GCC Runtime Library Exception")
 
     def test_the_wrong_kind_of_binary_is_refused(self):
         self.assert_refused(self.package(OBJDUMP_P=WINDOWS), "is not in the elf64-x86-64 format")

@@ -9,9 +9,16 @@
 #     [--target x86_64-pc-windows-gnu]
 #
 # It fails when TAG is not `v` + the version in crates/rs3-tools/Cargo.toml, when the binary needs
-# a library the player may not have, or when a linked crate has no licence text. The Linux binary
+# a library the player may not have, or when a licence text is missing. The Linux binary
 # may need glibc 2.35 at most; RS3_MAX_GLIBC raises that for a trial build on a newer system (do
 # not publish one). Needs objdump, cargo, rustc and python3.
+#
+# The compiler puts parts of its own runtime libraries into the program, so their notices go into
+# the archive. They are read where Debian and Ubuntu keep them. On another system, name the files:
+#   GCC_NOTICES       GCC's copyright file, with the GCC Runtime Library Exception
+#   LIBC_NOTICES      (Linux) glibc's copyright file
+#   MINGW_NOTICES     (Windows) mingw-w64's copyright file
+#   COMMON_LICENSES   the folder with the licence texts those files point to (GPL-3, LGPL-2.1, ...)
 set -euo pipefail
 
 die() {
@@ -72,7 +79,7 @@ out=$(cd "$out" && pwd)
 
 put() { install -m 644 "$root/$1" "$work/$name/$2"; }
 # Windows line endings: cmd.exe can miss a label in a batch file without them.
-put_crlf() { sed 's/\r*$/\r/' "$root/$1" >"$work/$name/$2" && chmod 644 "$work/$name/$2"; }
+put_crlf() { sed "s/@TAG@/$tag/g; s/\r*\$/\r/" "$root/$1" >"$work/$name/$2" && chmod 644 "$work/$name/$2"; }
 
 put LICENSE LICENSE
 put CREDITS.md CREDITS.md
@@ -87,15 +94,37 @@ notices=(--extra "Notices inside SDL's source files=$sdl_notices"
   --rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
 if [ "$platform" = linux-x64 ]; then
   install -m 755 "$binary" "$work/$name/rs3"
-  put tools/release/README-linux.txt README.txt
+  sed "s/@TAG@/$tag/g" "$root/tools/release/README-linux.txt" >"$work/$name/README.txt"
+  chmod 644 "$work/$name/README.txt"
   put tools/udev/70-rs3-steam-controller.rules 70-rs3-steam-controller.rules
 else
   install -m 755 "$binary" "$work/$name/rs3.exe"
   put_crlf tools/release/README-windows.txt README.txt
   put_crlf tools/windows/play.bat play.bat
-  # Its start-up code is linked into every program the mingw-w64 compiler makes.
-  notices+=(--extra "The mingw-w64 runtime=${MINGW_NOTICES:-/usr/share/doc/mingw-w64-x86-64-dev/copyright}")
 fi
+
+# What the link maps show: from GCC, crtbegin, crtend and members of libgcc and libgcc_eh; from
+# mingw-w64, the start-up code, libmingw32, libmingwex, libmsvcrt and the DLL import libraries;
+# from glibc, the start-up code and libc_nonshared. Not libstdc++, and not winpthreads.
+if [ "$platform" = linux-x64 ]; then
+  gcc_notices=${GCC_NOTICES:-/usr/share/doc/gcc-$(gcc -dumpversion | cut -d. -f1)-base/copyright}
+  libc_title="The GNU C library's start-up code" libc_notices=${LIBC_NOTICES:-/usr/share/doc/libc6-dev/copyright}
+else
+  gcc_notices=${GCC_NOTICES:-/usr/share/doc/gcc-mingw-w64-base/copyright}
+  libc_title="The mingw-w64 runtime" libc_notices=${MINGW_NOTICES:-/usr/share/doc/mingw-w64-x86-64-dev/copyright}
+fi
+for f in "$gcc_notices" "$libc_notices"; do
+  [ -s "$f" ] || die "no notices at $f (see the top of this script for the variables that name them)"
+done
+grep -q 'GCC RUNTIME LIBRARY EXCEPTION' "$gcc_notices" || die "$gcc_notices lacks the GCC Runtime Library Exception"
+notices+=(--extra "GCC's runtime library=$gcc_notices" --extra "$libc_title=$libc_notices")
+# Those files point to licence texts that only a Debian system has: add each one.
+common=${COMMON_LICENSES:-/usr/share/common-licenses}
+texts=$(grep -oh '/usr/share/common-licenses/[A-Za-z0-9.-]*[A-Za-z0-9]' "$gcc_notices" "$libc_notices" | sed 's|.*/||' | sort -u) || texts=
+for text in $texts; do
+  [ -s "$common/$text" ] || die "no licence text $common/$text, which the notices of the runtime libraries point to"
+  notices+=(--extra "/usr/share/common-licenses/$text=$common/$text")
+done
 python3 "$root/tools/third-party-licenses.py" --target "$target" --features steam-controller-bundled \
   --out "$work/$name/THIRD-PARTY-LICENSES.txt" "${notices[@]}"
 chmod 644 "$work/$name/THIRD-PARTY-LICENSES.txt"

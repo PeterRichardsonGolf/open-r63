@@ -429,9 +429,22 @@ of `crates/rs3-tools`. The same steps by hand:
     tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release/rs3 dist
 
 `package.sh` allows glibc 2.35 at most, so a build from a newer system is refused; the workflow
-builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through. For
-Windows, add `--target x86_64-pc-windows-gnu` (needs mingw-w64, and
-`CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc`) and pass `windows-x64`.
+builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through.
+
+For Windows (needs the mingw-w64 C and C++ compilers):
+
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+    cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+      --target x86_64-pc-windows-gnu
+    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release/rs3.exe dist
+
+The compilers link parts of their runtime libraries into the program, so `package.sh` adds the notices
+of those libraries. It reads them where Debian and Ubuntu keep them and fails when one is missing. On
+another system, name the files yourself: `GCC_NOTICES` (GCC's copyright file, with the runtime library
+exception; for Windows the default is `/usr/share/doc/gcc-mingw-w64-base/copyright`), `MINGW_NOTICES`
+(Windows; the default is `/usr/share/doc/mingw-w64-x86-64-dev/copyright`), `LIBC_NOTICES` (Linux; the
+default is `/usr/share/doc/libc6-dev/copyright`) and `COMMON_LICENSES` (the folder with the licence
+texts they point to; the default is `/usr/share/common-licenses`).
 
 `package.sh` checks the tag against the source's version, but it does not run the binary, so it cannot
 tell whether the binary has that version. The workflow's start checks do that. Do not publish an

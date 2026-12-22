@@ -67,9 +67,22 @@ Controllers
 -----------
 Use the mouse and keyboard. The Steam Controller support works only on Linux today.
 
-Help, source code, licences
----------------------------
-Source code and bug reports: https://github.com/PeterRichardsonGolf/open-r63
+Source code
+-----------
+The source code of this program is the repository at the tag @TAG@, with the scripts that
+build and pack it:
+
+    https://github.com/PeterRichardsonGolf/open-r63/tree/@TAG@
+
+The libraries built into it (SDL3 is one) come from crates.io. The file Cargo.lock at that tag names
+each one with its exact version and checksum. To download the source of all of them, run this in the
+unpacked source code (it needs Rust, https://rustup.rs):
+
+    cargo vendor --locked
+
+Help and licences
+-----------------
+Bug reports: https://github.com/PeterRichardsonGolf/open-r63/issues
 Open-R63 is free software under the GPL, version 3 or later: see LICENSE. CREDITS.md and
 THIRD-PARTY-LICENSES.txt name the projects it builds on.
 Not affiliated with or endorsed by Ubisoft or Red Storm Entertainment.
