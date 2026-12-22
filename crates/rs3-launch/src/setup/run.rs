@@ -304,6 +304,7 @@ pub fn run_setup_in(
                 declined_packs: std::mem::take(&mut state.declined_packs),
                 save_sources: std::mem::take(&mut state.save_sources),
                 setup_layers: std::mem::take(&mut state.setup_layers),
+                last_profile: state.last_profile.take(),
                 ..SetupState::new(game_dir.clone())
             };
         }
@@ -1127,6 +1128,20 @@ mod tests {
         assert_eq!(SetupState::load(&f.data).unwrap().declined_packs, [pack]);
         let r = run(&f, &mut yes);
         assert!(r.asks.is_empty() && r.profiles_made.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn another_game_folder_keeps_the_last_played_profile() {
+        let f = fixture();
+        run(&f, &mut yes);
+        let mut s = SetupState::load(&f.data).unwrap();
+        s.game_dir = f.lib.join("the old game folder");
+        s.last_profile = Some("overhaul".into());
+        s.save(&f.data).unwrap();
+        run(&f, &mut yes);
+        let s = SetupState::load(&f.data).unwrap();
+        assert_eq!(s.game_dir, f.game.canonicalize().unwrap());
+        assert_eq!(s.last_profile.as_deref(), Some("overhaul"));
     }
 
     #[test]

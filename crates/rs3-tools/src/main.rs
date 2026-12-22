@@ -100,16 +100,19 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         screenshot_after_frames: Vec<u64>,
         /// Steam Controller: `auto` (use one if found), `on` (also say when none is), or `off`.
-        /// Needs a build with `--features steam-controller`.
-        #[arg(long, default_value = "auto")]
-        pad: String,
-        /// Gyro aiming with the Steam Controller: `off` (default), `zoomed` or `always`.
-        #[arg(long, default_value = "off")]
-        gyro: String,
+        /// Needs a build with `--features steam-controller`. Without the flag, `pad` in
+        /// `settings.toml` counts (`auto` when it has none).
+        #[arg(long)]
+        pad: Option<String>,
+        /// Gyro aiming with the Steam Controller: `off`, `zoomed` or `always`. Without the flag,
+        /// `gyro` in `settings.toml` counts (`off` when it has none).
+        #[arg(long)]
+        gyro: Option<String>,
         /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) set in the profile
         /// when a pad is in use: raised to this level, never lowered. 0 leaves the profile alone.
-        #[arg(long, default_value_t = 1)]
-        aim_assist: u8,
+        /// Without the flag, `aim_assist` in `settings.toml` counts (1 when it has none).
+        #[arg(long)]
+        aim_assist: Option<u8>,
         /// Wait for the display's refresh at each frame: `on` (default) or `off` (uncapped,
         /// for measuring frame rate; may tear).
         #[arg(long, default_value = "on")]

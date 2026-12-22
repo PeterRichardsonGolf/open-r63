@@ -624,3 +624,29 @@ fn auto_without_a_rate_is_off() {
     assert_eq!(cap, 0);
     assert!(warning.is_some_and(|w| w.contains("refresh")));
 }
+
+#[test]
+fn the_pad_keys_parse_and_default_to_the_play_flags_defaults() {
+    use rs3_launch::PadMode;
+    use rs3_pad::gyro::GyroMode;
+    let pad = |s: &Settings| (s.pad, s.gyro, s.aim_assist);
+    let d = (PadMode::Auto, GyroMode::Off, 1);
+    assert_eq!(pad(&Settings::default()), d);
+    let (s, w) = parse("pad = on\ngyro = zoomed\naim_assist = 3\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::On, GyroMode::OnlyZoomed, 3));
+    assert!(s.summary().contains("pad=on gyro=zoomed aim_assist=3"), "{}", s.summary());
+    let j = s.to_json();
+    assert_eq!((&j["pad"], &j["gyro"], &j["aim_assist"]), (&"on".into(), &"zoomed".into(), &3.into()));
+    let (s, w) = parse("pad = \"Off\"\ngyro = always\naim_assist = 0\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::Off, GyroMode::Always, 0));
+    // Wrong words leave the default, a level above the highest is the highest: both warn.
+    let (s, w) = parse("pad = yes\ngyro = sometimes\naim_assist = high\n");
+    assert_eq!((pad(&s), w.len()), (d, 3), "{w:?}");
+    let (s, w) = parse("aim_assist = 9\n");
+    assert_eq!((s.aim_assist, w.len()), (3, 1), "{w:?}");
+    let (s, w) = s.with_env(env(&[("RS3_PAD", "off"), ("RS3_GYRO", "always"), ("RS3_AIM_ASSIST", "2")]));
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::Off, GyroMode::Always, 2));
+}

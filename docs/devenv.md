@@ -89,6 +89,9 @@ the session's `start` event.
 | `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending`, `listener_sets`, `reverb_us`. |
 | `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window at the game's own size. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
 | `render_size` | `game` | `game`: the game renders at its own resolution. `native`: D3DDrv's `SetRes` always gets the host window's size (at least 640x480), windowed, as EnhancedRS3's borderless mode does. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`. |
+| `pad` | `auto` | Game pad: `auto` (use one if found), `on` (also say when none is) or `off`. `rs3 play --pad` wins over the file and `RS3_PAD`. Headless runs take no pad. |
+| `gyro` | `off` | Aim with the pad's gyro: `off`, `zoomed` (only while aiming down sights) or `always`. `rs3 play --gyro` wins. |
+| `aim_assist` | `1` | The game's own auto-aim level with a pad in use, 0 to 3: the profile's level is raised to it, never lowered; 0 leaves the profile alone and turns the pad's aim friction off. `rs3 play --aim-assist` wins. |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
 skipped while all three are neutral and the game has set no gamma ramp. Screenshots and marks

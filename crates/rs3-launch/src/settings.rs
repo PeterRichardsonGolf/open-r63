@@ -14,7 +14,10 @@
 
 use std::path::Path;
 
+use rs3_pad::gyro::GyroMode;
 use serde_json::{Value, json};
+
+use crate::PadMode;
 
 /// File name inside the data folder.
 pub const FILE: &str = "settings.toml";
@@ -141,6 +144,14 @@ pub struct Settings {
     pub render_size: RenderSize,
     /// `fps_limit = auto` (or EnhancedRS3's -1): the monitor's refresh rate minus 3.
     pub fps_limit_auto: bool,
+    /// `pad`: `auto` (use a pad if one is found), `on` (also say when none is) or `off`.
+    /// `rs3 play --pad` wins.
+    pub pad: PadMode,
+    /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
+    pub gyro: GyroMode,
+    /// `aim_assist`: the game's own auto-aim level with a pad, 0 (off) to 3.
+    /// `rs3 play --aim-assist` wins.
+    pub aim_assist: u8,
 }
 
 impl Default for Settings {
@@ -180,6 +191,9 @@ impl Default for Settings {
             display_mode: DisplayMode::Borderless,
             render_size: RenderSize::Game,
             fps_limit_auto: false,
+            pad: PadMode::Auto,
+            gyro: GyroMode::Off,
+            aim_assist: 1,
         }
     }
 }
@@ -188,11 +202,14 @@ impl Default for Settings {
 const HUD_SCALE_PCT: (u32, u32) = (50, 150);
 const HUD_ASPECT_MILLI: (u32, u32) = (1333, 4000);
 
+/// The highest `aim_assist` level (the game's own auto-aim has 0 to 3).
+pub const MAX_AIM_ASSIST: u8 = 3;
+
 /// The lowest frame-rate cap taken as meant.
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 31] = [
+const KEYS: [&str; 34] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -224,6 +241,9 @@ const KEYS: [&str; 31] = [
     "eax",
     "display_mode",
     "render_size",
+    "pad",
+    "gyro",
+    "aim_assist",
 ];
 
 /// The largest `shadow_resolution` taken for now.
@@ -415,6 +435,21 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not hold or toggle; ignored"))?;
                 Ok(None)
             }
+            "pad" => {
+                self.pad = PadMode::parse(&value.to_ascii_lowercase())
+                    .ok_or_else(|| format!("{key} = {value:?} is not auto, on or off; ignored"))?;
+                Ok(None)
+            }
+            "gyro" => {
+                self.gyro = GyroMode::parse(&value.to_ascii_lowercase())
+                    .ok_or_else(|| format!("{key} = {value:?} is not off, zoomed or always; ignored"))?;
+                Ok(None)
+            }
+            "aim_assist" => {
+                let (n, w) = num(u32::from(MAX_AIM_ASSIST))?;
+                self.aim_assist = n as u8;
+                Ok(w)
+            }
             _ => Err(format!("unknown setting {key:?}; ignored")),
         }
     }
@@ -525,13 +560,16 @@ impl Settings {
             "display_mode": self.display_mode.name(),
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
+            "pad": self.pad.name(),
+            "gyro": self.gyro.name(),
+            "aim_assist": self.aim_assist,
         })
     }
 
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -561,7 +599,10 @@ impl Settings {
             self.eax,
             self.display_mode.name(),
             self.render_size.name(),
-            self.fps_limit_auto
+            self.fps_limit_auto,
+            self.pad.name(),
+            self.gyro.name(),
+            self.aim_assist
         )
     }
 }

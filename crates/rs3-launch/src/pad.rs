@@ -15,6 +15,25 @@ pub enum PadMode {
     On,
 }
 
+impl PadMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// A pad output as the window layer's event.
 pub fn out_to_host(o: Out) -> HostEvent {
     match o {

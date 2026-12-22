@@ -52,15 +52,10 @@ pub fn parse_tag(tag: &str) -> Option<Version> {
     Some(Version { major, minor, patch, pre })
 }
 
-/// The running build: its version number and the short commit it was built from.
-pub fn running() -> (Version, &'static str) {
-    let v = parse_tag(env!("CARGO_PKG_VERSION")).unwrap_or(Version {
-        major: 0,
-        minor: 0,
-        patch: 0,
-        pre: None,
-    });
-    (v, env!("RS3_BUILD_COMMIT"))
+/// The version of the running program from its own `CARGO_PKG_VERSION`: the program passes it,
+/// since this library has a version of its own. One that does not parse is 0.0.0.
+pub fn running_from(version: &str) -> Version {
+    parse_tag(version).unwrap_or(Version { major: 0, minor: 0, patch: 0, pre: None })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,9 +196,14 @@ mod tests {
     }
 
     #[test]
-    fn running_version_parses() {
-        let p = parse_tag(env!("CARGO_PKG_VERSION")).expect("package version parses");
-        assert_eq!(running().0, p);
+    fn the_running_version_compares_with_release_tags() {
+        let pre = running_from("0.1.0-pre.1");
+        assert_eq!(pre, v(0, 1, 0, Some(1)));
+        assert!(pre < parse_tag("v0.1.0").unwrap());
+        assert!(running_from("0.1.0-pre.2") < parse_tag("v0.1.0-pre.10").unwrap());
+        assert_eq!(running_from("0.1.0"), parse_tag("v0.1.0").unwrap());
+        // A version that is not one of ours is older than every release.
+        assert_eq!(running_from("nightly"), v(0, 0, 0, None));
     }
 
     #[test]

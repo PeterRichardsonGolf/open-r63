@@ -39,6 +39,9 @@ pub struct SetupState {
     /// replaces and keeps the rest (layers the player added).
     #[serde(default)]
     pub setup_layers: std::collections::BTreeSet<String>,
+    /// The profile the player last played from the launcher.
+    #[serde(default)]
+    pub last_profile: Option<String>,
 }
 
 fn yes() -> bool {
@@ -58,6 +61,7 @@ impl SetupState {
             declined_packs: Vec::new(),
             save_sources: BTreeMap::new(),
             setup_layers: Default::default(),
+            last_profile: None,
         }
     }
 
@@ -153,6 +157,7 @@ mod tests {
         s.hidden_game_paths = vec!["system/d3d8.dll".into()];
         s.scan.insert("System/Core.u".into(), (300, 1_700_000_000));
         s.vanilla_ready = true;
+        s.last_profile = Some("overhaul".into());
         s.save(dir.path()).unwrap();
         assert_eq!(SetupState::load(dir.path()), Some(s));
         assert!(SetupState::new(PathBuf::new()).update_check);
@@ -166,6 +171,7 @@ mod tests {
         let s = SetupState::load(dir.path()).unwrap();
         assert_eq!(s.game_dir, PathBuf::from("/g"));
         assert!(s.update_check && !s.vanilla_ready && !s.verify_confirmed);
+        assert_eq!(s.last_profile, None);
         fs::write(SetupState::path(dir.path()), "not json").unwrap();
         assert_eq!(SetupState::load(dir.path()), None);
     }

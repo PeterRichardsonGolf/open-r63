@@ -21,9 +21,10 @@ pub struct Options {
     pub window: Option<String>,
     pub record_audio: Option<PathBuf>,
     pub screenshot_after_frames: Vec<u64>,
-    pub pad: String,
-    pub gyro: String,
-    pub aim_assist: u8,
+    /// `--pad`, `--gyro`, `--aim-assist`; without one, the settings file's key counts.
+    pub pad: Option<String>,
+    pub gyro: Option<String>,
+    pub aim_assist: Option<u8>,
     pub vsync: String,
     pub cpu_profile: bool,
     pub profile: Option<String>,
@@ -251,18 +252,8 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         cfg.window_size = Some(size);
     }
     cfg.record_audio = o.record_audio.clone();
-    cfg.pad = match o.pad.as_str() {
-        "auto" => PadMode::Auto,
-        "on" => PadMode::On,
-        "off" => PadMode::Off,
-        other => return Err(format!("unknown --pad {other:?} (auto, on or off)")),
-    };
-    cfg.pad_gyro = rs3_pad::gyro::GyroMode::parse(&o.gyro)
-        .ok_or_else(|| format!("unknown --gyro {:?} (zoomed, always or off)", o.gyro))?;
-    if o.aim_assist > 3 {
-        return Err(format!("--aim-assist {} (0 to 3)", o.aim_assist));
-    }
-    cfg.pad_aim_assist = o.aim_assist;
+    apply_pad_flags(&mut cfg.settings, o.pad.as_deref(), o.gyro.as_deref(), o.aim_assist)?;
+    (cfg.pad, cfg.pad_gyro, cfg.pad_aim_assist) = (cfg.settings.pad, cfg.settings.gyro, cfg.settings.aim_assist);
     match o.vsync.as_str() {
         "on" => {}
         // SAFETY: set before the renderer or any other thread starts.
@@ -647,10 +638,50 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
     })
 }
 
+/// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
+fn apply_pad_flags(
+    s: &mut rs3_launch::settings::Settings,
+    pad: Option<&str>,
+    gyro: Option<&str>,
+    aim_assist: Option<u8>,
+) -> Result<(), String> {
+    if let Some(v) = pad {
+        s.pad = PadMode::parse(v).ok_or_else(|| format!("unknown --pad {v:?} (auto, on or off)"))?;
+    }
+    if let Some(v) = gyro {
+        s.gyro = rs3_pad::gyro::GyroMode::parse(v)
+            .ok_or_else(|| format!("unknown --gyro {v:?} (zoomed, always or off)"))?;
+    }
+    if let Some(level) = aim_assist {
+        if level > rs3_launch::settings::MAX_AIM_ASSIST {
+            return Err(format!("--aim-assist {level} (0 to 3)"));
+        }
+        s.aim_assist = level;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rs3_launch::modprofile::ModProfile;
+
+    #[test]
+    fn a_pad_flag_wins_over_the_settings_file() {
+        use rs3_pad::gyro::GyroMode;
+        let (file, _) = rs3_launch::settings::parse("pad = off\ngyro = always\naim_assist = 3\n");
+        let mut s = file;
+        apply_pad_flags(&mut s, None, None, None).unwrap();
+        assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::Off, GyroMode::Always, 3));
+        apply_pad_flags(&mut s, Some("on"), Some("off"), Some(0)).unwrap();
+        assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::On, GyroMode::Off, 0));
+        let e = apply_pad_flags(&mut s, Some("maybe"), None, None).unwrap_err();
+        assert_eq!(e, "unknown --pad \"maybe\" (auto, on or off)");
+        let e = apply_pad_flags(&mut s, None, Some("on"), None).unwrap_err();
+        assert_eq!(e, "unknown --gyro \"on\" (zoomed, always or off)");
+        let e = apply_pad_flags(&mut s, None, None, Some(4)).unwrap_err();
+        assert_eq!(e, "--aim-assist 4 (0 to 3)");
+    }
 
     #[test]
     fn profile_and_overlay_together_is_an_error() {
