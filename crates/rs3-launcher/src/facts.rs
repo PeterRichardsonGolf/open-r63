@@ -1,0 +1,360 @@
+//! What Home shows, read from the player's data folder. Nothing is changed here.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use rs3_launch::devenv::local_date;
+use rs3_launch::launcher::{LastRun, last_played, profiles};
+use rs3_launch::modprofile::ModProfile;
+use rs3_launch::setup::check::classify;
+use rs3_launch::setup::copy::child_ci;
+use rs3_launch::setup::state::{SetupState, scan_folder};
+use rs3_launch::setup::stocklist::StockList;
+
+pub const VANILLA: &str = "vanilla";
+
+/// One profile, in the words of the screens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    /// The name of its file.
+    pub name: String,
+    pub what: String,
+    /// Where its files came from, when that is known.
+    pub made: Option<String>,
+    /// The folder its files came from, as in "if ... still has them".
+    pub source: String,
+    pub plans: usize,
+    pub key_binds: bool,
+    pub last_played: Option<SystemTime>,
+    /// Each layer and how many files it has.
+    pub layers: Vec<(String, usize)>,
+}
+
+impl Profile {
+    pub fn title(&self) -> &str {
+        if self.name == VANILLA {
+            "Vanilla"
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A profile whose last run ended with an error before the main menu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trouble {
+    /// What the game said, when it said something.
+    pub why: Option<String>,
+    /// Its mod files that are missing or not as they were copied.
+    pub damaged: Vec<String>,
+    pub report: Option<PathBuf>,
+    /// A repair found that the source does not have the files any more.
+    pub source_gone: bool,
+}
+
+/// A release newer than the running program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewRelease {
+    pub version: String,
+    /// The day it came out.
+    pub date: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Setup has run.
+    pub set_up: bool,
+    pub game_dir: PathBuf,
+    pub game_missing: bool,
+    /// Vanilla first.
+    pub profiles: Vec<Profile>,
+    pub last_profile: Option<String>,
+    pub vanilla_ready: bool,
+    /// The game's own files that mods changed, when vanilla is not ready.
+    pub changed_files: Vec<String>,
+    /// The game folder is not as setup left it, and the mods that are new in it.
+    pub folder_changed: bool,
+    pub new_mods: Vec<String>,
+    /// The last run's profile, when it ended before the main menu.
+    pub trouble: Option<(String, Trouble)>,
+    pub release: Option<NewRelease>,
+}
+
+impl Facts {
+    /// Only what a few small files say: enough for the first picture.
+    pub fn quick(data: &Path) -> Self {
+        let Some(state) = SetupState::load(data) else {
+            return Self::default();
+        };
+        let profile = |name| Profile {
+            name,
+            ..Profile::default()
+        };
+        Self {
+            set_up: true,
+            game_missing: !state.game_dir.is_dir(),
+            game_dir: state.game_dir,
+            profiles: ModProfile::list(data).into_iter().map(profile).collect(),
+            last_profile: state.last_profile,
+            vanilla_ready: state.vanilla_ready,
+            ..Self::default()
+        }
+    }
+
+    /// All of it. This reads the whole game folder's file list, so not for the window's thread.
+    pub fn load(data: &Path) -> Self {
+        let mut f = Self::quick(data);
+        let Some(state) = SetupState::load(data) else {
+            return f;
+        };
+        f.profiles = f.profiles.iter().map(|p| profile(data, &p.name)).collect();
+        f.trouble = last_trouble(data);
+        if f.game_missing {
+            return f;
+        }
+        if let Ok(now) = scan_folder(&state.game_dir) {
+            f.folder_changed = now != state.scan;
+            let old: BTreeSet<String> = state.scan.keys().map(|k| k.to_lowercase()).collect();
+            f.new_mods = now
+                .keys()
+                .filter(|k| !old.contains(&k.to_lowercase()))
+                .filter_map(|k| mod_name(k))
+                .collect();
+        }
+        if !f.vanilla_ready
+            && let Ok(report) = classify(&state.game_dir, &StockList::load_builtin())
+        {
+            f.changed_files = report.changed;
+        }
+        f
+    }
+}
+
+/// `Zombies` of `Mods/Zombies.mod`.
+fn mod_name(rel: &str) -> Option<String> {
+    let (folder, file) = rel.split_once('/')?;
+    let (stem, ext) = file.rsplit_once('.')?;
+    let is_mod = folder.eq_ignore_ascii_case("mods") && ext.eq_ignore_ascii_case("mod");
+    (is_mod && !stem.contains('/')).then(|| stem.to_string())
+}
+
+/// The profile of the last run, when that ended before the main menu.
+fn last_trouble(data: &Path) -> Option<(String, Trouble)> {
+    let run = LastRun::read(data)?;
+    let name = run.profile?;
+    if run.ok || run.reached_menu || run.error.is_some() {
+        return None;
+    }
+    Some((name.clone(), trouble(data, &name, run.report)))
+}
+
+/// What is known about a run of the profile that ended before the main menu.
+pub fn trouble(data: &Path, name: &str, report: Option<PathBuf>) -> Trouble {
+    Trouble {
+        why: None,
+        damaged: profiles::damaged(data, name),
+        report: report.filter(|r| r.is_file()),
+        source_gone: false,
+    }
+}
+
+fn profile(data: &Path, name: &str) -> Profile {
+    let Ok(p) = ModProfile::load(data, name) else {
+        return Profile {
+            name: name.into(),
+            what: "Its file cannot be read".into(),
+            ..Profile::default()
+        };
+    };
+    let overlay = p.overlay_dir(data);
+    let save = child_ci(&overlay, "Save");
+    let plans = save.as_ref().and_then(|s| child_ci(s, "Plan"));
+    let binds = save
+        .as_ref()
+        .and_then(|s| child_ci(&child_ci(s, "Profiles")?, "user.ini"));
+    let from = profiles::origin(data, &p);
+    let (source, made) = match &from {
+        _ if name == VANILLA => (
+            String::new(),
+            Some("Your Steam folder (read in place)".into()),
+        ),
+        Some(o) => {
+            let folder = if o.is_game {
+                "Your Steam folder".to_string()
+            } else {
+                let name = o.folder.file_name().unwrap_or(o.folder.as_os_str());
+                name.to_string_lossy().into_owned()
+            };
+            let made = format!("{folder}, {}", local_date(o.when));
+            let source = if o.is_game {
+                "your Steam folder"
+            } else {
+                "its pack folder"
+            };
+            (source.to_string(), Some(made))
+        }
+        None => ("its folder".to_string(), None),
+    };
+    let what = if name == VANILLA {
+        "Raven Shield 1.60 (build 412) as shipped".to_string()
+    } else {
+        let names: Vec<String> = p.layers.iter().map(|l| layer_title(l)).collect();
+        if names.is_empty() {
+            p.mod_keyword.clone()
+        } else {
+            names.join(" + ")
+        }
+    };
+    let files = |l: &String| count_files(&data.join("mods").join(l), &|_| true);
+    Profile {
+        name: name.into(),
+        what,
+        made,
+        source,
+        plans: plans.map_or(0, |d| count_files(&d, &is_plan)),
+        key_binds: binds.is_some_and(|f| f.is_file()),
+        last_played: last_played(&overlay),
+        layers: p
+            .layers
+            .iter()
+            .map(|l| (layer_title(l), files(l)))
+            .collect(),
+    }
+}
+
+fn is_plan(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pln"))
+}
+
+/// The files under `dir`; links are not followed.
+fn count_files(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> usize {
+    let Ok(items) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    items
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => count_files(&e.path(), wanted),
+            Ok(t) if t.is_file() && wanted(&e.path()) => 1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A layer's folder name in the player's words.
+fn layer_title(layer: &str) -> String {
+    let name = layer.strip_prefix("steam-").unwrap_or(layer);
+    match name {
+        "ce-base" => "Community Edition base".into(),
+        "ect" => "Elite Counter-Terror".into(),
+        "ect-fix" => "Elite Counter-Terror fixes".into(),
+        "smart-target" => "Squad orders".into(),
+        _ => {
+            let mut chars = name.chars();
+            match chars.next() {
+                Some(c) => c
+                    .to_uppercase()
+                    .chain(chars)
+                    .collect::<String>()
+                    .replace('-', " "),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A data folder that setup has run on, with a mod profile.
+    fn data() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        put(data, "game/System/Core.u", "x");
+        put(data, "overlay/Save/Plan/Peaks/Mine.pln", "");
+        put(data, "overlay/Save/Plan/Peaks/Mine.txt", "");
+        put(data, "overlays/zombies/save/profiles/User.ini", "");
+        put(data, "mods/ce-base/System/New.u", "");
+        put(data, "mods/steam-zombies/Mods/Zombies.mod", "");
+        put(data, "mods/steam-zombies/Mods/Zombies/Zombies.u", "");
+        let p = ModProfile {
+            name: "zombies".into(),
+            layers: vec!["ce-base".into(), "steam-zombies".into()],
+            ..ModProfile::vanilla()
+        };
+        p.save(data).unwrap();
+        let mut s = SetupState::new(data.join("game"));
+        s.scan = scan_folder(&s.game_dir).unwrap();
+        s.vanilla_ready = true;
+        s.last_profile = Some("zombies".into());
+        s.save(data).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_profiles_of_a_data_folder() {
+        let d = data();
+        let f = Facts::load(d.path());
+        assert!(f.set_up && f.vanilla_ready && !f.game_missing && !f.folder_changed);
+        assert_eq!(f.last_profile.as_deref(), Some("zombies"));
+        let [v, z] = &f.profiles[..] else {
+            panic!("{:?}", f.profiles)
+        };
+        assert_eq!((v.title(), v.plans, v.key_binds), ("Vanilla", 1, false));
+        assert_eq!((z.title(), z.plans, z.key_binds), ("zombies", 0, true));
+        assert_eq!(z.what, "Community Edition base + Zombies");
+        assert_eq!(z.layers[1], ("Zombies".into(), 2));
+        assert_eq!((&z.made, z.last_played), (&None, None));
+        assert_eq!(f.trouble, None);
+        let names = |f: &Facts| {
+            f.profiles
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&Facts::quick(d.path())), names(&f));
+    }
+
+    #[test]
+    fn a_new_mod_and_a_folder_that_is_gone() {
+        let d = data();
+        put(d.path(), "game/Mods/Merc2.mod", "");
+        put(d.path(), "game/Mods/Merc2/readme.mod", "");
+        let f = Facts::load(d.path());
+        assert!(f.folder_changed);
+        assert_eq!(f.new_mods, ["Merc2"]);
+        std::fs::remove_dir_all(d.path().join("game")).unwrap();
+        assert!(Facts::load(d.path()).game_missing);
+        assert!(!Facts::load(Path::new("nowhere")).set_up);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)] // it has private fields
+    fn a_run_that_ended_before_the_menu_is_trouble() {
+        let d = data();
+        let run = |ok: bool, menu: bool, error: Option<&str>| {
+            let mut last = LastRun::default();
+            last.profile = Some("zombies".into());
+            last.ok = ok;
+            last.reached_menu = menu;
+            last.error = error.map(str::to_string);
+            last.write(d.path()).unwrap();
+            Facts::load(d.path()).trouble
+        };
+        assert_eq!(
+            run(false, false, None),
+            Some(("zombies".into(), Trouble::default()))
+        );
+        assert_eq!(run(false, true, None), None);
+        assert_eq!(run(true, false, None), None);
+        assert_eq!(run(false, false, Some("no such profile")), None);
+    }
+}

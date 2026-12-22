@@ -1,0 +1,751 @@
+import { Caps, Line, Native, Para, Theme } from "theme.slint";
+
+/// The parts of a screen that can have the focus.
+export enum Area { list, add, preview, play, quit, dialog }
+
+export enum KeyKind { face, shoulder, dpad, cap }
+export struct Key { kind: KeyKind, label: string }
+export struct Hint { keys: [Key], text: string }
+
+export struct Row {
+    name: string,
+    /// Muted, at the right: the plans it has.
+    tag: string,
+    /// Amber, instead of the tag; and the word for when the name needs the room.
+    status: string,
+    status-short: string,
+    what: string,
+    saves: string,
+}
+
+export struct DialogView {
+    open: bool,
+    title: string,
+    text: string,
+    /// A path under the text, with its caption.
+    path-key: string,
+    path: string,
+    /// A list under the text, which scrolls.
+    lines: [string],
+    /// The first of them that is shown.
+    scroll: int,
+    buttons: [string],
+    /// The button drawn as the main one; -1 for none.
+    primary: int,
+    width: float,
+}
+
+/// What the player does on the screens.
+export global Logic {
+    /// A key; the answer is whether it was used.
+    callback key(text: string, ctrl: bool, shift: bool) -> bool;
+    callback click(area: Area, index: int);
+    callback page(index: int);
+    /// The pointer is here, in the window.
+    callback pointer(x: length, y: length);
+    /// The window went to the other layout.
+    callback layout();
+}
+
+/// A place for the pointer.
+export component Hit inherits TouchArea {
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.move) {
+            Logic.pointer(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+}
+
+component Corner inherits Rectangle {
+    in property <length> thick;
+    in property <bool> right;
+    in property <bool> bottom;
+    in property <color> colour: Theme.cyan;
+    Rectangle {
+        x: 0;
+        y: root.bottom ? parent.height - self.height : 0;
+        width: 100%;
+        height: root.thick;
+        background: root.colour;
+    }
+    Rectangle {
+        x: root.right ? parent.width - self.width : 0;
+        y: 0;
+        width: root.thick;
+        height: 100%;
+        background: root.colour;
+    }
+}
+
+/// The plate and the corner brackets of what has the focus.
+export component FocusFrame inherits Rectangle {
+    in property <bool> focused;
+    in property <bool> selected;
+    in property <float> outset: 4;
+    in property <color> plate: #81D1EF2A;
+    property <length> o: Theme.px(root.outset);
+    property <length> l: Theme.px(12);
+    property <length> t: max(3phx, Theme.px(3));
+    background: root.focused ? root.plate : root.selected ? #81D1EF1A : transparent;
+    if root.focused: Rectangle {
+        for i in 4: Corner {
+            right: mod(i, 2) == 1;
+            bottom: i >= 2;
+            x: self.right ? parent.width + root.o - root.l : -root.o;
+            y: self.bottom ? parent.height + root.o - root.l : -root.o;
+            width: root.l;
+            height: root.l;
+            thick: root.t;
+        }
+    }
+}
+
+export component Panel inherits Rectangle {
+    in property <string> title;
+    in property <bool> notch;
+    /// A dialog's: next to nothing shines through.
+    in property <bool> solid;
+    out property <length> strip-height: Theme.px(30);
+    property <length> lw: Theme.line(1);
+    property <length> tab: max(2phx, Theme.px(3));
+
+    Rectangle {
+        y: root.strip-height;
+        height: root.height - root.strip-height;
+        background: root.solid ? Theme.dialog : Theme.panel;
+    }
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.strip-height;
+        source: Native.strip(Theme.count(root.width), Theme.k, root.notch, root.solid);
+    }
+    Caps {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.strip-height;
+        text: root.title;
+        size: 16;
+    }
+    for x in [0px, root.width - root.lw]: Rectangle {
+        x: x;
+        y: root.strip-height;
+        width: root.lw;
+        height: root.height - root.strip-height;
+        background: Theme.frame;
+    }
+    Rectangle {
+        y: root.height - root.lw;
+        height: root.lw;
+        background: Theme.frame;
+    }
+    for i in 2: Corner {
+        right: i == 1;
+        x: i == 0 ? -root.lw : root.width + root.lw - self.width;
+        y: -root.lw;
+        width: Theme.px(9);
+        height: Theme.px(9);
+        thick: root.tab;
+        colour: Theme.frame;
+    }
+    @children
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <float> size: 16;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    callback clicked();
+    /// As wide as its label asks for.
+    out property <length> wanted: label.preferred-width + Theme.px(40);
+    property <bool> lit: root.enabled && (root.focused || hit.has-hover);
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    background: !root.enabled ? #0E121CAA
+        : root.primary ? @linear-gradient(180deg, #44607EF5 0%, #283A52F5 100%)
+        : #0E1420D2;
+    FocusFrame {
+        focused: root.focused;
+        outset: 5;
+        plate: root.primary ? transparent : #81D1EF1E;
+    }
+    Rectangle {
+        border-width: Theme.line(1);
+        border-color: !root.enabled ? #566276 : root.lit ? Theme.cyan : root.primary ? Theme.frame : #A8B6CA;
+    }
+    label := Caps {
+        text: root.text;
+        size: root.size;
+        colour: !root.enabled ? #96A0B0 : root.lit && !root.primary ? Theme.cyan : Theme.white;
+        accessible-role: AccessibleRole.none;
+    }
+    hit := Hit {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Up to three buttons, side by side while they fit, then in a new row. They stand on the bottom
+/// of the box.
+export component ButtonFlow inherits Rectangle {
+    in property <[string]> labels;
+    in property <float> high: 38;
+    in property <Area> area: Area.preview;
+    /// The button with the focus; -1 for none.
+    in property <int> focus-at: -1;
+    /// The height of its rows.
+    out property <length> wanted: root.labels.length == 0 ? 0px
+        : (root.last + 1) * root.h + root.last * root.row-gap;
+
+    property <length> gap: Theme.px(12);
+    property <length> row-gap: Theme.px(10);
+    property <length> h: Theme.px(root.high);
+    property <length> w0: b0.wanted;
+    property <length> w1: root.labels.length > 1 ? b1.wanted : 0px;
+    property <length> w2: root.labels.length > 2 ? b2.wanted : 0px;
+    property <int> r1: root.labels.length > 1 && root.w0 + root.gap + root.w1 > root.width ? 1 : 0;
+    property <length> x1: root.r1 == 0 ? root.w0 + root.gap : 0px;
+    property <int> r2: root.labels.length > 2 && root.x1 + root.w1 + root.gap + root.w2 > root.width ? root.r1 + 1 : root.r1;
+    property <length> x2: root.r2 == root.r1 ? root.x1 + root.w1 + root.gap : 0px;
+    property <int> last: root.r2;
+    pure function top(row: int) -> length {
+        return root.height - (root.last - row + 1) * root.h - (root.last - row) * root.row-gap;
+    }
+
+    b0 := Button {
+        visible: root.labels.length > 0;
+        x: 0; y: root.top(0); width: root.w0; height: root.h;
+        text: root.labels.length > 0 ? root.labels[0] : "";
+        focused: root.focus-at == 0;
+        clicked => { Logic.click(root.area, 0); }
+    }
+    b1 := Button {
+        visible: root.labels.length > 1;
+        x: root.x1; y: root.top(root.r1); width: root.w1; height: root.h;
+        text: root.labels.length > 1 ? root.labels[1] : "";
+        focused: root.focus-at == 1;
+        clicked => { Logic.click(root.area, 1); }
+    }
+    b2 := Button {
+        visible: root.labels.length > 2;
+        x: root.x2; y: root.top(root.r2); width: root.w2; height: root.h;
+        text: root.labels.length > 2 ? root.labels[2] : "";
+        focused: root.focus-at == 2;
+        clicked => { Logic.click(root.area, 2); }
+    }
+}
+
+export component Icon inherits Image {
+    in property <float> size: 12;
+    in property <color> colour: Theme.white;
+    width: Theme.px(root.size);
+    height: Theme.px(root.size);
+    colorize: root.colour;
+}
+
+/// A short word in a box: amber with the warning mark when the player has something to do.
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <bool> amber: true;
+    property <length> mark: root.amber ? Theme.px(19) : 0px;
+    out property <length> wanted: label.preferred-width + Theme.px(14) + root.mark;
+    width: root.wanted;
+    height: Theme.px(24);
+    background: root.amber ? Theme.amber-fill : Theme.steel;
+    border-width: root.amber ? Theme.line(1) : 0px;
+    border-color: Theme.amber;
+    if root.amber: Icon {
+        x: Theme.px(7);
+        size: 14;
+        source: @image-url("icons/warning.svg");
+        colour: Theme.amber;
+    }
+    label := Caps {
+        x: Theme.px(7) + root.mark;
+        width: self.preferred-width;
+        text: root.text;
+        size: 16;
+        colour: root.amber ? Theme.amber-text : Theme.white;
+    }
+}
+
+/// Something that is true of the whole list, above its rows.
+export component NoticeStrip inherits Rectangle {
+    in property <string> text;
+    in property <bool> amber;
+    height: Theme.px(32);
+    background: root.amber ? #3C2A0EAA : #28384CC8;
+    border-width: Theme.line(1);
+    border-color: root.amber ? Theme.amber : Theme.steel;
+    if root.amber: Icon {
+        x: Theme.px(5);
+        size: 18;
+        source: @image-url("icons/warning.svg");
+        colour: Theme.amber;
+    }
+    Line {
+        x: root.amber ? Theme.px(31) : Theme.px(14);
+        width: root.width - self.x - Theme.px(10);
+        height: 100%;
+        text: root.text;
+        size: 16;
+        font-weight: 700;
+        color: root.amber ? #FCE6C4 : Theme.white;
+    }
+}
+
+export component Ready inherits HorizontalLayout {
+    in property <float> size: 17;
+    in property <color> colour: Theme.label;
+    height: Theme.px(22);
+    spacing: Theme.px(8);
+    alignment: start;
+    Line {
+        text: @tr("Ready to play");
+        size: root.size;
+        color: root.colour;
+    }
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 15;
+            source: @image-url("icons/tick.svg");
+        }
+    }
+}
+
+export component ProfileRow inherits Rectangle {
+    in property <Row> entry;
+    in property <bool> focused;
+    in property <bool> selected;
+    /// The game folder is missing: the tags step back.
+    in property <bool> off;
+    /// The one-column layout's selected row, with what the preview says on wide windows.
+    in property <bool> open;
+    callback clicked();
+    property <color> state: root.focused || hit.has-hover ? Theme.cyan : root.selected ? Theme.white : Theme.rest;
+    property <length> right: root.width - Theme.px(12);
+
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.entry.status == "" ? root.entry.name : root.entry.name + ", " + root.entry.status;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    FocusFrame {
+        focused: root.focused;
+        selected: root.selected;
+    }
+    hit := Hit {
+        clicked => { root.clicked(); }
+    }
+
+    if !root.open: shut := Rectangle {
+        property <length> x0: Theme.px(12);
+        property <length> gap: Theme.px(14);
+        property <bool> long: name.preferred-width + root.long-tag + shut.gap <= root.width - Theme.px(10) - shut.x0;
+        property <length> side: root.entry.status != ""
+            ? (shut.long ? root.long-tag : short.wanted) + Theme.px(10)
+            : plans.preferred-width + Theme.px(12);
+        name := Line {
+            x: shut.x0;
+            width: min(self.preferred-width, root.width - shut.side - shut.gap - shut.x0);
+            height: 100%;
+            text: root.entry.name;
+            size: (Theme.stacked ? 19 : 21) * (root.focused ? 1.08 : 1);
+            font-weight: 700;
+            color: root.state;
+        }
+        if root.entry.status != "" && shut.long: Tag {
+            x: root.width - Theme.px(10) - self.width;
+            text: root.entry.status;
+        }
+        short := Tag {
+            visible: root.entry.status != "" && !shut.long;
+            x: root.width - Theme.px(10) - self.width;
+            text: root.entry.status-short;
+        }
+        plans := Line {
+            visible: root.entry.status == "";
+            x: root.right - self.preferred-width;
+            width: self.preferred-width;
+            height: 100%;
+            text: root.entry.tag;
+            size: 16;
+            color: root.off ? Theme.muted-off : root.focused || root.selected || hit.has-hover ? #C8D8E6 : Theme.muted;
+        }
+    }
+    // Measured here: a tag inside an `if` cannot be asked for its width.
+    out property <length> long-tag: measure.wanted;
+    measure := Tag {
+        visible: false;
+        text: root.entry.status;
+    }
+
+    if root.open: wide := Rectangle {
+        property <length> art: Theme.px(82);
+        property <length> tx: Theme.px(12) + wide.art + Theme.px(12);
+        property <length> room: root.right - wide.tx;
+        Image {
+            x: Theme.px(12);
+            y: Theme.px(8);
+            width: wide.art;
+            height: wide.art;
+            source: Native.emblem(Theme.count(self.width), Native.serial);
+        }
+        Line {
+            x: wide.tx;
+            y: Theme.px(22) - self.height / 2;
+            width: wide.room;
+            height: Theme.px(26);
+            text: root.entry.name;
+            size: 19 * (root.focused ? 1.08 : 1);
+            font-weight: 700;
+            color: root.state;
+        }
+        if root.entry.status != "": Tag {
+            x: wide.tx;
+            y: Theme.px(48) - self.height / 2;
+            text: measure.wanted <= wide.room ? root.entry.status : root.entry.status-short;
+        }
+        if root.entry.status == "": Ready {
+            x: wide.tx;
+            y: Theme.px(48) - self.height / 2;
+            size: 16;
+            colour: Theme.white;
+        }
+        // Three lines in all: what it is comes first.
+        what := Para {
+            x: wide.tx;
+            y: Theme.px(71 - 10.5);
+            width: wide.room;
+            text: root.entry.what;
+            size: 16;
+            pitch: 21;
+            max-lines: 3;
+            color: #CED8E4;
+        }
+        property <int> left: 3 - (what.preferred-height / Theme.px(21)).round();
+        if wide.left > 0: Para {
+            x: wide.tx;
+            y: what.y + (3 - wide.left) * Theme.px(21);
+            width: wide.room;
+            text: root.entry.saves;
+            size: 16;
+            pitch: 21;
+            max-lines: wide.left;
+            color: #CED8E4;
+        }
+    }
+}
+
+export component KeyCap inherits Rectangle {
+    in property <Key> key;
+    property <bool> cap: root.key.kind == KeyKind.cap;
+    width: root.key.kind == KeyKind.face ? 2 * Theme.px(12)
+        : root.key.kind == KeyKind.shoulder ? Theme.px(36)
+        : root.key.kind == KeyKind.dpad ? Theme.px(22)
+        : label.preferred-width + Theme.px(16);
+    if root.key.kind != KeyKind.dpad: Rectangle {
+        height: root.key.kind == KeyKind.shoulder ? Theme.px(22) : 2 * Theme.px(12);
+        border-radius: root.key.kind == KeyKind.face ? self.height / 2 : root.cap ? Theme.px(4) : Theme.px(7);
+        background: root.cap ? #161C2A : Theme.glyph;
+        border-width: root.cap ? 1phx : 0px;
+        border-color: #C4CEDC;
+    }
+    if root.key.kind == KeyKind.dpad: Rectangle {
+        Rectangle { width: Theme.px(7); height: Theme.px(22); background: Theme.glyph; }
+        Rectangle { width: Theme.px(22); height: Theme.px(7); background: Theme.glyph; }
+    }
+    label := Line {
+        x: (parent.width - self.width) / 2;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.key.label;
+        size: root.cap ? 14 : root.key.kind == KeyKind.face ? 15 : 13;
+        font-weight: 700;
+        color: root.cap ? Theme.white : Theme.glyph-text;
+    }
+}
+
+component HintItem inherits HorizontalLayout {
+    in property <Hint> hint;
+    spacing: Theme.px(4);
+    alignment: start;
+    for key in root.hint.keys: KeyCap { key: key; }
+    HorizontalLayout {
+        padding-left: Theme.px(4);
+        Line {
+            text: root.hint.text;
+            size: 16;
+            color: Theme.label;
+        }
+    }
+}
+
+/// What the buttons and keys do here. When it is too wide, hints go from the right; the first and
+/// the last always stay.
+export component HintRow inherits Rectangle {
+    in property <[Hint]> hints;
+    property <int> n: root.hints.length;
+    property <length> gap: Theme.px(22);
+    property <length> end: root.n > 1 ? last.preferred-width + root.gap : 0px;
+    property <length> x1: first.preferred-width + root.gap;
+    property <length> x2: root.x1 + h1.preferred-width + root.gap;
+    property <length> x3: root.x2 + h2.preferred-width + root.gap;
+    property <length> x4: root.x3 + h3.preferred-width + root.gap;
+    property <bool> s1: root.n > 2 && root.x2 + root.end - root.gap <= root.width;
+    property <bool> s2: root.n > 3 && root.s1 && root.x3 + root.end - root.gap <= root.width;
+    property <bool> s3: root.n > 4 && root.s2 && root.x4 + root.end - root.gap <= root.width;
+    height: Theme.px(24);
+    first := HintItem {
+        x: 0;
+        width: self.preferred-width;
+        visible: root.n > 0;
+        hint: root.hints[0];
+    }
+    h1 := HintItem { x: root.x1; width: self.preferred-width; visible: root.s1; hint: root.hints[1]; }
+    h2 := HintItem { x: root.x2; width: self.preferred-width; visible: root.s2; hint: root.hints[2]; }
+    h3 := HintItem { x: root.x3; width: self.preferred-width; visible: root.s3; hint: root.hints[3]; }
+    last := HintItem {
+        x: root.s3 ? root.x4 : root.s2 ? root.x3 : root.s1 ? root.x2 : root.x1;
+        width: self.preferred-width;
+        visible: root.n > 1;
+        hint: root.hints[root.n - 1];
+    }
+}
+
+/// Two lines about the screen or the selected profile. It cannot be selected.
+export component HelpBox inherits Rectangle {
+    in property <string> head;
+    in property <string> text;
+    in property <bool> amber;
+    property <length> room: root.width - 2 * Theme.px(16);
+    property <bool> one: measure.preferred-width <= root.room;
+    background: #080C14B0;
+    border-width: Theme.line(1);
+    border-color: root.amber ? Theme.amber : #70809A;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.head + " " + root.text;
+    measure := Line {
+        visible: false;
+        text: root.head;
+        size: 17;
+        font-weight: 700;
+    }
+    Para {
+        x: Theme.px(16);
+        y: root.one && root.text == "" ? (root.height - self.height) / 2 : Theme.px(17) - Theme.px(21) / 2;
+        width: root.room;
+        height: self.preferred-height;
+        text: root.head;
+        size: 17;
+        pitch: 21;
+        font-weight: 700;
+        max-lines: root.one ? 1 : 2;
+    }
+    if root.one && root.text != "": Line {
+        x: Theme.px(16);
+        y: Theme.px(17) + Theme.px(21) - self.height / 2;
+        width: root.room;
+        height: Theme.px(21);
+        text: root.text;
+        size: 16;
+        color: Theme.label;
+    }
+}
+
+/// A caption that can be chosen: QUIT, RETURN and the tabs.
+export component CapsItem inherits Rectangle {
+    in property <string> text;
+    in property <float> size: 24;
+    in property <bool> focused;
+    in property <bool> current;
+    callback clicked();
+    preferred-width: label.preferred-width;
+    min-width: label.preferred-width;
+    height: Theme.px(36);
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    FocusFrame {
+        x: -Theme.px(10);
+        width: parent.width + 2 * Theme.px(10);
+        focused: root.focused;
+    }
+    label := Caps {
+        text: root.text;
+        size: root.size;
+        colour: root.focused || hit.has-hover ? Theme.cyan : root.current ? Theme.white : Theme.rest;
+        accessible-role: AccessibleRole.none;
+    }
+    if root.current: Rectangle {
+        y: Theme.px(18) + Theme.px(16);
+        height: max(2phx, Theme.px(2));
+        background: Theme.white;
+    }
+    hit := Hit {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Tabs inherits Rectangle {
+    in property <int> current: -1;
+    in property <bool> pad;
+    height: Theme.px(36);
+    if !Theme.stacked: HorizontalLayout {
+        x: 0;
+        width: self.preferred-width;
+        spacing: Theme.px(30);
+        if root.pad: HorizontalLayout {
+            // The glyph stands closer to the first tab than the tabs to each other.
+            padding-right: Theme.px(16) - Theme.px(30);
+            KeyCap { key: { kind: KeyKind.shoulder, label: "LB" }; }
+        }
+        for name[i] in [@tr("PROFILES"), @tr("MODS"), @tr("SETTINGS"), @tr("NEWS")]: CapsItem {
+            text: name;
+            size: 22;
+            current: i == root.current;
+            clicked => { Logic.page(i); }
+        }
+        if root.pad: HorizontalLayout {
+            padding-left: Theme.px(16) - Theme.px(30);
+            KeyCap { key: { kind: KeyKind.shoulder, label: "RB" }; }
+        }
+    }
+    if Theme.stacked: Flickable {
+        content-width: max(self.width, row.min-width);
+        row := HorizontalLayout {
+            padding-left: Theme.px(4);
+            padding-right: Theme.px(4);
+            spacing: Theme.px(12);
+            alignment: space-between;
+            for name[i] in [@tr("PROFILES"), @tr("MODS"), @tr("SETTINGS"), @tr("NEWS")]: CapsItem {
+                text: name;
+                size: 17;
+                current: i == root.current;
+                clicked => { Logic.page(i); }
+            }
+        }
+    }
+}
+
+/// A path: muted, wrapped at any character, at most three lines.
+export component PathText inherits Para {
+    size: 16;
+    pitch: 21;
+    wrap: char-wrap;
+    max-lines: 3;
+    color: Theme.label;
+}
+
+/// A question or a message over the screen. All but the hint row steps back.
+export component Dialog inherits Rectangle {
+    in property <DialogView> view;
+    /// The button with the focus; -1 for none.
+    in property <int> focus-at: -1;
+    property <length> pad: Theme.px(24);
+    property <length> gap: Theme.px(16);
+    property <int> n: root.view.buttons.length;
+    property <length> w0: root.n > 0 ? max(Theme.px(150), m0.wanted) : 0px;
+    property <length> w1: root.n > 1 ? max(Theme.px(150), m1.wanted) : 0px;
+    property <length> w2: root.n > 2 ? max(Theme.px(150), m2.wanted) : 0px;
+    property <length> row-w: root.w0 + root.w1 + root.w2 + (root.n - 1) * root.gap;
+    property <length> box-w: Theme.stacked ? root.width - 2 * Theme.px(14)
+        : min(root.width - 2 * Theme.px(40), max(Theme.px(root.view.width), root.row-w + 2 * root.pad));
+    // One above the other when they do not fit side by side.
+    property <bool> column: root.row-w > root.box-w - 2 * root.pad;
+    property <length> buttons-h: root.column ? root.n * Theme.px(42) + (root.n - 1) * root.gap : Theme.px(42);
+
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.view.title + ". " + root.view.text;
+
+    // Nothing below can be reached.
+    Hit { }
+    m0 := Button { visible: false; size: 18; text: root.n > 0 ? root.view.buttons[0] : ""; }
+    m1 := Button { visible: false; size: 18; text: root.n > 1 ? root.view.buttons[1] : ""; }
+    m2 := Button { visible: false; size: 18; text: root.n > 2 ? root.view.buttons[2] : ""; }
+    Rectangle {
+        y: 0;
+        height: root.height - Theme.px(44);
+        background: #04060C96;
+    }
+    Rectangle {
+        x: Theme.px(2);
+        y: root.height - Theme.px(44);
+        width: root.width - 2 * Theme.px(2);
+        height: Theme.px(40);
+        background: #0A0D16;
+    }
+    box := Panel {
+        width: root.box-w;
+        height: Theme.px(30) + root.pad + content.preferred-height + Theme.px(22) + root.buttons-h + root.pad;
+        x: Theme.snap((root.width - self.width) / 2);
+        y: Theme.snap((root.height - self.height) / 2);
+        title: root.view.title;
+        solid: true;
+        content := VerticalLayout {
+            x: root.pad;
+            y: Theme.px(30) + root.pad - Theme.px(2);
+            width: box.width - 2 * root.pad;
+            height: self.preferred-height;
+            Para {
+                text: root.view.text;
+                size: 18;
+                pitch: 24;
+                max-lines: 8;
+            }
+            if root.view.path != "": VerticalLayout {
+                padding-top: Theme.px(8);
+                padding-bottom: Theme.px(6);
+                Caps {
+                    height: Theme.px(24);
+                    width: self.preferred-width;
+                    text: root.view.path-key;
+                    size: 16;
+                    colour: Theme.muted;
+                }
+                PathText { text: root.view.path; }
+            }
+            if root.view.lines.length > 0: VerticalLayout {
+                padding-top: Theme.px(8);
+                lines := Flickable {
+                    height: min(root.view.lines.length, 8) * Theme.px(23);
+                    content-height: root.view.lines.length * Theme.px(23);
+                    property <int> first: root.view.scroll;
+                    changed first => { self.content-y = -self.first * Theme.px(23); }
+                    for line[i] in root.view.lines: Line {
+                        x: 0;
+                        y: i * Theme.px(23);
+                        width: lines.width;
+                        height: Theme.px(23);
+                        text: line;
+                        size: 16;
+                        color: Theme.label;
+                    }
+                }
+            }
+        }
+        for label[i] in root.view.buttons: Button {
+            x: root.column ? root.pad : box.width - root.pad - root.row-w
+                + (i > 0 ? root.w0 + root.gap : 0px) + (i > 1 ? root.w1 + root.gap : 0px);
+            y: root.column
+                ? box.height - root.pad - (root.n - i) * Theme.px(42) - (root.n - 1 - i) * root.gap
+                : box.height - root.pad - Theme.px(42);
+            width: root.column ? box.width - 2 * root.pad : i == 0 ? root.w0 : i == 1 ? root.w1 : root.w2;
+            height: Theme.px(42);
+            text: label;
+            size: 18;
+            primary: i == root.view.primary;
+            focused: i == root.focus-at;
+            clicked => { Logic.click(Area.dialog, i); }
+        }
+    }
+}

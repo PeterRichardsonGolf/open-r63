@@ -1,0 +1,359 @@
+import {
+    Area, Button, ButtonFlow, CapsItem, HelpBox, Hit, Icon, Logic, NoticeStrip, Panel, ProfileRow, Ready, Row, Tabs, Tag,
+} from "components.slint";
+import { Caps, Line, Native, Para, Theme } from "theme.slint";
+
+export struct Pair { key: string, value: string }
+export struct Layer { name: string, files: string }
+export struct Preview {
+    name: string,
+    /// Empty: it is ready to play.
+    status: string,
+    pairs: [Pair],
+    buttons: [string],
+    layers: [Layer],
+    /// Its text is long.
+    dense: bool,
+}
+export struct Help {
+    head: string,
+    text: string,
+    /// The one line that the one-column layout has room for.
+    short: string,
+    amber: bool,
+}
+
+export struct HomeView {
+    rows: [Row],
+    selected: int,
+    notice: string,
+    notice-amber: bool,
+    /// The game folder is missing.
+    off: bool,
+    preview: Preview,
+    help: Help,
+}
+
+/// Where the focus is drawn.
+export struct Focus { shown: bool, area: Area, index: int }
+
+component ProfileList inherits Panel {
+    in property <HomeView> view;
+    in property <Focus> focus-on;
+    property <bool> only-vanilla: root.view.rows.length <= 1;
+    property <length> row-h: Theme.stacked ? Theme.px(50) : Theme.px(46);
+    property <length> open-more: Theme.stacked ? Theme.px(118) + Theme.px(21) - self.row-h : 0px;
+    property <length> top: Theme.px(8) + (root.view.notice != "" ? Theme.px(40) : 0px);
+    property <length> rows-end: root.top + root.view.rows.length * root.row-h + root.open-more;
+    property <bool> actions: Theme.stacked && root.view.preview.status != "";
+    /// The height that shows everything.
+    out property <length> wanted: root.strip-height + root.rows-end + Theme.px(8)
+        + (root.only-vanilla ? add.y + add.height + Theme.px(8) - root.rows-end
+        : root.actions ? flow.wanted + 2 * Theme.px(12) : 0px);
+    title: @tr("PROFILES");
+    accessible-role: AccessibleRole.list;
+
+    property <length> sel-top: root.top + root.view.selected * root.row-h;
+    /// Brings the selected row into view.
+    function reveal() {
+        if (root.sel-top - root.top < -list.content-y) {
+            list.content-y = -(root.sel-top - root.top);
+        } else if (root.sel-top + root.row-h + root.open-more + Theme.px(8) > list.height - list.content-y) {
+            list.content-y = list.height - root.sel-top - root.row-h - root.open-more - Theme.px(8);
+        }
+    }
+    changed sel-top => { root.reveal(); }
+    changed height => { root.reveal(); }
+
+    list := Flickable {
+        x: 0;
+        y: root.strip-height;
+        width: root.width;
+        height: root.height - root.strip-height - Theme.line(1);
+        content-height: max(self.height, Theme.stacked || root.only-vanilla ? root.wanted - root.strip-height - Theme.line(1)
+            : root.rows-end + Theme.px(44));
+
+        if root.view.notice != "": NoticeStrip {
+            x: Theme.px(8);
+            y: Theme.px(8) + Theme.px(2);
+            width: root.width - 2 * Theme.px(8);
+            text: root.view.notice;
+            amber: root.view.notice-amber;
+        }
+        for row[i] in root.view.rows: ProfileRow {
+            x: Theme.px(8);
+            y: root.top + i * root.row-h + (i > root.view.selected ? root.open-more : 0px) + Theme.px(3);
+            width: root.width - 2 * Theme.px(8);
+            height: root.row-h + (self.selected ? root.open-more : 0px) - 2 * Theme.px(3);
+            entry: row;
+            selected: i == root.view.selected;
+            open: self.selected && Theme.stacked;
+            focused: root.focus-on.shown && root.focus-on.area == Area.list && self.selected;
+            off: root.view.off;
+            clicked => { Logic.click(Area.list, i); }
+        }
+        if !Theme.stacked || root.only-vanilla: Rectangle {
+            x: Theme.px(14);
+            y: root.rows-end + Theme.px(6);
+            width: root.width - 2 * Theme.px(14);
+            height: 1phx;
+            background: Theme.rule;
+        }
+        if !Theme.stacked && !root.only-vanilla: Line {
+            x: Theme.px(20);
+            y: root.rows-end + Theme.px(28) - self.height / 2;
+            width: root.width - 2 * Theme.px(20);
+            height: Theme.px(22);
+            text: @tr("Add a mod profile: import a pack in Mods");
+            size: 16;
+            color: Theme.muted;
+        }
+        empty := Para {
+            visible: root.only-vanilla;
+            x: Theme.px(20);
+            y: root.rows-end + Theme.px(32) - Theme.px(11);
+            width: root.width - 2 * Theme.px(20);
+            height: self.preferred-height;
+            text: @tr("No mod profiles yet. Import a mod pack folder, or let Setup make profiles from mods in your Steam folder.");
+            size: 17;
+            pitch: 22;
+            color: Theme.label;
+        }
+        add := Button {
+            visible: root.only-vanilla;
+            x: Theme.px(20);
+            y: empty.y + empty.height + Theme.px(15);
+            width: self.wanted;
+            height: Theme.px(38);
+            text: @tr("IMPORT A PACK FOLDER");
+            focused: root.focus-on.shown && root.focus-on.area == Area.add;
+            clicked => { Logic.click(Area.add, 0); }
+        }
+        flow := ButtonFlow {
+            visible: root.actions;
+            x: Theme.px(20);
+            y: (root.only-vanilla ? add.y + add.height : root.rows-end) + Theme.px(12);
+            width: root.width - 2 * Theme.px(20);
+            height: self.wanted;
+            labels: root.actions ? root.view.preview.buttons : [];
+            focus-at: root.focus-on.shown && root.focus-on.area == Area.preview ? root.focus-on.index : -1;
+        }
+    }
+}
+
+component PreviewPanel inherits Panel {
+    in property <Preview> view;
+    in property <int> focus-at: -1;
+    title: @tr("PROFILE");
+    notch: true;
+
+    property <length> pad: Theme.px(20);
+    property <length> inner: root.height - root.strip-height;
+    property <length> art: min(root.inner - 2 * root.pad, Theme.snap(root.width * 0.46));
+    property <length> top: root.strip-height + root.pad;
+    property <length> dx: root.pad + root.art + Theme.px(26);
+    property <length> dw: root.width - root.pad - root.dx;
+    property <length> text-w: min(root.dw, Theme.px(440));
+
+    Rectangle {
+        x: root.pad;
+        y: root.top;
+        width: root.art;
+        height: root.art;
+        background: #04060C96;
+        border-width: 1phx;
+        border-color: #96A4BA;
+        Image {
+            width: Theme.snap(root.art * 0.96);
+            height: self.width;
+            source: Native.emblem(Theme.count(self.width), Native.serial);
+        }
+    }
+
+    words := VerticalLayout {
+        x: root.dx;
+        y: root.top - Theme.px(2);
+        width: root.dw;
+        height: self.preferred-height;
+        property <length> room: root.height - root.pad - buttons.wanted - Theme.px(6) - self.y;
+        Para {
+            text: root.view.name;
+            size: 32;
+            pitch: 36;
+            font-weight: 700;
+            max-lines: 2;
+            wrap: word-wrap;
+        }
+        if root.view.status != "": HorizontalLayout {
+            height: Theme.px(36);
+            padding-top: Theme.px(6);
+            padding-bottom: Theme.px(6);
+            alignment: start;
+            Tag { text: root.view.status; }
+        }
+        if root.view.status == "": VerticalLayout {
+            height: Theme.px(36);
+            alignment: center;
+            Ready { }
+        }
+        for pair[i] in root.view.pairs: VerticalLayout {
+            // One that does not fit whole is left out.
+            visible: self.y + self.preferred-height - self.padding-top <= words.room;
+            width: root.text-w;
+            padding-top: i == 0 ? Theme.px(6) : root.view.dense ? Theme.px(10)
+                : root.view.status != "" ? Theme.px(12) : Theme.px(14);
+            Caps {
+                height: Theme.px(23);
+                width: self.preferred-width;
+                text: pair.key;
+                size: 16;
+                colour: Theme.muted;
+            }
+            Para {
+                width: root.text-w;
+                text: pair.value;
+                size: root.view.dense ? 17 : 18;
+                pitch: root.view.dense ? 22 : 23;
+            }
+        }
+    }
+
+    buttons := ButtonFlow {
+        x: root.dx;
+        y: root.height - root.pad - self.height;
+        width: root.dw;
+        height: self.wanted;
+        labels: root.view.buttons;
+        high: root.view.buttons.length > 2 ? 36 : 38;
+        focus-at: root.focus-at;
+    }
+
+    if root.view.layers.length > 0 && root.dw - root.text-w - Theme.px(40) >= Theme.px(300): Rectangle {
+        x: root.dx + root.text-w + Theme.px(40);
+        y: root.top;
+        width: root.width - root.pad - self.x;
+        height: root.height - root.pad - self.y;
+        clip: true;
+        Caps {
+            x: 0;
+            y: Theme.px(16) - self.height / 2;
+            text: @tr("IN THIS PROFILE");
+            width: self.preferred-width;
+            height: Theme.px(24);
+            size: 16;
+            colour: Theme.muted;
+        }
+        Rectangle { y: Theme.px(34); height: 1phx; background: #96A4BA; }
+        for layer[i] in root.view.layers: Rectangle {
+            y: Theme.px(34) + i * Theme.px(34);
+            height: Theme.px(34);
+            Line {
+                x: 0;
+                width: parent.width - files.width - Theme.px(14);
+                height: 100%;
+                text: layer.name;
+            }
+            files := Line {
+                x: parent.width - self.width;
+                width: self.preferred-width;
+                height: 100%;
+                text: layer.files;
+                color: Theme.label;
+            }
+            Rectangle { y: parent.height - 1phx; height: 1phx; background: Theme.rule; }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <HomeView> view;
+    in property <Focus> focus-on;
+    in property <bool> pad;
+    property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
+
+    // Its geometry, for the tests.
+    out property <length> list-x: list.x;
+    out property <length> list-y: list.y;
+    out property <length> list-w: list.width;
+    out property <length> list-h: list.height;
+    out property <length> play-x: play.x;
+    out property <length> play-y: play.y;
+    out property <length> play-w: play.width;
+    out property <length> play-h: play.height;
+    out property <length> help-x: root.m + Theme.px(150);
+    out property <length> help-w: root.width - root.m - Theme.px(254) - self.help-x;
+    out property <length> preview-x: root.m + Theme.px(392) + Theme.px(20);
+
+    Tabs {
+        x: root.m;
+        y: (Theme.stacked ? Theme.px(112) : Theme.px(142)) - Theme.px(18);
+        width: root.width - 2 * root.m;
+        current: 0;
+        pad: root.pad;
+    }
+    list := ProfileList {
+        x: root.m;
+        y: Theme.stacked ? Theme.px(134) : Theme.px(172);
+        width: Theme.stacked ? root.width - 2 * root.m : Theme.px(392);
+        height: Theme.stacked ? min(self.wanted, play.y - Theme.px(48) - Theme.px(12) - self.y)
+            : root.height - Theme.px(124) - self.y;
+        view: root.view;
+        focus-on: root.focus-on;
+    }
+    if !Theme.stacked: PreviewPanel {
+        x: root.preview-x;
+        y: list.y;
+        width: root.width - root.m - self.x;
+        height: list.height;
+        view: root.view.preview;
+        focus-at: root.focus-on.shown && root.focus-on.area == Area.preview ? root.focus-on.index : -1;
+    }
+    if !Theme.stacked: CapsItem {
+        x: root.m;
+        y: root.height - Theme.px(79) - self.height / 2;
+        width: self.preferred-width;
+        text: @tr("QUIT");
+        focused: root.focus-on.shown && root.focus-on.area == Area.quit;
+        clicked => { Logic.click(Area.quit, 0); }
+    }
+    if !Theme.stacked: HelpBox {
+        x: root.help-x;
+        y: play.y;
+        width: root.help-w;
+        height: play.height;
+        head: root.view.help.head;
+        text: root.view.help.text;
+        amber: root.view.help.amber;
+    }
+    if Theme.stacked && root.view.help.short != "": Rectangle {
+        x: root.m;
+        y: play.y - Theme.px(48);
+        width: root.width - 2 * root.m;
+        height: Theme.px(36);
+        background: #080C14B0;
+        border-width: Theme.line(1);
+        border-color: root.view.help.amber ? Theme.amber : #70809A;
+        Line {
+            x: Theme.px(14);
+            width: parent.width - 2 * Theme.px(14);
+            height: 100%;
+            text: root.view.help.short;
+            size: 16;
+        }
+    }
+    play := Button {
+        x: Theme.stacked ? root.m : root.width - root.m - Theme.px(232);
+        y: root.height - (Theme.stacked ? Theme.px(92) : Theme.px(106));
+        width: Theme.stacked ? root.width - 2 * root.m : Theme.px(232);
+        height: Theme.stacked ? Theme.px(92) - Theme.px(34) : Theme.px(106) - Theme.px(52);
+        text: @tr("PLAY");
+        size: Theme.stacked ? 28 : 30;
+        primary: true;
+        focused: root.focus-on.shown && root.focus-on.area == Area.play;
+        clicked => { Logic.click(Area.play, 0); }
+        if root.view.off: Rectangle {
+            border-width: max(2phx, Theme.px(2));
+            border-color: Theme.amber;
+        }
+    }
+}

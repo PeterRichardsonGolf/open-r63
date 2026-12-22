@@ -1,0 +1,139 @@
+import { Area, CapsItem, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, Row, Tabs } from "components.slint";
+import { Focus, Help, HomePage, HomeView, Layer, Pair, Preview } from "home.slint";
+import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
+
+export { Logic, Native, Theme }
+
+export enum Page { setup, home, mods, settings, news }
+
+/// What is on the screen. The program sets all of it.
+export global Shown {
+    in property <Page> page: Page.home;
+    in property <GroundKind> ground: GroundKind.neutral;
+    in property <HomeView> home;
+    in property <DialogView> dialog;
+    in property <Focus> focus;
+    in property <[Hint]> hints;
+    /// The last input was a pad's: glyphs of its buttons are shown, not keys.
+    in property <bool> pad;
+    in property <string> version;
+}
+
+/// Ties the scale to the window: a global cannot see it.
+component Scale {
+    in property <float> k <=> Theme.k;
+    in property <float> sf <=> Theme.sf;
+    in property <bool> stacked <=> Theme.stacked;
+}
+
+/// A page that has only its name yet.
+component EmptyPage inherits Rectangle {
+    in property <int> tab;
+    in property <string> title;
+    in property <bool> pad;
+    in property <bool> neutral;
+    in property <bool> focused;
+    property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
+    // The stripes are as high as the ground's picture makes them.
+    property <float> s: root.height / 474px;
+
+    Caps {
+        x: root.width - root.m / 40 * 14 * root.s / (Theme.k / Theme.sf) - self.width;
+        y: 25px * root.s - self.height / 2;
+        width: self.preferred-width;
+        text: root.title;
+        size: 52;
+        shadow: !root.neutral;
+    }
+    if root.tab > 0: Tabs {
+        x: root.m;
+        y: (Theme.stacked ? Theme.px(112) : Theme.px(102)) - Theme.px(18);
+        width: root.width - 2 * root.m;
+        current: root.tab;
+        pad: root.pad;
+    }
+    CapsItem {
+        x: root.m;
+        y: root.height - Theme.px(79) - self.height / 2;
+        width: self.preferred-width;
+        text: @tr("RETURN");
+        focused: root.focused;
+        clicked => { Logic.click(Area.quit, 0); }
+    }
+}
+
+export component App inherits Window {
+    title: "Open-R63";
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    default-font-family: "Liberation Sans";
+    background: #0F131F;
+    forward-focus: keys;
+
+    Scale {
+        k: Native.unit(root.width / 1px, root.height / 1px) * (1px / 1phx);
+        sf: 1px / 1phx;
+        stacked: Native.stacked(root.width / 1px, root.height / 1px);
+    }
+
+    // The program words some things by the layout.
+    property <bool> stacked: Theme.stacked;
+    changed stacked => { Logic.layout(); }
+
+    // For the tests.
+    out property <[length]> boxes: [
+        home.list-x, home.list-y, home.list-w, home.list-h,
+        home.preview-x, home.help-x, home.help-w,
+        home.play-x, home.play-y, home.play-w, home.play-h,
+    ];
+
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        source: Native.ground(Shown.ground, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial);
+    }
+    Hit { }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            Logic.key(e.text, e.modifiers.control, e.modifiers.shift) ? accept : reject
+        }
+
+        home := HomePage {
+            visible: Shown.page == Page.home;
+            view: Shown.home;
+            focus-on: Shown.focus;
+            pad: Shown.pad;
+        }
+        if Shown.page != Page.home: EmptyPage {
+            tab: Shown.page == Page.mods ? 1 : Shown.page == Page.settings ? 2 : Shown.page == Page.news ? 3 : 0;
+            title: Shown.page == Page.mods ? @tr("MODS") : Shown.page == Page.settings ? @tr("SETTINGS")
+                : Shown.page == Page.news ? @tr("NEWS") : @tr("SETUP");
+            pad: Shown.pad;
+            neutral: Shown.ground == GroundKind.neutral;
+            focused: Shown.focus.shown;
+        }
+        if Shown.dialog.open: Dialog {
+            view: Shown.dialog;
+            focus-at: Shown.focus.shown && Shown.focus.area == Area.dialog ? Shown.focus.index : -1;
+        }
+
+        version := Line {
+            x: Theme.stacked ? (root.width - self.width) / 2 : root.width - Theme.px(40) - self.width;
+            y: root.height - (Theme.stacked ? Theme.px(16) : Theme.px(24)) - self.height / 2;
+            width: self.preferred-width;
+            height: Theme.px(20);
+            text: Shown.version;
+            size: 14;
+            color: Theme.muted;
+        }
+        if !Theme.stacked: HintRow {
+            x: Theme.px(40);
+            y: root.height - Theme.px(24) - self.height / 2;
+            width: version.x - self.x - Theme.px(24);
+            hints: Shown.hints;
+        }
+    }
+}

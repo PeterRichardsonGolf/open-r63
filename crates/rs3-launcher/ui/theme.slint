@@ -1,0 +1,139 @@
+// Colours, sizes and the two ways text is drawn. Every size below is in design pixels: one of
+// them is `Theme.k` screen pixels.
+
+import "../fonts/LiberationSans-Regular.ttf";
+import "../fonts/LiberationSans-Bold.ttf";
+
+export enum GroundKind { home, page, neutral }
+
+/// What the program draws or works out for the screens. `serial` changes when the answers do.
+export global Native {
+    in property <int> serial;
+    pure callback unit(width: float, height: float) -> float;
+    pure callback stacked(width: float, height: float) -> bool;
+    /// A caption in the game's font, with the capitals centred in its height; empty without it.
+    pure callback caps(text: string, size: float, k: float, serial: int) -> image;
+    /// Its blurred shadow, `edge` screen pixels larger on every side.
+    pure callback caps-shadow(text: string, size: float, k: float, edge: int, serial: int) -> image;
+    pure callback ground(kind: GroundKind, width: int, height: int, k: float, stacked: bool, serial: int) -> image;
+    pure callback emblem(side: int, serial: int) -> image;
+    /// A panel's title strip with its frame.
+    pure callback strip(width: int, k: float, notch: bool, solid: bool) -> image;
+}
+
+export global Theme {
+    /// Screen pixels per design pixel, and per logical pixel.
+    in property <float> k: 1;
+    in property <float> sf: 1;
+    in property <bool> stacked;
+
+    out property <color> cyan: #81D1EF;
+    out property <color> white: #F0F3F6;
+    out property <color> rest: #BEC9D6;
+    out property <color> label: #D6DDE6;
+    out property <color> muted: #A3B1C3;
+    out property <color> muted-off: #606A7A;
+    out property <color> frame: #E2E8EE;
+    out property <color> rule: #52627A;
+    out property <color> amber: #F0B85C;
+    out property <color> amber-fill: #3C2A0EC8;
+    out property <color> amber-text: #FCDEAA;
+    out property <color> steel: #405A76;
+    out property <color> panel: #0A0E18C4;
+    out property <color> dialog: #0A0E18F8;
+    out property <color> glyph: #E2E6EC;
+    out property <color> glyph-text: #10141C;
+
+    /// A distance or a box edge: always a whole number of screen pixels.
+    pure public function px(v: float) -> length {
+        return (v * root.k).round() / root.sf * 1px;
+    }
+    /// A frame line `v` thick: at least one screen pixel.
+    pure public function line(v: float) -> length {
+        return max(1, (v * root.k).round()) / root.sf * 1px;
+    }
+    /// The size of running text. The design was drawn slightly smaller than its numbers.
+    pure public function type(v: float) -> length {
+        return (v * root.k * 0.98).round() / root.sf * 1px;
+    }
+    /// A length moved to whole screen pixels: to the nearest, or up.
+    pure public function snap(v: length) -> length {
+        return (v / 1px * root.sf).round() / root.sf * 1px;
+    }
+    pure public function up(v: length) -> length {
+        return (v / 1px * root.sf - 0.01).ceil() / root.sf * 1px;
+    }
+    /// How many screen pixels a length is.
+    pure public function count(v: length) -> int {
+        return (v / 1px * root.sf).round();
+    }
+}
+
+/// Running text on one line, its capitals in the middle of the box.
+export component Line inherits Text {
+    in property <float> size: 18;
+    font-size: Theme.type(root.size);
+    color: Theme.white;
+    vertical-alignment: center;
+    overflow: elide;
+    wrap: no-wrap;
+}
+
+/// Running text over several lines, `pitch` from one to the next.
+export component Para inherits Text {
+    in property <float> size: 18;
+    in property <float> pitch: 23;
+    font-size: Theme.type(root.size);
+    // 2355/2048 is the font's own line height.
+    line-height-factor: Theme.px(root.pitch) / (Theme.type(root.size) * 2355 / 2048);
+    color: Theme.white;
+    wrap: word-wrap;
+    overflow: elide;
+}
+
+/// A caption: in the game's own font when it can be read, else in the bundled one.
+export component Caps inherits Rectangle {
+    in property <string> text;
+    in property <float> size: 16;
+    in property <color> colour: Theme.white;
+    in property <bool> shadow;
+    property <image> picture: Native.caps(root.text, root.size, Theme.k, Native.serial);
+    property <bool> drawn: root.picture.width > 0;
+    property <int> edge: (9 * Theme.k).round();
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    min-width: root.preferred-width;
+    preferred-width: root.drawn ? root.picture.width * 1phx : Theme.up(words.preferred-width);
+    preferred-height: root.drawn ? root.picture.height * 1phx : words.preferred-height;
+
+    if root.shadow && root.drawn: Image {
+        x: (root.width - root.picture.width * 1phx) / 2 + Theme.px(2) - root.edge * 1phx;
+        y: Theme.snap((root.height - self.height) / 2) + Theme.px(2);
+        width: self.source.width * 1phx;
+        height: self.source.height * 1phx;
+        source: Native.caps-shadow(root.text, root.size, Theme.k, root.edge, Native.serial);
+    }
+    if root.drawn: Image {
+        x: Theme.snap((root.width - self.width) / 2);
+        y: Theme.snap((root.height - self.height) / 2);
+        width: root.picture.width * 1phx;
+        height: root.picture.height * 1phx;
+        source: root.picture;
+        colorize: root.colour;
+        image-rendering: pixelated;
+    }
+    words := Text {
+        visible: !root.drawn;
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: Theme.type(root.size);
+        font-weight: 700;
+        letter-spacing: Theme.line(1);
+        color: root.colour;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}
