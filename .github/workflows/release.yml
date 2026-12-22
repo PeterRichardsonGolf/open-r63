@@ -280,7 +280,7 @@ jobs:
 
             The Windows build has not been tested on real Windows PCs yet.
 
-            Source code: this repository at this tag. The libraries built into the program come from crates.io, at the exact versions and checksums in `Cargo.lock`. `cargo vendor --locked`, run in the source code, downloads the source of all of them. The build scripts are in the repository.
+            Source code: this repository at this tag, commit ${{ needs.version.outputs.commit }}, with the build scripts. `cargo vendor --locked`, run in the source code, downloads the source of the libraries from crates.io. `SOURCES.txt` in each archive also names the exact source of the Rust standard library and of the parts of the C compiler and C library that are linked in.
         run: |
           # The tag may have moved since the build. For an annotated tag, the ^{} line is its commit.
           refs=$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO" "refs/tags/$TAG" "refs/tags/$TAG^{}")
