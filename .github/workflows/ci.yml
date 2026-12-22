@@ -35,6 +35,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The launcher window needs none: it opens its window and font libraries when it runs, and
+      # its screen tests draw on the processor, with no display and no game files.
       - name: System packages (ALSA headers, Vulkan loader, Mesa lavapipe)
         run: |
           sudo apt-get update
