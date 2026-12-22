@@ -13,7 +13,8 @@ use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::RepairError;
 use rs3_launcher::app::{Pictures, Screen, View};
 use rs3_launcher::facts::{Facts, NewRelease, Profile, Trouble, VANILLA};
-use rs3_launcher::state::{Act, Input, State};
+use rs3_launcher::osk::TextAsk;
+use rs3_launcher::state::{Act, Input, PadKind, PadNow, State};
 use rs3_launcher::ui;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
@@ -131,7 +132,7 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 15] = [
+const HOME: [&str; 17] = [
     "home",
     "home-mouse",
     "home-vanilla-only",
@@ -147,6 +148,17 @@ const HOME: [&str; 15] = [
     "already-running",
     "could-not-start",
     "changed-files",
+    "pad-not-in-game",
+    "pad-not-in-game-shapes",
+];
+
+/// The player writes a name, over the Mods page.
+const WRITING: [&str; 5] = [
+    "keyboard",
+    "keyboard-shapes",
+    "keyboard-done",
+    "keyboard-mouse",
+    "name-without-keyboard",
 ];
 
 fn state(name: &str) -> State {
@@ -208,7 +220,46 @@ fn state(name: &str) -> State {
                        whole download again.";
             s.ended(name_of, Ended::CouldNotStart(why.into()), None);
         }
-        "changed-files" => drop(s.act(Act::Edit, Input::Pad)),
+        "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
+        "pad-not-in-game" | "pad-not-in-game-shapes" => {
+            s.pad_used(PadNow {
+                kind: if name.ends_with("shapes") {
+                    PadKind::PlayStation
+                } else {
+                    PadKind::Other
+                },
+                game_supports: false,
+            });
+            s.act(Act::Activate, Input::Pad);
+        }
+        _ if WRITING.contains(&name) => {
+            let ask = TextAsk {
+                title: "RENAME MOD PROFILE".into(),
+                note:
+                    "Each profile needs its own name. Files, saves and key binds stay as they are."
+                        .into(),
+                text: "Community Edition De".into(),
+                limit: 40,
+            };
+            if name == "keyboard-shapes" {
+                s.pad_used(PadNow {
+                    kind: PadKind::PlayStation,
+                    game_supports: false,
+                });
+            }
+            if name == "name-without-keyboard" {
+                s.input = Input::Keys;
+            }
+            s.ask_text(ask);
+            if name == "keyboard-done" {
+                // From G down to SPACE, and on.
+                for act in [Act::Down, Act::Down, Act::Right, Act::Right] {
+                    s.act(act, Input::Pad);
+                }
+            } else if name == "keyboard-mouse" {
+                s.pointer();
+            }
+        }
         _ => {}
     }
     s
@@ -321,6 +372,18 @@ fn the_brackets_are_around_what_has_the_focus() {
     assert!(!near(at(&p, x, y), CYAN, 40), "none for the pointer");
     let p = shot(Screen::Home, &mut state("home-quit-confirm"), 1280, 720);
     assert!(!near(at(&p, x, y), CYAN, 40), "none under a dialog");
+    // RETURN, on the other pages.
+    let has_brackets = |name: &str| {
+        let p = shot(Screen::Mods, &mut state(name), 1280, 720);
+        (0..720 - 44).any(|y| {
+            (0..40).any(|x| at(&p, x, y)[2] > 90 && at(&p, x, y)[2] - 45 > at(&p, x, y)[0])
+        })
+    };
+    let open = |name: &str| (has_brackets(name), name.to_string());
+    assert_eq!(open("home"), (true, "home".into()));
+    for name in ["home-quit-confirm", "keyboard"] {
+        assert_eq!(open(name), (false, name.into()));
+    }
 }
 
 /// In the one-column layout the list scrolls to what has the focus, its buttons too.
@@ -377,6 +440,58 @@ fn what_has_the_focus_in_the_list_is_all_in_view() {
                 "{w}x{h}: {want:?} never had the focus"
             );
         }
+    }
+}
+
+/// The whole of the text dialog is on the screen, and the brackets are around the key.
+#[test]
+fn the_keyboard_fits_every_window() {
+    // The left and right edge of the box and the height of the keys, in design pixels.
+    for (w, h, side) in [
+        (1280, 720, 320.0),
+        (1280, 800, 320.0),
+        (3440, 1440, 540.0),
+        (390, 844, 14.0),
+        (390, 640, 14.0),
+        (1000, 700, 0.0),
+    ] {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let p = shot(Screen::Mods, &mut state("keyboard-done"), w, h);
+        // DONE is the last key: its brackets are 4 outside of the box's content.
+        let (first, last) = columns(&p, w / 4..w, h / 2..h, CYAN).expect("brackets");
+        if side > 0.0 {
+            let right = w as f32 - (side + 24.0 - 4.0) * u;
+            assert!(
+                (last as f32 + 1.0 - right).abs() <= 1.0,
+                "{w}x{h}: {last}, not {right}"
+            );
+        }
+        assert!(first > w / 4 && last < w - 1, "{w}x{h}");
+        // Under the keys there is room for one more line, above the hint row.
+        let rows: Vec<u32> = (h / 2..h)
+            .filter(|y| near(at(&p, last, *y), CYAN, 12))
+            .collect();
+        let bottom = *rows.last().unwrap() as f32;
+        assert!(
+            bottom + (24.0 + 21.0) * u < h as f32 - 44.0 * u,
+            "{w}x{h}: {bottom}"
+        );
+    }
+    // The caret is behind the name, also when the name is longer than the field.
+    for (w, h, field) in [(1280, 720, 346..832), (390, 844, 40..249)] {
+        // It blinks: half a second on, half a second off.
+        let seen = (0..15).any(|_| {
+            let p = shot(Screen::Mods, &mut state("keyboard"), w, h);
+            let y = (0..h).find(|y| near(at(&p, field.start + 40, *y), CYAN, 12));
+            let y = y.expect("the field's frame") + 22;
+            let white = |x: u32| (y - 9..y + 9).all(|y| at(&p, x, y)[0] > 150);
+            let seen = field.clone().any(white);
+            if !seen {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            seen
+        });
+        assert!(seen, "{w}x{h}: no caret");
     }
 }
 
@@ -442,6 +557,12 @@ fn every_state_is_drawn_at_every_size() {
             let p = shot(Screen::Home, &mut state(name), w, h);
             assert_ne!(p.px, plain.px, "{name} at {w}x{h} looks like Home");
         }
+        let mut seen = vec![shot(Screen::Mods, &mut state("home"), w, h).px];
+        for name in WRITING {
+            let p = shot(Screen::Mods, &mut state(name), w, h).px;
+            assert!(!seen.contains(&p), "{name} at {w}x{h} looks like another");
+            seen.push(p);
+        }
     }
 }
 
@@ -491,6 +612,12 @@ fn write_the_pictures() {
             write(
                 format!("{name}-{w}x{h}"),
                 shot(Screen::Home, &mut state(name), w, h),
+            );
+        }
+        for name in WRITING {
+            write(
+                format!("{name}-{w}x{h}"),
+                shot(Screen::Mods, &mut state(name), w, h),
             );
         }
         for screen in [Screen::Setup, Screen::Mods, Screen::Settings, Screen::News] {

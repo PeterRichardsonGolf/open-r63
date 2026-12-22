@@ -12,8 +12,16 @@ description = "The launcher window: pick a mod profile and play"
 name = "open-r63"
 path = "src/main.rs"
 
+[features]
+# Any game pad drives the launcher (needs the system libSDL3). Named as in rs3-tools, so that one
+# build command makes both programs with it.
+steam-controller = ["rs3-pad/sdl"]
+# The same, with SDL3 built from source and linked in (release builds; needs cmake).
+steam-controller-bundled = ["steam-controller", "rs3-pad/steam-controller-bundled"]
+
 [dependencies]
 rs3-launch = { path = "../rs3-launch" }
+rs3-pad = { path = "../rs3-pad" }
 ue-package = { path = "../ue-package" }
 # Used under its GPL-3.0-only option.
 slint = { version = "1.19.1", default-features = false, features = [

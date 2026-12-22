@@ -1,0 +1,715 @@
+//! What the pad's buttons and the keys do on the screens: the design's tables, row by row, with
+//! made-up pads. No device, no display and no waiting.
+
+use rs3_launch::launcher::Ended;
+use rs3_launcher::facts::{Facts, Profile, Trouble, VANILLA};
+use rs3_launcher::input::{Act, Heard, PadKind, PadNow, Pads, Polled, act_of_key};
+use rs3_launcher::osk::TextAsk;
+use rs3_launcher::state::{Effect, Input, Screen, State};
+use rs3_launcher::ui::Area;
+use rs3_pad::PadState;
+use rs3_pad::layout::Btn;
+use slint::platform::Key;
+use slint::{Model, SharedString};
+
+const XBOX: PadNow = PadNow {
+    kind: PadKind::Other,
+    game_supports: false,
+};
+const STEAM: PadNow = PadNow {
+    kind: PadKind::SteamController,
+    game_supports: true,
+};
+const DUALSENSE: PadNow = PadNow {
+    kind: PadKind::PlayStation,
+    game_supports: false,
+};
+
+fn facts() -> Facts {
+    let profile = |name: &str| Profile {
+        name: name.into(),
+        what: "a mod".into(),
+        source: "your Steam folder".into(),
+        ..Profile::default()
+    };
+    Facts {
+        set_up: true,
+        game_dir: "/games/rs3".into(),
+        profiles: [VANILLA, "Iron Wrath", "Zombies"].map(profile).into(),
+        last_profile: Some("Iron Wrath".into()),
+        vanilla_ready: true,
+        ..Facts::default()
+    }
+}
+
+/// The launcher in a player's hands: pads, a keyboard and the state of the screens.
+struct Desk {
+    state: State,
+    pads: Pads,
+    connected: Vec<Polled>,
+    now: f64,
+    active: bool,
+}
+
+impl Desk {
+    fn new(state: State, pads: &[PadNow]) -> Self {
+        let connected = (1..).zip(pads).map(|(id, p)| (id, *p, PadState::default()));
+        let mut d = Self {
+            state,
+            pads: Pads::default(),
+            connected: connected.collect(),
+            now: 0.0,
+            active: true,
+        };
+        assert_eq!(d.look(), []);
+        d
+    }
+
+    /// One look at the pads, 8 ms after the last.
+    fn look(&mut self) -> Vec<Effect> {
+        self.now += 0.008;
+        let mut out = Vec::new();
+        for h in self.pads.hear(self.now, &self.connected, self.active) {
+            match h {
+                Heard::Used(p) => self.state.pad_used(p),
+                Heard::Unplugged => self.state.pad_unplugged(),
+                Heard::Act(a) => out.extend(self.state.act(a, Input::Pad)),
+            }
+        }
+        out
+    }
+
+    fn hold(&mut self, pad: usize, buttons: &[Btn]) -> Vec<Effect> {
+        self.connected[pad].2.buttons = buttons.iter().map(|b| b.bit()).sum();
+        self.look()
+    }
+
+    fn press(&mut self, b: Btn) -> Vec<Effect> {
+        let out = self.hold(0, &[b]);
+        assert_eq!(self.hold(0, &[]), []);
+        out
+    }
+
+    fn key(&mut self, k: Keys) -> Vec<Effect> {
+        let act = act_of_key(&k.0, k.1, k.2, false).expect("a key with a meaning");
+        self.state.act(act, Input::Keys)
+    }
+}
+
+/// A key with Ctrl and Shift.
+#[derive(Clone)]
+struct Keys(SharedString, bool, bool);
+
+fn key(k: Key) -> Keys {
+    Keys(k.into(), false, false)
+}
+
+fn ctrl(text: &str) -> Keys {
+    Keys(text.into(), true, false)
+}
+
+/// What the player sees of it, in short.
+fn seen(s: &State, effects: &[Effect]) -> String {
+    let f = s.focus();
+    let mut out = format!("{:?}", s.screen);
+    if s.dialog_view().open {
+        out += &format!(" [{}]", s.dialog_view().title);
+    }
+    if s.screen == Screen::Home {
+        let home = s.home();
+        let name = home.rows.row_data(home.selected as usize).unwrap().name;
+        out += &format!(" {name} {:?}{}", f.area, f.index);
+    }
+    for e in effects {
+        out += &format!(" {e:?}");
+    }
+    out
+}
+
+fn home() -> State {
+    State::new(facts())
+}
+
+fn blocked() -> State {
+    State::new(Facts {
+        vanilla_ready: false,
+        changed_files: vec!["Maps/A.rsm".into()],
+        last_profile: Some(VANILLA.into()),
+        ..facts()
+    })
+}
+
+fn missing() -> State {
+    State::new(Facts {
+        game_missing: true,
+        ..facts()
+    })
+}
+
+fn changed() -> State {
+    State::new(Facts {
+        folder_changed: true,
+        ..facts()
+    })
+}
+
+fn broken() -> State {
+    let t = Trouble {
+        damaged: vec!["System/IronWrath.u".into()],
+        ..Trouble::default()
+    };
+    State::new(Facts {
+        trouble: Some(("Iron Wrath".into(), t)),
+        ..facts()
+    })
+}
+
+fn quitting() -> State {
+    let mut s = home();
+    s.act(Act::AskQuit, Input::Keys);
+    s
+}
+
+fn at(screen: Screen) -> State {
+    let mut s = home();
+    s.screen = screen;
+    s
+}
+
+fn not_set_up() -> State {
+    State::new(Facts::default())
+}
+
+/// The design's pad table and its keyboard table. Each row: where, the button, the keys that do
+/// the same, and what comes of it.
+#[test]
+fn every_row_of_the_pad_and_keyboard_tables() {
+    use Btn::{DDown, DLeft, DRight, DUp, East, LShoulder, North, RShoulder, South, Start, West};
+    let backtab = || Keys(Key::Backtab.into(), true, true);
+    let tab = || Keys(Key::Tab.into(), true, false);
+    let (enter, space, esc) = (key(Key::Return), key(Key::Space), key(Key::Escape));
+    type Row = (&'static str, fn() -> State, Btn, Vec<Keys>, &'static str);
+    let rows: Vec<Row> = vec![
+        // A
+        (
+            "Home",
+            home,
+            South,
+            vec![enter.clone(), space.clone()],
+            r#"Home Iron Wrath List0 Play("Iron Wrath")"#,
+        ),
+        (
+            "Vanilla is blocked",
+            blocked,
+            South,
+            vec![enter.clone()],
+            "Home Vanilla List0 OpenSteam",
+        ),
+        (
+            "the folder is missing",
+            missing,
+            South,
+            vec![enter.clone()],
+            "Setup",
+        ),
+        (
+            "a dialog",
+            quitting,
+            South,
+            vec![enter.clone(), space.clone()],
+            "Home Iron Wrath List0",
+        ),
+        // B
+        (
+            "a page",
+            || at(Screen::Mods),
+            East,
+            vec![esc.clone()],
+            "Home Iron Wrath List0",
+        ),
+        (
+            "a dialog",
+            quitting,
+            East,
+            vec![esc.clone()],
+            "Home Iron Wrath List0",
+        ),
+        (
+            "Home",
+            home,
+            East,
+            vec![ctrl("q")],
+            "Home [QUIT OPEN-R63?] Iron Wrath Dialog1",
+        ),
+        // X
+        (
+            "a profile to repair",
+            broken,
+            West,
+            vec![key(Key::F2)],
+            r#"Home Iron Wrath List0 Repair("Iron Wrath")"#,
+        ),
+        (
+            "Vanilla is blocked",
+            blocked,
+            West,
+            vec![key(Key::F2)],
+            "Home [CHANGED FILES] Vanilla Dialog0",
+        ),
+        (
+            "Home",
+            home,
+            West,
+            vec![key(Key::F2)],
+            "Home Iron Wrath List0",
+        ),
+        // Y
+        (
+            "Vanilla is blocked",
+            blocked,
+            North,
+            vec![key(Key::F5)],
+            "Home Vanilla List0 CheckAgain",
+        ),
+        (
+            "the folder is missing",
+            missing,
+            North,
+            vec![key(Key::F5)],
+            "Home Iron Wrath List0 CheckAgain",
+        ),
+        (
+            "the folder changed",
+            changed,
+            North,
+            vec![key(Key::F5)],
+            "Setup",
+        ),
+        // LB and RB
+        ("Home", home, RShoulder, vec![tab(), ctrl("2")], "Mods"),
+        (
+            "Mods",
+            || at(Screen::Mods),
+            RShoulder,
+            vec![tab(), ctrl("3")],
+            "Settings",
+        ),
+        ("Home", home, LShoulder, vec![backtab(), ctrl("4")], "News"),
+        (
+            "Mods",
+            || at(Screen::Mods),
+            LShoulder,
+            vec![backtab(), ctrl("1")],
+            "Home Iron Wrath List0",
+        ),
+        (
+            "not in a dialog",
+            quitting,
+            RShoulder,
+            vec![tab(), ctrl("2")],
+            "Home [QUIT OPEN-R63?] Iron Wrath Dialog1",
+        ),
+        (
+            "not in Setup",
+            not_set_up,
+            RShoulder,
+            vec![tab(), ctrl("2")],
+            "Setup",
+        ),
+        (
+            "not in Setup again",
+            || at(Screen::Setup),
+            LShoulder,
+            vec![backtab()],
+            "Setup",
+        ),
+        // The D-pad
+        (
+            "Home",
+            home,
+            DUp,
+            vec![key(Key::UpArrow)],
+            "Home Vanilla List0",
+        ),
+        (
+            "Home",
+            home,
+            DDown,
+            vec![key(Key::DownArrow)],
+            "Home Zombies List0",
+        ),
+        (
+            "Home",
+            home,
+            DRight,
+            vec![key(Key::RightArrow)],
+            "Home Iron Wrath Preview0",
+        ),
+        (
+            "a dialog",
+            quitting,
+            DLeft,
+            vec![key(Key::LeftArrow)],
+            "Home [QUIT OPEN-R63?] Iron Wrath Dialog0",
+        ),
+        // Menu is for the on-screen keyboard only.
+        ("Home", home, Start, vec![], "Home Iron Wrath List0"),
+    ];
+    for (place, start, button, keys, wanted) in rows {
+        let mut d = Desk::new(start(), &[STEAM]);
+        let effects = d.press(button);
+        assert_eq!(seen(&d.state, &effects), wanted, "{place}: {button:?}");
+        for k in keys {
+            let mut d = Desk::new(start(), &[]);
+            let name = k.0.clone();
+            let effects = d.key(k);
+            assert_eq!(seen(&d.state, &effects), wanted, "{place}: key {name:?}");
+        }
+    }
+    // The rows that are the keyboard's alone.
+    let mut d = Desk::new(home(), &[]);
+    d.key(esc);
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0", "Esc on Home");
+    // List, preview, PLAY, QUIT.
+    for wanted in ["Preview0", "Play0", "Quit0", "List0"] {
+        d.key(key(Key::Tab));
+        assert_eq!(seen(&d.state, &[]), format!("Home Iron Wrath {wanted}"));
+    }
+    d.key(Keys(Key::Backtab.into(), false, true));
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath Quit0");
+}
+
+#[test]
+fn the_left_stick_moves_the_focus() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    d.connected[0].2.ly = 0.9;
+    d.look();
+    assert_eq!(seen(&d.state, &[]), "Home Zombies List0");
+}
+
+/// 400 ms, then every 100 ms.
+#[test]
+fn a_held_direction_goes_on() {
+    let mut f = facts();
+    let one = f.profiles[2].clone();
+    f.profiles.extend((0..20).map(|_| one.clone()));
+    f.last_profile = Some(VANILLA.into());
+    let mut d = Desk::new(State::new(f), &[XBOX]);
+    let start = d.now + 0.008;
+    d.hold(0, &[Btn::DDown]);
+    let mut moves = vec![0.0];
+    let mut row = 1;
+    while d.now < start + 0.85 {
+        d.look();
+        let selected = d.state.home().selected;
+        if selected != row {
+            assert_eq!(selected, row + 1);
+            row = selected;
+            moves.push(d.now - start);
+        }
+    }
+    assert_eq!(moves.len(), 6, "{moves:?}");
+    for (at, wanted) in moves.iter().zip([0.0, 0.4, 0.5, 0.6, 0.7, 0.8]) {
+        assert!((0.0..0.009).contains(&(at - wanted + 1e-6)), "{moves:?}");
+    }
+    // A key repeats by itself, as the system is set up; one that presses something does not.
+    let held = |k: Key| act_of_key(&SharedString::from(k), false, false, true);
+    assert_eq!(held(Key::DownArrow), Some(Act::Down));
+    for k in [Key::Return, Key::Space, Key::Escape, Key::F2, Key::F5] {
+        assert_eq!(held(k), None);
+    }
+    assert_eq!(act_of_key("q", true, false, true), None);
+}
+
+/// The design's focus table, as far as its screens are there.
+#[test]
+fn every_row_of_the_focus_table() {
+    // Home starts on the last-played profile, and without one on the first that can play.
+    assert_eq!(seen(&home(), &[]), "Home Iron Wrath List0");
+    let first = |vanilla_ready| {
+        State::new(Facts {
+            last_profile: None,
+            vanilla_ready,
+            ..facts()
+        })
+    };
+    assert_eq!(seen(&first(true), &[]), "Home Vanilla List0");
+    assert_eq!(seen(&first(false), &[]), "Home Iron Wrath List0");
+
+    // A dialog starts on the safe button, holds the focus, and gives it back.
+    let mut d = Desk::new(home(), &[XBOX]);
+    for b in [Btn::DRight, Btn::DDown, Btn::DLeft] {
+        d.press(b);
+    }
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath Quit0");
+    d.press(Btn::South);
+    let open = "Home [QUIT OPEN-R63?] Iron Wrath Dialog";
+    assert_eq!(seen(&d.state, &[]), format!("{open}1"));
+    use Btn::{DDown, DLeft, DRight, DUp, LShoulder, North, RShoulder, Start, West};
+    for b in [
+        DUp, DUp, DLeft, DDown, DRight, DRight, LShoulder, RShoulder, North, West, Start,
+    ] {
+        d.press(b);
+        let now = seen(&d.state, &[]);
+        assert!(now.starts_with(open), "{b:?}: {now}");
+    }
+    d.key(key(Key::Tab));
+    assert_eq!(seen(&d.state, &[]), format!("{open}0"));
+    d.press(Btn::East);
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath Quit0");
+
+    // A click selects and shows no brackets.
+    d.state.click(Area::List, 2);
+    assert_eq!(seen(&d.state, &[]), "Home Zombies List0");
+    assert!(!d.state.focus().shown);
+}
+
+#[test]
+fn the_brackets_go_with_the_mouse_and_come_back() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    for back in [Btn::DDown, Btn::DUp] {
+        d.press(back);
+        assert!(d.state.focus().shown);
+        assert!(d.state.pointer());
+        assert!(!d.state.focus().shown);
+    }
+    d.key(key(Key::DownArrow));
+    assert!(d.state.focus().shown);
+}
+
+/// The first hint's button or key.
+fn first_hint(d: &Desk) -> String {
+    let hint = d.state.hints().remove(0);
+    hint.keys.row_data(0).unwrap().label.into()
+}
+
+#[test]
+fn unplugging_keeps_the_focus_and_the_dialog() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    d.press(Btn::DRight);
+    d.press(Btn::East);
+    d.press(Btn::East);
+    d.press(Btn::DLeft);
+    assert_eq!(first_hint(&d), "A");
+    let before = seen(&d.state, &[]);
+    assert!(before.contains("QUIT OPEN-R63?"), "{before}");
+    let pad = d.connected.remove(0);
+    d.look();
+    assert_eq!(seen(&d.state, &[]), before);
+    assert_eq!(first_hint(&d), "Enter", "keys, as there is no pad");
+    assert!(d.state.focus().shown);
+    // It comes back, under another number.
+    d.connected.push((7, pad.1, PadState::default()));
+    d.look();
+    assert_eq!(first_hint(&d), "Enter", "not before it is used");
+    d.press(Btn::DRight);
+    assert_eq!(first_hint(&d), "A");
+}
+
+#[test]
+fn a_second_pad_changes_nothing_until_it_is_used() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    d.press(Btn::DDown);
+    d.connected.push((2, DUALSENSE, PadState::default()));
+    let before = seen(&d.state, &[]);
+    d.look();
+    assert_eq!((seen(&d.state, &[]), d.state.shapes()), (before, false));
+    d.hold(1, &[Btn::DUp]);
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
+    assert!(d.state.shapes(), "the shapes of the pad in use");
+    d.hold(1, &[]);
+    // The other one goes: nothing to say.
+    d.connected.remove(0);
+    d.look();
+    assert_eq!(first_hint(&d), "A");
+}
+
+/// With another window in front the pad is for that one.
+#[test]
+fn a_pad_does_nothing_while_the_window_is_in_the_background() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    d.active = false;
+    assert_eq!(d.press(Btn::South), []);
+    d.hold(0, &[Btn::South, Btn::DDown]);
+    d.active = true;
+    for _ in 0..100 {
+        assert_eq!(d.look(), [], "still held from before");
+    }
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
+    d.hold(0, &[]);
+    assert_eq!(d.press(Btn::DDown), []);
+    assert_eq!(seen(&d.state, &[]), "Home Zombies List0");
+}
+
+/// The pads are closed for the game and opened again after it.
+#[test]
+fn after_the_game_the_pad_is_still_the_one_in_use() {
+    let mut d = Desk::new(home(), &[DUALSENSE]);
+    d.press(Btn::DDown);
+    d.pads.closed();
+    d.connected[0].0 = 9;
+    // The button that left the game is still down.
+    assert_eq!(d.hold(0, &[Btn::South]), []);
+    assert_eq!(d.look(), []);
+    assert_eq!(first_hint(&d), "A");
+    assert!(d.state.shapes());
+    d.hold(0, &[]);
+    assert_eq!(d.look(), []);
+    d.pads.closed();
+    d.connected.clear();
+    d.look();
+    assert_eq!(first_hint(&d), "Enter", "it was unplugged during the game");
+}
+
+// ---- A pad that the game cannot use
+
+const TOLD: &str = "This controller works in the launcher, but not in the game yet. You will need \
+                    mouse and keyboard to play.";
+
+#[test]
+fn a_pad_that_the_game_cannot_use_is_told_once() {
+    let mut d = Desk::new(home(), &[XBOX]);
+    assert_eq!(d.press(Btn::South), []);
+    let v = d.state.dialog_view();
+    assert_eq!(v.text, TOLD);
+    let buttons: Vec<_> = v.buttons.iter().collect();
+    assert_eq!(buttons, ["PLAY ANYWAY", "CANCEL"]);
+    assert_eq!(d.state.focus().index, 1, "on the safe one");
+    // CANCEL
+    assert_eq!(d.press(Btn::South), []);
+    assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
+    let play = [Effect::Play("Iron Wrath".into())];
+    assert_eq!(d.press(Btn::South), play, "it is known now");
+    d.state.ended("Iron Wrath", Ended::Quit, None);
+    assert_eq!(d.press(Btn::South), play, "after a game too");
+
+    // PLAY ANYWAY
+    let mut d = Desk::new(home(), &[DUALSENSE]);
+    d.press(Btn::South);
+    d.press(Btn::DLeft);
+    assert_eq!(d.press(Btn::South), play);
+    assert!(!d.state.dialog_view().open);
+}
+
+#[test]
+fn who_is_not_told() {
+    let play = [Effect::Play("Iron Wrath".into())];
+    let mut d = Desk::new(home(), &[STEAM]);
+    assert_eq!(d.press(Btn::South), play, "a Steam Controller");
+    let mut d = Desk::new(home(), &[]);
+    assert_eq!(d.key(key(Key::Return)), play, "no pad");
+    let mut d = Desk::new(home(), &[XBOX]);
+    assert_eq!(d.key(key(Key::Return)), play, "a pad that lies on the desk");
+    let mut d = Desk::new(home(), &[XBOX]);
+    d.press(Btn::DDown);
+    d.connected.clear();
+    d.look();
+    let zombies = [Effect::Play("Zombies".into())];
+    assert_eq!(d.key(key(Key::Return)), zombies, "unplugged");
+    let mut d = Desk::new(home(), &[XBOX, STEAM]);
+    d.press(Btn::DDown);
+    d.hold(1, &[Btn::DUp]);
+    d.hold(1, &[]);
+    assert_eq!(d.hold(1, &[Btn::South]), play, "the other one is in use");
+
+    // A game that cannot start says that first, and the pad's turn comes later.
+    let mut d = Desk::new(blocked(), &[XBOX]);
+    d.press(Btn::DRight);
+    d.state.click(Area::Play, 0);
+    assert_eq!(d.state.dialog_view().title, "VANILLA NEEDS STEAM VERIFY");
+    d.press(Btn::East);
+    d.state.click(Area::List, 1);
+    d.state.click(Area::Play, 0);
+    assert_eq!(d.state.dialog_view().text, TOLD, "with the mouse too");
+}
+
+// ---- The on-screen keyboard
+
+fn rename() -> TextAsk {
+    TextAsk {
+        title: "RENAME MOD PROFILE".into(),
+        note: "Each profile needs its own name.".into(),
+        text: "Community Edition".into(),
+        limit: 40,
+    }
+}
+
+fn written(text: &str) -> [Effect; 1] {
+    [Effect::Written(text.into())]
+}
+
+#[test]
+fn the_on_screen_keyboard_with_a_pad() {
+    let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+    d.press(Btn::DDown);
+    d.state.ask_text(rename());
+    let text = |d: &Desk| d.state.entry_view().text.to_string();
+    let v = d.state.entry_view();
+    assert_eq!(v.keys.row_count(), 44);
+    assert_eq!(v.text, "Community Edition", "the name it has");
+    let hints: Vec<String> = d.state.hints().iter().map(|h| h.text.to_string()).collect();
+    assert_eq!(hints, ["Type", "Delete", "Space", "Done", "Cancel"]);
+
+    d.press(Btn::North);
+    assert_eq!(text(&d), "Community Edition ", "Y");
+    // From G two to the left: D. Then E above it, and C under D.
+    let typed = |d: &mut Desk, moves: &[Btn]| {
+        for m in moves {
+            d.press(*m);
+        }
+        d.press(Btn::South);
+    };
+    typed(&mut d, &[Btn::DLeft, Btn::DLeft]);
+    typed(&mut d, &[Btn::DUp]);
+    typed(&mut d, &[Btn::DDown, Btn::DDown]);
+    assert_eq!(text(&d), "Community Edition Dec", "A");
+    d.press(Btn::West);
+    assert_eq!(text(&d), "Community Edition De", "X");
+    for b in [Btn::LShoulder, Btn::RShoulder] {
+        d.press(b);
+    }
+    assert_eq!(d.state.screen, Screen::Mods);
+    assert_eq!(d.press(Btn::Start), written("Community Edition De"), "Menu");
+    assert!(!d.state.entry_view().open);
+
+    d.state.ask_text(rename());
+    d.press(Btn::North);
+    assert_eq!(d.press(Btn::East), [], "B");
+    assert!(!d.state.entry_view().open);
+    assert_eq!(d.state.screen, Screen::Mods, "one level");
+}
+
+#[test]
+fn the_on_screen_keyboard_opens_after_pad_input_only() {
+    let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+    d.key(key(Key::Tab));
+    d.state.ask_text(rename());
+    let v = d.state.entry_view();
+    assert_eq!((v.keys.row_count(), v.typing), (0, true));
+    assert_eq!(d.state.typed("CE 2.6"), "CE 2.6");
+    // To SAVE and back.
+    d.key(key(Key::Tab));
+    d.key(key(Key::Tab));
+    assert_eq!(
+        (d.state.focus().area, d.state.focus().index),
+        (Area::Dialog, 0)
+    );
+    assert!(!d.state.entry_view().typing, "Enter is for the button");
+    assert_eq!(d.key(key(Key::Return)), written("CE 2.6"));
+
+    d.state.ask_text(rename());
+    d.state.pointer();
+    assert_eq!(d.state.entry_view().keys.row_count(), 0);
+    d.press(Btn::South);
+    let v = d.state.entry_view();
+    assert_eq!(v.keys.row_count(), 44, "now it does");
+    assert_eq!(v.text, "Community Edition", "and types nothing yet");
+    // Its keys can be clicked, and it stays for that.
+    d.state.pointer();
+    d.state.click(Area::Key, 0);
+    assert_eq!(d.state.entry_view().text, "Community Edition1");
+    d.state.click(Area::Clear, 0);
+    assert_eq!(d.state.click(Area::Key, 43), [], "no empty name");
+    d.state.typed("Z");
+    assert_eq!(d.state.click(Area::Key, 43), written("Z"));
+}

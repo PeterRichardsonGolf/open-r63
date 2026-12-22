@@ -1,0 +1,284 @@
+import { Area, Button, FocusFrame, Hit, Key, KeyCap, Logic, Panel, Veil } from "components.slint";
+import { Caps, Line, Para, Theme } from "theme.slint";
+
+/// A key of the on-screen keyboard. The grid is ten columns wide.
+export struct GridKeyView {
+    label: string,
+    letter: bool,
+    /// SHIFT, while it holds.
+    on: bool,
+    /// The pad's button that does the same; no label for none.
+    button: Key,
+    row: int,
+    col: int,
+    span: int,
+}
+
+/// A line of text that the player writes.
+export struct EntryView {
+    open: bool,
+    title: string,
+    note: string,
+    text: string,
+    can-save: bool,
+    /// Keys go to the field.
+    typing: bool,
+    /// The on-screen keyboard; without it there are SAVE and CANCEL.
+    keys: [GridKeyView],
+}
+
+component GridKey inherits Rectangle {
+    in property <GridKeyView> key;
+    in property <bool> focused;
+    callback clicked();
+    property <color> colour: root.focused || root.key.on || hit.has-hover ? Theme.cyan : Theme.white;
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.key.label;
+    accessible-action-default => { root.clicked(); }
+
+    background: #1E2A3CE6;
+    FocusFrame {
+        focused: root.focused;
+        plate: #81D1EF3C;
+    }
+    Rectangle {
+        border-width: Theme.line(1);
+        border-color: root.focused || root.key.on ? Theme.cyan : #708098;
+    }
+    if root.key.letter: Line {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        text: root.key.label;
+        font-weight: 700;
+        color: root.colour;
+        accessible-role: AccessibleRole.none;
+    }
+    if !root.key.letter: HorizontalLayout {
+        alignment: center;
+        spacing: Theme.px(8);
+        Caps {
+            text: root.key.label;
+            size: 16;
+            colour: root.colour;
+            accessible-role: AccessibleRole.none;
+        }
+        if root.key.button.label != "": KeyCap { key: root.key.button; }
+    }
+    hit := Hit {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Field inherits Rectangle {
+    in property <string> text;
+    in property <bool> typing;
+    /// The keys are for the buttons again.
+    callback left();
+
+    background: #080C14E6;
+    clip: true;
+    accessible-role: AccessibleRole.text-input;
+    accessible-label: @tr("Name");
+    accessible-value: root.text;
+
+    function take-keys() {
+        if (root.typing) {
+            input.focus();
+            Logic.field-active = input.has-focus;
+        } else {
+            root.left();
+        }
+    }
+    function take-text() {
+        if (input.text != root.text) {
+            input.text = root.text;
+            input.set-selection-offsets(100000, 100000);
+        }
+    }
+    changed typing => { root.take-keys(); }
+    changed text => { root.take-text(); }
+    init => {
+        root.take-text();
+        root.take-keys();
+    }
+
+    view := Rectangle {
+        x: Theme.px(12);
+        width: root.width - 2 * Theme.px(12);
+        clip: true;
+        property <length> offset;
+        /// Where the caret is, in design pixels.
+        property <float> caret;
+        // A long text moves so that the caret stays in view.
+        function follow() {
+            if (self.caret * Theme.px(1) + self.offset < 0) {
+                self.offset = -self.caret * Theme.px(1);
+            } else if (self.caret * Theme.px(1) + self.offset > self.width - input.text-cursor-width) {
+                self.offset = self.width - self.caret * Theme.px(1) - input.text-cursor-width;
+            }
+        }
+        // The window has another size.
+        changed width => { self.follow(); }
+        input := TextInput {
+            // The caret behind the last letter is drawn inside the item too.
+            x: min(0px, max(parent.width - self.width, view.offset));
+            width: max(parent.width, self.preferred-width + self.text-cursor-width);
+            height: 100%;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: Theme.type(20);
+            color: Theme.white;
+            text-cursor-width: max(1phx, Theme.px(2));
+            selection-background-color: #405A76;
+            selection-foreground-color: Theme.white;
+            accessible-role: AccessibleRole.none;
+            edited => {
+                // What is too long is cut.
+                root.keep(Logic.typed(self.text));
+            }
+            accepted => { Logic.written(); }
+            cursor-position-changed(at) => {
+                view.caret = at.x / Theme.px(1);
+                view.follow();
+            }
+            changed has-focus => {
+                Logic.field-active = self.has-focus;
+                // By a click.
+                if (self.has-focus && !root.typing) {
+                    Logic.click(Area.field, 0);
+                }
+            }
+        }
+    }
+    function keep(text: string) {
+        if (input.text != text) {
+            input.text = text;
+        }
+    }
+}
+
+/// Asks for a line of text.
+export component TextDialog inherits Rectangle {
+    in property <EntryView> view;
+    in property <bool> focus-shown;
+    in property <Area> focus-area;
+    in property <int> focus-index;
+    /// The field gives the keys back.
+    callback left();
+
+    property <bool> grid: root.view.keys.length > 0;
+    property <length> pad: Theme.px(24);
+    property <length> gap: Theme.px(6);
+    property <length> key-h: Theme.px(34);
+    property <int> rows: Theme.stacked ? 6 : 5;
+    property <length> grid-h: root.rows * root.key-h + (root.rows - 1) * root.gap;
+
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.view.title;
+
+    Veil { }
+    box := Panel {
+        property <length> inner: self.width - 2 * root.pad;
+        // The left edge of a column of keys, on a whole pixel.
+        pure function column(i: int) -> length {
+            return root.pad + Theme.snap(i * (self.inner + root.gap) / 10);
+        }
+        width: Theme.stacked ? root.width - 2 * Theme.px(14) : Theme.px(root.grid ? 640 : 600);
+        height: note.y + note.height + root.pad + (root.grid
+            ? Theme.px(14) + root.grid-h + Theme.px(10) + deck.height : Theme.px(22) + Theme.px(42));
+        x: Theme.snap((root.width - self.width) / 2);
+        y: Theme.snap((root.height - self.height) / 2);
+        title: root.view.title;
+        solid: true;
+
+        Caps {
+            x: root.pad;
+            y: Theme.px(50);
+            width: self.preferred-width;
+            height: Theme.px(24);
+            text: @tr("NAME");
+            size: 16;
+            colour: Theme.muted;
+        }
+        field := Field {
+            x: root.pad;
+            y: Theme.px(78);
+            width: clear.x - Theme.px(12) - self.x;
+            height: Theme.px(44);
+            text: root.view.text;
+            typing: root.view.typing;
+            left => { root.left(); }
+        }
+        Rectangle {
+            x: field.x;
+            y: field.y;
+            width: field.width;
+            height: field.height;
+            border-width: Theme.line(2);
+            border-color: root.view.typing ? Theme.cyan : #708098;
+        }
+        clear := Button {
+            x: box.width - root.pad - self.width;
+            y: field.y + Theme.px(4);
+            width: self.wanted;
+            height: field.height - 2 * Theme.px(4);
+            text: @tr("CLEAR");
+            focused: root.focus-shown && root.focus-area == Area.clear;
+            clicked => { Logic.click(Area.clear, 0); }
+        }
+        note := Para {
+            x: root.pad;
+            y: field.y + field.height + Theme.px(9);
+            width: box.inner;
+            height: self.preferred-height;
+            text: root.view.note;
+            size: 17;
+            pitch: 22;
+            max-lines: 4;
+            color: Theme.label;
+        }
+        for key[i] in root.view.keys: GridKey {
+            x: box.column(key.col);
+            y: note.y + note.height + Theme.px(14) + key.row * (root.key-h + root.gap);
+            width: box.column(key.col + key.span) - root.gap - self.x;
+            height: root.key-h;
+            key: key;
+            focused: root.focus-shown && root.focus-area == Area.key && root.focus-index == i;
+            clicked => { Logic.click(Area.key, i); }
+        }
+        deck := Para {
+            visible: root.grid;
+            x: root.pad;
+            y: box.height - root.pad - self.height;
+            width: box.inner;
+            height: self.preferred-height;
+            text: @tr("On Steam Deck, Steam + X also opens Steam's keyboard.");
+            size: 16;
+            pitch: 21;
+            color: Theme.muted;
+        }
+        if !root.grid: save := Button {
+            x: box.width - root.pad - 2 * Theme.px(150) - Theme.px(16);
+            y: box.height - root.pad - self.height;
+            width: Theme.px(150);
+            height: Theme.px(42);
+            text: @tr("SAVE");
+            size: 18;
+            enabled: root.view.can-save;
+            focused: root.focus-shown && root.focus-area == Area.dialog && root.focus-index == 0;
+            clicked => { Logic.click(Area.dialog, 0); }
+        }
+        if !root.grid: Button {
+            x: box.width - root.pad - self.width;
+            y: box.height - root.pad - self.height;
+            width: Theme.px(150);
+            height: Theme.px(42);
+            text: @tr("CANCEL");
+            size: 18;
+            focused: root.focus-shown && root.focus-area == Area.dialog && root.focus-index == 1;
+            clicked => { Logic.click(Area.dialog, 1); }
+        }
+    }
+}

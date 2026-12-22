@@ -1,8 +1,9 @@
-import { Area, CapsItem, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, Row, Tabs } from "components.slint";
+import { Area, CapsItem, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Row, Tabs } from "components.slint";
 import { Focus, Help, HomePage, HomeView, Layer, Pair, Preview } from "home.slint";
+import { EntryView, GridKeyView, TextDialog } from "osk.slint";
 import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
 
-export { Logic, Native, Theme }
+export { Logic, Native, PadLook, Theme }
 
 export enum Page { setup, home, mods, settings, news }
 
@@ -12,6 +13,7 @@ export global Shown {
     in property <GroundKind> ground: GroundKind.neutral;
     in property <HomeView> home;
     in property <DialogView> dialog;
+    in property <EntryView> entry;
     in property <Focus> focus;
     in property <[Hint]> hints;
     /// The last input was a pad's: glyphs of its buttons are shown, not keys.
@@ -80,6 +82,15 @@ export component App inherits Window {
     property <bool> stacked: Theme.stacked;
     changed stacked => { Logic.layout(); }
 
+    /// The window is the one in use: a pad's presses are for it.
+    out property <bool> active: keys.has-focus || (Shown.entry.open && Logic.field-active);
+    property <bool> writing: Shown.entry.open;
+    changed writing => {
+        if (!self.writing) {
+            keys.focus();
+        }
+    }
+
     // For the tests.
     out property <[length]> boxes: [
         home.list-x, home.list-y, home.list-w, home.list-h,
@@ -98,7 +109,7 @@ export component App inherits Window {
 
     keys := FocusScope {
         key-pressed(e) => {
-            Logic.key(e.text, e.modifiers.control, e.modifiers.shift) ? accept : reject
+            Logic.key(e.text, e.modifiers.control, e.modifiers.shift, e.repeat) ? accept : reject
         }
 
         home := HomePage {
@@ -113,7 +124,14 @@ export component App inherits Window {
                 : Shown.page == Page.news ? @tr("NEWS") : @tr("SETUP");
             pad: Shown.pad;
             neutral: Shown.ground == GroundKind.neutral;
-            focused: Shown.focus.shown;
+            focused: Shown.focus.shown && !Shown.dialog.open && !Shown.entry.open;
+        }
+        if Shown.entry.open: TextDialog {
+            view: Shown.entry;
+            focus-shown: Shown.focus.shown;
+            focus-area: Shown.focus.area;
+            focus-index: Shown.focus.index;
+            left => { keys.focus(); }
         }
         if Shown.dialog.open: Dialog {
             view: Shown.dialog;

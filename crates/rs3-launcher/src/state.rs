@@ -6,10 +6,13 @@ use std::path::PathBuf;
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Profile, Trouble, VANILLA};
+use crate::osk::{self, Does, Entry, Outcome, Place, TextAsk};
 use crate::ui;
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::{RepairError, RepairReport};
+
+pub use crate::input::{Act, PadKind, PadNow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -29,29 +32,6 @@ pub enum Input {
     Pad,
     Keys,
     Mouse,
-}
-
-/// One thing a pad button or a key means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Act {
-    Up,
-    Down,
-    Left,
-    Right,
-    /// A, Enter.
-    Activate,
-    /// B, Esc.
-    Back,
-    /// X, F2: the page's own action.
-    Edit,
-    /// Y, F5: look again.
-    Check,
-    PrevPage,
-    NextPage,
-    Page(usize),
-    NextArea,
-    PrevArea,
-    AskQuit,
 }
 
 /// Something that can have the focus.
@@ -78,6 +58,8 @@ pub enum Effect {
     /// Read the game folder again, after Verify or after a drive came back.
     CheckAgain,
     Repair(String),
+    /// The player wrote the text that [`State::ask_text`] asked for.
+    Written(String),
 }
 
 /// What a button does.
@@ -93,6 +75,7 @@ enum Action {
     Manage,
     ShowReport,
     PlayAgain,
+    PlayAnyway,
     Quit,
     Close,
     Cancel,
@@ -111,6 +94,7 @@ impl Action {
             Self::Manage => "MANAGE IN MODS",
             Self::ShowReport => "SHOW THE REPORT",
             Self::PlayAgain => "PLAY AGAIN",
+            Self::PlayAnyway => "PLAY ANYWAY",
             Self::Quit => "QUIT",
             Self::Close => "CLOSE",
             Self::Cancel => "CANCEL",
@@ -149,6 +133,12 @@ pub struct State {
     selected: usize,
     spot: Spot,
     dialog: Option<Dialog>,
+    /// The player is writing something.
+    entry: Option<Entry>,
+    /// The pad in use.
+    pad: Option<PadNow>,
+    /// The player knows that the game cannot use the pad.
+    pad_told: bool,
     /// The last run's trouble stays with its profile until it plays or is repaired.
     trouble: Vec<(String, Trouble)>,
     /// Said in the help box until another profile is selected.
@@ -176,6 +166,9 @@ impl State {
             selected,
             spot: Spot::Row,
             dialog: None,
+            entry: None,
+            pad: None,
+            pad_told: false,
             trouble: Vec::new(),
             note: None,
             busy: None,
@@ -259,16 +252,20 @@ impl State {
         if self.dialog.is_some() {
             return self.act_in_dialog(act);
         }
+        if let Some(e) = &mut self.entry {
+            let how = e.act(act, from == Input::Pad, self.stacked);
+            return self.wrote(how);
+        }
         match act {
             Act::AskQuit => {
                 self.ask_quit();
                 return Vec::new();
             }
-            Act::Page(i) => self.go(i),
-            Act::PrevPage | Act::NextPage => {
+            Act::Tab(i) => self.go(i),
+            Act::PrevTab | Act::NextTab => {
                 if let Some(at) = PAGES.iter().position(|p| *p == self.screen) {
                     let n = PAGES.len();
-                    self.go((at + if act == Act::NextPage { 1 } else { n - 1 }) % n);
+                    self.go((at + if act == Act::NextTab { 1 } else { n - 1 }) % n);
                 }
             }
             _ if self.screen == Screen::Home => return self.act_at_home(act),
@@ -326,13 +323,13 @@ impl State {
             // On the keyboard Esc does not quit: it is pressed by habit.
             Act::Back if self.spot != Spot::Row => self.spot = Spot::Row,
             Act::Back if self.input == Input::Pad => self.ask_quit(),
-            Act::Edit => {
+            Act::Secondary => {
                 let edits = [Action::Repair, Action::ShowChanged];
                 if let Some(a) = self.actions().into_iter().find(|a| edits.contains(a)) {
                     return self.run(a);
                 }
             }
-            Act::Check => {
+            Act::Refresh => {
                 if self.facts.game_missing || self.blocked(self.profile()) {
                     return self.run(Action::CheckAgain);
                 } else if self.facts.folder_changed {
@@ -449,6 +446,19 @@ impl State {
                 width: 660.0,
                 ..Dialog::default()
             });
+        } else if !self.pad_told && self.pad.is_some_and(|p| !p.game_supports) {
+            self.pad_told = true;
+            self.dialog = Some(Dialog {
+                title: "CONTROLLER NOT IN THE GAME YET".into(),
+                text: "This controller works in the launcher, but not in the game yet. You will \
+                       need mouse and keyboard to play."
+                    .into(),
+                buttons: vec![Action::PlayAnyway, Action::Cancel],
+                primary: true,
+                focus: 1,
+                width: 580.0,
+                ..Dialog::default()
+            });
         } else {
             return vec![Effect::Play(p.name.clone())];
         }
@@ -456,10 +466,7 @@ impl State {
     }
 
     fn ask_quit(&mut self) {
-        let back = match self.input {
-            Input::Pad => "B",
-            _ => "Esc",
-        };
+        let back = self.press("B");
         self.dialog = Some(Dialog {
             title: "QUIT OPEN-R63?".into(),
             text: format!(
@@ -506,6 +513,22 @@ impl State {
             }
             return Vec::new();
         }
+        if let Some(e) = &mut self.entry {
+            let place = match area {
+                // The click is where the caret goes. It does not end the writing.
+                ui::Area::Field => {
+                    e.at = if e.grid { e.at } else { Place::Field };
+                    return Vec::new();
+                }
+                ui::Area::Clear => Place::Clear,
+                ui::Area::Key => Place::Key(index),
+                ui::Area::Dialog if index == 0 => Place::Save,
+                ui::Area::Dialog => Place::Cancel,
+                _ => return Vec::new(),
+            };
+            let how = e.press(place);
+            return self.wrote(how);
+        }
         if self.screen != Screen::Home {
             self.leave();
             return Vec::new();
@@ -520,13 +543,60 @@ impl State {
             ui::Area::Preview => Spot::Preview(index),
             ui::Area::Play => Spot::Play,
             ui::Area::Quit => Spot::Quit,
-            ui::Area::Dialog => return Vec::new(),
+            _ => return Vec::new(),
         };
         if !self.spots().contains(&spot) {
             return Vec::new();
         }
         self.spot = spot;
         self.activate()
+    }
+
+    /// Asks the player for a line of text. The answer is [`Effect::Written`], or none.
+    pub fn ask_text(&mut self, ask: TextAsk) {
+        self.entry = Some(Entry::new(ask, self.input == Input::Pad));
+    }
+
+    /// The field was changed with a keyboard. Returns what is in it now.
+    pub fn typed(&mut self, text: &str) -> String {
+        self.input = Input::Keys;
+        match &mut self.entry {
+            Some(e) => {
+                e.typed(text);
+                e.text.clone()
+            }
+            None => String::new(),
+        }
+    }
+
+    fn wrote(&mut self, how: Outcome) -> Vec<Effect> {
+        match how {
+            Outcome::Open => return Vec::new(),
+            Outcome::Cancelled => self.entry = None,
+            Outcome::Written(text) => {
+                self.entry = None;
+                return vec![Effect::Written(text)];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Another pad is in use.
+    pub fn pad_used(&mut self, pad: PadNow) {
+        self.pad = Some(pad);
+    }
+
+    /// The pad in use is gone. The focus stays, and the hints show keys.
+    pub fn pad_unplugged(&mut self) {
+        self.pad = None;
+        if self.input == Input::Pad {
+            self.input = Input::Keys;
+        }
+    }
+
+    /// The pad's buttons have the PlayStation's shapes.
+    pub fn shapes(&self) -> bool {
+        self.pad.is_some_and(|p| p.kind == PadKind::PlayStation)
     }
 
     /// The pointer moved. Returns whether that changes the screen.
@@ -573,7 +643,7 @@ impl State {
                 return log.map(Effect::OpenFile).into_iter().collect();
             }
             Action::ShowReport => return report.map(Effect::OpenFile).into_iter().collect(),
-            Action::PlayAgain => return self.play(),
+            Action::PlayAgain | Action::PlayAnyway => return self.play(),
             Action::Quit => return vec![Effect::Quit],
             Action::Close | Action::Cancel => {}
         }
@@ -590,6 +660,7 @@ impl State {
         }
         self.spot = Spot::Row;
         self.dialog = None;
+        self.entry = None;
         let title = self.profile().title().to_string();
         let mut mark = |t: Trouble| {
             self.trouble.retain(|(n, _)| n != profile);
@@ -786,13 +857,22 @@ impl State {
         shown.set_pad(self.input == Input::Pad);
         shown.set_home(self.home());
         shown.set_dialog(self.dialog_view());
+        shown.set_entry(self.entry_view());
         shown.set_focus(self.focus());
         shown.set_hints(model(self.hints()));
     }
 
     pub fn focus(&self) -> ui::Focus {
+        let entry = self.entry.as_ref().map(|e| match e.at {
+            Place::Field => (ui::Area::Field, 0),
+            Place::Clear => (ui::Area::Clear, 0),
+            Place::Save => (ui::Area::Dialog, 0),
+            Place::Cancel => (ui::Area::Dialog, 1),
+            Place::Key(i) => (ui::Area::Key, i),
+        });
         let (area, index) = match (&self.dialog, self.spot) {
             (Some(d), _) => (ui::Area::Dialog, d.focus),
+            _ if entry.is_some() => entry.unwrap_or_default(),
             (_, Spot::Row) => (ui::Area::List, 0),
             (_, Spot::Add) => (ui::Area::Add, 0),
             (_, Spot::Preview(i)) => (ui::Area::Preview, i),
@@ -822,6 +902,46 @@ impl State {
             buttons: strings(d.buttons.iter().map(|a| a.label())),
             primary: if d.primary { 0 } else { -1 },
             width: d.width,
+        }
+    }
+
+    pub fn entry_view(&self) -> ui::EntryView {
+        let Some(e) = &self.entry else {
+            return ui::EntryView::default();
+        };
+        let pad = self.input == Input::Pad;
+        let key = |k: osk::GridKey| {
+            let (label, button) = match k.does {
+                Does::Type(a, b) => (if e.shift { b } else { a }.to_string(), ""),
+                Does::Shift => ("SHIFT".into(), ""),
+                Does::Space => ("SPACE".into(), "Y"),
+                Does::Delete => ("DELETE".into(), "X"),
+                Does::Done => ("DONE".into(), MENU),
+            };
+            ui::GridKeyView {
+                label: label.into(),
+                letter: matches!(k.does, Does::Type(..)),
+                on: k.does == Does::Shift && e.shift,
+                button: pad_key(if pad { button } else { "" }),
+                row: k.row as i32,
+                col: k.col as i32,
+                span: k.span as i32,
+            }
+        };
+        let keys = if e.grid {
+            osk::keys(self.stacked)
+        } else {
+            Vec::new()
+        };
+        ui::EntryView {
+            open: true,
+            title: e.title.as_str().into(),
+            note: e.note.as_str().into(),
+            text: e.text.as_str().into(),
+            can_save: e.can_save(),
+            // A dialog over it takes the keyboard, and so do its buttons.
+            typing: self.dialog.is_none() && (e.grid || e.at == Place::Field),
+            keys: model(keys.into_iter().map(key).collect()),
         }
     }
 
@@ -922,7 +1042,12 @@ impl State {
     /// How the player presses a button of the pad: its own name, or the key for it.
     fn press(&self, button: &'static str) -> &'static str {
         match (self.input, button) {
+            (Input::Pad, "A") if self.shapes() => "Cross",
+            (Input::Pad, "B") if self.shapes() => "Circle",
+            (Input::Pad, "X") if self.shapes() => "Square",
+            (Input::Pad, "Y") if self.shapes() => "Triangle",
             (Input::Pad, b) => b,
+            (_, "B") => "Esc",
             (_, "A") => "Enter",
             (_, "X") => "F2",
             (_, "Y") => "F5",
@@ -1051,22 +1176,16 @@ impl State {
         }
     }
 
-    fn hints(&self) -> Vec<ui::Hint> {
+    pub fn hints(&self) -> Vec<ui::Hint> {
         let pad = self.input == Input::Pad;
         // For the pad and for the keyboard: the buttons, then what they do.
         let hint = |face: &[&str], keys: &[&str], text: &str| {
             let of = if pad { face } else { keys };
-            let key = |label: &&str| ui::Key {
-                kind: match (pad, *label) {
-                    (false, _) => ui::KeyKind::Cap,
-                    (_, "LB" | "RB") => ui::KeyKind::Shoulder,
-                    (_, "+") => ui::KeyKind::Dpad,
-                    _ => ui::KeyKind::Face,
-                },
-                label: if pad && *label == "+" {
-                    "".into()
-                } else {
-                    (*label).into()
+            let key = |label: &&str| match pad {
+                true => pad_key(label),
+                false => ui::Key {
+                    kind: ui::KeyKind::Cap,
+                    label: (*label).into(),
                 },
             };
             ui::Hint {
@@ -1087,6 +1206,29 @@ impl State {
                 out.insert(1, hint(&["+"], &["↑", "↓"], "Scroll"));
             }
             return out;
+        }
+        if let Some(e) = &self.entry {
+            let done = |text| hint(&[MENU], &["Enter"], text);
+            return match (e.grid, e.at) {
+                (true, at) if pad => {
+                    let does = match at {
+                        Place::Clear => "Clear",
+                        Place::Key(i) => match osk::keys(self.stacked)[i].does {
+                            Does::Type(..) => "Type",
+                            Does::Shift => "Shift",
+                            Does::Space => "Space",
+                            Does::Delete => "Delete",
+                            Does::Done => "Done",
+                        },
+                        _ => "Select",
+                    };
+                    vec![a(does), x("Delete"), y("Space"), done("Done"), b("Cancel")]
+                }
+                (true, _) => vec![done("Done"), b("Cancel")],
+                (_, Place::Clear) => vec![done("Clear"), b("Cancel")],
+                (_, Place::Cancel) => vec![done("Cancel"), b("Cancel")],
+                _ => vec![done("Save"), b("Cancel")],
+            };
         }
         if self.screen != Screen::Home {
             return if self.facts.set_up && self.screen != Screen::Setup {
@@ -1141,6 +1283,21 @@ impl State {
         };
         out.push(quit);
         out
+    }
+}
+
+/// The Menu button's sign.
+const MENU: &str = "\u{2261}";
+
+/// A button of the pad, by its name; `+` is the D-pad.
+fn pad_key(button: &str) -> ui::Key {
+    ui::Key {
+        kind: match button {
+            "LB" | "RB" | MENU => ui::KeyKind::Shoulder,
+            "+" => ui::KeyKind::Dpad,
+            _ => ui::KeyKind::Face,
+        },
+        label: if button == "+" { "" } else { button }.into(),
     }
 }
 
@@ -1364,8 +1521,8 @@ mod tests {
     fn without_setup_it_starts_there() {
         let mut s = State::new(Facts::default());
         assert_eq!(s.screen, Screen::Setup);
-        s.act(Act::NextPage, Input::Pad);
-        s.act(Act::Page(0), Input::Keys);
+        s.act(Act::NextTab, Input::Pad);
+        s.act(Act::Tab(0), Input::Keys);
         assert_eq!(s.screen, Screen::Setup, "nothing else to go to");
         s.act(Act::Back, Input::Pad);
         assert_eq!(s.dialog_view().title, "QUIT OPEN-R63?");
@@ -1468,12 +1625,12 @@ mod tests {
         let mut s = home(facts(&THREE));
         s.act(Act::AskQuit, Input::Keys);
         for act in [
-            Act::NextPage,
-            Act::Page(2),
+            Act::NextTab,
+            Act::Tab(2),
             Act::Down,
             Act::NextArea,
-            Act::Edit,
-            Act::Check,
+            Act::Secondary,
+            Act::Refresh,
         ] {
             s.act(act, Input::Keys);
             assert_eq!(
@@ -1489,11 +1646,11 @@ mod tests {
     #[test]
     fn the_pages_go_round_and_return_goes_home() {
         let mut s = home(facts(&THREE));
-        s.act(Act::PrevPage, Input::Pad);
+        s.act(Act::PrevTab, Input::Pad);
         assert_eq!(s.screen, Screen::News);
-        s.act(Act::NextPage, Input::Pad);
+        s.act(Act::NextTab, Input::Pad);
         assert_eq!(s.screen, Screen::Home);
-        s.act(Act::Page(1), Input::Keys);
+        s.act(Act::Tab(1), Input::Keys);
         assert_eq!(s.screen, Screen::Mods);
         s.act(Act::Back, Input::Keys);
         assert_eq!(s.screen, Screen::Home);
@@ -1519,7 +1676,7 @@ mod tests {
         let buttons = ["OPEN IN STEAM", "CHECK AGAIN", "SHOW CHANGED FILES"];
         assert_eq!(labels(&h.preview.buttons), buttons);
         assert_eq!(s.act(Act::Activate, Input::Pad), [Effect::OpenSteam]);
-        s.act(Act::Edit, Input::Pad);
+        s.act(Act::Secondary, Input::Pad);
         assert_eq!(s.dialog_view().lines.row_count(), 18);
         for _ in 0..30 {
             s.act(Act::Down, Input::Pad);
@@ -1535,8 +1692,8 @@ mod tests {
         s.act(Act::Down, Input::Pad);
         assert_eq!(s.act(Act::Activate, Input::Pad).len(), 1);
         s.act(Act::Up, Input::Pad);
-        assert_eq!(s.act(Act::Check, Input::Pad), [Effect::CheckAgain]);
-        assert_eq!(s.act(Act::Check, Input::Pad), [], "one at a time");
+        assert_eq!(s.act(Act::Refresh, Input::Pad), [Effect::CheckAgain]);
+        assert_eq!(s.act(Act::Refresh, Input::Pad), [], "one at a time");
         s.checked(facts(&THREE), Ok(()));
         assert_eq!(s.home().preview.status, "");
         assert_eq!(s.home().help.text, "Vanilla is ready to play.");
@@ -1572,7 +1729,7 @@ mod tests {
         assert_eq!((s.screen, s.dialog_view().open), (Screen::Setup, false));
         s.act(Act::Back, Input::Keys);
         assert_eq!(s.screen, Screen::Home);
-        assert_eq!(s.act(Act::Check, Input::Keys), [Effect::CheckAgain]);
+        assert_eq!(s.act(Act::Refresh, Input::Keys), [Effect::CheckAgain]);
         s.checked(facts(&THREE), Ok(()));
         assert_eq!(s.home().notice, "");
     }
@@ -1593,7 +1750,7 @@ mod tests {
             h.help.head
         );
         assert_eq!(s.act(Act::Activate, Input::Pad).len(), 1);
-        s.act(Act::Check, Input::Pad);
+        s.act(Act::Refresh, Input::Pad);
         assert_eq!(s.screen, Screen::Setup);
     }
 
@@ -1642,7 +1799,7 @@ mod tests {
         );
         assert_eq!(s.click(ui::Area::Preview, 1), [report]);
         assert_eq!(
-            s.act(Act::Edit, Input::Pad),
+            s.act(Act::Secondary, Input::Pad),
             [Effect::Repair("Iron Wrath".into())]
         );
         assert_eq!(s.click(ui::Area::Play, 0), [], "not while it is repaired");

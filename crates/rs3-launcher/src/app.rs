@@ -5,22 +5,22 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use rs3_launch::launcher::profiles::{RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, profiles};
 use rs3_launch::setup::run::check_again;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
-use slint::platform::Key;
-use slint::{CloseRequestResponse, ComponentHandle, Image};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Timer, TimerMode};
 
 use crate::art::{self, Art, Ground};
 use crate::caps::{self, Caps, Strikes};
 use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
+use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
 use crate::single::First;
-use crate::state::{Act, Effect, Input, State};
+use crate::state::{Effect, Input, State};
 use crate::{scale, system, ui};
 
 pub use crate::state::Screen;
@@ -99,6 +99,8 @@ impl View {
             Screen::Home => ui::GroundKind::Home,
             _ => ui::GroundKind::Page,
         });
+        let look = self.app.global::<ui::PadLook>();
+        look.set_shapes(state.shapes());
         state.show(&shown);
     }
 }
@@ -140,36 +142,7 @@ fn emblem(art: Option<&Art>, side: i32) -> Image {
     }
 }
 
-/// What a key means.
-fn act_of(text: &str, ctrl: bool, shift: bool) -> Option<Act> {
-    let is = |k: Key| text == slint::SharedString::from(k).as_str();
-    if ctrl {
-        return match text {
-            "1" | "2" | "3" | "4" => Some(Act::Page(text.parse::<usize>().ok()? - 1)),
-            "q" | "Q" => Some(Act::AskQuit),
-            _ if is(Key::Backtab) || is(Key::Tab) && shift => Some(Act::PrevPage),
-            _ if is(Key::Tab) => Some(Act::NextPage),
-            _ => None,
-        };
-    }
-    [
-        (Key::UpArrow, Act::Up),
-        (Key::DownArrow, Act::Down),
-        (Key::LeftArrow, Act::Left),
-        (Key::RightArrow, Act::Right),
-        (Key::Return, Act::Activate),
-        (Key::Space, Act::Activate),
-        (Key::Escape, Act::Back),
-        (Key::F2, Act::Edit),
-        (Key::F5, Act::Check),
-        (Key::Backtab, Act::PrevArea),
-        (Key::Tab, if shift { Act::PrevArea } else { Act::NextArea }),
-    ]
-    .into_iter()
-    .find_map(|(k, act)| is(k).then_some(act))
-}
-
-/// What the launcher has done on other threads. The tests put failures in its place.
+/// What the launcher has done outside its window. The tests put failures in its place.
 #[derive(Clone, Copy)]
 struct Work {
     play: fn(&PlayRequest) -> Ended,
@@ -177,6 +150,8 @@ struct Work {
     facts: fn(&Path) -> Facts,
     check: fn(&Path) -> Result<(), String>,
     repair: fn(&Path, &str) -> Result<RepairReport, RepairError>,
+    /// On the window's thread, as SDL needs it.
+    pads: fn() -> Option<Box<dyn PadReader>>,
 }
 
 const WORK: Work = Work {
@@ -185,6 +160,7 @@ const WORK: Work = Work {
     facts: Facts::load,
     check: check_folder,
     repair: repair_profile,
+    pads: input::open_pads,
 };
 
 /// Does a part of a thread's work. A panic in it must not end the thread: the window, which may be
@@ -221,9 +197,19 @@ struct Launcher {
     /// The game is running and the window waits for it.
     playing: Cell<bool>,
     pointer: Cell<Pointer>,
+    pads: RefCell<Pads>,
+    /// The open pads. They are closed while the game runs, which has its own.
+    reader: RefCell<Option<Box<dyn PadReader>>>,
+    pad_timer: Timer,
+    /// The pads' clock.
+    since: Instant,
     /// Deletes profiles that were removed long ago. It holds the lock that the game needs.
     tidying: RefCell<Option<JoinHandle<()>>>,
 }
+
+/// How often the pads are read, and how often it is looked for one when there is none.
+const PAD_IN_USE: Duration = Duration::from_millis(8);
+const PAD_AWAITED: Duration = Duration::from_millis(500);
 
 /// Where the pointer was last seen since the window opened.
 #[derive(Clone, Copy, Default)]
@@ -268,6 +254,10 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         work: WORK,
         playing: Cell::new(false),
         pointer: Cell::default(),
+        pads: RefCell::default(),
+        reader: RefCell::new(None),
+        pad_timer: Timer::default(),
+        since: Instant::now(),
         tidying: RefCell::new(None),
     });
     LAUNCHER.set(Some(launcher.clone()));
@@ -281,11 +271,12 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         data.to_path_buf(),
         launcher.state.borrow().facts().game_dir.clone(),
     );
-    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+    slint::Timer::single_shot(Duration::ZERO, move || {
         on_window(|l| {
             let data = l.data.clone();
             let tidy = std::thread::spawn(move || profiles::purge_old(&data, SystemTime::now()));
             l.tidying.replace(Some(tidy));
+            l.open_pads();
         });
         std::thread::spawn(move || {
             let facts = Facts::load(&data);
@@ -308,12 +299,25 @@ impl Launcher {
     fn listen(self: &Rc<Self>) {
         let logic = self.view.app.global::<ui::Logic>();
         let l = Rc::downgrade(self);
-        logic.on_key(move |text, ctrl, shift| {
-            let (Some(l), Some(act)) = (l.upgrade(), act_of(&text, ctrl, shift)) else {
+        logic.on_key(move |text, ctrl, shift, repeat| {
+            let (Some(l), Some(act)) = (l.upgrade(), act_of_key(&text, ctrl, shift, repeat)) else {
                 return false;
             };
             l.input(|s| s.act(act, Input::Keys));
             true
+        });
+        let l = Rc::downgrade(self);
+        logic.on_typed(move |text| {
+            let Some(l) = l.upgrade() else { return text };
+            let text = l.state.borrow_mut().typed(&text);
+            l.refresh();
+            text.into()
+        });
+        let l = Rc::downgrade(self);
+        logic.on_written(move || {
+            if let Some(l) = l.upgrade() {
+                l.input(|s| s.act(Act::Done, Input::Keys));
+            }
         });
         let l = Rc::downgrade(self);
         logic.on_click(move |area, i| {
@@ -324,7 +328,7 @@ impl Launcher {
         let l = Rc::downgrade(self);
         logic.on_page(move |i| {
             if let Some(l) = l.upgrade() {
-                l.input(|s| s.act(Act::Page(i.max(0) as usize), Input::Mouse));
+                l.input(|s| s.act(Act::Tab(i.max(0) as usize), Input::Mouse));
             }
         });
         let l = Rc::downgrade(self);
@@ -347,6 +351,55 @@ impl Launcher {
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         });
+    }
+
+    fn open_pads(self: &Rc<Self>) {
+        self.reader.replace((self.work.pads)());
+        if self.reader.borrow().is_none() {
+            // Also when they were open before the game.
+            self.change(State::pad_unplugged);
+            return;
+        }
+        let l = Rc::downgrade(self);
+        self.pad_timer
+            .start(TimerMode::Repeated, PAD_IN_USE, move || {
+                if let Some(l) = l.upgrade() {
+                    l.hear_pads();
+                }
+            });
+    }
+
+    fn close_pads(&self) {
+        self.pad_timer.stop();
+        self.reader.replace(None);
+        self.pads.borrow_mut().closed();
+    }
+
+    fn hear_pads(self: &Rc<Self>) {
+        let Some(polled) = self.reader.borrow_mut().as_mut().map(|r| r.poll()) else {
+            return;
+        };
+        let every = if polled.is_empty() {
+            PAD_AWAITED
+        } else {
+            PAD_IN_USE
+        };
+        if self.pad_timer.interval() != every {
+            self.pad_timer.set_interval(every);
+        }
+        let now = self.since.elapsed().as_secs_f64();
+        let active = self.view.app.get_active();
+        let heard = self.pads.borrow_mut().hear(now, &polled, active);
+        for h in heard {
+            match h {
+                Heard::Used(pad) => self.state.borrow_mut().pad_used(pad),
+                Heard::Unplugged => self.change(State::pad_unplugged),
+                Heard::Act(act) => self.input(|s| s.act(act, Input::Pad)),
+            }
+            if self.playing.get() {
+                break;
+            }
+        }
     }
 
     fn refresh(&self) {
@@ -380,6 +433,8 @@ impl Launcher {
             Effect::OpenSteam => system::open(system::STEAM_PAGE.as_ref()),
             Effect::OpenFile(p) => system::open(p.as_os_str()),
             Effect::Play(profile) => self.play(profile),
+            // No page asks for text yet.
+            Effect::Written(_) => {}
             Effect::CheckAgain => {
                 std::thread::spawn(move || {
                     let result =
@@ -417,6 +472,7 @@ impl Launcher {
                 eprintln!("[launcher] {}: {e}", SetupState::path(&self.data).display());
             }
         }
+        self.close_pads();
         if let Err(e) = self.view.app.hide() {
             eprintln!("[launcher] the window stays: {e}");
         }
@@ -447,6 +503,7 @@ impl Launcher {
                     s.ended(&req.profile, how, known);
                 });
                 l.to_front();
+                l.open_pads();
             });
         });
     }
@@ -492,15 +549,19 @@ pub fn beside(name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::time::Duration;
 
+    use rs3_pad::PadState;
+    use rs3_pad::layout::Btn;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
-    use slint::{EventLoopError, PlatformError};
+    use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter, WindowEvent};
+    use slint::{EventLoopError, PlatformError, SharedString};
 
     use super::*;
     use crate::facts::{Profile, VANILLA};
+    use crate::input::{PadNow, Polled};
+    use crate::osk::TextAsk;
 
     type Event = Box<dyn FnOnce() + Send>;
 
@@ -535,6 +596,7 @@ mod tests {
         facts: |_| panic!("facts"),
         check: |_| panic!("check"),
         repair: |_, _| panic!("repair"),
+        pads: || None,
     };
 
     fn launcher(work: Work, data: &Path) -> Rc<Launcher> {
@@ -561,11 +623,48 @@ mod tests {
             work,
             playing: Cell::new(false),
             pointer: Cell::default(),
+            pads: RefCell::default(),
+            reader: RefCell::new(None),
+            pad_timer: Timer::default(),
+            since: Instant::now(),
             tidying: RefCell::new(None),
         });
         LAUNCHER.set(Some(l.clone()));
         l.view.app.show().unwrap();
         l
+    }
+
+    /// How many times the made-up pads were opened and closed.
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+    /// Their buttons.
+    static HELD: AtomicU32 = AtomicU32::new(0);
+
+    struct MadeUp;
+
+    impl PadReader for MadeUp {
+        fn poll(&mut self) -> Vec<Polled> {
+            let state = PadState {
+                buttons: HELD.load(Relaxed),
+                ..PadState::default()
+            };
+            vec![(1, PadNow::new(0x28DE, 0x1302, false), state)]
+        }
+    }
+
+    impl Drop for MadeUp {
+        fn drop(&mut self) {
+            CLOSED.fetch_add(1, Relaxed);
+        }
+    }
+
+    fn made_up_pads() -> Option<Box<dyn PadReader>> {
+        OPENED.fetch_add(1, Relaxed);
+        Some(Box::new(MadeUp))
+    }
+
+    fn opened_and_closed() -> (usize, usize) {
+        (OPENED.load(Relaxed), CLOSED.load(Relaxed))
     }
 
     /// Does what a thread asks for when its work is over.
@@ -609,7 +708,7 @@ mod tests {
         assert_eq!(l.state.borrow().dialog_view().title, "THE GAME CRASHED");
 
         let l = launcher(FAILS, d.path());
-        l.input(|s| s.act(Act::Edit, Input::Pad));
+        l.input(|s| s.act(Act::Secondary, Input::Pad));
         assert!(l.state.borrow().is_busy());
         answer_of(&events, "repair");
         assert!(!l.state.borrow().is_busy());
@@ -618,12 +717,157 @@ mod tests {
 
         // Vanilla is blocked.
         l.input(|s| s.act(Act::Up, Input::Pad));
-        l.input(|s| s.act(Act::Check, Input::Pad));
+        l.input(|s| s.act(Act::Refresh, Input::Pad));
         assert!(l.state.borrow().is_busy());
         answer_of(&events, "check");
         assert!(!l.state.borrow().is_busy());
         let help = l.state.borrow().home().help.head;
         assert_eq!(help, "The game folder could not be checked.");
+
+        // The pads are closed while the game runs.
+        let quits = Work {
+            play: |_| {
+                assert_eq!(opened_and_closed(), (1, 1));
+                Ended::Quit
+            },
+            pads: made_up_pads,
+            facts: |_| Facts::default(),
+            ..FAILS
+        };
+        let l = launcher(quits, d.path());
+        l.view
+            .app
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        l.open_pads();
+        l.hear_pads();
+        HELD.store(Btn::South.bit(), Relaxed);
+        assert!(!l.playing.get());
+        l.hear_pads();
+        assert!(l.playing.get() && l.reader.borrow().is_none());
+        l.hear_pads();
+        answer_of(&events, "a game");
+        assert!(!l.playing.get() && !l.state.borrow().dialog_view().open);
+        assert_eq!(opened_and_closed(), (2, 1), "opened again");
+        l.hear_pads();
+        assert!(!l.playing.get(), "A is still held from the game");
+        // In the background they are not listened to.
+        HELD.store(0, Relaxed);
+        l.hear_pads();
+        l.view
+            .app
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        HELD.store(Btn::RShoulder.bit(), Relaxed);
+        l.hear_pads();
+        assert_eq!(l.state.borrow().screen, Screen::Home);
+        LAUNCHER.set(None);
+    }
+
+    /// The keys of a real keyboard, or Steam's, go to the field, and back to the screens after it.
+    #[test]
+    fn a_name_is_written_with_the_keyboard() {
+        struct Quiet(Rc<MinimalSoftwareWindow>);
+        impl Platform for Quiet {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(slint::PhysicalSize::new(1280, 720));
+        slint::platform::set_platform(Box::new(Quiet(window.clone()))).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let l = launcher(FAILS, d.path());
+        l.listen();
+        let settle = || {
+            slint::platform::update_timers_and_animations();
+            let mut px = vec![slint::Rgb8Pixel::default(); 1280 * 720];
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut px, 1280);
+            });
+        };
+        let press = |text: SharedString| {
+            let w = l.view.app.window();
+            w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            w.dispatch_event(WindowEvent::KeyReleased { text });
+            settle();
+        };
+        let ask = |pad: bool| {
+            l.change(|s| {
+                s.input = if pad { Input::Pad } else { Input::Keys };
+                s.ask_text(TextAsk {
+                    text: "Zombies".into(),
+                    limit: 10,
+                    ..TextAsk::default()
+                });
+            });
+            settle();
+        };
+        let view = || l.state.borrow().entry_view();
+        let window_active = |on| {
+            let w = l.view.app.window();
+            w.dispatch_event(WindowEvent::WindowActiveChanged(on));
+        };
+        window_active(true);
+        for pad in [false, true] {
+            ask(pad);
+            assert!(l.view.app.get_active());
+            window_active(false);
+            settle();
+            assert!(!l.view.app.get_active(), "another window is in front");
+            window_active(true);
+            settle();
+            for c in [" ", "2", "3"] {
+                press(c.into());
+            }
+            assert_eq!(view().text, "Zombies 23");
+            press("4".into());
+            press(Key::Backspace.into());
+            assert_eq!(view().text, "Zombies 2", "it took no 4");
+            // In the middle.
+            for _ in 0..2 {
+                press(Key::LeftArrow.into());
+            }
+            press("X".into());
+            assert_eq!(view().text, "ZombiesX 2");
+            if pad {
+                l.input(|s| s.act(Act::Secondary, Input::Pad));
+                l.input(|s| s.act(Act::Refresh, Input::Pad));
+                settle();
+                press("Y".into());
+                assert_eq!(view().text, "ZombiesX  ", "10 are the most");
+                press(Key::Backspace.into());
+                press("Y".into());
+                assert_eq!(
+                    view().text,
+                    "ZombiesX Y",
+                    "the caret is behind the pad's text"
+                );
+            } else {
+                // CLEAR, back in the field.
+                press(Key::Tab.into());
+                press(Key::Return.into());
+                assert_eq!((view().text.as_str(), view().open), ("", true));
+                press("\u{416}".into());
+                assert_eq!(view().text, "\u{416}");
+            }
+            press(Key::Return.into());
+            assert!(!view().open, "Enter saves");
+            press(Key::DownArrow.into());
+            press(Key::UpArrow.into());
+            assert!(l.view.app.get_active());
+        }
+        ask(false);
+        press(Key::Escape.into());
+        assert!(!view().open);
+        // Zombies is selected, and Up is for the list.
+        press(Key::UpArrow.into());
+        assert_eq!(
+            l.state.borrow().home().selected,
+            0,
+            "the screens have the keys"
+        );
         LAUNCHER.set(None);
     }
 
@@ -648,24 +892,6 @@ mod tests {
     fn the_launcher_and_the_game_program_have_one_version() {
         let line = concat!("\nversion = \"", env!("CARGO_PKG_VERSION"), "\"");
         assert!(include_str!("../../rs3-tools/Cargo.toml").contains(line));
-    }
-
-    #[test]
-    fn keys_do_what_the_buttons_do() {
-        let key = |k: Key, ctrl, shift| act_of(&slint::SharedString::from(k), ctrl, shift);
-        assert_eq!(act_of(" ", false, false), Some(Act::Activate));
-        assert_eq!(key(Key::Return, false, false), Some(Act::Activate));
-        assert_eq!(key(Key::Escape, false, false), Some(Act::Back));
-        assert_eq!(key(Key::F2, false, false), Some(Act::Edit));
-        assert_eq!(key(Key::F5, false, false), Some(Act::Check));
-        assert_eq!(key(Key::Tab, false, false), Some(Act::NextArea));
-        assert_eq!(key(Key::Backtab, false, true), Some(Act::PrevArea));
-        assert_eq!(key(Key::Tab, true, false), Some(Act::NextPage));
-        assert_eq!(key(Key::Backtab, true, true), Some(Act::PrevPage));
-        assert_eq!(act_of("3", true, false), Some(Act::Page(2)));
-        assert_eq!(act_of("q", true, false), Some(Act::AskQuit));
-        assert_eq!(act_of("q", false, false), None);
-        assert_eq!(act_of("5", true, false), None);
     }
 
     #[test]

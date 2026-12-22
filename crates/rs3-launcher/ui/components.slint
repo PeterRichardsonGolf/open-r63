@@ -1,7 +1,7 @@
 import { Caps, Line, Native, Para, Theme } from "theme.slint";
 
 /// The parts of a screen that can have the focus.
-export enum Area { list, add, preview, play, quit, dialog }
+export enum Area { list, add, preview, play, quit, dialog, field, clear, key }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
@@ -38,13 +38,25 @@ export struct DialogView {
 /// What the player does on the screens.
 export global Logic {
     /// A key; the answer is whether it was used.
-    callback key(text: string, ctrl: bool, shift: bool) -> bool;
+    callback key(text: string, ctrl: bool, shift: bool, repeat: bool) -> bool;
+    /// The field was changed; the answer is what stays in it.
+    callback typed(text: string) -> string;
+    /// Enter in the field.
+    callback written();
+    /// The field has the keyboard, and the window is the active one.
+    in-out property <bool> field-active;
     callback click(area: Area, index: int);
     callback page(index: int);
     /// The pointer is here, in the window.
     callback pointer(x: length, y: length);
     /// The window went to the other layout.
     callback layout();
+}
+
+/// How the pad's buttons look.
+export global PadLook {
+    /// Cross, circle, square and triangle for A, B, X and Y.
+    in property <bool> shapes;
 }
 
 /// A place for the pointer.
@@ -452,6 +464,7 @@ export component ProfileRow inherits Rectangle {
 export component KeyCap inherits Rectangle {
     in property <Key> key;
     property <bool> cap: root.key.kind == KeyKind.cap;
+    property <bool> shape: PadLook.shapes && root.key.kind == KeyKind.face;
     width: root.key.kind == KeyKind.face ? 2 * Theme.px(12)
         : root.key.kind == KeyKind.shoulder ? Theme.px(36)
         : root.key.kind == KeyKind.dpad ? Theme.px(22)
@@ -467,11 +480,18 @@ export component KeyCap inherits Rectangle {
         Rectangle { width: Theme.px(7); height: Theme.px(22); background: Theme.glyph; }
         Rectangle { width: Theme.px(22); height: Theme.px(7); background: Theme.glyph; }
     }
+    if root.shape: Icon {
+        size: 14;
+        source: root.key.label == "A" ? @image-url("icons/cross.svg") : root.key.label == "B" ? @image-url("icons/circle.svg")
+            : root.key.label == "X" ? @image-url("icons/square.svg") : @image-url("icons/triangle.svg");
+        colour: Theme.glyph-text;
+    }
     label := Line {
+        visible: !root.shape;
         x: (parent.width - self.width) / 2;
         width: self.preferred-width;
         height: 100%;
-        text: root.key.label;
+        text: !PadLook.shapes ? root.key.label : root.key.label == "LB" ? "L1" : root.key.label == "RB" ? "R1" : root.key.label;
         size: root.cap ? 14 : root.key.kind == KeyKind.face ? 15 : 13;
         font-weight: 700;
         color: root.cap ? Theme.white : Theme.glyph-text;
@@ -649,7 +669,24 @@ export component PathText inherits Para {
     color: Theme.label;
 }
 
-/// A question or a message over the screen. All but the hint row steps back.
+/// Under a dialog: all but the hint row steps back, and nothing below can be reached.
+export component Veil inherits Rectangle {
+    Hit { }
+    Rectangle {
+        y: 0;
+        height: root.height - Theme.px(44);
+        background: #04060C96;
+    }
+    Rectangle {
+        x: Theme.px(2);
+        y: root.height - Theme.px(44);
+        width: root.width - 2 * Theme.px(2);
+        height: Theme.px(40);
+        background: #0A0D16;
+    }
+}
+
+/// A question or a message over the screen.
 export component Dialog inherits Rectangle {
     in property <DialogView> view;
     /// The button with the focus; -1 for none.
@@ -670,23 +707,10 @@ export component Dialog inherits Rectangle {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: root.view.title + ". " + root.view.text;
 
-    // Nothing below can be reached.
-    Hit { }
+    Veil { }
     m0 := Button { visible: false; size: 18; text: root.n > 0 ? root.view.buttons[0] : ""; }
     m1 := Button { visible: false; size: 18; text: root.n > 1 ? root.view.buttons[1] : ""; }
     m2 := Button { visible: false; size: 18; text: root.n > 2 ? root.view.buttons[2] : ""; }
-    Rectangle {
-        y: 0;
-        height: root.height - Theme.px(44);
-        background: #04060C96;
-    }
-    Rectangle {
-        x: Theme.px(2);
-        y: root.height - Theme.px(44);
-        width: root.width - 2 * Theme.px(2);
-        height: Theme.px(40);
-        background: #0A0D16;
-    }
     box := Panel {
         width: root.box-w;
         height: Theme.px(30) + root.pad + content.preferred-height + Theme.px(22) + root.buttons-h + root.pad;

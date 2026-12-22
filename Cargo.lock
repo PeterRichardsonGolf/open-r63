@@ -4386,6 +4386,7 @@ dependencies = [
  "fontique",
  "rfd",
  "rs3-launch",
+ "rs3-pad",
  "slint",
  "slint-build",
  "tempfile",

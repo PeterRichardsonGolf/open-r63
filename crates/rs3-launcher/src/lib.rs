@@ -5,6 +5,8 @@ pub mod art;
 pub mod caps;
 pub mod facts;
 pub mod fallback;
+pub mod input;
+pub mod osk;
 pub mod scale;
 pub mod single;
 pub mod state;
