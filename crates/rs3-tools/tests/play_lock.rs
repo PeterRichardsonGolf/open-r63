@@ -7,8 +7,11 @@ use rs3_launch::launcher::GameLock;
 
 fn play(data: &Path) -> Command {
     let mut c = Command::cargo_bin("rs3").unwrap();
-    c.env("RS3_DATA_DIR", data).env("RS3_RUN_ID", "this-run").current_dir(data);
-    c.args(["play", "--profile", "nope"]).timeout(std::time::Duration::from_secs(120));
+    c.env("RS3_DATA_DIR", data)
+        .env("RS3_RUN_ID", "this-run")
+        .current_dir(data);
+    c.args(["play", "--profile", "nope"])
+        .timeout(std::time::Duration::from_secs(120));
     c
 }
 
@@ -20,29 +23,94 @@ fn a_second_game_is_refused_and_leaves_the_first_ones_files_alone() {
     let out = play(d.path()).assert().code(75).get_output().clone();
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(err.trim(), "The game is already running.");
-    assert_eq!(std::fs::read_to_string(d.path().join("last-run.json")).unwrap(), "the first one's");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("last-run.json")).unwrap(),
+        "the first one's"
+    );
+}
+
+/// The reason in `last-run.json` is the one on the terminal, and a launcher gets it as
+/// "could not start".
+fn fails_to_start(mut cmd: Command, data: &Path, needle: &str) {
+    let out = cmd.assert().code(1).get_output().clone();
+    let err = String::from_utf8(out.stderr).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("last-run.json")).unwrap()).unwrap();
+    let reason = json["error"].as_str().expect("a reason");
+    assert!(reason.contains(needle), "{reason}");
+    assert_eq!(err.lines().last(), Some(format!("rs3: {reason}").as_str()));
+    let want = serde_json::json!({
+        "run": "this-run", "profile": json["profile"], "ok": false, "restart": false,
+        "reached_menu": false, "report": null, "error": reason,
+    });
+    assert_eq!(json, want);
+    assert!(
+        GameLock::take(data).unwrap().is_some(),
+        "the lock went with the process"
+    );
 }
 
 #[test]
-fn a_run_that_fails_before_the_game_starts_says_so_in_last_run() {
+fn a_missing_profile_says_so_in_last_run() {
     let d = tempfile::tempdir().unwrap();
-    let out = play(d.path()).assert().code(1).get_output().clone();
-    let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.starts_with("rs3: ") && err.contains("nope"), "{err}");
-    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join("last-run.json")).unwrap()).unwrap();
-    let want = serde_json::json!({
-        "run": "this-run", "profile": "nope", "ok": false, "restart": false, "reached_menu": false, "report": null,
-    });
-    assert_eq!(json, want);
-    assert!(GameLock::take(d.path()).unwrap().is_some(), "the lock went with the process");
+    fails_to_start(play(d.path()), d.path(), "nope");
+}
+
+/// Setup's memory of a game folder.
+fn remember(data: &Path, game: &Path, vanilla_ready: bool) {
+    let state = serde_json::json!({ "game_dir": game, "vanilla_ready": vanilla_ready });
+    std::fs::write(data.join("setup.json"), state.to_string()).unwrap();
+}
+
+fn play_vanilla(data: &Path) -> Command {
+    let mut c = Command::cargo_bin("rs3").unwrap();
+    c.env("RS3_DATA_DIR", data)
+        .env("RS3_RUN_ID", "this-run")
+        .current_dir(data)
+        .args(["play", "--profile", "vanilla"])
+        .timeout(std::time::Duration::from_secs(120));
+    c
+}
+
+#[test]
+fn a_game_folder_that_is_gone_says_so_in_last_run() {
+    let d = tempfile::tempdir().unwrap();
+    remember(d.path(), &d.path().join("gone"), true);
+    fails_to_start(play_vanilla(d.path()), d.path(), "is gone");
+}
+
+/// As a launcher starts it: with the folder on the command line.
+#[test]
+fn a_game_folder_given_by_name_that_is_gone_says_so_in_last_run() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cmd = play_vanilla(d.path());
+    cmd.arg("--game").arg(d.path().join("gone"));
+    fails_to_start(cmd, d.path(), "is gone");
+}
+
+#[test]
+fn a_game_that_setup_did_not_verify_says_so_in_last_run() {
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    remember(d.path(), &game, false);
+    fails_to_start(play_vanilla(d.path()), d.path(), "Verify integrity");
 }
 
 #[test]
 fn a_headless_run_takes_no_lock_and_writes_no_last_run() {
     let d = tempfile::tempdir().unwrap();
     let _game = GameLock::take(d.path()).unwrap().unwrap();
-    let out = play(d.path()).arg("--headless").assert().code(1).get_output().clone();
+    let out = play(d.path())
+        .arg("--headless")
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("nope") && !err.contains("already running"), "{err}");
+    assert!(
+        err.contains("nope") && !err.contains("already running"),
+        "{err}"
+    );
     assert!(!d.path().join("last-run.json").exists());
 }

@@ -40,7 +40,7 @@ pub enum Ended {
         report: Option<PathBuf>,
         reached_menu: bool,
     },
-    /// The program could not be started: why, for the player.
+    /// The game never started (no such profile, the program missing...): why, for the player.
     CouldNotStart(String),
 }
 
@@ -55,6 +55,11 @@ pub struct LastRun {
     pub reached_menu: bool,
     /// The session's `crash.txt`.
     pub report: Option<PathBuf>,
+    /// Why the game never started, as `rs3 play` prints it.
+    pub error: Option<String>,
+    /// The game was started: a failure from here on is a crash.
+    #[serde(skip)]
+    started: bool,
 }
 
 impl LastRun {
@@ -64,6 +69,18 @@ impl LastRun {
             run: std::env::var(RUN_ID).ok(),
             profile: profile.map(str::to_string),
             ..Self::default()
+        }
+    }
+
+    /// Call right before the game starts.
+    pub fn game_started(&mut self) {
+        self.started = true;
+    }
+
+    /// Takes over the command's result: the error of a run whose game never started.
+    pub fn finish<T>(&mut self, result: &Result<T, String>) {
+        if !self.started {
+            self.error = result.as_ref().err().cloned();
         }
     }
 
@@ -133,6 +150,9 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
     let status = child.wait();
     if let Some(last) = LastRun::of_run(data, &run) {
         return match last {
+            LastRun {
+                error: Some(why), ..
+            } => Ended::CouldNotStart(why),
             LastRun {
                 ok: false,
                 report,
@@ -244,12 +264,19 @@ mod tests {
                 last.write(&data).unwrap();
             }
             "error" => {
+                last.game_started();
                 last.reached_menu = true;
                 last.report = Some(session(true, true));
+                last.finish(&Err::<(), _>("it failed".into()));
                 last.write(&data).unwrap();
                 std::process::exit(1);
             }
             "error-before-a-session" => {
+                last.write(&data).unwrap();
+                std::process::exit(1);
+            }
+            "never-started" => {
+                last.finish(&Err::<(), _>("the reason".into()));
                 last.write(&data).unwrap();
                 std::process::exit(1);
             }
@@ -404,6 +431,30 @@ mod tests {
                 "{old:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_run_that_fails_before_the_game_starts() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            stand_in("never-started", d.path()),
+            Ended::CouldNotStart("the reason".into())
+        );
+    }
+
+    #[test]
+    fn an_error_is_kept_only_when_the_game_never_started() {
+        let failed: Result<(), String> = Err("the reason".into());
+        let mut never = LastRun::default();
+        never.finish(&failed);
+        assert_eq!(never.error.as_deref(), Some("the reason"));
+        let mut played = LastRun::default();
+        played.game_started();
+        played.finish(&failed);
+        assert_eq!(
+            played.error, None,
+            "a game that started and failed is a crash"
+        );
     }
 
     #[test]

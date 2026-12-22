@@ -3039,6 +3039,7 @@ fn run(
             pad::set_menu_up(up);
             ers3::input_frame(m, up);
             // The first menu, once a profile's mod switch (which rebuilds the menus) is behind it.
+            // The start-up movies are over by then: they play inside the first frame.
             if !*reached_menu
                 && up == Some(true)
                 && menu_return.as_ref().is_none_or(|mr| mr.returned_at().is_some_and(|at| f > at) || f > modstate::WINDOW)

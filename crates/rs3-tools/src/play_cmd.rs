@@ -87,13 +87,14 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     };
     let mut last = LastRun::begin(o.profile.as_deref());
     let result = play_game(o, &mut last);
+    last.finish(&result);
     if let Err(e) = last.write(&data) {
         eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());
     }
     result
 }
 
-/// Plays, and notes in `last` how the game ended (left as it is when the game never started).
+/// Plays, and notes in `last` how the game ended (left as it is when it never started).
 fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     let mut o = o;
     let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
@@ -137,6 +138,9 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
+    if !o.headless && !game.game_dir.is_dir() {
+        return Err(format!("The game folder `{}` is gone.", game.game_dir.display()));
+    }
     let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
     cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
@@ -305,6 +309,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     cfg.args = o.args;
     let started = std::time::Instant::now();
     let shots_dir = overlay.clone();
+    last.game_started();
     let out = rs3_launch::play(cfg);
     last.record(&out);
     for (frame, img) in &out.screenshots {
