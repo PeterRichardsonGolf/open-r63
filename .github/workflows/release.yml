@@ -135,10 +135,26 @@ jobs:
   # The archives on machines that did not build them. No game is there, so this only shows that the
   # program starts.
   smoke-linux:
-    name: Start it on Linux
+    name: Start it on Linux (${{ matrix.system }})
     needs: [version, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system we support, with only the library that README.txt asks for.
+          - system: Ubuntu 22.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+            alsa: libasound2
+          # A current one: no container, the runner itself. Its runtime package has another name.
+          - system: the newest runner
+            container: ""
+            alsa: libasound2-dev
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
     env:
       TAG: ${{ needs.version.outputs.tag }}
       COMMIT: ${{ needs.version.outputs.commit }}
@@ -147,9 +163,14 @@ jobs:
         with:
           name: open-r63-linux-x64
       - name: ALSA (a desktop system has it)
+        env:
+          ALSA: ${{ matrix.alsa }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          # The container runs as root and has no sudo.
+          as_root=(sudo)
+          if [ "$(id -u)" = 0 ]; then as_root=(); fi
+          "${as_root[@]}" apt-get update
+          "${as_root[@]}" apt-get install -y --no-install-recommends "$ALSA"
       - name: Unpack and run
         run: |
           tar -xzf "open-r63-$TAG-linux-x64.tar.gz"
@@ -229,6 +250,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ needs.version.outputs.tag }}
+      COMMIT: ${{ needs.version.outputs.commit }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -250,12 +272,23 @@ jobs:
           merge-multiple: true
       - run: sha256sum -c SHA256SUMS
       - name: Create the draft
+        shell: bash
         env:
+          GIT_TERMINAL_PROMPT: "0"
           NOTES: |
             Pre-release for testing. You need your own copy of Rainbow Six 3 Gold, version 1.60. Unpack the archive and read README.txt.
 
             The Windows build has not been tested on real Windows PCs yet.
+
+            Source code: this repository at this tag. The libraries built into the program come from crates.io, at the exact versions and checksums in `Cargo.lock`. `cargo vendor --locked`, run in the source code, downloads the source of all of them. The build scripts are in the repository.
         run: |
+          # The tag may have moved since the build. For an annotated tag, the ^{} line is its commit.
+          refs=$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          now=$(awk -v tag="refs/tags/$TAG" '$2 == tag { c = $1 } $2 == tag "^{}" { p = $1 } END { print p ? p : c }' <<<"$refs")
+          if [ "$now" != "$COMMIT" ]; then
+            echo "::error::$TAG now points to ${now:-nothing}, but these files were built from $COMMIT. Nothing was created."
+            exit 1
+          fi
           gh release create "$TAG" --verify-tag --draft --prerelease \
             --title "Open-R63 $TAG" --notes "$NOTES" \
             "open-r63-$TAG-linux-x64.tar.gz" "open-r63-$TAG-windows-x64.zip" SHA256SUMS
