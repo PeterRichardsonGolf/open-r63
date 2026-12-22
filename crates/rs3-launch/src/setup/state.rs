@@ -39,6 +39,13 @@ pub struct SetupState {
     /// replaces and keeps the rest (layers the player added).
     #[serde(default)]
     pub setup_layers: std::collections::BTreeSet<String>,
+    /// The mod's own layer of each profile setup made (lowercase). A profile that is not there
+    /// any more was renamed or removed by the player, and setup does not make it again.
+    #[serde(default)]
+    pub made_layers: std::collections::BTreeSet<String>,
+    /// The first setup of this folder was stopped or failed on the way.
+    #[serde(default)]
+    pub unfinished: bool,
     /// The profile the player last played from the launcher.
     #[serde(default)]
     pub last_profile: Option<String>,
@@ -61,6 +68,8 @@ impl SetupState {
             declined_packs: Vec::new(),
             save_sources: BTreeMap::new(),
             setup_layers: Default::default(),
+            made_layers: Default::default(),
+            unfinished: false,
             last_profile: None,
         }
     }

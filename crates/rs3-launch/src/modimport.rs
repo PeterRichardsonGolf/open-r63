@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::launcher::profiles::SourceRecord;
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
-use crate::setup::copy::{check_copy, write_whole};
+use crate::setup::copy::{Meter, check_copy, write_whole};
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
@@ -75,6 +75,11 @@ impl PlannedLayer {
             }
         }
         self.files.push(PlanFile { src: src.to_path_buf(), rel: out });
+    }
+
+    /// The size of its files, as far as they can be read.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum()
     }
 }
 
@@ -613,15 +618,17 @@ pub(crate) fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), Str
 }
 
 /// Copies the layer into `mods_dir` with its source record. Every copied file is read back.
-fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
-    copy_layer_with(layer, mods_dir, &|src, dst| std::fs::copy(src, dst))
+fn copy_layer(layer: &PlannedLayer, mods_dir: &Path, meter: &mut Meter<'_>) -> Result<(), String> {
+    meter.layer(&layer.name);
+    copy_layer_with(layer, mods_dir, &mut |src, dst| meter.copy(src, dst))
+        .inspect_err(|_| meter.look_at(layer.files.iter().map(|f| f.src.as_path())))
 }
 
 /// [`copy_layer`], copying each file with `copy`.
 fn copy_layer_with(
     layer: &PlannedLayer,
     mods_dir: &Path,
-    copy: &dyn Fn(&Path, &Path) -> std::io::Result<u64>,
+    copy: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let record = SourceRecord::of(layer)?;
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
@@ -713,36 +720,57 @@ pub fn import_plan(
     replace_layer: &dyn Fn(&str) -> bool,
     replace_profile: &dyn Fn(&str) -> bool,
 ) -> Result<ImportReport, String> {
+    import_metered(plan, data, replace_layer, replace_profile, &mut Meter::new(&mut |_| true))
+}
+
+/// [`import_plan`], copying with `meter`, which can stop it. A profile is written as soon as its
+/// layers are there, so what is finished when the copy stops is whole.
+pub(crate) fn import_metered(
+    plan: ImportPlan,
+    data: &Path,
+    replace_layer: &dyn Fn(&str) -> bool,
+    replace_profile: &dyn Fn(&str) -> bool,
+    meter: &mut Meter<'_>,
+) -> Result<ImportReport, String> {
     let mods_dir = data.join("mods");
     std::fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
-    let mut kept = Vec::new();
-    let mut bytes_copied = 0;
-    for l in &plan.layers {
-        restore_interrupted(&mods_dir, &l.name)?;
-        if layer_dir(&mods_dir, &l.name).is_some() && !replace_layer(&l.name) {
-            kept.push(l.name.clone());
-            continue;
-        }
-        copy_layer(l, &mods_dir)?;
-        bytes_copied +=
-            l.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum::<u64>();
-    }
     let existing = ModProfile::list(data);
     let mut kept_profiles = Vec::new();
-    for p in &plan.profiles {
+    let mut write = |p: &ModProfile| -> Result<(), String> {
         // Names in any case: Windows and macOS file systems ignore it.
         let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
         if there && !replace_profile(&p.name) {
             kept_profiles.push(p.name.clone());
-            continue;
-        }
-        if there {
+        } else if there {
             p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
         } else if !p.save_new(data).map_err(|e| format!("profile {}: {e}", p.name))? {
             // Made by someone else since the list was read: theirs.
             kept_profiles.push(p.name.clone());
         }
+        Ok(())
+    };
+    // The profiles still to write, each after the last of its layers.
+    let mut waiting: Vec<&ModProfile> = plan.profiles.iter().collect();
+    let mut write_ready = |to_come: &[PlannedLayer]| -> Result<(), String> {
+        let (wait, ready): (Vec<_>, Vec<_>) = std::mem::take(&mut waiting)
+            .into_iter()
+            .partition(|p| to_come.iter().any(|l| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name))));
+        waiting = wait;
+        ready.into_iter().try_for_each(&mut write)
+    };
+    let mut kept = Vec::new();
+    let mut bytes_copied = 0;
+    for (i, l) in plan.layers.iter().enumerate() {
+        restore_interrupted(&mods_dir, &l.name)?;
+        if layer_dir(&mods_dir, &l.name).is_some() && !replace_layer(&l.name) {
+            kept.push(l.name.clone());
+        } else {
+            copy_layer(l, &mods_dir, meter)?;
+            bytes_copied += l.bytes();
+        }
+        write_ready(&plan.layers[i + 1..])?;
     }
+    write_ready(&[])?;
     Ok(ImportReport {
         layers: plan.layers.iter().map(|l| l.name.clone()).collect(),
         profiles: plan.profiles.iter().map(|p| p.name.clone()).collect(),
@@ -821,15 +849,15 @@ mod tests {
         for rel in ["Sounds/a.uax", "System/B.u"] {
             l.add(&pack.join(rel), Path::new(rel), &mut Vec::new());
         }
-        copy_layer(&l, &data).unwrap();
+        copy_layer(&l, &data, &mut Meter::new(&mut |_| true)).unwrap();
         put(&data, "x/mine.txt", "mine");
         let record = fs::read(data.join("x.source.json")).unwrap();
         // Cut short, and as long as it should be but another package.
         for (file, bytes) in [("a.uax", b"sou".to_vec()), ("B.u", package(2, 5, 412, 300))] {
-            let copy = |src: &Path, dst: &Path| {
-                if src.ends_with(file) { fs::write(dst, &bytes).map(|()| 5) } else { fs::copy(src, dst) }
+            let mut copy = |src: &Path, dst: &Path| {
+                if src.ends_with(file) { fs::write(dst, &bytes) } else { fs::copy(src, dst).map(drop) }
             };
-            let e = copy_layer_with(&l, &data, &copy).unwrap_err();
+            let e = copy_layer_with(&l, &data, &mut copy).unwrap_err();
             assert!(e.contains(file), "{e}");
             assert!(data.join("x/mine.txt").is_file(), "the old layer is still there");
             assert_eq!(fs::read(data.join("x.source.json")).unwrap(), record);

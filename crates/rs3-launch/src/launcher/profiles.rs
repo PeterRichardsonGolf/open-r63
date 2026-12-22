@@ -27,7 +27,9 @@ use crate::modimport::{
     ImportPlan, ImportReport, PlannedLayer, import_plan, layer_dir, restore_interrupted,
 };
 use crate::modprofile::{ModProfile, valid_name};
-use crate::setup::copy::{FileId, check_copy, child_ci, copy_missing, same_bytes, write_whole};
+use crate::setup::copy::{
+    FileId, Meter, Progress, check_copy, child_ci, copy_missing, same_bytes, write_whole,
+};
 use crate::setup::run::{STEAM_PREFIX, layers_named};
 use crate::setup::state::{SetupState, strip_verbatim};
 
@@ -1178,7 +1180,7 @@ impl SourceRecord {
     }
 
     /// Every file of the record is in the folder `layer` as it was recorded.
-    fn holds(&self, layer: &Path) -> bool {
+    pub(crate) fn holds(&self, layer: &Path) -> bool {
         self.files
             .iter()
             .all(|f| find_in(layer, &f.path).is_ok_and(|p| is_as_recorded(&p, &f.id)))
@@ -1234,14 +1236,20 @@ fn find_in(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// Copies `src` (known as `id`) to `dst`, checked, in one step. What is at `dst` moves to `kept`
 /// or, when that is taken, beside it; returns where.
-fn put_file(src: &Path, dst: &Path, id: &FileId, kept: &Path) -> Result<Option<PathBuf>, String> {
+fn put_file(
+    src: &Path,
+    dst: &Path,
+    id: &FileId,
+    kept: &Path,
+    meter: &mut Meter<'_>,
+) -> Result<Option<PathBuf>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dir = dst.parent().unwrap_or(dst);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let part = dir.join(format!(".{}.repairing", file_name(dst)));
     let _ = std::fs::remove_file(&part);
-    let put = || {
-        std::fs::copy(src, &part).map_err(|e| io(src, e))?;
+    let mut put = || {
+        meter.copy(src, &part).map_err(|e| io(src, e))?;
         check_copy(&part, id).map_err(|e| io(dst, e))?;
         let ext = kept
             .extension()
@@ -1301,10 +1309,12 @@ pub fn repair(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
     if todo.is_empty() && !report.unchecked.is_empty() {
         return Err(RepairError::SourceGone);
     }
+    let mut always = |_: Progress<'_>| true;
+    let mut meter = Meter::new(&mut always);
     for (src, dst, id, kept) in todo {
         report
             .kept
-            .extend(put_file(&src, &dst, &id, &kept).map_err(RepairError::Io)?);
+            .extend(put_file(&src, &dst, &id, &kept, &mut meter).map_err(RepairError::Io)?);
         report.copied.push(dst);
     }
     Ok(report)
@@ -1313,7 +1323,17 @@ pub fn repair(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
 /// Brings the layer that is there up to the planned one, as a repair does: copies missing and
 /// changed files, moves the ones they replace to `<data>/kept/`, and leaves the rest alone.
 /// Returns the bytes copied.
-pub(crate) fn refresh_layer(data: &Path, layer: &PlannedLayer) -> Result<u64, String> {
+pub(crate) fn refresh_layer(
+    data: &Path,
+    layer: &PlannedLayer,
+    meter: &mut Meter<'_>,
+) -> Result<u64, String> {
+    meter.layer(&layer.name);
+    fill_layer(data, layer, meter)
+        .inspect_err(|_| meter.look_at(layer.files.iter().map(|f| f.src.as_path())))
+}
+
+fn fill_layer(data: &Path, layer: &PlannedLayer, meter: &mut Meter<'_>) -> Result<u64, String> {
     let mods = data.join("mods");
     let dir = layer_dir(&mods, &layer.name).unwrap_or_else(|| mods.join(&layer.name));
     let record = SourceRecord::of(layer)?;
@@ -1324,6 +1344,7 @@ pub(crate) fn refresh_layer(data: &Path, layer: &PlannedLayer) -> Result<u64, St
         let dst = find_in(&dir, &known.path)?;
         let there = dst.symlink_metadata().is_ok_and(|m| m.is_file());
         if there && same_bytes(&f.src, &dst) {
+            meter.skip(known.id.size);
             continue;
         }
         put_file(
@@ -1331,6 +1352,7 @@ pub(crate) fn refresh_layer(data: &Path, layer: &PlannedLayer) -> Result<u64, St
             &dst,
             &known.id,
             &kept_path(data, &layer.name, &known.path),
+            meter,
         )?;
         bytes += known.id.size;
     }

@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use rs3_launch::setup::run::{Ask, SetupReport, run_setup};
+use rs3_launch::setup::run::{Ask, Part, Progress, SetupReport, run_setup};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::steam::{find_installs, steam_roots};
 use rs3_launch::setup::stocklist::StockList;
@@ -146,12 +146,43 @@ pub fn run(game: Option<PathBuf>, yes: bool) -> Result<ExitCode, String> {
     };
     println!("Checking {} ...", game.display());
     let stock = StockList::load_builtin();
-    let report = run_setup(&game, &data, &stock, &mut |a| prompt.answer(a))?;
+    // A line that is written over, so only for a terminal.
+    let mut copying = Copying::default();
+    let mut progress = |p: Progress<'_>| {
+        if let Some(line) = copying.line(p).filter(|_| std::io::stdout().is_terminal()) {
+            print!("\r{line}");
+            let _ = std::io::stdout().flush();
+        }
+        true
+    };
+    let result = run_setup(&game, &data, &stock, Part::All, &mut |a| prompt.answer(a), &mut progress);
+    if copying.shown.is_some() && std::io::stdout().is_terminal() {
+        println!();
+    }
+    let report = result.map_err(|e| e.to_string())?;
     let shown = SetupState::load(&data).map(|s| s.game_dir).unwrap_or(game);
     for line in report_lines(&shown, &data, &report) {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// How far the copy of the mod files is, for a line of the terminal.
+#[derive(Default)]
+struct Copying {
+    /// The percentage said last.
+    shown: Option<u64>,
+}
+
+impl Copying {
+    /// The line, when it says something new.
+    fn line(&mut self, p: Progress<'_>) -> Option<String> {
+        let percent = p.bytes_done.min(p.bytes) * 100 / p.bytes.max(1);
+        if self.shown.replace(percent) == Some(percent) {
+            return None;
+        }
+        Some(format!("Copying mod files: {percent}% of {}   ", size_text(p.bytes)))
+    }
 }
 
 /// The game folder when `--game` is not given: the last setup's, else Steam's install (a choice
@@ -258,6 +289,12 @@ fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
     }
     if !r.profiles_made.is_empty() {
         out.push(format!("Mod profiles made: {}.", r.profiles_made.join(", ")));
+    }
+    if !r.left_out.is_empty() {
+        out.push(format!(
+            "Not made again, because you renamed or removed them: {}. An import brings them back.",
+            r.left_out.join(", ")
+        ));
     }
     if !r.profiles_refreshed.is_empty() {
         out.push(format!("Mod profiles copied again: {}.", r.profiles_refreshed.join(", ")));
@@ -433,6 +470,25 @@ mod tests {
         r.copies.skipped_existing = (0..25).map(|i| PathBuf::from(format!("/d/overlay/Save/{i}"))).collect();
         let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
         assert!(text.contains("... and 5 more"), "{text}");
+    }
+
+    #[test]
+    fn the_copy_says_each_percentage_once() {
+        let mut c = Copying::default();
+        let at = |bytes_done| Progress { bytes_done, bytes: 4_000_000_000, ..Progress::default() };
+        assert_eq!(c.line(at(0)).unwrap().trim(), "Copying mod files: 0% of 4.0 GB");
+        assert_eq!(c.line(at(1_000)), None);
+        assert_eq!(c.line(at(1_800_000_000)).unwrap().trim(), "Copying mod files: 45% of 4.0 GB");
+        // A file that grew since it was planned.
+        assert!(c.line(at(5_000_000_000)).unwrap().contains("100%"));
+        assert_eq!(c.line(Progress::default()).unwrap().trim(), "Copying mod files: 0% of under 1 MB");
+    }
+
+    #[test]
+    fn the_report_names_what_was_left_out() {
+        let r = SetupReport { left_out: vec!["zombies".into()], ..SetupReport::default() };
+        let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
+        assert!(text.contains("you renamed or removed them: zombies."), "{text}");
     }
 
     #[test]
