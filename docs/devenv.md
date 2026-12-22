@@ -419,6 +419,23 @@ found`).
   2.43) and lists the offending symbols. Run it on every build you copy to another machine. If a new symbol appears, find the crate that calls it
   (`grep -rn` in `$CARGO_HOME/registry/src`; `CARGO_HOME` defaults to `$HOME/.cargo`) and pin it the same way, or avoid the call.
 
+## Release archives
+
+`.github/workflows/release.yml` builds the Linux and Windows downloads. A pushed tag `v*` makes a
+draft pre-release; a manual run only keeps the files as artifacts. The tag must be `v` + the version
+of `crates/rs3-tools`. The same steps by hand:
+
+    cargo build --release --locked -p rs3-tools --features steam-controller-bundled
+    tools/release/package.sh linux-x64 v0.1.0 target/release/rs3 dist
+
+`package.sh` allows glibc 2.35 at most, so a build from a newer system is refused; the workflow
+builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through. For
+Windows, add `--target x86_64-pc-windows-gnu` (needs mingw-w64, and
+`CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc`) and pass `windows-x64`.
+
+`tools/third-party-licenses.py` collects the licence texts. When it fails for a new crate that ships
+no licence file, add the project's own text as `tools/release/licenses/<crate>.txt`.
+
 ## Tracing sound and capturing movies
 
 - `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play`.
