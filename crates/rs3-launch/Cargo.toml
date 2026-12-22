@@ -10,6 +10,8 @@ description = "Launches Raven Shield translated: a replica of RavenShield.exe's 
 [features]
 # Steam Controller input through SDL3 (needs the system libSDL3 at build and run time).
 steam-controller = ["rs3-pad/sdl"]
+# The same, with SDL3 built from source and linked in (release builds).
+steam-controller-bundled = ["steam-controller", "rs3-pad/steam-controller-bundled"]
 
 [dependencies]
 x86-jit = { path = "../x86-jit" }

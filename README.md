@@ -44,6 +44,10 @@ You need your own copy of the game at version 1.60, build 412. The Steam version
 
 This project ships no game files and does not help with unofficial copies.
 
+## Download
+
+There is no download yet: today you build Open-R63 from source (next section). When pre-releases for Linux and Windows are ready, they will appear on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases). The `README.txt` inside each one says how to start.
+
 ## Build and run
 
 **You need:**
@@ -86,6 +90,8 @@ target/release/rs3 play --profile <name>
 cargo build --release --features steam-controller
 target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoomed
 ```
+
+Without a system SDL3, use `--features steam-controller-bundled` instead: it builds SDL3 from source (needs `cmake`, a C compiler, and the X11 and udev development files) and links it in.
 
 ## Features beyond the original
 

@@ -157,7 +157,8 @@ pub fn advice(p: &Presence) -> Option<String> {
         ),
         Presence::Blocked(k, n) => Some(format!(
             "Steam Controller ({}) found at {} but this user cannot open it. Install \
-             tools/udev/70-rs3-steam-controller.rules into /etc/udev/rules.d, run \
+             70-rs3-steam-controller.rules (in the release folder, or tools/udev in the \
+             source) into /etc/udev/rules.d, run \
              `udevadm control --reload && udevadm trigger`, and replug the pad.",
             k.label(),
             n.display()
