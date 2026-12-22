@@ -21,7 +21,7 @@ Open-R63 is compatible with the Rainbow Six 3 Community Edition pack, set up per
 
 Known gaps, checked against the code on 2026-12-11:
 
-- The pack's `.asi` plugins (R6ActiveRagdoll, R6TeammateCollision) are not loaded. A built-in version of the teammate collision rule is planned.
+- The pack's `.asi` plugin (R6TeammateCollision) is not loaded. A built-in version of the teammate collision rule is planned.
 - The pack's `Mods/RavenShield.mod` is not part of the base profile, so the plain Raven Shield mod uses the stock game's `RavenShield.mod`, without the pack's additions (OpenRVS beacon, BloodSplats, RealSmoke and others).
 - Some mods (Zombies, Merc2, ModU, Iron Wrath 2) each run as their own mod profile (`--profile <name>`), not from the in-game Mods menu.
 - The pack's Discord Rich Presence (its `wsock32.dll` proxy) is not loaded.
