@@ -295,24 +295,29 @@ pub fn run_setup_in(
     let mut folder = classify(game, stock)?;
     let game_c = game.canonicalize().map_err(|e| format!("{}: {e}", game.display()))?;
     let game_dir = strip_verbatim(&game_c);
-    let mut state = SetupState::load(data).unwrap_or_else(|| SetupState::new(game_dir.clone()));
-    if state.game_dir != game_dir {
-        // Another folder: what the player confirmed was about the old one.
-        state = SetupState {
-            update_check: state.update_check,
-            declined_packs: std::mem::take(&mut state.declined_packs),
-            save_sources: std::mem::take(&mut state.save_sources),
-            setup_layers: std::mem::take(&mut state.setup_layers),
-            ..SetupState::new(game_dir)
-        };
-    }
-    let packs: Vec<PathBuf> = find_pack_folders(&game_c, &library_of(&game_c))
-        .into_iter()
-        .filter(|p| !state.declined_packs.contains(p))
-        .collect();
+    let load = || {
+        let mut state = SetupState::load(data).unwrap_or_else(|| SetupState::new(game_dir.clone()));
+        if state.game_dir != game_dir {
+            // Another folder: what the player confirmed was about the old one.
+            state = SetupState {
+                update_check: state.update_check,
+                declined_packs: std::mem::take(&mut state.declined_packs),
+                save_sources: std::mem::take(&mut state.save_sources),
+                setup_layers: std::mem::take(&mut state.setup_layers),
+                ..SetupState::new(game_dir.clone())
+            };
+        }
+        state
+    };
+    let mut packs = find_pack_folders(&game_c, &library_of(&game_c));
+    let declined = load().declined_packs;
+    packs.retain(|p| !declined.contains(p));
     // Before anything is written.
     guard_data(data, &game_c, &packs)?;
     let _lock = begin(data)?;
+    // Again now that nothing else changes it: taking the lock may have finished a rename.
+    let mut state = load();
+    packs.retain(|p| !state.declined_packs.contains(p));
 
     let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
     let mut asker = Asker { answer, asks: Vec::new() };
@@ -976,6 +981,18 @@ mod tests {
         let pack = make_pack(&f.lib, "CE");
         assert!(import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap_err().contains("running"));
         assert!(!f.data.join("mods").exists() && !SetupState::path(&f.data).exists());
+    }
+
+    #[test]
+    fn setup_reads_its_state_after_finishing_an_interrupted_rename() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        let saves = SetupState::load(&f.data).unwrap().save_sources["zombies"].clone();
+        write(&f.data, ".renaming.json", br#"{"from":"zombies","to":"undead"}"#);
+        run(&f, &mut yes);
+        assert!(ModProfile::list(&f.data).contains(&"undead".to_string()));
+        assert_eq!(SetupState::load(&f.data).unwrap().save_sources.get("undead"), Some(&saves));
     }
 
     #[test]

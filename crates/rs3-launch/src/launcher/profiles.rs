@@ -6,7 +6,8 @@
 //! and files inside the data folder. Each writes down its renames first, and the profile file is
 //! renamed first when removing and last when restoring. So wherever a crash stops them, the
 //! profile is either still in use or in the list of removed ones, and the next change of any
-//! profile finishes the rest.
+//! profile finishes the rest. What is read back is checked: a name or a path that could leave the
+//! data folder makes the file count as unreadable, and nothing is moved.
 //!
 //! **Source records** (`<data>/mods/<layer>.source.json`) say which folder a layer was copied
 //! from and what each file was: its path, size and, for a package, GUID.
@@ -15,7 +16,7 @@
 //! while the game is running.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -42,6 +43,8 @@ const RENAMING: &str = ".renaming.json";
 
 const KEEP_DAYS: u64 = 30;
 const DAY: u64 = 24 * 60 * 60;
+/// 2026-01-01. A profile removed before this was removed under a clock that was not set.
+const FIRST_REMOVAL: u64 = 20_454 * DAY;
 
 /// Why a profile was not renamed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +103,9 @@ pub enum Newer {
 pub(crate) fn begin(data: &Path) -> Result<GameLock, String> {
     let lock = GameLock::take(data)
         .map_err(|e| format!("{}: {e}", data.display()))?
-        .ok_or("The game is running. Quit it first, then try again.")?;
+        .ok_or(
+            "The game is running, or its files are being changed. Try again when that is done.",
+        )?;
     settle(data);
     Ok(lock)
 }
@@ -109,7 +114,9 @@ pub(crate) fn begin(data: &Path) -> Result<GameLock, String> {
 /// written down for the next time.
 fn settle(data: &Path) {
     let journal = data.join(RENAMING);
-    if let Some(r) = read_json::<Renaming>(&journal) {
+    if let Some(r) = read_json::<Renaming>(&journal)
+        && valid_name(&r.from).and(valid_name(&r.to)).is_ok()
+    {
         let _ = finish_rename(data, &r);
     }
     for (dir, entry) in entries(data) {
@@ -135,8 +142,16 @@ fn settle(data: &Path) {
 /// A rename inside the data folder: from and to, relative to it.
 type Move = (PathBuf, PathBuf);
 
+/// Whether both ends of a rename that was read from a file are inside the data folder.
+fn stays_inside(m: &Move) -> bool {
+    let inside = |p: &Path| {
+        p.components().next().is_some() && p.components().all(|c| matches!(c, Component::Normal(_)))
+    };
+    inside(&m.0) && inside(&m.1)
+}
+
 /// Does the renames in order, leaving out those already done (nothing at `from`). On an error
-/// it puts back what it had moved.
+/// it puts back what it had moved, last first, as far as that goes.
 fn move_all(data: &Path, moves: &[Move]) -> Result<(), String> {
     let mut done = Vec::new();
     for (from, to) in moves {
@@ -145,9 +160,7 @@ fn move_all(data: &Path, moves: &[Move]) -> Result<(), String> {
             Ok(true) => done.push((from, to)),
             Ok(false) => {}
             Err(e) => {
-                for (from, to) in done.iter().rev() {
-                    let _ = move_one(to, from);
-                }
+                roll_back(&done);
                 return Err(e);
             }
         }
@@ -155,13 +168,22 @@ fn move_all(data: &Path, moves: &[Move]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts back what was moved, last first. It stops at the first that cannot go back, so the
+/// profile file, which a removal moves first, goes back only after everything else has.
+fn roll_back(done: &[Move]) {
+    for (from, to) in done.iter().rev() {
+        if move_one(to, from).is_err() {
+            break;
+        }
+    }
+}
+
 fn move_back(data: &Path, moves: &[Move]) {
-    let back: Vec<Move> = moves
+    let done: Vec<Move> = moves
         .iter()
-        .rev()
-        .map(|(from, to)| (to.clone(), from.clone()))
+        .map(|(from, to)| (data.join(from), data.join(to)))
         .collect();
-    let _ = move_all(data, &back);
+    roll_back(&done);
 }
 
 /// Renames `from` to `to`, never over something. Returns whether there was something to rename.
@@ -201,6 +223,15 @@ fn exists(p: &Path) -> bool {
 /// A folder that is not a link.
 fn real_dir(p: &Path) -> bool {
     p.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// Something is there under exactly this name, on a disk that ignores case too.
+fn is_spelled(p: &Path) -> bool {
+    let dir = p.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    dir.into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| Some(e.file_name().as_os_str()) == p.file_name())
 }
 
 fn canonical(p: &Path) -> Option<PathBuf> {
@@ -313,9 +344,22 @@ fn layer_taken(mods: &Path, name: &str) -> bool {
 /// The profile, with every layer name checked to stay inside `mods/`.
 fn open_profile(data: &Path, name: &str) -> Result<ModProfile, String> {
     let p = ModProfile::load(data, name)?;
-    for l in &p.layers {
-        valid_name(l).map_err(|e| format!("profile {name}: layer {e}"))?;
-    }
+    check_names(&p)?;
+    Ok(p)
+}
+
+/// The profile's own name and its layers' can be used as file names.
+fn check_names(p: &ModProfile) -> Result<(), String> {
+    valid_name(&p.name).map_err(|e| format!("profile {e}"))?;
+    p.layers
+        .iter()
+        .try_for_each(|l| valid_name(l).map_err(|e| format!("profile {}: layer {e}", p.name)))
+}
+
+/// A profile file that is not in its usual place or has another name in it.
+fn read_profile(file: &Path) -> Result<ModProfile, String> {
+    let p: ModProfile = read_json(file).ok_or_else(|| format!("cannot read {}", file.display()))?;
+    check_names(&p)?;
     Ok(p)
 }
 
@@ -387,9 +431,10 @@ pub fn rename(data: &Path, from: &str, to: &str) -> Result<(), RenameError> {
 fn finish_rename(data: &Path, r: &Renaming) -> Result<(), String> {
     let moves = rename_moves(r);
     let file = data.join(profile_file(&r.to));
-    let done = move_all(data, &moves).and_then(|()| {
-        let mut p: ModProfile =
-            read_json(&file).ok_or_else(|| format!("cannot read {}", file.display()))?;
+    let old = data.join(profile_file(&r.from));
+    let profile = read_profile(if exists(&old) { &old } else { &file });
+    let done = profile.and_then(|mut p| {
+        move_all(data, &moves)?;
         p.name = r.to.clone();
         p.save(data).map_err(|e| {
             move_back(data, &moves);
@@ -403,7 +448,8 @@ fn finish_rename(data: &Path, r: &Renaming) -> Result<(), String> {
             }
         });
     }
-    if done.is_ok() || data.join(profile_file(&r.from)).exists() || !file.exists() {
+    // Not while something still has the new name: the next change goes on from there.
+    if done.is_ok() || !moves.iter().any(|(_, to)| is_spelled(&data.join(to))) {
         let _ = std::fs::remove_file(data.join(RENAMING));
     }
     done
@@ -417,6 +463,9 @@ struct Entry {
     name: String,
     /// Seconds since 1970.
     when: u64,
+    /// When a purge first saw it 30 days old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_since: Option<u64>,
     step: Step,
     layers: Vec<EntryLayer>,
     /// The profile's `SetupState::save_sources`.
@@ -460,6 +509,23 @@ fn holding(data: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The entry in `dir`; none when it cannot be read or says something that could leave the data
+/// folder.
+fn read_entry(dir: &Path) -> Option<Entry> {
+    let e: Entry = read_json(&dir.join(ENTRY))?;
+    let moves_ok = |moves: &[Move]| moves.iter().all(stays_inside);
+    let step_ok = match &e.step {
+        Step::Removing { moves } => moves_ok(moves),
+        Step::Removed => true,
+        Step::Restoring { was, new, moves } => {
+            moves_ok(moves) && check_names(was).and(check_names(new)).is_ok()
+        }
+    };
+    let names_ok =
+        valid_name(&e.name).is_ok() && e.layers.iter().all(|l| valid_name(&l.name).is_ok());
+    (step_ok && names_ok).then_some(e)
+}
+
 /// The entries of the holding folder. A link is not one.
 fn entries(data: &Path) -> Vec<(PathBuf, Entry)> {
     let Ok(dir) = holding(data) else {
@@ -468,7 +534,7 @@ fn entries(data: &Path) -> Vec<(PathBuf, Entry)> {
     folders(&dir)
         .into_iter()
         .filter(|d| real_dir(d) && !file_name(d).starts_with('.'))
-        .filter_map(|d| read_json(&d.join(ENTRY)).map(|e| (d, e)))
+        .filter_map(|d| read_entry(&d).map(|e| (d, e)))
         .collect()
 }
 
@@ -479,10 +545,14 @@ fn find_entry(data: &Path, r: &Removed) -> Result<(PathBuf, Entry), String> {
         .ok_or_else(|| format!("{} is not among the removed profiles any more", r.name))
 }
 
-/// Takes away an entry whose files have all moved out. Anything else in it stays.
+/// Takes away an entry whose files have all moved out. With anything else in it, it stays.
 fn drop_entry(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(ENTRY));
     let _ = std::fs::remove_dir(dir.join("mods"));
+    let rest = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    if rest.filter(|e| e.file_name() != ENTRY).count() > 0 {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(ENTRY));
     let _ = std::fs::remove_dir(dir);
     if let Some(holding) = dir.parent() {
         let _ = std::fs::remove_dir(holding);
@@ -520,34 +590,72 @@ fn layer_moves(data: &Path, layer: &Path, to_mods: &Path, name: &str) -> Vec<Mov
 }
 
 /// Moves the profile `name` to the removed ones, with its overlay and the layers no other
-/// profile uses. `keep_plans` first copies its plans into vanilla's, replacing none.
-pub fn remove(data: &Path, name: &str, keep_plans: bool, now: SystemTime) -> Result<(), String> {
+/// profile uses. `keep_plans` first copies its plans into vanilla's, replacing none. Returns the
+/// plans vanilla did not get (paths in the plan folder): it has another one of that name, or
+/// they are links.
+pub fn remove(
+    data: &Path,
+    name: &str,
+    keep_plans: bool,
+    now: SystemTime,
+) -> Result<Vec<String>, String> {
     let _lock = begin(data)?;
     if is_vanilla(name) {
         return Err("Vanilla is built in and cannot be removed.".into());
     }
     let p = open_profile(data, name)?;
+    let mut left_out = Vec::new();
     if keep_plans {
-        copy_save_folder(
-            data,
-            &p.overlay_dir(data),
-            &ModProfile::vanilla().overlay_dir(data),
-            "Plan",
-        )?;
+        let vanilla = ModProfile::vanilla().overlay_dir(data);
+        left_out = copy_save_folder(data, &p.overlay_dir(data), &vanilla, "Plan")?;
     }
-    remove_locked(data, name, now, &[]).map(drop)
+    remove_locked(data, name, now, &[])?;
+    Ok(left_out)
 }
 
-/// Copies what is missing of `Save/<part>` from one overlay to another.
-fn copy_save_folder(data: &Path, from: &Path, to: &Path, part: &str) -> Result<(), String> {
+/// Copies what is missing of `Save/<part>` from one overlay to another. Returns what was left
+/// out, as paths in that folder: files that differ from the ones there, and links.
+fn copy_save_folder(
+    data: &Path,
+    from: &Path,
+    to: &Path,
+    part: &str,
+) -> Result<Vec<String>, String> {
     let folder = |overlay: &Path| {
         let save = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
         child_ci(&save, part).unwrap_or_else(|| save.join(part))
     };
     let (from, to) = (folder(from), folder(to));
-    copy_missing(&from, &to, data)
-        .map(drop)
-        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
+    let report = copy_missing(&from, &to, data)
+        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;
+    let mut out: Vec<String> = report
+        .skipped_existing
+        .iter()
+        .map(|p| {
+            p.strip_prefix(&to)
+                .map_or_else(|_| p.display().to_string(), slashed)
+        })
+        .collect();
+    links_in(&from, Path::new(""), &mut out);
+    Ok(out)
+}
+
+/// The links under `root` at `rel`, itself included, as paths in `root`.
+fn links_in(root: &Path, rel: &Path, out: &mut Vec<String>) {
+    let at = root.join(rel);
+    let Ok(m) = at.symlink_metadata() else { return };
+    if m.is_symlink() {
+        let name = if rel.as_os_str().is_empty() {
+            at.display().to_string()
+        } else {
+            slashed(rel)
+        };
+        out.push(name);
+    } else if m.is_dir() {
+        for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            links_in(root, &rel.join(e.file_name()), out);
+        }
+    }
 }
 
 /// [`remove`] with the lock held. The layers named in `also_used` stay in `mods/` too.
@@ -602,11 +710,14 @@ fn start_remove(
             moves.extend(layer_moves(data, &at, &dir.join("mods"), &file_name(&at)));
         }
     }
-    moves.push((overlay_folder(name), inside.join(OVERLAY)));
+    if exists(&data.join(overlay_folder(name))) {
+        moves.push((overlay_folder(name), inside.join(OVERLAY)));
+    }
     let save_sources = SetupState::load(data).and_then(|s| s.save_sources.get(name).cloned());
     let entry = Entry {
         name: name.into(),
         when,
+        old_since: None,
         step: Step::Removing { moves },
         layers,
         save_sources,
@@ -624,7 +735,8 @@ fn finish_remove(data: &Path, dir: &Path, mut entry: Entry) -> Result<(), String
         write_json(&dir.join(ENTRY), &entry).inspect_err(|_| move_back(data, &moves))
     });
     if let Err(e) = done {
-        if !dir.join(PROFILE).exists() {
+        // Only when all of it went back. Else the entry keeps its renames to go on with.
+        if !exists(&dir.join(PROFILE)) {
             drop_entry(dir);
         }
         return Err(e);
@@ -660,7 +772,11 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
     out
 }
 
+/// How many days ago it was removed; 0 when that time cannot be right.
 fn days_since(e: &Entry, now: SystemTime) -> u64 {
+    if e.when < FIRST_REMOVAL {
+        return 0;
+    }
     seconds(now).saturating_sub(e.when) / DAY
 }
 
@@ -715,9 +831,14 @@ pub fn restore(data: &Path, r: &Removed) -> Result<String, String> {
 }
 
 fn restore_locked(data: &Path, dir: &Path) -> Result<String, String> {
-    let entry: Entry =
-        read_json(&dir.join(ENTRY)).ok_or_else(|| format!("cannot read {}", dir.display()))?;
-    let (name, entry) = start_restore(data, dir, entry)?;
+    let entry = read_entry(dir).ok_or_else(|| format!("cannot read {}", dir.display()))?;
+    let (name, entry) = match &entry.step {
+        // It stopped half-way: it goes on, with the names it had picked.
+        Step::Restoring { new, .. } => (new.name.clone(), entry),
+        Step::Removed => start_restore(data, dir, entry)?,
+        // Some of it is still where it was, and `begin` could not move it.
+        Step::Removing { .. } => return Err(half_moved(&entry)),
+    };
     finish_restore(data, dir, entry)?;
     Ok(name)
 }
@@ -725,8 +846,7 @@ fn restore_locked(data: &Path, dir: &Path) -> Result<String, String> {
 /// Picks the names and writes them and the renames down.
 fn start_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(String, Entry), String> {
     let file = dir.join(PROFILE);
-    let was: Box<ModProfile> =
-        read_json(&file).ok_or_else(|| format!("cannot read {}", file.display()))?;
+    let was = Box::new(read_profile(&file)?);
     let mods = data.join("mods");
     let others = entries(data);
     let name = free_name(&entry.name, "restored", &|n| profile_taken(data, n));
@@ -758,7 +878,9 @@ fn start_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(String, E
         }
     }
     let inside = dir.strip_prefix(data).unwrap_or(dir);
-    moves.push((inside.join(OVERLAY), overlay_folder(&name)));
+    if exists(&dir.join(OVERLAY)) {
+        moves.push((inside.join(OVERLAY), overlay_folder(&name)));
+    }
     // The profile file goes last: until then the profile is a removed one.
     moves.push((inside.join(PROFILE), profile_file(&name)));
     entry.step = Step::Restoring { was, new, moves };
@@ -766,7 +888,8 @@ fn start_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(String, E
     Ok((name, entry))
 }
 
-/// Does the renames. On an error the profile is among the removed ones again.
+/// Does the renames. On an error the profile is among the removed ones again. When not all of it
+/// could go back there, the entry keeps its renames to go on with.
 fn finish_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(), String> {
     let Step::Restoring { was, new, moves } = std::mem::replace(&mut entry.step, Step::Removed)
     else {
@@ -783,7 +906,9 @@ fn finish_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(), Strin
         if rewrite {
             let _ = write_json(&file, &was);
         }
-        let _ = write_json(&dir.join(ENTRY), &entry);
+        if moves.iter().all(|(from, _)| exists(&data.join(from))) {
+            let _ = write_json(&dir.join(ENTRY), &entry);
+        }
         return Err(e);
     }
     // A shared layer that is nowhere any more: with its record, a repair can make it again.
@@ -805,19 +930,51 @@ fn finish_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(), Strin
 /// Deletes a removed profile for good.
 pub fn delete_now(data: &Path, r: &Removed) -> Result<(), String> {
     let _lock = begin(data)?;
-    let (dir, _) = find_entry(data, r)?;
+    let (dir, entry) = find_entry(data, r)?;
+    if !matches!(entry.step, Step::Removed) {
+        return Err(half_moved(&entry));
+    }
     delete_entry(data, &dir)
 }
 
-/// Deletes the profiles removed 30 days ago or earlier. While the game runs it does nothing.
+fn half_moved(e: &Entry) -> String {
+    format!(
+        "Some files of {} could not be moved yet. Close programs that use them and try again.",
+        e.name
+    )
+}
+
+/// Deletes the profiles removed 30 days ago or earlier, and does nothing while the game runs. A
+/// wrong clock must not delete anything, so the first purge that sees one that old only notes the
+/// time, and one a day or more later deletes it if it is still that old.
 pub fn purge_old(data: &Path, now: SystemTime) {
-    if !real_dir(&data.join(HOLDING)) {
+    if !real_dir(&data.join(HOLDING)) && !exists(&data.join(RENAMING)) {
         return;
     }
     let Ok(_lock) = begin(data) else { return };
-    for (dir, e) in entries(data) {
-        if days_since(&e, now) >= KEEP_DAYS {
-            let _ = delete_entry(data, &dir);
+    let today = seconds(now);
+    for (dir, mut e) in entries(data) {
+        if !matches!(e.step, Step::Removed) {
+            continue;
+        }
+        let before = (e.when, e.old_since);
+        if e.when < FIRST_REMOVAL {
+            (e.when, e.old_since) = (today, None);
+        } else if days_since(&e, now) < KEEP_DAYS {
+            e.old_since = None;
+        } else {
+            match e.old_since {
+                None => e.old_since = Some(today),
+                Some(seen) if seen > today => e.old_since = None,
+                Some(seen) if today - seen >= DAY => {
+                    let _ = delete_entry(data, &dir);
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
+        if (e.when, e.old_since) != before {
+            let _ = write_json(&dir.join(ENTRY), &e);
         }
     }
 }
@@ -1443,7 +1600,7 @@ mod tests {
     }
 
     fn at_day(day: u64) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(20_000 * DAY + day * DAY)
+        UNIX_EPOCH + Duration::from_secs(20_600 * DAY + day * DAY)
     }
 
     /// A game folder, a pack folder and a data folder.
@@ -1981,7 +2138,7 @@ mod tests {
     // ---- delete
 
     #[test]
-    fn a_removed_profile_stays_29_days_and_goes_after_30() {
+    fn a_removed_profile_goes_a_day_after_it_was_first_seen_30_days_old() {
         let d = two_profiles();
         let data = d.path();
         remove(data, "zombies", false, at_day(0)).unwrap();
@@ -1995,19 +2152,259 @@ mod tests {
         assert_eq!(days(2), [30, 28]);
         purge_old(data, at_day(29));
         assert_eq!(days(29), [3, 1]);
+        // 30 days: seen, and seen again too early.
         purge_old(data, at_day(30));
-        assert_eq!(days(30), [2]);
+        purge_old(data, at_day(31) - Duration::from_secs(1));
+        assert_eq!(days(30), [2, 0]);
+        assert_eq!(days(40), [0, 0], "never below 0");
+        purge_old(data, at_day(31));
+        assert_eq!(days(31), [1]);
         assert_eq!(removed(data)[0].name, "merc");
+        let left = tree(data);
         assert!(
-            tree(data)
-                .keys()
+            left.keys()
                 .all(|p| !p.to_string_lossy().contains("zombies")),
             "{:?}",
-            tree(data).keys()
+            left.keys()
         );
-        // A clock set back does not delete anything or give more than 30 days.
+    }
+
+    #[test]
+    fn a_wrong_clock_deletes_nothing() {
+        let d = two_profiles();
+        let data = d.path();
+        remove(data, "zombies", false, at_day(0)).unwrap();
+        // Far ahead once, then right again: the mark of the first does not count.
+        purge_old(data, at_day(9000));
+        purge_old(data, at_day(5));
+        assert_eq!(removed_at(data, at_day(5))[0].days_left, 25);
+        purge_old(data, at_day(30));
+        assert_eq!(removed(data).len(), 1, "marked anew");
+        // Old enough, but the mark lies ahead.
+        purge_old(data, at_day(20));
+        purge_old(data, at_day(9000));
+        purge_old(data, at_day(40));
+        purge_old(data, at_day(41));
+        assert_eq!(removed(data).len(), 1);
         purge_old(data, UNIX_EPOCH);
         assert_eq!(removed_at(data, UNIX_EPOCH)[0].days_left, 30);
+    }
+
+    #[test]
+    fn a_removal_under_a_clock_that_was_not_set_counts_from_the_first_purge() {
+        let d = two_profiles();
+        let data = d.path();
+        remove(data, "zombies", false, UNIX_EPOCH).unwrap();
+        assert_eq!(removed_at(data, at_day(0))[0].days_left, 30);
+        purge_old(data, at_day(0));
+        purge_old(data, at_day(2));
+        let left = removed_at(data, at_day(2));
+        assert_eq!((left[0].when, left[0].days_left), (at_day(0), 28));
+        purge_old(data, at_day(30));
+        purge_old(data, at_day(31));
+        assert!(removed(data).is_empty());
+    }
+
+    // ---- what the files on disk say
+
+    /// Writes `text` with each of `bad` in the place of `BAD`, and checks that no change of a
+    /// profile then moves anything, inside the data folder or beside it.
+    fn moves_nothing(
+        set_up: impl Fn(&Path) -> PathBuf,
+        text: &str,
+        bad: &[&str],
+        then: impl Fn(&Path),
+    ) {
+        for bad in bad {
+            let d = tempfile::tempdir().unwrap();
+            let data = d.path().join("data");
+            fs::rename(two_profiles().keep(), &data).unwrap();
+            put(d.path(), "outside/file.txt", "theirs");
+            let file = set_up(&data);
+            let bad = bad.replace("ROOT", d.path().to_str().unwrap());
+            fs::write(&file, text.replace("BAD", &bad)).unwrap();
+            let before = tree(d.path());
+            let skip_lock = |mut t: BTreeMap<PathBuf, Option<Vec<u8>>>| {
+                t.remove(Path::new("data/game.lock"));
+                t
+            };
+            drop(begin(&data).unwrap());
+            then(&data);
+            assert_eq!(
+                skip_lock(tree(d.path())),
+                skip_lock(before),
+                "{bad}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_file_that_leaves_the_folder_moves_nothing() {
+        let journal = |data: &Path| data.join(RENAMING);
+        let bad = ["../../outside", "ROOT/outside", "..", "a/b"];
+        moves_nothing(journal, r#"{"from":"BAD","to":"mine"}"#, &bad, |_| {});
+        moves_nothing(journal, r#"{"from":"zombies","to":"BAD"}"#, &bad, |_| {});
+    }
+
+    #[test]
+    fn an_entry_that_leaves_the_folder_moves_nothing() {
+        let entry = |data: &Path| {
+            let dir = data.join(HOLDING).join("1-1");
+            put(
+                &dir,
+                PROFILE,
+                r#"{"name":"x","mod_keyword":"X","layers":[]}"#,
+            );
+            put(&dir, "mods/x/a.txt", "x");
+            dir.join(ENTRY)
+        };
+        let restore_all = |data: &Path| {
+            for r in removed(data) {
+                assert!(restore(data, &r).is_err());
+            }
+        };
+        let paths = ["../outside", "ROOT/outside", "mods/../../outside", ".."];
+        let names = ["../overlay", "ROOT/outside", "..", ""];
+        let p = r#"{"name":"x","mod_keyword":"X","layers":[]}"#;
+        for text in [
+            r#"{"name":"x","when":1,"layers":[],"step":{"removing":{"moves":[["BAD","mods/taken"]]}}}"#.to_string(),
+            r#"{"name":"x","when":1,"layers":[],"step":{"removing":{"moves":[["mods/merc","BAD/in"]]}}}"#.to_string(),
+            format!(r#"{{"name":"x","when":1,"layers":[],"step":{{"restoring":{{"was":{p},"new":{p},"moves":[["BAD","mods/taken"]]}}}}}}"#),
+        ] {
+            moves_nothing(entry, &text, &paths, restore_all);
+        }
+        let named = r#"{"name":"BAD","mod_keyword":"X","layers":[]}"#;
+        let layered = r#"{"name":"x","mod_keyword":"X","layers":["BAD"]}"#;
+        let moves = r#"[["mods/merc","mods/taken"]]"#;
+        let mut texts = vec![
+            r#"{"name":"BAD","when":1,"layers":[],"step":"removed"}"#.to_string(),
+            r#"{"name":"x","when":1,"layers":[{"name":"BAD"}],"step":"removed"}"#.to_string(),
+        ];
+        for (was, new) in [(named, p), (p, named), (layered, p), (p, layered)] {
+            texts.push(format!(
+                r#"{{"name":"x","when":1,"layers":[],"step":{{"restoring":{{"was":{was},"new":{new},"moves":{moves}}}}}}}"#
+            ));
+        }
+        for text in texts {
+            moves_nothing(entry, &text, &names, restore_all);
+        }
+        // The profile file of a good entry.
+        let profile = |data: &Path| {
+            let e = entry(data);
+            fs::write(
+                e,
+                r#"{"name":"x","when":1,"layers":[{"name":"x"}],"step":"removed"}"#,
+            )
+            .unwrap();
+            data.join(HOLDING).join("1-1").join(PROFILE)
+        };
+        for text in [named, layered] {
+            moves_nothing(profile, text, &names, restore_all);
+        }
+    }
+
+    // ---- changes that cannot be undone or finished at once
+
+    #[test]
+    fn a_roll_back_that_cannot_go_on_leaves_the_rest_in_the_entry() {
+        let d = two_profiles();
+        let data = d.path();
+        let (dir, mut entry) = start_remove(data, "zombies", at_day(0), &[]).unwrap();
+        let Step::Removing { moves } = &mut entry.step else {
+            panic!()
+        };
+        // Fails after making the folder the overlay came from, so the overlay cannot go back.
+        moves.push(("overlays".into(), "overlays/zombies/in/itself".into()));
+        assert!(finish_remove(data, &dir, entry).is_err());
+        assert!(dir.join(OVERLAY).join("Save/campaigns/me.cmp").is_file());
+        assert!(dir.join(ENTRY).is_file() && dir.join(PROFILE).is_file());
+        assert_eq!(removed(data).len(), 1, "still in one of the two lists");
+        assert!(!ModProfile::list(data).contains(&"zombies".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_that_cannot_be_finished_yet_is_not_forgotten_or_purged() {
+        let d = two_profiles();
+        let data = d.path();
+        let before = tree(data);
+        remove(data, "zombies", false, at_day(0)).unwrap();
+        let (dir, entry) = find_entry(data, &removed(data)[0]).unwrap();
+        let (_, entry) = start_restore(data, &dir, entry).unwrap();
+        let Step::Restoring { moves, .. } = &entry.step else {
+            panic!()
+        };
+        // The crash comes after the layer is back.
+        let (from, to) = &moves[0];
+        move_one(&data.join(from), &data.join(to)).unwrap();
+        read_only(&data.join("overlays"), || {
+            for day in [40, 42] {
+                purge_old(data, at_day(day));
+            }
+            assert!(restore(data, &removed(data)[0]).is_err());
+            assert!(data.join("mods/zombies").exists());
+        });
+        drop(begin(data).unwrap());
+        assert_eq!(tree(data), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_half_moved_profile_is_neither_restored_without_its_saves_nor_deleted() {
+        let d = two_profiles();
+        let data = d.path();
+        let before = tree(data);
+        let (_, entry) = start_remove(data, "zombies", at_day(0), &[]).unwrap();
+        let Step::Removing { moves } = &entry.step else {
+            panic!()
+        };
+        let (from, to) = &moves[0];
+        move_one(&data.join(from), &data.join(to)).unwrap();
+        let r = removed(data).remove(0);
+        read_only(&data.join("overlays"), || {
+            // The files: an empty folder may have been made for the layers.
+            let files = || tree(data).into_iter().filter(|(_, b)| b.is_some());
+            let stuck: Vec<_> = files().collect();
+            assert!(restore(data, &r).is_err());
+            assert!(delete_now(data, &r).is_err());
+            assert_eq!(files().collect::<Vec<_>>(), stuck);
+        });
+        assert_eq!(restore(data, &r).unwrap(), "zombies");
+        assert_eq!(tree(data), before);
+    }
+
+    #[test]
+    fn a_purge_finishes_a_rename_with_no_removed_profiles() {
+        let d = two_profiles();
+        let data = d.path();
+        let r = Renaming {
+            from: "zombies".into(),
+            to: "undead".into(),
+        };
+        write_json(&data.join(RENAMING), &r).unwrap();
+        purge_old(data, at_day(0));
+        assert_eq!(ModProfile::list(data), ["vanilla", "merc", "undead"]);
+        assert!(!data.join(RENAMING).exists());
+    }
+
+    #[test]
+    fn remove_names_the_plans_vanilla_did_not_get() {
+        let d = two_profiles();
+        let data = d.path();
+        put(data, "overlay/Save/Plan/Peaks/Mission/Mine.pln", "mine");
+        put(data, "overlay/Save/Plan/Peaks/Mission/same.pln", "same");
+        let plans = data.join("overlays/zombies/Save/Plan");
+        put(&plans, "Peaks/Mission/mine.pln", "zombies'");
+        put(&plans, "Peaks/Mission/same.pln", "same");
+        let mut want = vec!["Peaks/Mission/Mine.pln".to_string()];
+        #[cfg(unix)]
+        {
+            // A link is not followed, so what it leads to is not copied.
+            std::os::unix::fs::symlink(data.join("mods"), plans.join("linked")).unwrap();
+            want.push("linked".into());
+        }
+        assert_eq!(remove(data, "zombies", true, at_day(0)).unwrap(), want);
+        assert!(remove(data, "merc", false, at_day(0)).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -2047,7 +2444,9 @@ mod tests {
         };
         assert!(removed(data).is_empty());
         assert!(delete_now(data, &r).is_err());
-        purge_old(data, at_day(99));
+        for day in [99, 101] {
+            purge_old(data, at_day(day));
+        }
         // Nor is anything in a holding folder that is a link, or named by a path.
         fs::remove_dir_all(&holding).unwrap();
         symlink(outside.path(), &holding).unwrap();
@@ -2063,7 +2462,9 @@ mod tests {
                 .is_err()
             );
         }
-        purge_old(data, at_day(99));
+        for day in [99, 101] {
+            purge_old(data, at_day(day));
+        }
         assert!(removed(data).is_empty());
         profile("x", &[]).save(data).unwrap();
         assert!(remove(data, "x", false, at_day(0)).is_err());
@@ -2090,7 +2491,9 @@ mod tests {
         assert!(remove(data, "zombies", true, at_day(0)).is_err());
         assert!(restore(data, &r).is_err());
         assert!(delete_now(data, &r).is_err());
-        purge_old(data, at_day(99));
+        for day in [99, 101] {
+            purge_old(data, at_day(day));
+        }
         assert!(matches!(repair(data, "zombies"), Err(RepairError::Io(_))));
         assert!(import(&f, &|_| Newer::Replace).is_err());
         assert_eq!(tree(data), before);

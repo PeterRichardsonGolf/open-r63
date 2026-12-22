@@ -12,9 +12,9 @@ The player folder is `$RS3_DATA_DIR`, else `$XDG_DATA_HOME/rs3`, else `~/.local/
 | `overlay/` | The game's writable view: `Save/` (plans, profiles), `ScreenShots/`, `system/` (ini files, `RavenShield.log`). |
 | `sessions/<yyyymmdd-hhmmss>-<pid>/` | One per run (UTC time). The newest 20 are kept. |
 | `current` | A link to the newest session. |
-| `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, rename, remove, restore, repair) take it too, so they are refused while the game runs. |
+| `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, rename, remove, restore, repair) take it too, so they are refused while the game runs or another one is under way. |
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
-| `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`). Deleted 30 days after the removal. |
+| `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`). Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
 | `kept/<layer>/` | Mod files that a repair or a setup refresh replaced. Nothing deletes them. |
 | `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, so a killed game leaves the file of the run before it: compare `run`. |
 | `settings.toml` | The client settings (see Client settings). Optional. |
