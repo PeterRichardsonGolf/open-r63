@@ -23,6 +23,7 @@ mod parity;
 mod profile_ini;
 pub mod smarttarget;
 pub mod ectfix;
+pub mod builtin_layers;
 pub mod script;
 pub mod fov;
 pub mod hudfit;
@@ -458,7 +459,7 @@ fn ini_in(layer: &Path, name: &str) -> Option<Vec<u8>> {
 /// warning.
 fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     if !smarttarget::enabled(&cfg.layers) {
-        return Ok(());
+        return unseed_smart_target(cfg);
     }
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
@@ -467,14 +468,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         .and_then(|f| vfs.resolve_read(&format!(r"C:\RS3\Mods\{f}")))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let defines = mod_text
-        .lines()
-        .find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            k.trim().eq_ignore_ascii_case("m_szMenuDefinesFile").then(|| v.trim().to_string())
-        })
-        .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.contains(".."))
-        .unwrap_or_else(|| "R6ClassDefines".into());
+    let defines = menu_defines_name(&mod_text);
     let system = win_api::run::system_dir(&cfg.game_dir);
     let dir = system.file_name().map_or_else(|| "system".into(), |n| n.to_string_lossy());
     // Preferred route: OpenRVS spawns the active mod's `ServerActors` in single player (its
@@ -671,6 +665,58 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// The menu defines file a `.mod` names (`m_szMenuDefinesFile`, default `R6ClassDefines`), without
+/// its extension.
+fn menu_defines_name(mod_text: &str) -> String {
+    ini_value(mod_text, "m_szMenuDefinesFile")
+        .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.contains(".."))
+        .unwrap_or_else(|| "R6ClassDefines".into())
+}
+
+/// Whether the game can load a SmartTarget package: our layer's, or one that a pack or the game
+/// folder has.
+fn has_smart_target(cfg: &PlayConfig) -> bool {
+    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some();
+    smarttarget::enabled(&cfg.layers) || cfg.layers.iter().any(package) || package(&cfg.game_dir)
+}
+
+/// The smart-target layer is off: an earlier start with it left its entries in the overlay's copies
+/// of the `.mod` and the menu defines file, and those name classes that are no longer on the path
+/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only.
+fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
+    if has_smart_target(cfg) {
+        return Ok(());
+    }
+    let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
+    let undo = |guest: &str, without: fn(&str) -> Option<String>| -> Result<(), ExecError> {
+        let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) else { return Ok(()) };
+        let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
+        let old = String::from_utf8_lossy(&std::fs::read(&file).map_err(io)?).into_owned();
+        if let Some(new) = without(&old) {
+            std::fs::write(&file, new).map_err(io)?;
+            eprintln!("launch: smart-target layer is off: its entries are out of the overlay's {guest}");
+        }
+        Ok(())
+    };
+    let Some(file) = mod_file_name(&vfs, kw) else { return Ok(()) };
+    let mod_guest = format!(r"C:\RS3\Mods\{file}");
+    undo(&mod_guest, smarttarget::without_mod_entries)?;
+    let mod_text = vfs
+        .resolve_read(&mod_guest)
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let system = win_api::run::system_dir(&cfg.game_dir);
+    let dir = system.file_name().map_or_else(|| "system".into(), |n| n.to_string_lossy());
+    let defines = menu_defines_name(&mod_text);
+    for d in mod_ini_dirs(&mod_text, &dir) {
+        undo(&format!(r"C:\RS3\{d}\{defines}.ini"), smarttarget::without_root)?;
+    }
+    Ok(())
+}
+
 /// Dynamic Ops (the Community Edition's game type) yells Compliance on `ComplianceKey`, H by default,
 /// which is also stock All Teams Hold. With the smart-target layer the overlay's copy of
 /// `system/DynamicOps.ini` gets V instead; a copy with any key other than H is the
@@ -840,6 +886,11 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
+    if !has_smart_target(cfg) {
+        // The profile keeps the mod's keys for the next start with it, but nothing listens to them
+        // now, so the pad's holds stay the game's own.
+        layout.clear_smart_target();
+    }
     if advanced {
         layout.use_advanced_member_swap();
     } else {
@@ -1921,6 +1972,11 @@ fn run(
             "[ini] the overlay's RavenShield.ini named Twi's console; the smart-target layer has its own squad commands, so PlayerConsole is the game's own now (old copy: {})",
             backup.display()
         );
+    }
+    if ini_seed::restore_twi_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?
+    {
+        eprintln!("[ini] the smart-target layer is off: PlayerConsole is Twi's again");
     }
     seed_start_mod(cfg)?;
     seed_smart_target(cfg)?;
@@ -4037,6 +4093,58 @@ mod start_mod_tests {
         fs::remove_file(overlay.join("System/SDDefines.ini")).unwrap();
         seed_smart_target(&PlayConfig::new(&game, &overlay)).unwrap();
         assert!(!overlay.join("System/SDDefines.ini").exists());
+    }
+
+    /// `squad_orders = off` after a start with it on: nothing in the overlay names our classes.
+    #[test]
+    fn turning_the_smart_target_layer_off_takes_its_entries_out_of_the_overlay() {
+        for openrvs in [false, true] {
+            let (game, overlay) = dirs(if openrvs { "smart-off-rvs" } else { "smart-off" });
+            let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_szMenuDefinesFile=SDDefines\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n";
+            fs::write(game.join("Mods/SupplyDrop.mod"), m).unwrap();
+            let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n";
+            fs::write(game.join("System/SDDefines.ini"), defs).unwrap();
+            fs::write(game.join("System/openrvs.ini"), format!("bUseMPModsInSinglePlayer={openrvs}\r\n")).unwrap();
+            let layer = game.parent().unwrap().join("layer");
+            fs::create_dir_all(&layer).unwrap();
+            fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+            let mut cfg = PlayConfig::new(&game, &overlay);
+            cfg.start_mod = Some("SupplyDrop".into());
+            // Off from the start: nothing is written.
+            seed_smart_target(&cfg).unwrap();
+            assert!(!overlay.join("Mods").exists() && !overlay.join("System").exists());
+            cfg.layers = vec![layer];
+            seed_smart_target(&cfg).unwrap();
+            assert!(fs::read_to_string(overlay.join("Mods/SupplyDrop.mod")).unwrap().contains("=SmartTarget"));
+            assert_eq!(overlay.join("System/SDDefines.ini").exists(), !openrvs);
+            cfg.layers.clear();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read_to_string(overlay.join("Mods/SupplyDrop.mod")).unwrap(), m);
+            if !openrvs {
+                assert_eq!(fs::read_to_string(overlay.join("System/SDDefines.ini")).unwrap(), defs);
+            }
+        }
+    }
+
+    /// Without the mod its keys in the profile do nothing, so the pad must not send them.
+    #[test]
+    fn the_pad_sends_no_smart_target_key_while_the_layer_is_off() {
+        let (game, overlay) = dirs("pad-off");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        fs::write(
+            overlay.join("Save/Profiles/user.ini"),
+            "[Engine.Input]\r\nF6=SmartGoRose\r\nGreyStar=SmartGunRose\r\nF5=SmartCommand\r\n",
+        )
+        .unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        let l = pad_layout(&cfg);
+        assert!(l.rose.is_none() && l.gun_rose.is_none() && l.smart_command.is_none());
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        cfg.layers = vec![layer];
+        let l = pad_layout(&cfg);
+        assert!(l.rose.is_some() && l.gun_rose.is_some() && l.smart_command.is_some());
     }
 
     #[test]

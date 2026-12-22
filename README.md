@@ -71,14 +71,15 @@ rs3 mods list
 rs3 play --game "/path/to/Rainbow Six 3 Gold" --profile <name>
 ```
 
-**Our own script mods** come prebuilt in `data/prebuilt/`. Add each to a mod profile:
+**Our own script mods** are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the squad orders below), and a profile that runs Elite Counter-Terror's squad AI, such as the pack's main one, plays with ECTFix too. Vanilla always stays as it is.
 
-```sh
-rs3 mods smart-target <name> data/prebuilt/SmartTarget.u
-rs3 mods ect-fix <name> data/prebuilt/ECTFix.u
+To play without them, put this line in `settings.toml` in the player folder, or set `RS3_SQUAD_ORDERS=off` for one run:
+
+```toml
+squad_orders = off
 ```
 
-The form is `rs3 mods smart-target <profile> <package> [--as <new profile>]`, and the same for `ect-fix`. A `SmartTarget.int` next to the package (SmartTarget's own strings) is installed with it. The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. ECTFix patches the squad AI of Elite Counter-Terror's Supply Drops build, which the pack's main profile runs.
+Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back.
 
 **Steam Controller** (optional, needs SDL3):
 
@@ -108,7 +109,7 @@ target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoo
 - **Menus work from the pad:** it acts as the mouse while a menu is open.
 
 ### Squad command
-These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It needs a mod profile (see "Our own script mods" above).
+These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile (see "Our own script mods" above).
 - **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
 - **No keypad?** With the game closed, open `~/.local/share/rs3/overlays/<profile>/Save/Profiles/user.ini`. Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.

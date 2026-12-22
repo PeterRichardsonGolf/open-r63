@@ -1,2 +1,4 @@
 # Our mod sources and their art are hashed byte for byte by tools/prebuilt-digest.py: never convert line endings.
 mods-src/** -text
+# These are built into the program and compared with the copies on players' disks byte for byte.
+data/prebuilt/** -text

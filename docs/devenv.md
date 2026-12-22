@@ -52,7 +52,7 @@ Phases (ms per frame) are:
 
 `settings.toml` in the player folder holds the client's options as flat `key = value` lines
 (`#` starts a comment). Faithful by default: visual-only options may default on, everything
-else is off or neutral (except `hud_fit_weapon_name`, which is on by choice). Missing keys take the default; an unknown key or a bad value is
+else is off or neutral (except `hud_fit_weapon_name` and, in mod profiles, `squad_orders`, which are on by choice). Missing keys take the default; an unknown key or a bad value is
 reported (`settings: ...` on stderr) and skipped. An environment variable `RS3_<KEY>` (upper
 case, for example `RS3_FPS_LIMIT=60`) overrides the file for one run. The effective settings
 are logged at start (`settings: anisotropy=16 fps_limit=0 ...`) and are the `settings` object of
@@ -85,6 +85,7 @@ the session's `start` event.
 | `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending`, `listener_sets`, `reverb_us`. |
 | `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window at the game's own size. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
 | `render_size` | `game` | `game`: the game renders at its own resolution. `native`: D3DDrv's `SetRes` always gets the host window's size (at least 640x480), windowed, as EnhancedRS3's borderless mode does. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`. |
+| `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays. `off` wins over a profile that lists the layers, and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`). The keys our mods bound stay in `user.ini`, where they then do nothing; Dynamic Ops' Compliance stays on V. Profile files are never written, and vanilla never has the layers. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
 skipped while all three are neutral and the game has set no gamma ramp. Screenshots and marks

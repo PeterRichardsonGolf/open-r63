@@ -43,7 +43,7 @@ The simplest setup is a `game` link in the repository folder that points at your
 
 ## Our script mods (`mods-src/`)
 
-`mods-src/smart-target` and `mods-src/ect-fix` are our own UnrealScript. Their compiled packages are committed under `data/prebuilt/`, so players need no compile environment; `rs3 mods smart-target` and `rs3 mods ect-fix` install them (see the README).
+`mods-src/smart-target` and `mods-src/ect-fix` are our own UnrealScript. Their compiled packages are committed under `data/prebuilt/` and built into the program, so players need no compile environment (see the README). After changing one, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`, or players keep the older layer.
 
 Changing these mods needs an UnrealScript compile environment for Raven Shield 1.60 (see each folder's `build.sh`). You do not need one to contribute: send the `.uc` change, and a maintainer rebuilds the package on merge, in the same commit as the source change. Your pull request's package check fails until then; that is expected. The package check (`tools/prebuilt-digest.py --check`) covers each mod's classes, SmartTarget's textures and `SmartTarget.int`, and ECTFix's stubs, and it checks that `data/prebuilt/SmartTarget.int` matches the source copy and that each committed package's bytes match the ones recorded when it was built.
 

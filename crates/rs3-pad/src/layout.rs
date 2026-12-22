@@ -399,6 +399,25 @@ impl Layout {
         l
     }
 
+    /// Takes out what [`Layout::with_mods`] read for the smart-target mod: the profile still has its
+    /// keys, but the mod is not running.
+    pub fn clear_smart_target(&mut self) {
+        for slot in [
+            &mut self.rose,
+            &mut self.team_rose,
+            &mut self.gun_rose,
+            &mut self.gear_rose,
+            &mut self.rose_cancel,
+            &mut self.smart_command,
+            &mut self.smart_aim,
+            &mut self.cant,
+            &mut self.pad_hint,
+            &mut self.smart_roe,
+        ] {
+            *slot = None;
+        }
+    }
+
     /// With AdvancedCommands as the console: the lower grips send its member switch
     /// (`PreviousMember_EX`, `NextMember_EX`), which puts the team on hold first, so switching
     /// operator does not regroup the team. A grip whose `_EX` action the profile does not bind

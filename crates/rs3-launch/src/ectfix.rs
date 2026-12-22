@@ -117,6 +117,24 @@ pub fn without_fix_ai(text: &str) -> Option<String> {
     changed.then_some(out)
 }
 
+/// Writes the layer's files: the compiled package, its settings file when there is none yet, and the
+/// marker, last.
+pub(crate) fn write_layer(data: &Path, package: &[u8]) -> std::io::Result<()> {
+    use crate::builtin_layers::replace_file;
+    let layer = data.join("mods").join(LAYER);
+    let system = layer.join("system");
+    std::fs::create_dir_all(&system)?;
+    replace_file(&system.join("ECTFix.u"), package)?;
+    let ini = system.join(INI_FILE);
+    if !ini.exists() {
+        replace_file(&ini, INI_DEFAULT.as_bytes())?;
+    }
+    replace_file(
+        &layer.join(MARKER_FILE),
+        b"ect-fix layer: the launcher points m_DefaultRainbowAI at ECTFix.ECTFixAI\n",
+    )
+}
+
 /// Installs the layer from a compiled package and adds it to a profile (as
 /// [`crate::smarttarget::install`] does for its layer). Returns the profile written.
 pub fn install(
@@ -138,16 +156,8 @@ pub fn install(
     let mut profile = ModProfile::load(data, base)?;
     let layer = data.join("mods").join(LAYER);
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());
-    std::fs::create_dir_all(layer.join("system")).map_err(io)?;
-    std::fs::copy(package, layer.join("system").join("ECTFix.u")).map_err(io)?;
-    if !layer.join("system").join(INI_FILE).exists() {
-        std::fs::write(layer.join("system").join(INI_FILE), INI_DEFAULT).map_err(io)?;
-    }
-    std::fs::write(
-        layer.join(MARKER_FILE),
-        "ect-fix layer: the launcher points m_DefaultRainbowAI at ECTFix.ECTFixAI\n",
-    )
-    .map_err(io)?;
+    write_layer(data, &std::fs::read(package).map_err(io)?).map_err(io)?;
+    crate::builtin_layers::stamp_installed(data, LAYER).map_err(io)?;
     profile.name = name.to_string();
     if !profile.layers.iter().any(|l| l == LAYER) {
         profile.layers.push(LAYER.to_string());

@@ -158,8 +158,13 @@ impl ModProfile {
     }
 
     pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
+        self.resolve_with(data, self.resolve_layers(data)?)
+    }
+
+    /// [`ModProfile::resolve`] with the layers the caller worked out (see
+    /// [`crate::builtin_layers::play_layers`]).
+    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>) -> Result<Resolved, String> {
         valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
-        let layers = self.resolve_layers(data)?;
         if let Some(f) = &self.features {
             valid_name(f).map_err(|e| format!("profile {}: features {e}", self.name))?;
         }
