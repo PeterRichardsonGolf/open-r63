@@ -6,6 +6,55 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ue_package::PackageSummary;
+
+/// What tells a file from another version of it: its size and, for a package, the GUID in its
+/// header.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileId {
+    pub(crate) size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guid: Option<String>,
+}
+
+impl FileId {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut head = Vec::new();
+        file.take(0x2000).read_to_end(&mut head)?;
+        let guid = PackageSummary::parse_head(&head).ok().map(|s| s.guid.iter().map(|b| format!("{b:02x}")).collect());
+        Ok(Self { size, guid })
+    }
+}
+
+/// Reads a finished copy back: an error when it is not the file the source was (`want`).
+pub(crate) fn check_copy(copy: &Path, want: &FileId) -> io::Result<()> {
+    let got = FileId::read(copy)?;
+    if got == *want {
+        return Ok(());
+    }
+    Err(io::Error::other(if got.size == want.size {
+        "the copy is not the same package as the source".to_string()
+    } else {
+        format!("the copy has {} bytes, the source {}", got.size, want.size)
+    }))
+}
+
+/// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.writing"));
+    std::fs::File::create(&part)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&part, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+}
+
 /// What one or more copies did. Paths are the destination files.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CopyReport {
@@ -104,7 +153,9 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
                 continue;
             }
             std::fs::create_dir_all(to)?;
-            if copy_new(&src, to, &name, &dst)? {
+            let copied = copy_new(&src, to, &name, &dst)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+            if copied {
                 report.copied.push(dst);
             } else {
                 report.skipped_existing.push(dst);
@@ -122,8 +173,11 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e),
     };
-    match std::fs::File::open(part).and_then(|mut p| io::copy(&mut p, &mut f)) {
-        Ok(_) => Ok(true),
+    let copied = std::fs::File::open(part)
+        .and_then(|mut p| io::copy(&mut p, &mut f))
+        .and_then(|_| check_copy(dst, &FileId::read(part)?));
+    match copied {
+        Ok(()) => Ok(true),
         Err(e) => {
             drop(f);
             let _ = std::fs::remove_file(dst);
@@ -133,7 +187,7 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
 }
 
 /// Both files hold the same bytes (an unreadable one counts as different).
-fn same_bytes(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
         (Ok(x), Ok(y)) if x.len() == y.len() => {}
         _ => return false,
@@ -143,7 +197,8 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
 /// temporary file of its own first (so a copy cut short never looks like a finished file), which
-/// is then published without replacing anything. Returns whether it copied.
+/// is then read back ([`check_copy`]) and published without replacing anything. Returns whether it
+/// copied.
 fn copy_new(src: &Path, to: &Path, name: &OsStr, dst: &Path) -> io::Result<bool> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -156,9 +211,10 @@ fn copy_new(src: &Path, to: &Path, name: &OsStr, dst: &Path) -> io::Result<bool>
             Err(e) => return Err(e),
         }
     };
+    let want = FileId::read(src);
     let filled = std::fs::File::open(src).and_then(|mut s| io::copy(&mut s, &mut file)).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(e) = filled {
+    if let Err(e) = filled.and_then(|()| check_copy(&part, &want?)) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -262,6 +318,22 @@ mod tests {
         assert!(publish(&part, &dst).unwrap());
         assert_eq!(fs::read_to_string(&dst).unwrap(), "ours");
         assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_copy_that_differs_from_its_source_is_an_error() {
+        use crate::setup::check::tests::package;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&a, package(1, 5, 412, 300)).unwrap();
+        let want = FileId::read(&a).unwrap();
+        assert_eq!((want.size, want.guid.as_deref()), (300, Some("01".repeat(16).as_str())));
+        assert!(check_copy(&a, &want).is_ok());
+        for wrong in [package(2, 5, 412, 300), package(1, 5, 412, 299), Vec::new()] {
+            fs::write(&b, wrong).unwrap();
+            assert!(check_copy(&b, &want).is_err());
+        }
+        assert!(check_copy(&dir.path().join("none"), &want).is_err());
     }
 
     #[cfg(unix)]

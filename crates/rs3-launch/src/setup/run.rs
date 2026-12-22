@@ -13,9 +13,10 @@ use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
 use super::copy::{CopyReport, child_ci, copy_missing};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
+use crate::launcher::profiles::{begin, refresh_layer};
 use crate::modimport::{
-    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, StockListRef, ext_skipped, import_plan, pack_guard,
-    plan_checked, plan_import_with,
+    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, StockListRef, ext_skipped, import_plan, layer_dir,
+    pack_guard, plan_checked, plan_import_with, restore_interrupted,
 };
 use crate::modprofile::ModProfile;
 
@@ -250,7 +251,7 @@ pub fn plan_pack(pack: &Path, game: &Path, game_clean: bool, stock: &StockList) 
 
 /// `rs3 mods import`: imports the pack folder `pack` (and ECT, `ect`) into the data folder `data`
 /// with the same reference rule as setup ([`plan_pack`]). Layers and profiles already there are
-/// replaced.
+/// replaced. It is refused while the game is running.
 pub fn import_pack_folder(
     pack: &Path,
     game: &Path,
@@ -260,6 +261,7 @@ pub fn import_pack_folder(
 ) -> Result<ImportReport, String> {
     guard_data(data, game, &[pack.to_path_buf()])?;
     pack_guard(pack, game)?;
+    let _lock = begin(data)?;
     let clean = classify(game, stock)?.is_clean();
     let plan = if clean {
         plan_checked(pack, &GameFolderRef::new(game)?, ect)?
@@ -271,7 +273,7 @@ pub fn import_pack_folder(
 
 /// Runs setup for the game folder `game` with the player data folder `data`. `answer` gets each
 /// question and returns the player's answer. The saves of the old in-repo `.run/overlay` move
-/// into vanilla's overlay first when it has none.
+/// into vanilla's overlay first when it has none. It is refused while the game is running.
 pub fn run_setup(
     game: &Path,
     data: &Path,
@@ -310,6 +312,7 @@ pub fn run_setup_in(
         .collect();
     // Before anything is written.
     guard_data(data, &game_c, &packs)?;
+    let _lock = begin(data)?;
 
     let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
     let mut asker = Asker { answer, asks: Vec::new() };
@@ -541,7 +544,8 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
 /// another source) is kept without a question. One setup made in an earlier run is refreshed
 /// only when the player agrees, keeping the layers the player added to it (after the new ones;
 /// layers any setup import wrote, such as another source's, are dropped) and its hidden gadgets; one the player made is never touched. A layer already in the data
-/// folder is replaced only when every profile using it is one the player agreed to refresh; a
+/// folder is refreshed (see [`refresh_layer`]: its other files stay, and a file that is replaced is
+/// kept aside) only when every profile using it is one the player agreed to refresh; a
 /// profile file that cannot be read counts as one that did not agree (with the layers it names,
 /// or every layer when even those cannot be read). Names match in any case.
 fn install_plan(
@@ -598,7 +602,7 @@ fn install_plan(
     plan.layers.retain(|l| written.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name))));
     plan.profiles = written;
     let chains: Vec<(String, Vec<String>)> = plan.profiles.iter().map(|p| (p.name.clone(), p.layers.clone())).collect();
-    let replace_layer = |layer: &str| {
+    let refresh = |layer: &str| {
         let mut used = false;
         for (name, (_, p)) in &existing {
             let uses = match p {
@@ -616,7 +620,17 @@ fn install_plan(
         used
     };
     let replace_profile = |name: &str| agreed.contains(&name.to_ascii_lowercase());
-    let r = import_plan(plan, data, &replace_layer, &replace_profile)?;
+    let mods = data.join("mods");
+    let mut refreshed = Vec::new();
+    for l in &plan.layers {
+        restore_interrupted(&mods, &l.name)?;
+        if layer_dir(&mods, &l.name).is_some() && refresh(&l.name) {
+            done.bytes += refresh_layer(data, l)?;
+            refreshed.push(l.name.clone());
+        }
+    }
+    let mut r = import_plan(plan, data, &|_| false, &replace_profile)?;
+    r.kept.retain(|l| !refreshed.contains(l));
     let mut made_or_refreshed = Vec::new();
     for name in r.profiles {
         if r.kept_profiles.contains(&name) {
@@ -655,7 +669,7 @@ type Loaded = Result<ModProfile, Option<Vec<String>>>;
 
 /// The `layers` a profile file names, read as plain JSON (for a file that does not load as a
 /// profile); `None` when even that fails.
-fn layers_named(data: &Path, name: &str) -> Option<Vec<String>> {
+pub(crate) fn layers_named(data: &Path, name: &str) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(data.join("mod-profiles").join(format!("{name}.json"))).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("layers")?.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect()
@@ -927,6 +941,41 @@ mod tests {
         let r = run(&f, &mut yes);
         assert_eq!(r.profiles_refreshed, ["zombies"]);
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "version 2");
+    }
+
+    #[test]
+    fn a_refresh_adds_and_keeps_what_it_replaces() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "v1");
+        write(&f.game, "Mods/Zombies/System/Old.int", b"old");
+        run(&f, &mut yes);
+        let layer = f.data.join("mods/steam-zombies/Mods/Zombies/System");
+        write(&f.data, "mods/steam-zombies/Mods/Zombies/System/mine.txt", b"mine");
+        // The same size: only the bytes tell.
+        add_mod(&f.game, "Zombies", "v2");
+        write(&f.game, "Mods/Zombies/System/New.int", b"new");
+        fs::remove_file(f.game.join("Mods/Zombies/System/Old.int")).unwrap();
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_refreshed, ["zombies"]);
+        assert_eq!(r.layer_bytes, 5, "two files");
+        assert!(r.on_kept_layers.is_empty(), "{:?}", r.on_kept_layers);
+        assert_eq!(read(layer.join("Zombies.u")), "v2");
+        assert_eq!(read(layer.join("New.int")), "new");
+        assert_eq!((read(layer.join("Old.int")), read(layer.join("mine.txt"))), ("old".into(), "mine".into()));
+        assert_eq!(read(f.data.join("kept/steam-zombies/Mods/Zombies/System/Zombies.u")), "v1");
+        // The record is the new source's: nothing to repair.
+        let r = crate::launcher::profiles::repair(&f.data, "zombies").unwrap();
+        assert!(r.copied.is_empty() && r.unchecked.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn setup_and_import_wait_for_the_game_to_end() {
+        let f = fixture();
+        let _game = crate::launcher::GameLock::take(&f.data).unwrap().unwrap();
+        assert!(run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err().contains("running"));
+        let pack = make_pack(&f.lib, "CE");
+        assert!(import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap_err().contains("running"));
+        assert!(!f.data.join("mods").exists() && !SetupState::path(&f.data).exists());
     }
 
     #[test]

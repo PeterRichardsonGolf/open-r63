@@ -9,8 +9,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::launcher::profiles::SourceRecord;
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
+use crate::setup::copy::{check_copy, write_whole};
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
@@ -583,7 +585,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
 
 /// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
 /// systems ignore case); `None` when there is none.
-fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = mods_dir.join(name);
     if exact.is_dir() {
         return Some(exact);
@@ -601,7 +603,7 @@ fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Puts back a layer whose swap was cut short: its backup `.<name>.old` is there and the layer
 /// itself is not.
-fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
     let old = mods_dir.join(format!(".{name}.old"));
     if old.is_dir() && layer_dir(mods_dir, name).is_none() {
         let dest = mods_dir.join(name);
@@ -610,18 +612,30 @@ fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies the layer into `mods_dir` with its source record. Every copied file is read back.
 fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
+    copy_layer_with(layer, mods_dir, &|src, dst| std::fs::copy(src, dst))
+}
+
+/// [`copy_layer`], copying each file with `copy`.
+fn copy_layer_with(
+    layer: &PlannedLayer,
+    mods_dir: &Path,
+    copy: &dyn Fn(&Path, &Path) -> std::io::Result<u64>,
+) -> Result<(), String> {
+    let record = SourceRecord::of(layer)?;
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let tmp = mods_dir.join(format!(".{}.importing", layer.name));
     let _ = std::fs::remove_dir_all(&tmp);
     let filled = (|| {
         std::fs::create_dir_all(&tmp).map_err(|e| io(&tmp, e))?;
-        for f in &layer.files {
+        for (f, id) in layer.files.iter().zip(record.ids()) {
             let dst = tmp.join(&f.rel);
             if let Some(d) = dst.parent() {
                 std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
             }
-            std::fs::copy(&f.src, &dst).map_err(|e| io(&f.src, e))?;
+            copy(&f.src, &dst).map_err(|e| io(&f.src, e))?;
+            check_copy(&dst, id).map_err(|e| io(&f.src, e))?;
         }
         Ok(())
     })();
@@ -645,15 +659,22 @@ fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
             io(&dest, e)
         })?;
     }
+    // No record is better than the old layer's beside the new layer, should this stop here.
+    let record_file = SourceRecord::path(mods_dir, &layer.name);
+    let old_record = std::fs::read(&record_file).ok();
+    let _ = std::fs::remove_file(&record_file);
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         if had_old {
             let _ = std::fs::rename(&old, &dest);
+        }
+        if let Some(bytes) = old_record {
+            let _ = write_whole(&record_file, &bytes);
         }
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(io(&dest, e));
     }
     let _ = std::fs::remove_dir_all(&old);
-    Ok(())
+    record.write(mods_dir, &layer.name)
 }
 
 /// Copies the planned layers into `<data>/mods/` and writes the profiles, against a clean
@@ -788,6 +809,32 @@ mod tests {
         assert_eq!(fs::read_to_string(base.join("system/vanilla.INI")).unwrap(), "override");
         assert!(!base.join("sounds").exists(), "an identical copy of a vanilla file is left out");
         assert!(!base.join("Save/Profiles").exists() && !base.join("Song-Tool").exists());
+    }
+
+    #[test]
+    fn a_short_copy_is_not_checked() {
+        use crate::setup::check::tests::package;
+        let (pack, data) = (tmp("sc-pack"), tmp("sc-data"));
+        put(&pack, "Sounds/a.uax", "sound");
+        put_bytes(&pack, "System/B.u", &package(1, 5, 412, 300));
+        let mut l = PlannedLayer::new("x");
+        for rel in ["Sounds/a.uax", "System/B.u"] {
+            l.add(&pack.join(rel), Path::new(rel), &mut Vec::new());
+        }
+        copy_layer(&l, &data).unwrap();
+        put(&data, "x/mine.txt", "mine");
+        let record = fs::read(data.join("x.source.json")).unwrap();
+        // Cut short, and as long as it should be but another package.
+        for (file, bytes) in [("a.uax", b"sou".to_vec()), ("B.u", package(2, 5, 412, 300))] {
+            let copy = |src: &Path, dst: &Path| {
+                if src.ends_with(file) { fs::write(dst, &bytes).map(|()| 5) } else { fs::copy(src, dst) }
+            };
+            let e = copy_layer_with(&l, &data, &copy).unwrap_err();
+            assert!(e.contains(file), "{e}");
+            assert!(data.join("x/mine.txt").is_file(), "the old layer is still there");
+            assert_eq!(fs::read(data.join("x.source.json")).unwrap(), record);
+            assert_eq!(fs::read_dir(&data).unwrap().count(), 2, "nothing half-copied is left");
+        }
     }
 
     #[test]

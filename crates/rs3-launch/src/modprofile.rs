@@ -74,6 +74,7 @@ impl ModProfile {
         Ok(p)
     }
 
+    /// Writes the profile; a write that fails leaves the old file as it was.
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         valid_name(&self.name)
             .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
@@ -83,7 +84,7 @@ impl ModProfile {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        crate::setup::copy::write_whole(&path, text.as_bytes())
     }
 
     /// Writes the profile only when no file of that name exists yet (created exclusively, so
@@ -103,7 +104,11 @@ impl ModProfile {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
             Err(e) => return Err(e),
         };
-        f.write_all(text.as_bytes())?;
+        if let Err(e) = f.write_all(text.as_bytes()) {
+            drop(f);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         Ok(true)
     }
 
