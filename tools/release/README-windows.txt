@@ -3,8 +3,9 @@ Open-R63 for Windows (64-bit)
 
 Open-R63 runs your own copy of Rainbow Six 3: Raven Shield (Rainbow Six 3 Gold).
 
-This Windows build is a pre-release that has had little testing on real machines. It may not start,
-or may misbehave, on yours. Please tell us what happens, good or bad (see the end of this file).
+This Windows build is a pre-release that has not been tested on real Windows PCs yet. It may not
+start, or may misbehave, on yours. Please tell us what happens, good or bad (see the end of this
+file).
 
 You need
 --------

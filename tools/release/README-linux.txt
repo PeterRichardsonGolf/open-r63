@@ -10,6 +10,8 @@ You need
   support. No game files are included here.
 - A 64-bit Linux system with glibc 2.35 or newer (Ubuntu 22.04 or later, or a system of that age).
 - A graphics driver with Vulkan.
+- The ALSA library, libasound.so.2. Most desktop systems have it. If rs3 says it is missing, install
+  the package libasound2 or libasound2t64 (Debian, Ubuntu) or alsa-lib (Fedora, Arch).
 
 Start
 -----

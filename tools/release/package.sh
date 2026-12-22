@@ -24,7 +24,7 @@ platform=$1 tag=$2 binary=$3 out=$4
 root=$(cd "$(dirname "$0")/../.." && pwd)
 max_glibc=${RS3_MAX_GLIBC:-2.35}
 
-# glibc's own libraries, the compiler's support library, and ALSA (every desktop has it).
+# glibc's own libraries, the compiler's support library, and ALSA (most desktops have it).
 linux_libraries='ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1
   libgcc_s.so.1 libasound.so.2'
 # DLLs that every Windows 10 and 11 ships.
@@ -79,7 +79,12 @@ put CREDITS.md CREDITS.md
 for f in SmartTarget.u SmartTarget.int ECTFix.u; do
   put "data/prebuilt/$f" "mods/$f"
 done
-notices=(--rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
+# SDL also has notices inside its source files: one text of ours per SDL version.
+sdl=$(awk '/^name = "sdl3-src"$/ { getline; gsub(/[^0-9.]/, ""); print }' "$root/Cargo.lock")
+sdl_notices=$root/tools/release/licenses/sdl3-src-$sdl-notices.txt
+[ -f "$sdl_notices" ] || die "no $sdl_notices: read the notices in the source files of the new SDL and write it"
+notices=(--extra "Notices inside SDL's source files=$sdl_notices"
+  --rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
 if [ "$platform" = linux-x64 ]; then
   install -m 755 "$binary" "$work/$name/rs3"
   put tools/release/README-linux.txt README.txt

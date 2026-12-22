@@ -57,6 +57,8 @@ class ReleasePackage(unittest.TestCase):
             "tools/release/README-linux.txt", "tools/release/README-windows.txt", "tools/windows/play.bat",
         ):
             self.write(f"repo/{rel}", f"{rel}\nline two\n")
+        self.write("repo/Cargo.lock", '[[package]]\nname = "sdl3-src"\nversion = "3.4.20"\nsource = "x"\n')
+        self.write("repo/tools/release/licenses/sdl3-src-3.4.20-notices.txt", "notices\n")
         self.write("repo/tools/third-party-licenses.py", COLLECTOR)
         self.write("bin/objdump", OBJDUMP, 0o755)
         self.write("bin/rustc", "#!/bin/sh\necho /toolchain\n", 0o755)
@@ -96,7 +98,7 @@ class ReleasePackage(unittest.TestCase):
         self.assertEqual(self.run_tool("version.sh", "v0.2.0-pre.1"), (0, "0.2.0-pre.1\n"))
         self.version("1.2.3")
         self.assertEqual(self.run_tool("version.sh"), (0, "1.2.3\n"))
-        for bad in ("1.2", "1.2.3/../x", "1.2.3 x", ""):
+        for bad in ("1.2", "1.2.3/../x", "1.2.3 x", "", "1.2.3-rc.1", "1.2.3-pre", "1.2.3-pre.x", "1.2.3-pre.1.2"):
             self.version(bad)
             self.assertEqual(self.run_tool("version.sh")[0], 1, bad)
 
@@ -122,6 +124,7 @@ class ReleasePackage(unittest.TestCase):
             self.assertEqual(bool(m.mode & stat.S_IXUSR), m.isdir() or m.name.endswith("/rs3"), m.name)
         self.assertEqual(readme, "tools/release/README-linux.txt\nline two\n")
         self.assertIn("--target x86_64-unknown-linux-gnu --features steam-controller-bundled", licences)
+        self.assertIn("licenses/sdl3-src-3.4.20-notices.txt", licences)
         self.assertIn("/toolchain/share/doc/rust/COPYRIGHT-library.html", licences)
 
     def test_windows_archive(self):
@@ -167,6 +170,10 @@ class ReleasePackage(unittest.TestCase):
         self.assert_refused(self.package("macos-x64"), "unknown platform")
         self.write("rs3", "program without the library name\n")
         self.assert_refused(self.package(), "no Steam Controller support")
+
+    def test_a_new_sdl_needs_its_own_notices(self):
+        self.write("repo/Cargo.lock", '[[package]]\nname = "sdl3-src"\nversion = "3.4.22"\n')
+        self.assert_refused(self.package(), "sdl3-src-3.4.22-notices.txt")
 
     def test_a_failing_licence_collector_stops_it(self):
         self.write("repo/tools/third-party-licenses.py", "import sys\nsys.exit('no licence for x')\n")
