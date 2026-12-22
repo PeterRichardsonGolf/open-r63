@@ -30,8 +30,63 @@ struct Tex {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     format: u32,
-    /// Size of each level.
+    /// Size of each level (of each face, for a cube).
     levels: Vec<(u32, u32)>,
+    /// 1, or a cube texture's 6.
+    faces: u32,
+}
+
+impl Tex {
+    /// Splits a level number into (face, level) and the level's size (see
+    /// [`crate::renderer::face_level`]); None when the texture has no such level.
+    fn level(&self, level: u32) -> Option<(u32, u32, (u32, u32))> {
+        let (face, level) = (level >> 16, level & 0xFFFF);
+        let size = *self.levels.get(level as usize)?;
+        (face < self.faces).then_some((face, level, size))
+    }
+}
+
+/// What a texture bind group is made of: cube stages, textures, samplers.
+type BindKey = (u8, [Option<u32>; 8], [pipeline::SamplerKey; 8]);
+
+/// The bind group layout of the 8 texture stages with cube textures on `cube`'s stages, and the
+/// pipeline layout using it.
+type StageLayout = (wgpu::BindGroupLayout, wgpu::PipelineLayout);
+
+fn stage_layout(device: &wgpu::Device, uniform: &wgpu::BindGroupLayout, cube: u8) -> StageLayout {
+    let mut entries = Vec::new();
+    for s in 0..8 {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: s,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: if cube & (1 << s) != 0 {
+                    wgpu::TextureViewDimension::Cube
+                } else {
+                    wgpu::TextureViewDimension::D2
+                },
+                multisampled: false,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8 + s,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+    }
+    let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("textures"),
+        entries: &entries,
+    });
+    let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("d3d8"),
+        bind_group_layouts: &[Some(uniform), Some(&textures)],
+        immediate_size: 0,
+    });
+    (textures, pipeline)
 }
 
 /// A recorded draw, referring to ranges of the frame's vertex/index/uniform data.
@@ -179,15 +234,16 @@ pub struct WgpuRenderer {
     /// The depth target has never been written: its first pass clears it to 1.0 (far).
     depth_fresh: bool,
     uniform_layout: wgpu::BindGroupLayout,
-    texture_layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
+    /// By which stages hold cube textures ([`crate::state::StateKey::cube`]).
+    stage_layouts: HashMap<u8, StageLayout>,
     pipelines: Vec<wgpu::RenderPipeline>,
     /// Pipeline index by state key, then by topology code.
     pipeline_ids: HashMap<StateKey, Vec<(u32, usize)>>,
     samplers: HashMap<pipeline::SamplerKey, wgpu::Sampler>,
-    /// Texture bind groups by (textures, samplers); dropped with their textures.
-    bind_groups: HashMap<([Option<u32>; 8], [pipeline::SamplerKey; 8]), wgpu::BindGroup>,
+    /// Texture bind groups by (cube stages, textures, samplers); dropped with their textures.
+    bind_groups: HashMap<BindKey, wgpu::BindGroup>,
     white: wgpu::TextureView,
+    white_cube: wgpu::TextureView,
     textures: HashMap<u32, Tex>,
     ops: Vec<Op>,
     vertex_data: Vec<u8>,
@@ -471,55 +527,36 @@ impl WgpuRenderer {
                 count: None,
             }],
         });
-        let mut entries = Vec::new();
-        for s in 0..8 {
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding: s,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            });
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 8 + s,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            });
-        }
-        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("textures"),
-            entries: &entries,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("d3d8"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
-            immediate_size: 0,
-        });
-        let white = device
-            .create_texture_with_data(
-                &queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("white"),
-                    size: wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
+        let stage_layouts = HashMap::from_iter([(0, stage_layout(&device, &uniform_layout, 0))]);
+        // One white texel (or six, one a face): what a stage whose texture is gone samples.
+        let white_view = |faces: u32, view: wgpu::TextureViewDimension| {
+            device
+                .create_texture_with_data(
+                    &queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("white"),
+                        size: wgpu::Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: faces,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: COLOR,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
                     },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: COLOR,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &[255; 4],
-            )
-            .create_view(&Default::default());
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    &[255; 24][..4 * faces as usize],
+                )
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(view),
+                    ..Default::default()
+                })
+        };
+        let white = white_view(1, wgpu::TextureViewDimension::D2);
+        let white_cube = white_view(6, wgpu::TextureViewDimension::Cube);
         let (color, color_view, depth_view) = Self::targets(&device, w, h);
         let samples = sample_count(&adapter, crate::tuning::msaa());
         let ms = (samples > 1).then(|| ms_targets(&device, w, h, samples));
@@ -560,13 +597,13 @@ impl WgpuRenderer {
             depth_view,
             depth_fresh: true,
             uniform_layout,
-            texture_layout,
-            pipeline_layout,
+            stage_layouts,
             pipelines: Vec::new(),
             pipeline_ids: HashMap::default(),
             samplers: HashMap::default(),
             bind_groups: HashMap::default(),
             white,
+            white_cube,
             textures: HashMap::default(),
             ops: Vec::new(),
             vertex_data: Vec::new(),
@@ -638,6 +675,55 @@ impl WgpuRenderer {
         let cv = color.create_view(&Default::default());
         let dv = depth.create_view(&Default::default());
         (color, cv, dv)
+    }
+
+    /// Creates texture `id` with `faces` (1, or a cube's 6) images of `desc`.
+    fn make_texture(&mut self, id: u32, desc: TexDesc, faces: u32) {
+        self.flush();
+        let started = std::time::Instant::now();
+        let (w, h) = (desc.width.max(1), desc.height.max(1));
+        let levels: Vec<(u32, u32)> = (0..desc.levels.max(1))
+            .map(|l| ((w >> l).max(1), (h >> l).max(1)))
+            .collect();
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("d3d texture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: faces,
+            },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR,
+            // Any texture may be a render target (D3DUSAGE_RENDERTARGET): night vision and
+            // scopes render the scene into one and draw it back. COPY_SRC: tests read targets.
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(if faces == 6 {
+                wgpu::TextureViewDimension::Cube
+            } else {
+                wgpu::TextureViewDimension::D2
+            }),
+            ..Default::default()
+        });
+        self.drop_bind_groups_of(id);
+        self.textures.insert(
+            id,
+            Tex {
+                texture,
+                view,
+                format: desc.format,
+                levels,
+                faces,
+            },
+        );
+        crate::perf::texture_created(started.elapsed());
     }
 
     /// Level 0 of texture `id`, after the recorded work (tests).
@@ -807,9 +893,11 @@ impl WgpuRenderer {
                 label: Some("fixed function"),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             });
+        let (device, uniform) = (&self.device, &self.uniform_layout);
+        self.stage_layouts.entry(key.cube).or_insert_with(|| stage_layout(device, uniform, key.cube));
         let p = pipeline::build(
             &self.device,
-            &self.pipeline_layout,
+            &self.stage_layouts[&key.cube].1,
             &module,
             key,
             topo & 0xff,
@@ -831,12 +919,15 @@ impl WgpuRenderer {
         let mut textures = call.textures;
         for (s, t) in textures.iter_mut().enumerate() {
             if call.state.bound & (1 << s) == 0
-                || !t.is_some_and(|id| self.textures.contains_key(&id))
+                || !t.is_some_and(|id| {
+                    let cube = call.state.cube & (1 << s) != 0;
+                    self.textures.get(&id).is_some_and(|t| (t.faces == 6) == cube)
+                })
             {
                 *t = None;
             }
         }
-        if let Some(bg) = self.bind_groups.get(&(textures, samplers)) {
+        if let Some(bg) = self.bind_groups.get(&(call.state.cube, textures, samplers)) {
             return bg.clone();
         }
         for k in samplers {
@@ -849,7 +940,7 @@ impl WgpuRenderer {
         for s in 0..8 {
             let view = textures[s]
                 .and_then(|id| self.textures.get(&id))
-                .map_or(&self.white, |t| &t.view);
+                .map_or(if call.state.cube & (1 << s) != 0 { &self.white_cube } else { &self.white }, |t| &t.view);
             entries.push(wgpu::BindGroupEntry {
                 binding: s as u32,
                 resource: wgpu::BindingResource::TextureView(view),
@@ -861,16 +952,16 @@ impl WgpuRenderer {
         }
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("textures"),
-            layout: &self.texture_layout,
+            layout: &self.stage_layouts[&call.state.cube].0,
             entries: &entries,
         });
-        self.bind_groups.insert((textures, samplers), bg.clone());
+        self.bind_groups.insert((call.state.cube, textures, samplers), bg.clone());
         bg
     }
 
     /// Forgets bind groups that refer to texture `id` (destroyed or recreated).
     fn drop_bind_groups_of(&mut self, id: u32) {
-        self.bind_groups.retain(|(t, _), _| !t.contains(&Some(id)));
+        self.bind_groups.retain(|(_, t, _), _| !t.contains(&Some(id)));
     }
 
     /// The buffer in `slot`, replaced by a larger one (next power of two, at least 1 MiB)
@@ -976,11 +1067,14 @@ impl WgpuRenderer {
         for op in carried.iter().chain(&ops) {
             if let Op::Target(Some((id, level))) = op
                 && let Some(t) = self.textures.get(id)
-                && let Some(&size) = t.levels.get(*level as usize)
+                && let Some((face, mip, size)) = t.level(*level)
             {
                 let view = t.texture.create_view(&wgpu::TextureViewDescriptor {
-                    base_mip_level: *level,
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_mip_level: mip,
                     mip_level_count: Some(1),
+                    base_array_layer: face,
+                    array_layer_count: Some(1),
                     ..Default::default()
                 });
                 target_views.insert((*id, *level), (view, size));
@@ -1659,50 +1753,18 @@ impl Renderer for WgpuRenderer {
     }
 
     fn create_texture(&mut self, id: u32, desc: TexDesc) {
-        self.flush();
-        let started = std::time::Instant::now();
-        let (w, h) = (desc.width.max(1), desc.height.max(1));
-        let levels: Vec<(u32, u32)> = (0..desc.levels.max(1))
-            .map(|l| ((w >> l).max(1), (h >> l).max(1)))
-            .collect();
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("d3d texture"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: levels.len() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR,
-            // Any texture may be a render target (D3DUSAGE_RENDERTARGET): night vision and
-            // scopes render the scene into one and draw it back. COPY_SRC: tests read targets.
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        self.drop_bind_groups_of(id);
-        self.textures.insert(
-            id,
-            Tex {
-                texture,
-                view,
-                format: desc.format,
-                levels,
-            },
-        );
-        crate::perf::texture_created(started.elapsed());
+        self.make_texture(id, desc, 1);
+    }
+
+    fn create_cube_texture(&mut self, id: u32, desc: TexDesc) {
+        self.make_texture(id, desc, 6);
     }
 
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]) {
         let Some(t) = self.textures.get(&id) else {
             return;
         };
-        let Some(&(lw, lh)) = t.levels.get(level as usize) else {
+        let Some((face, level, (lw, lh))) = t.level(level) else {
             return;
         };
         let (x, y) = (rect.x.min(lw), rect.y.min(lh));
@@ -1719,7 +1781,7 @@ impl Renderer for WgpuRenderer {
             wgpu::TexelCopyTextureInfo {
                 texture: &t.texture,
                 mip_level: level,
-                origin: wgpu::Origin3d { x, y, z: 0 },
+                origin: wgpu::Origin3d { x, y, z: face },
                 aspect: wgpu::TextureAspect::All,
             },
             &rgba,

@@ -57,6 +57,8 @@ pub struct StateKey {
     pub fvf: u32,
     /// Which stages have a texture bound.
     pub bound: u8,
+    /// Which of those stages hold a cube texture (sampled by direction, not by (u, v)).
+    pub cube: u8,
     /// The enabled lights' types (1 point, 2 spot, 3 directional), two bits each, first light in
     /// the low bits, in the order the shader's light array holds them.
     pub lights: u32,
@@ -72,9 +74,16 @@ impl StateKey {
             tss: std::array::from_fn(|i| TSS_KEY.map(|t| tss[i][t as usize])),
             fvf,
             bound,
+            cube: 0,
             lights: 0,
             ps: None,
         }
+    }
+
+    /// The key with cube textures on these stages (see [`StateKey::cube`]).
+    pub fn with_cube(mut self, stages: u8) -> Self {
+        self.cube = stages & self.bound;
+        self
     }
 
     /// The key with these light types (see [`StateKey::lights`]).

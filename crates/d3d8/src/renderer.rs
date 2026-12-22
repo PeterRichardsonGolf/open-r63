@@ -25,6 +25,11 @@ pub struct TexDesc {
     pub format: u32,
 }
 
+/// The level number of `level` of a cube texture's `face`: the face in the high 16 bits.
+pub const fn face_level(face: u32, level: u32) -> u32 {
+    (face << 16) | level
+}
+
 /// Column-major 4x4 matrix as D3D stores it (row vectors, `v * M`).
 pub type Matrix = [f32; 16];
 
@@ -207,6 +212,9 @@ pub trait Renderer {
         Ok(())
     }
     fn create_texture(&mut self, id: u32, desc: TexDesc);
+    /// A cube texture: six square faces in `D3DCUBEMAP_FACES` order, each with `desc`'s levels.
+    /// Everywhere a level is named (`upload`, `set_target`), a face's level is [`face_level`].
+    fn create_cube_texture(&mut self, _id: u32, _desc: TexDesc) {}
     /// Tightly packed rows (`pitch` bytes each) covering `rect` of `level`.
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]);
     /// Pixels the game wrote into the locked back buffer (Bink video frames): tightly packed
@@ -313,6 +321,7 @@ pub struct BackWrite {
 pub struct NullLog {
     pub size: (u32, u32),
     pub textures: Vec<(u32, TexDesc)>,
+    pub cubes: Vec<(u32, TexDesc)>,
     pub uploads: VecDeque<Upload>,
     pub back_writes: VecDeque<BackWrite>,
     pub destroyed: Vec<u32>,
@@ -355,6 +364,9 @@ impl Renderer for NullRenderer {
     }
     fn create_texture(&mut self, id: u32, desc: TexDesc) {
         self.log.borrow_mut().textures.push((id, desc));
+    }
+    fn create_cube_texture(&mut self, id: u32, desc: TexDesc) {
+        self.log.borrow_mut().cubes.push((id, desc));
     }
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]) {
         let mut log = self.log.borrow_mut();

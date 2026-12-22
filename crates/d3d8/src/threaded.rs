@@ -37,6 +37,7 @@ enum Cmd {
     Attach(Handles, Sender<Result<(), String>>),
     AttachSurface(wgpu::Surface<'static>, Sender<Result<(), String>>),
     CreateTexture(u32, TexDesc),
+    CreateCube(u32, TexDesc),
     Upload {
         id: u32,
         level: u32,
@@ -118,6 +119,7 @@ fn run(r: &mut dyn Renderer, cmd: Cmd, shared: &Shared) {
             reply.send(r.attach_surface(s)).ok();
         }
         Cmd::CreateTexture(id, desc) => r.create_texture(id, desc),
+        Cmd::CreateCube(id, desc) => r.create_cube_texture(id, desc),
         Cmd::Upload {
             id,
             level,
@@ -347,6 +349,10 @@ impl Renderer for ThreadedRenderer {
 
     fn create_texture(&mut self, id: u32, desc: TexDesc) {
         self.push(Cmd::CreateTexture(id, desc));
+    }
+
+    fn create_cube_texture(&mut self, id: u32, desc: TexDesc) {
+        self.push(Cmd::CreateCube(id, desc));
     }
 
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]) {

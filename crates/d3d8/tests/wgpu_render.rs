@@ -3,6 +3,7 @@
 
 use d3d8::renderer::{
     Cached, DrawCall, Light, Lighting, Material, Rect, Renderer, TexDesc, Transforms, Viewport,
+    face_level,
 };
 use d3d8::state::{StateKey, default_render_states, default_stage_states};
 use d3d8::{WgpuRenderer, generate_wgsl};
@@ -378,8 +379,10 @@ fn transformed_quad_keeps_d3d8_pixel_centres() {
 
 /// Draws a full-target quad of `fvf` vertices (`v` already packed) with stage 0 sampling the
 /// four-colour texture under `tss` overrides and the stage-0 texture matrix `tm`.
-fn texgen_draw(
+#[allow(clippy::too_many_arguments)]
+fn texgen_draw_on(
     r: &mut WgpuRenderer,
+    cube: u8,
     fvf: u32,
     stride: u32,
     v: Vec<u8>,
@@ -388,7 +391,7 @@ fn texgen_draw(
 ) {
     let mut t = vec![(0, 1, 2)]; // COLOROP = SELECTARG1 (texture)
     t.extend_from_slice(tss);
-    let k = key(fvf, 1, &[(137, 0)], &t); // LIGHTING off
+    let k = key(fvf, 1, &[(137, 0)], &t).with_cube(cube); // LIGHTING off
     let mut textures = [None; 8];
     textures[0] = Some(1);
     let mut transforms = Transforms::default();
@@ -417,6 +420,94 @@ fn texgen_draw(
         alpha_ref: 0,
     });
     r.present(true);
+}
+
+fn texgen_draw(
+    r: &mut WgpuRenderer,
+    fvf: u32,
+    stride: u32,
+    v: Vec<u8>,
+    tss: &[(usize, usize, u32)],
+    tm: [f32; 16],
+) {
+    texgen_draw_on(r, 0, fvf, stride, v, tss, tm);
+}
+
+/// The six face colours, in `D3DCUBEMAP_FACES` order (+X, -X, +Y, -Y, +Z, -Z).
+const FACES: [u32; 6] = [0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFFFF_FF00, 0xFFFF_00FF, 0xFF00_FFFF];
+
+/// Cube texture `id`, 4x4 with 3 levels, each face one colour of [`FACES`].
+fn face_colour_cube(r: &mut WgpuRenderer, id: u32) {
+    r.create_cube_texture(id, TexDesc { width: 4, height: 4, levels: 3, format: D3DFMT_A8R8G8B8 });
+    for (f, c) in FACES.iter().enumerate() {
+        for l in 0..3u32 {
+            let e = 4 >> l;
+            let rect = Rect { x: 0, y: 0, w: e, h: e };
+            r.upload(id, face_level(f as u32, l), rect, 4 * e, &c.to_le_bytes().repeat((e * e) as usize));
+        }
+    }
+}
+
+fn rgba(argb: u32) -> [u8; 4] {
+    let [b, g, r, a] = argb.to_le_bytes();
+    [r, g, b, a]
+}
+
+/// A full-target quad at z 0.5 with a normal (all identity transforms): its camera-space
+/// position doubles as a direction.
+fn normal_quad(n: [f32; 3]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for (x, y) in [(-1.0f32, 1.0f32), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        for f in [x, y, 0.5, n[0], n[1], n[2]] {
+            v.extend(f.to_le_bytes());
+        }
+    }
+    v
+}
+
+/// A cube texture is sampled by direction: each face shows up on its own axis.
+#[test]
+fn a_cube_texture_is_sampled_by_direction() {
+    let Some(mut r) = gpu() else { return };
+    face_colour_cube(&mut r, 1);
+    const XYZ_NORMAL: u32 = 0x012;
+    let v = normal_quad([0.0, 0.0, -1.0]);
+    let tss = [(0, 11, 0x2_0000), (0, 24, 3)]; // camera-space position, COUNT3
+    let id = Transforms::default().texture[0];
+    texgen_draw_on(&mut r, 1, XYZ_NORMAL, 24, v.clone(), &tss, id);
+    for (at, face, what) in [((60, 32), 0, "+X"), ((4, 32), 1, "-X"), ((32, 4), 2, "+Y"), ((32, 60), 3, "-Y"), ((32, 32), 4, "+Z")] {
+        assert_eq!(pixel(&mut r, at.0, at.1), rgba(FACES[face]), "{what}");
+    }
+    // The reflection vector off a surface facing the camera points back at it: -Z.
+    texgen_draw_on(&mut r, 1, XYZ_NORMAL, 24, v, &[(0, 11, 0x3_0000), (0, 24, 3)], id);
+    assert_eq!(pixel(&mut r, 32, 32), rgba(FACES[5]), "-Z by reflection");
+}
+
+/// A 2D and a cube texture in one draw, and a cube that is gone (white, not a crash).
+#[test]
+fn a_cube_stage_mixes_with_a_2d_stage_and_survives_its_texture() {
+    let Some(mut r) = gpu() else { return };
+    solid_texture(&mut r, 1, 0xFF80_8080);
+    face_colour_cube(&mut r, 2);
+    let k = key(
+        0x012,
+        0b11,
+        &[(137, 0)],
+        &[(0, 1, 2), (1, 1, 4), (1, 2, 2), (1, 3, 1), (1, 11, 0x2_0000), (1, 24, 3)],
+    )
+    .with_cube(0b10);
+    let shot = |r: &mut WgpuRenderer| {
+        let mut call = draw(k.clone(), 0, None, 0);
+        (call.vertices, call.stride) = (normal_quad([0.0, 0.0, -1.0]), 24);
+        (call.textures[0], call.textures[1]) = (Some(1), Some(2));
+        r.clear(3, 0xFF00_0000, 1.0, 0);
+        r.draw(call);
+        r.present(true);
+        pixel(r, 32, 32)
+    };
+    assert_eq!(shot(&mut r), [128, 0, 128, 255], "grey times the +Z face");
+    r.destroy(2);
+    assert_eq!(shot(&mut r), [128, 128, 128, 255], "a missing cube is white");
 }
 
 /// Terrain-style texturing: coordinates generated from the camera-space position
