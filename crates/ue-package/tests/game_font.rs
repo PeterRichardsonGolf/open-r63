@@ -124,7 +124,7 @@ fn game_font_renders_every_caps_label() {
         let f = font(&open(&dir, package), name).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(f.line_height, line_height, "{name}");
         assert_eq!(f.render("SETTINGS", 0, 1).unwrap().w, settings, "{name}");
-        assert_eq!(f.render("SETTINGS", 1, 2).unwrap().w, (settings + 7) * 2);
+        assert_eq!(f.render("SETTINGS", 1, 2).unwrap().w, settings * 2 + 7);
         for text in CAPS {
             let p = f
                 .render(text, 1, 1)

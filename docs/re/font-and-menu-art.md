@@ -90,9 +90,10 @@ The same codes are real glyphs in all 13 strikes:
 
 `20-7E`, `A1-A9`, `AE-B1`, `B4-B8`, `BF-FF` (hexadecimal, Latin-1).
 
-- The rest are not usable. `00-1F`, `7F-A0`, `AA-AD` and `B3` draw a hollow box; `B2` and `BA` are
-  blank; `B9` and `BB-BE` differ between strikes. Nothing in the object marks them, so the reader
-  needs this list: return "missing" for a code outside it.
+- The rest are not usable. `00-1F`, `7F-A0`, `AA-AD` and `B3` draw a hollow box; `BA` is blank;
+  `B2` is blank but for `Rainbow24`, where it has three faint texels in its first column; `B9` and
+  `BB-BE` differ between strikes. Nothing in the object marks them, so the reader needs this list:
+  return "missing" for a code outside it.
 - `… → ◄ ►` are above FF and there is no remap. `85`, where Windows-1252 has `…`, is a hollow box.
   So are the curly quotes and the dashes at `91-97`.
 - Consequences: cut a caps label without an ellipsis, or write three full stops. Draw arrows as

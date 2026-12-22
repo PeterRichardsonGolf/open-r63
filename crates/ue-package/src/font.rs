@@ -130,45 +130,38 @@ impl Font {
     }
 
     /// Draws one line of text: white, with the glyphs' coverage as alpha, so the caller
-    /// supplies the colour. `tracking` is the space between two glyphs in the font's own
-    /// pixels. Then every pixel, that space included, becomes a square of `scale` pixels.
+    /// supplies the colour. Every pixel of a glyph becomes a square of `scale` pixels.
+    /// `tracking` is the space between two glyphs in pixels of the result; `scale` does not
+    /// change it.
     ///
     /// `None` if the font has no glyph for a character, or if `scale` is 0.
     pub fn render(&self, text: &str, tracking: u32, scale: u32) -> Option<Rgba> {
         if scale == 0 {
             return None;
         }
-        let tracking = tracking as usize;
+        let (tracking, scale) = (tracking as usize, scale as usize);
         let glyphs = text
             .chars()
             .map(|c| self.glyph(c))
             .collect::<Option<Vec<_>>>()?;
-        let w = glyphs.iter().map(|(_, g)| g.w).sum::<usize>()
+        let w = glyphs.iter().map(|(_, g)| g.w * scale).sum::<usize>()
             + tracking * glyphs.len().saturating_sub(1);
-        let h = self.line_height as usize;
+        let h = self.line_height as usize * scale;
 
-        let mut line = vec![0; w * h];
+        let mut px = [255, 255, 255, 0].repeat(w * h);
         let mut left = 0;
         for (page, g) in glyphs {
-            for y in 0..g.h {
-                let from = (g.y + y) * page.w + g.x;
-                let to = y * w + left;
-                line[to..to + g.w].copy_from_slice(&page.coverage[from..from + g.w]);
+            for y in 0..g.h * scale {
+                let from = (g.y + y / scale) * page.w + g.x;
+                for x in 0..g.w * scale {
+                    px[(y * w + left + x) * 4 + 3] = page.coverage[from + x / scale];
+                }
             }
-            left += g.w + tracking;
-        }
-
-        let scale = scale as usize;
-        let (out_w, out_h) = (w * scale, h * scale);
-        let mut px = Vec::with_capacity(out_w * out_h * 4);
-        for y in 0..out_h {
-            for x in 0..out_w {
-                px.extend_from_slice(&[255, 255, 255, line[y / scale * w + x / scale]]);
-            }
+            left += g.w * scale + tracking;
         }
         Some(Rgba {
-            w: u32::try_from(out_w).ok()?,
-            h: u32::try_from(out_h).ok()?,
+            w: u32::try_from(w).ok()?,
+            h: u32::try_from(h).ok()?,
             px,
         })
     }
@@ -257,12 +250,22 @@ mod tests {
     #[test]
     fn scale_doubles_each_pixel() {
         let f = read(&sample()).unwrap();
-        let p = f.render("AB", 1, 2).unwrap();
-        assert_eq!((p.w, p.h), (8, 4));
-        let top = [10, 10, 0, 0, 30, 30, 40, 40];
-        let bottom = [50, 50, 0, 0, 70, 70, 80, 80];
+        let p = f.render("AB", 0, 2).unwrap();
+        assert_eq!((p.w, p.h), (6, 4));
+        let top = [10, 10, 30, 30, 40, 40];
+        let bottom = [50, 50, 70, 70, 80, 80];
         assert_eq!(alphas(&p), [top, top, bottom, bottom].concat());
         assert!(f.render("AB", 1, 0).is_none());
+    }
+
+    #[test]
+    fn tracking_is_not_scaled() {
+        let f = read(&sample()).unwrap();
+        let p = f.render("AB", 1, 2).unwrap();
+        assert_eq!((p.w, p.h), (7, 4));
+        let top = [10, 10, 0, 30, 30, 40, 40];
+        let bottom = [50, 50, 0, 70, 70, 80, 80];
+        assert_eq!(alphas(&p), [top, top, bottom, bottom].concat());
     }
 
     #[test]
