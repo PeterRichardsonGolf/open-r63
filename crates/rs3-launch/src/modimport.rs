@@ -539,7 +539,9 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         if profiles.iter().any(|p: &ModProfile| p.name == name) {
             return Err(format!("two mods map to profile {name}"));
         }
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), features: None, made_by_setup: false });
+        // Community Edition 2.6 (the first with the HD menu package): its main mod has a feature list.
+        let features = (name == OVERHAUL && sys_pkgs.contains("r6cemenuhd")).then(|| "ce-2.6".to_string());
+        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), features, made_by_setup: false });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -819,6 +821,23 @@ mod tests {
         assert_eq!(names, ["overhaul"]);
         assert_eq!(plan.profiles[0].layers, ["ce-base", "supplydrop"]);
         assert_eq!(plan.profiles[0].mod_keyword, "SupplyDrop");
+    }
+
+    #[test]
+    fn a_26_import_names_its_feature_list() {
+        for (tag, hd) in [("f26", true), ("f25", false)] {
+            let (pack, game, data) = (tmp(&format!("{tag}-pack")), game_dir(&format!("{tag}-game")), tmp(&format!("{tag}-data")));
+            put(&pack, "Mods/SupplyDrop.mod", "m_szKeyword=SupplyDrop\n");
+            put(&pack, "Mods/SupplyDrop/System/a.u", "a");
+            put(&pack, "Mods/Merc2.mod", "m_szKeyword=Merc2\n");
+            if hd {
+                put(&pack, "system/R6CEMenuHD.u", "hd");
+            }
+            import_pack(&pack, &game, &data, None).unwrap();
+            let features = |name: &str| ModProfile::load(&data, name).unwrap().features;
+            assert_eq!(features("overhaul").as_deref(), hd.then_some("ce-2.6"));
+            assert_eq!(features("merc2"), None, "the list is the main mod's");
+        }
     }
 
     #[test]

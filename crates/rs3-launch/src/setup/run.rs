@@ -1210,6 +1210,19 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_gives_an_old_profile_the_packs_feature_list() {
+        let f = fixture();
+        add_mod(&f.game, "SupplyDrop", "v1");
+        run(&f, &mut yes);
+        assert_eq!(ModProfile::load(&f.data, "overhaul").unwrap().features, None);
+        // The folder now holds the pack that has a list.
+        write(&f.game, "System/R6CEMenuHD.u", b"hd");
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_refreshed, ["overhaul"]);
+        assert_eq!(ModProfile::load(&f.data, "overhaul").unwrap().features.as_deref(), Some("ce-2.6"));
+    }
+
+    #[test]
     fn steam_and_pack_layers_are_apart_and_the_first_profile_keeps_its_name() {
         let f = fixture();
         add_mod(&f.game, "Zombies", "steam");
