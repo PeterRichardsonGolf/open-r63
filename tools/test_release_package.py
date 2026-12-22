@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Tests for tools/release/version.sh and package.sh on a synthetic repo, with stand-ins for
+objdump, rustc and the licence collector."""
+
+import os
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+LINUX = """
+prog:     file format elf64-x86-64
+
+Dynamic Section:
+  NEEDED               libasound.so.2
+  NEEDED               libc.so.6
+"""
+WINDOWS = """
+prog:     file format pei-x86-64
+
+\tDLL Name: KERNEL32.dll
+\tDLL Name: msvcrt.dll
+"""
+# `objdump -p` prints $OBJDUMP_P; `objdump -T` prints one symbol of glibc $OBJDUMP_GLIBC.
+OBJDUMP = """#!/bin/sh
+case $1 in
+-p) printf '%s\\n' "$OBJDUMP_P" ;;
+-T) echo "0000 DF *UND* 0000 (GLIBC_${OBJDUMP_GLIBC:-2.34}) some_call" ;;
+esac
+"""
+COLLECTOR = """import sys
+a = sys.argv[1:]
+at = a.index("--out")
+with open(a[at + 1], "w") as f:
+    f.write("licences: " + " ".join(a[:at] + a[at + 2:]) + "\\n")
+"""
+
+
+class ReleasePackage(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="release-package-")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.repo = os.path.join(self.root, "repo")
+        self.out = os.path.join(self.root, "out dir")
+        for rel in ("tools/release/package.sh", "tools/release/version.sh", "tools/check-glibc.sh"):
+            with open(os.path.join(HERE, "..", rel), encoding="utf-8") as f:
+                self.write(f"repo/{rel}", f.read(), 0o755)
+        self.version("0.2.0-pre.1")
+        for rel in (
+            "LICENSE", "CREDITS.md", "data/prebuilt/SmartTarget.u", "data/prebuilt/SmartTarget.int",
+            "data/prebuilt/ECTFix.u", "data/prebuilt/sources.digest", "tools/udev/70-rs3-steam-controller.rules",
+            "tools/release/README-linux.txt", "tools/release/README-windows.txt", "tools/windows/play.bat",
+        ):
+            self.write(f"repo/{rel}", f"{rel}\nline two\n")
+        self.write("repo/tools/third-party-licenses.py", COLLECTOR)
+        self.write("bin/objdump", OBJDUMP, 0o755)
+        self.write("bin/rustc", "#!/bin/sh\necho /toolchain\n", 0o755)
+        self.binary = self.write("rs3", "program libudev.so.1\n")
+
+    def write(self, rel, text, mode=0o644):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        return path
+
+    def version(self, version):
+        self.write("repo/crates/rs3-tools/Cargo.toml",
+                   f'[package]\nname = "rs3-tools"\nversion = "{version}"\n\n[dependencies.x]\nversion = "9.9.9"\n')
+
+    def run_tool(self, tool, *args, **env):
+        base = {k: v for k, v in os.environ.items() if k != "RS3_MAX_GLIBC"}
+        env = {**base, "PATH": os.path.join(self.root, "bin") + os.pathsep + os.environ["PATH"],
+               "OBJDUMP_P": LINUX, "SOURCE_DATE_EPOCH": "1700000000", **env}
+        p = subprocess.run([os.path.join(self.repo, "tools", "release", tool), *args], env=env,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def package(self, platform="linux-x64", tag="v0.2.0-pre.1", **env):
+        return self.run_tool("package.sh", platform, tag, self.binary, self.out, **env)
+
+    def assert_refused(self, result, message):
+        code, text = result
+        self.assertNotEqual(code, 0, text)
+        self.assertIn(message, text)
+        self.assertFalse(os.path.isdir(self.out) and os.listdir(self.out), "nothing is packed")
+
+    def test_version_is_the_packages_own(self):
+        self.assertEqual(self.run_tool("version.sh"), (0, "0.2.0-pre.1\n"))
+        self.assertEqual(self.run_tool("version.sh", "v0.2.0-pre.1"), (0, "0.2.0-pre.1\n"))
+        self.version("1.2.3")
+        self.assertEqual(self.run_tool("version.sh"), (0, "1.2.3\n"))
+        for bad in ("1.2", "1.2.3/../x", "1.2.3 x", ""):
+            self.version(bad)
+            self.assertEqual(self.run_tool("version.sh")[0], 1, bad)
+
+    def test_a_tag_that_is_not_the_version_is_refused(self):
+        for tag in ("v0.2.0", "0.2.0-pre.1", "v0.2.0-pre.10", "v0.2.0-pre.1; id", ""):
+            self.assert_refused(self.package(tag=tag), "is not 'v0.2.0-pre.1'")
+
+    def test_linux_archive(self):
+        code, text = self.package()
+        self.assertEqual(code, 0, text)
+        name = "open-r63-v0.2.0-pre.1-linux-x64"
+        self.assertEqual(os.listdir(self.out), [name + ".tar.gz"])
+        with tarfile.open(os.path.join(self.out, name + ".tar.gz")) as t:
+            members = {m.name: m for m in t.getmembers()}
+            licences = t.extractfile(f"{name}/THIRD-PARTY-LICENSES.txt").read().decode()
+            readme = t.extractfile(f"{name}/README.txt").read().decode()
+        self.assertEqual(sorted(n for n, m in members.items() if m.isfile()), sorted(f"{name}/{f}" for f in (
+            "70-rs3-steam-controller.rules", "CREDITS.md", "LICENSE", "README.txt", "THIRD-PARTY-LICENSES.txt",
+            "mods/ECTFix.u", "mods/SmartTarget.int", "mods/SmartTarget.u", "rs3")))
+        self.assertEqual({m.name.split("/")[0] for m in members.values()}, {name})
+        for m in members.values():
+            self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", 1700000000), m.name)
+            self.assertEqual(bool(m.mode & stat.S_IXUSR), m.isdir() or m.name.endswith("/rs3"), m.name)
+        self.assertEqual(readme, "tools/release/README-linux.txt\nline two\n")
+        self.assertIn("--target x86_64-unknown-linux-gnu --features steam-controller-bundled", licences)
+        self.assertIn("/toolchain/share/doc/rust/COPYRIGHT-library.html", licences)
+
+    def test_windows_archive(self):
+        code, text = self.package("windows-x64", OBJDUMP_P=WINDOWS)
+        self.assertEqual(code, 0, text)
+        name = "open-r63-v0.2.0-pre.1-windows-x64"
+        self.assertEqual(os.listdir(self.out), [name + ".zip"])
+        with zipfile.ZipFile(os.path.join(self.out, name + ".zip")) as z:
+            files = sorted(n for n in z.namelist() if not n.endswith("/"))
+            licences = z.read(f"{name}/THIRD-PARTY-LICENSES.txt").decode()
+            bat = z.read(f"{name}/play.bat").decode()
+        self.assertEqual(files, sorted(f"{name}/{f}" for f in (
+            "CREDITS.md", "LICENSE", "README.txt", "THIRD-PARTY-LICENSES.txt", "mods/ECTFix.u",
+            "mods/SmartTarget.int", "mods/SmartTarget.u", "play.bat", "rs3.exe")))
+        self.assertEqual(bat, "tools/windows/play.bat\r\nline two\r\n")
+        self.assertIn("--target x86_64-pc-windows-gnu", licences)
+        self.assertIn("The mingw-w64 runtime=", licences)
+
+    def test_the_same_input_gives_the_same_archive(self):
+        def packed():
+            self.assertEqual(self.package()[0], 0)
+            path = os.path.join(self.out, "open-r63-v0.2.0-pre.1-linux-x64.tar.gz")
+            with open(path, "rb") as f:
+                return f.read()
+        self.assertEqual(packed(), packed())
+
+    def test_a_library_the_player_may_not_have_is_refused(self):
+        self.assert_refused(self.package(OBJDUMP_P=LINUX + "  NEEDED               libSDL3.so.0\n"), "needs libSDL3.so.0")
+        self.assert_refused(self.package("windows-x64", OBJDUMP_P=WINDOWS + "\tDLL Name: libwinpthread-1.dll\n"),
+                            "needs libwinpthread-1.dll")
+        self.assert_refused(self.package(OBJDUMP_P=LINUX + "  RUNPATH              /build/lib\n"), "search path")
+        self.assert_refused(self.package(OBJDUMP_P="prog:     file format elf64-x86-64\n"), "lists no libraries")
+
+    def test_the_glibc_limit(self):
+        self.assert_refused(self.package(OBJDUMP_GLIBC="2.36"), "needs glibc newer than 2.35")
+        code, text = self.package(OBJDUMP_GLIBC="2.36", RS3_MAX_GLIBC="2.36")
+        self.assertEqual(code, 0, text)
+        self.assertIn("not for publishing", text)
+
+    def test_the_wrong_kind_of_binary_is_refused(self):
+        self.assert_refused(self.package(OBJDUMP_P=WINDOWS), "is not in the elf64-x86-64 format")
+        self.assert_refused(self.package("windows-x64"), "is not in the pei-x86-64 format")
+        self.assert_refused(self.package("macos-x64"), "unknown platform")
+        self.write("rs3", "program without the library name\n")
+        self.assert_refused(self.package(), "no Steam Controller support")
+
+    def test_a_failing_licence_collector_stops_it(self):
+        self.write("repo/tools/third-party-licenses.py", "import sys\nsys.exit('no licence for x')\n")
+        self.assert_refused(self.package(), "no licence for x")
+
+
+if __name__ == "__main__":
+    unittest.main()

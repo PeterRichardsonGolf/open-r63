@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# package.sh linux-x64|windows-x64 TAG BINARY OUT_DIR
+#
+# Checks a release binary and packs it: OUT_DIR/open-r63-TAG-linux-x64.tar.gz or
+# OUT_DIR/open-r63-TAG-windows-x64.zip, with one folder of the same name inside. Build the binary
+# first, with SDL3 linked in:
+#
+#   cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+#     [--target x86_64-pc-windows-gnu]
+#
+# It fails when TAG is not `v` + the version in crates/rs3-tools/Cargo.toml, when the binary needs
+# a library the player may not have, or when a linked crate has no licence text. The Linux binary
+# may need glibc 2.35 at most; RS3_MAX_GLIBC raises that for a trial build on a newer system (do
+# not publish one). Needs objdump, cargo, rustc and python3.
+set -euo pipefail
+
+die() {
+  echo "package.sh: $*" >&2
+  exit 1
+}
+
+[ $# -eq 4 ] || die "usage: package.sh linux-x64|windows-x64 TAG BINARY OUT_DIR"
+platform=$1 tag=$2 binary=$3 out=$4
+root=$(cd "$(dirname "$0")/../.." && pwd)
+max_glibc=${RS3_MAX_GLIBC:-2.35}
+
+# glibc's own libraries, the compiler's support library, and ALSA (every desktop has it).
+linux_libraries='ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1
+  libgcc_s.so.1 libasound.so.2'
+# DLLs that every Windows 10 and 11 ships.
+windows_libraries='advapi32.dll api-ms-win-core-synch-l1-2-0.dll api-ms-win-core-winrt-error-l1-1-0.dll
+  bcrypt.dll bcryptprimitives.dll combase.dll dwmapi.dll dxgi.dll gdi32.dll imm32.dll kernel32.dll
+  mmdevapi.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll
+  setupapi.dll shell32.dll user32.dll userenv.dll uxtheme.dll version.dll winmm.dll ws2_32.dll'
+
+case $platform in
+linux-x64) target=x86_64-unknown-linux-gnu format=elf64-x86-64 allowed=$linux_libraries ;;
+windows-x64) target=x86_64-pc-windows-gnu format=pei-x86-64 allowed=$windows_libraries ;;
+*) die "unknown platform '$platform' (linux-x64 or windows-x64)" ;;
+esac
+"$root/tools/release/version.sh" "$tag" >/dev/null
+[ -f "$binary" ] || die "no binary at $binary"
+
+headers=$(LC_ALL=C objdump -p "$binary") || die "objdump cannot read $binary"
+grep -Eq "file format $format\$" <<<"$headers" || die "$binary is not in the $format format"
+if [ "$platform" = linux-x64 ]; then
+  libraries=$(awk '$1 == "NEEDED" { print $2 }' <<<"$headers")
+  if grep -Eq '^ *(RPATH|RUNPATH) ' <<<"$headers"; then
+    die "$binary has a library search path (rpath) from the build machine"
+  fi
+  "$root/tools/check-glibc.sh" "$binary" "$max_glibc"
+  if [ "$max_glibc" != 2.35 ]; then
+    echo "package.sh: warning: the glibc limit is $max_glibc, not 2.35: a trial build, not for publishing" >&2
+  fi
+  # SDL built without the libudev headers compiles, but never sees the Steam Controller.
+  grep -aq 'libudev\.so\.1' "$binary" || die "$binary has no Steam Controller support (SDL3 built without libudev-dev?)"
+else
+  libraries=$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$headers" | tr '[:upper:]' '[:lower:]')
+fi
+[ -n "$libraries" ] || die "$binary lists no libraries"
+for library in $libraries; do
+  grep -Fqxi "$library" <<<"$(tr -s '[:space:]' '\n' <<<"$allowed")" ||
+    die "$binary needs $library, which players may not have"
+done
+echo "libraries: $(sort -u <<<"$libraries" | tr '\n' ' ')"
+
+name=open-r63-$tag-$platform
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/$name/mods" "$out"
+out=$(cd "$out" && pwd)
+
+put() { install -m 644 "$root/$1" "$work/$name/$2"; }
+# Windows line endings: cmd.exe can miss a label in a batch file without them.
+put_crlf() { sed 's/\r*$/\r/' "$root/$1" >"$work/$name/$2" && chmod 644 "$work/$name/$2"; }
+
+put LICENSE LICENSE
+put CREDITS.md CREDITS.md
+for f in SmartTarget.u SmartTarget.int ECTFix.u; do
+  put "data/prebuilt/$f" "mods/$f"
+done
+notices=(--rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
+if [ "$platform" = linux-x64 ]; then
+  install -m 755 "$binary" "$work/$name/rs3"
+  put tools/release/README-linux.txt README.txt
+  put tools/udev/70-rs3-steam-controller.rules 70-rs3-steam-controller.rules
+else
+  install -m 755 "$binary" "$work/$name/rs3.exe"
+  put_crlf tools/release/README-windows.txt README.txt
+  put_crlf tools/windows/play.bat play.bat
+  # Its start-up code is linked into every program the mingw-w64 compiler makes.
+  notices+=(--extra "The mingw-w64 runtime=${MINGW_NOTICES:-/usr/share/doc/mingw-w64-x86-64-dev/copyright}")
+fi
+python3 "$root/tools/third-party-licenses.py" --target "$target" --features steam-controller-bundled \
+  --out "$work/$name/THIRD-PARTY-LICENSES.txt" "${notices[@]}"
+chmod 644 "$work/$name/THIRD-PARTY-LICENSES.txt"
+
+# The same input gives the same archive: one date (the commit's), a fixed order, no user names.
+epoch=${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}
+export TZ=UTC LC_ALL=C
+find "$work/$name" -exec touch -d "@$epoch" {} +
+cd "$work"
+if [ "$platform" = linux-x64 ]; then
+  archive=$name.tar.gz
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mode=go=rX -cf - "$name" | gzip -9n >"$archive"
+else
+  archive=$name.zip
+  python3 - "$name" "$archive" <<'PY'
+import os, sys, zipfile
+name, archive = sys.argv[1:]
+paths = sorted(os.path.join(at, f) for at, _, files in os.walk(name) for f in files)
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for path in paths:
+        z.write(path)
+PY
+fi
+mv -f "$archive" "$out/$archive"
+echo "packed: $out/$archive ($(stat -c %s "$out/$archive") bytes)"
