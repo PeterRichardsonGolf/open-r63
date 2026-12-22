@@ -4,13 +4,16 @@
 //! This layer holds no mapping logic; it only converts SDL's values to [`PadState`].
 
 
-use sdl3::gamepad::{Axis, Button, Gamepad};
+use sdl3::event::Event;
+use sdl3::gamepad::{Axis, Button, Gamepad, GamepadType};
+use sdl3::joystick::JoystickId;
 use sdl3_sys::gamepad as sys;
 use sdl3_sys::sensor::SDL_SENSOR_GYRO;
 
 use crate::detect::{Kind, classify};
 use crate::layout::Btn;
 use crate::mapper::PadState;
+use crate::menu::{PadKind, PadNow};
 use crate::trackpad::Touch;
 
 pub struct SdlPad {
@@ -90,6 +93,15 @@ const BUTTONS: [(Button, Btn); 18] = [
     (Button::RightPaddle2, Btn::RGrip2),
 ];
 
+/// [`BUTTONS`] with the face buttons by the labels of this pad.
+fn labelled(raw: *mut sys::SDL_Gamepad) -> Vec<(Button, Btn)> {
+    let mut buttons = BUTTONS.to_vec();
+    for (b, pos) in buttons.iter_mut().zip(RAW).take(4) {
+        b.1 = face(raw, pos, b.1);
+    }
+    buttons
+}
+
 fn axis(pad: &Gamepad, a: Axis) -> f32 {
     (f32::from(pad.axis(a)) / 32767.0).clamp(-1.0, 1.0)
 }
@@ -121,18 +133,7 @@ impl SdlPad {
                 unsafe { sys::SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_GYRO, true) };
             }
             let touchpads = pad.touchpads_count();
-            let mut buttons = BUTTONS.to_vec();
-            for (i, (pos, fallback)) in [
-                (sys::SDL_GAMEPAD_BUTTON_SOUTH, Btn::South),
-                (sys::SDL_GAMEPAD_BUTTON_EAST, Btn::East),
-                (sys::SDL_GAMEPAD_BUTTON_WEST, Btn::West),
-                (sys::SDL_GAMEPAD_BUTTON_NORTH, Btn::North),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                buttons[i].1 = face(raw, pos, fallback);
-            }
+            let buttons = labelled(raw);
             let raw_map = RAW.iter().zip(&buttons).map(|(r, b)| (r.0, b.1)).collect();
             // SAFETY: `raw` is live.
             let pad_id = unsafe { sys::SDL_GetGamepadID(raw) };
@@ -359,5 +360,148 @@ impl SdlPad {
             );
         }
         out
+    }
+}
+
+/// Every game pad of the computer, for the launcher's menus: any of them may be used there.
+/// Dropping it closes them all and SDL, so that the game can have its own.
+pub struct MenuPads {
+    pads: Vec<MenuPad>,
+    /// Held while a Steam Controller is open, or its presses would come as keys too.
+    lizard: Option<crate::lizard::LizardGrab>,
+    pump: sdl3::EventPump,
+    gamepads: sdl3::GamepadSubsystem,
+    // SDL goes last.
+    _sdl: sdl3::Sdl,
+}
+
+struct MenuPad {
+    id: JoystickId,
+    now: PadNow,
+    pad: Gamepad,
+    buttons: Vec<(Button, Btn)>,
+}
+
+impl MenuPads {
+    /// Starts SDL and opens the pads that are there. Call it on the window's thread.
+    pub fn open() -> Result<Self, String> {
+        // SDL would take SIGTERM and Ctrl+C for itself, and the program would not end on them.
+        sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
+        // SDL has no window here, so to SDL the program is always in the background.
+        sdl3::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+        let sdl = sdl3::init().map_err(|e| e.to_string())?;
+        let gamepads = sdl.gamepad().map_err(|e| e.to_string())?;
+        let mut pads = Self {
+            pads: Vec::new(),
+            lizard: None,
+            pump: sdl.event_pump().map_err(|e| e.to_string())?,
+            gamepads,
+            _sdl: sdl,
+        };
+        for id in pads.gamepads.gamepads().map_err(|e| e.to_string())? {
+            pads.add(id);
+        }
+        pads.hold_lizard();
+        Ok(pads)
+    }
+
+    fn add(&mut self, id: JoystickId) {
+        if self.pads.iter().any(|p| p.id == id) {
+            return;
+        }
+        let pad = match self.gamepads.open(id) {
+            Ok(pad) => pad,
+            Err(e) => {
+                eprintln!("[pad] a pad cannot be opened: {e}");
+                return;
+            }
+        };
+        let shapes = matches!(
+            pad.r#type(),
+            GamepadType::PS3 | GamepadType::PS4 | GamepadType::PS5
+        );
+        let (vendor, product) = (
+            pad.vendor_id().unwrap_or_default(),
+            pad.product_id().unwrap_or_default(),
+        );
+        let now = PadNow::new(vendor, product, shapes);
+        eprintln!(
+            "[pad] {} ({vendor:04x}:{product:04x}), {:?}",
+            pad.name().unwrap_or_default(),
+            now.kind
+        );
+        self.pads.push(MenuPad {
+            id,
+            now,
+            buttons: labelled(pad.raw()),
+            pad,
+        });
+    }
+
+    fn hold_lizard(&mut self) {
+        let steam = self
+            .pads
+            .iter()
+            .any(|p| p.now.kind == PadKind::SteamController);
+        if steam && self.lizard.is_none() {
+            self.lizard = Some(crate::lizard::LizardGrab::grab());
+        } else if !steam {
+            self.lizard = None;
+        }
+    }
+
+    /// The pads that are connected, each with a number that it keeps while it is, and what they
+    /// say now.
+    pub fn poll(&mut self) -> Vec<(u32, PadNow, PadState)> {
+        let mut edges = Vec::new();
+        let mut added = Vec::new();
+        // All events are taken, or SDL's queue would fill up.
+        for e in self.pump.poll_iter() {
+            match e {
+                Event::GamepadAdded { which, .. } => added.push(which),
+                Event::GamepadButtonDown {
+                    which,
+                    button,
+                    timestamp,
+                } => edges.push((which, button, true, timestamp)),
+                Event::GamepadButtonUp {
+                    which,
+                    button,
+                    timestamp,
+                } => edges.push((which, button, false, timestamp)),
+                _ => {}
+            }
+        }
+        let before = self.pads.len();
+        self.pads.retain(|p| p.pad.connected());
+        let changed = self.pads.len() != before || !added.is_empty();
+        for id in added {
+            self.add(id);
+        }
+        if changed {
+            self.hold_lizard();
+        }
+        let state = |p: &MenuPad| PadState {
+            lx: axis(&p.pad, Axis::LeftX),
+            ly: axis(&p.pad, Axis::LeftY),
+            buttons: p
+                .buttons
+                .iter()
+                .filter(|(sdl, _)| p.pad.button(*sdl))
+                .fold(0, |all, (_, ours)| all | ours.bit()),
+            edges: edges
+                .iter()
+                .filter(|e| e.0 == p.id)
+                .filter_map(|e| {
+                    let (_, ours) = p.buttons.iter().find(|(sdl, _)| *sdl == e.1)?;
+                    Some((*ours, e.2, e.3 as f64 / 1e9))
+                })
+                .collect(),
+            ..PadState::default()
+        };
+        self.pads
+            .iter()
+            .map(|p| (p.id.raw(), p.now, state(p)))
+            .collect()
     }
 }
