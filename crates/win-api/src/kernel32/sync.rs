@@ -175,15 +175,19 @@ pub(crate) fn initialize_critical_section_and_spin_count(
     Ok(HostRet::RetN(8))
 }
 
+/// Whether thread `tid` can have `cs` now: nobody holds it, or `tid` itself does.
+pub(crate) fn section_free(m: &Machine, cs: u32, tid: u32) -> Result<bool, ExecError> {
+    Ok(m.mem().read_u32(cs + 8)? == 0 || m.mem().read_u32(cs + 12)? == tid)
+}
+
 /// Takes `cs` for the current thread unless another thread holds it. Returns whether it was
 /// taken.
 fn try_take(m: &mut Machine, cs: u32) -> Result<bool, ExecError> {
     let me = crate::state(m).threads.current_tid();
-    let rec = m.mem().read_u32(cs + 8)?;
-    let owner = m.mem().read_u32(cs + 12)?;
-    if rec > 0 && owner != me {
+    if !section_free(m, cs, me)? {
         return Ok(false);
     }
+    let rec = m.mem().read_u32(cs + 8)?;
     let lock = m.mem().read_u32(cs + 4)?.wrapping_add(1);
     let mem = m.mem_mut();
     mem.write_u32(cs + 4, lock)?;
@@ -193,23 +197,17 @@ fn try_take(m: &mut Machine, cs: u32) -> Result<bool, ExecError> {
 }
 
 /// `void EnterCriticalSection(LPCRITICAL_SECTION)`: recursive for its owner; another thread
-/// yields and retries until the owner leaves.
+/// blocks until the owner leaves.
 pub(crate) fn enter_critical_section(m: &mut Machine) -> Result<HostRet, ExecError> {
     let cs = m.arg(0)?;
     while !try_take(m, cs)? {
-        let resume = crate::thread::retry_call(m);
-        if crate::thread::switch(m, resume) {
+        let owner = m.mem().read_u32(cs + 12)?;
+        let what = format!("critical section 0x{cs:08x}, held by thread 0x{owner:x}");
+        if crate::thread::block(m, Wait::CriticalSection(cs), &what)? {
             return Ok(HostRet::Jump);
         }
-        // The owner may be in a timed wait: the host sleeps until something can run again.
-        let Some(d) = crate::state(m).threads.earliest_deadline() else {
-            return Err(ExecError::Host(format!(
-                "deadlock: critical section 0x{cs:08x} is held by thread 0x{:x}, nothing else can run",
-                m.mem().read_u32(cs + 12)?
-            )));
-        };
-        crate::thread::sleep_until(d);
     }
+    state_mut(m).threads.set_wait(None);
     Ok(HostRet::RetN(4))
 }
 

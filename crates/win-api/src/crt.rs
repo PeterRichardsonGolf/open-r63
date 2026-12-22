@@ -113,8 +113,15 @@ struct Crt {
     lconv: u32,
     /// `getenv` results by variable (upper case): the text and where it is.
     env: std::collections::HashMap<String, (String, u32)>,
-    /// Streams from [`wfopen`] by their guest `FILE*`: the file, buffered for reading.
-    streams: std::collections::HashMap<u32, std::io::BufReader<std::fs::File>>,
+    /// Streams from [`wfopen`] by their guest `FILE*`.
+    streams: std::collections::HashMap<u32, Stream>,
+}
+
+struct Stream {
+    /// Buffered for reading.
+    file: std::io::BufReader<std::fs::File>,
+    /// Opened with `a`: every write goes to the end.
+    append: bool,
 }
 
 fn crt(m: &mut Machine) -> &mut Crt {
@@ -376,7 +383,9 @@ fn wfopen(m: &mut Machine) -> Result<HostRet, ExecError> {
     match crate::kernel32::file::open_stream(m, &path, how) {
         Ok(file) => {
             let p = alloc_guest(m, &[0u8; 64])?;
-            crt(m).streams.insert(p, std::io::BufReader::new(file));
+            let file = std::io::BufReader::new(file);
+            let append = matches!(how, crate::kernel32::file::StreamMode::Append);
+            crt(m).streams.insert(p, Stream { file, append });
             ret(m, p)
         }
         Err(e) => {
@@ -408,7 +417,7 @@ fn read_stream(m: &mut Machine, p: u32, n: usize) -> Vec<u8> {
     let mut b = Vec::new();
     if let Some(f) = crt(m).streams.get_mut(&p) {
         // What came before an error counts, as with a short read.
-        let _ = f.take(n as u64).read_to_end(&mut b);
+        let _ = (&mut f.file).take(n as u64).read_to_end(&mut b);
     }
     b
 }
@@ -435,17 +444,21 @@ fn fgetc(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, b.first().map_or(EOF, |&b| u32::from(b)))
 }
 
-/// Writes at the stream's position; false when it is no open stream or cannot be written.
+/// Writes at the stream's position, or at the end in append mode; false when it is no open stream or
+/// cannot be written.
 fn write_stream(m: &mut Machine, p: u32, bytes: &[u8]) -> bool {
     use std::io::{Seek, SeekFrom, Write};
     if console_write(m, p, bytes) {
         return true;
     }
-    crt(m).streams.get_mut(&p).is_some_and(|f| {
+    crt(m).streams.get_mut(&p).is_some_and(|Stream { file: f, append }| {
         // This drops what was read ahead and puts the file where the guest thinks it is.
-        f.stream_position()
-            .and_then(|at| f.seek(SeekFrom::Start(at)))
-            .is_ok()
+        let to = if *append {
+            Ok(SeekFrom::End(0))
+        } else {
+            f.stream_position().map(SeekFrom::Start)
+        };
+        to.and_then(|to| f.seek(to)).is_ok()
             && f.get_mut().write_all(bytes).is_ok()
     })
 }
@@ -482,7 +495,7 @@ fn seek_stream(m: &mut Machine, p: u32, offset: i64, whence: u32) -> Result<Host
         crt(m)
             .streams
             .get_mut(&p)
-            .is_some_and(|f| f.seek(to).is_ok())
+            .is_some_and(|f| f.file.seek(to).is_ok())
     });
     if !done {
         set_errno(m, EINVAL)?;
@@ -514,7 +527,7 @@ fn ftelli64(m: &mut Machine) -> Result<HostRet, ExecError> {
     let at = crt(m)
         .streams
         .get_mut(&p)
-        .and_then(|f| f.stream_position().ok());
+        .and_then(|f| f.file.stream_position().ok());
     if at.is_none() {
         set_errno(m, EINVAL)?;
     }
@@ -826,6 +839,7 @@ fn aligned_free(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// `void* memset(void*, int, size_t)`
 fn memset(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (p, c, n) = (m.arg(0)?, m.arg(1)? as u8, m.arg(2)?);
+    m.mem().check(p, n as usize)?;
     m.mem_mut().write_bytes(p, &vec![c; n as usize])?;
     ret(m, p)
 }
@@ -833,9 +847,7 @@ fn memset(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// `int memcmp(const void*, const void*, size_t)`
 fn memcmp(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (a, b, n) = (m.arg(0)?, m.arg(1)?, m.arg(2)? as usize);
-    let (mut x, mut y) = (vec![0u8; n], vec![0u8; n]);
-    m.mem().read_bytes(a, &mut x)?;
-    m.mem().read_bytes(b, &mut y)?;
+    let (x, y) = (m.mem().read_vec(a, n)?, m.mem().read_vec(b, n)?);
     ret(m, x.cmp(&y) as i32 as u32)
 }
 

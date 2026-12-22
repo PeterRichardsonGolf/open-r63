@@ -25,6 +25,26 @@ fn steam_init_reports_no_client() {
     );
 }
 
+/// Runs the test below, which calls every function twice, in a process of its own to read its log.
+#[test]
+fn each_steam_function_is_logged_once() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "every_other_steam_function_answers_zero", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let log = String::from_utf8(out.stderr).unwrap();
+    let mut names: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("[win-api] steam_api.dll!"))
+        .map(|l| l.split(':').next().unwrap())
+        .collect();
+    assert_eq!(names.len(), 25, "{log}");
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 25, "one line for each name: {log}");
+}
+
 #[test]
 fn every_other_steam_function_answers_zero() {
     let d = common::dirs();

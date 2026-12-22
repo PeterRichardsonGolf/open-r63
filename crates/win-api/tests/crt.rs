@@ -685,6 +685,35 @@ fn streams_read_write_and_seek() {
     );
 }
 
+/// Append mode writes at the end wherever the stream was moved to, and reads where it was moved to.
+#[test]
+fn append_mode_writes_at_the_end_after_a_seek() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let new = guest_wstr(&mut m, r"C:\RS3\System\log.bin");
+    let buf = scratch(&mut m, &[0u8; 16]);
+    for (mode, letters) in [("ab", *b"AB"), ("a+b", *b"CD")] {
+        let mode = guest_wstr(&mut m, mode);
+        let f = c(&mut m, STDIO, "_wfopen", &[new, mode]);
+        assert_ne!(f, 0);
+        for letter in letters {
+            assert_eq!(c(&mut m, STDIO, "fseek", &[f, 0, 0]), 0);
+            let l = u32::from(letter);
+            assert_eq!(c(&mut m, STDIO, "fputc", &[l, f]), l);
+        }
+        c(&mut m, STDIO, "fclose", &[f]);
+    }
+    let mode = guest_wstr(&mut m, "a+b");
+    let f = c(&mut m, STDIO, "_wfopen", &[new, mode]);
+    c(&mut m, STDIO, "fseek", &[f, 1, 0]);
+    assert_eq!(c(&mut m, STDIO, "fgetc", &[f]), u32::from(b'B'));
+    c(&mut m, STDIO, "fputc", &[u32::from(b'E'), f]);
+    assert_eq!(c(&mut m, STDIO, "_ftelli64", &[f]), 5, "after the write");
+    c(&mut m, STDIO, "fseek", &[f, 0, 0]);
+    assert_eq!(c(&mut m, STDIO, "fread", &[buf, 1, 16, f]), 5);
+    assert_eq!(bytes(&m, buf, 5), b"ABCDE");
+}
+
 #[test]
 fn errors_have_texts_and_a_cell_per_thread() {
     let d = common::dirs();

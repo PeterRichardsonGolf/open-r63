@@ -134,6 +134,16 @@ fn glyph_outline_size_then_bitmap() {
         gdi(
             &mut m,
             "GetGlyphOutlineW",
+            &[dc, ch, GRAY8_UNHINTED, gm, 0, buf, mat]
+        ),
+        size,
+        "size 0 asks for the size, with a buffer too"
+    );
+    assert_eq!(m.mem().read_u8(buf).unwrap(), 0xEE, "nothing written");
+    assert_eq!(
+        gdi(
+            &mut m,
+            "GetGlyphOutlineW",
             &[dc, ch, GRAY8_UNHINTED, gm, size - 1, buf, mat]
         ),
         GDI_ERROR

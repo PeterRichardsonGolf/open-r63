@@ -81,6 +81,8 @@ pub(crate) enum Wait {
     Sleep(Instant),
     /// `GetMessage` on an empty queue.
     Message,
+    /// `EnterCriticalSection`: until this thread can have the section.
+    CriticalSection(u32),
     /// `AcquireSRWLock*`: until the slim lock at `lock` can be taken.
     Srw { lock: u32, shared: bool },
     /// `SleepConditionVariableSRW`, not woken yet: until the deadline (none: forever). A wake
@@ -107,7 +109,11 @@ impl Wait {
         match self {
             Wait::Objects { deadline, .. } | Wait::Condition { deadline, .. } => *deadline,
             Wait::Sleep(d) => Some(*d),
-            Wait::Message | Wait::Srw { .. } | Wait::Relock { .. } | Wait::InitOnce(_) => None,
+            Wait::Message
+            | Wait::CriticalSection(_)
+            | Wait::Srw { .. }
+            | Wait::Relock { .. }
+            | Wait::InitOnce(_) => None,
         }
     }
 }
@@ -350,6 +356,8 @@ pub(crate) fn load_static_tls(m: &mut Machine, tls: &StaticTls) -> Result<(), Ex
     let tebs: Vec<u32> = threads(m)
         .threads
         .iter()
+        // An ended thread needs none, and has no context to find its TEB by.
+        .filter(|t| !matches!(t.state, RunState::Finished(_)))
         .map(|t| t.ctx.as_ref().map_or(running, |c| c.fs_base))
         .collect();
     for teb in tebs {
@@ -546,6 +554,9 @@ fn next_ready(m: &Machine) -> Option<usize> {
                     .is_some_and(|q| !q.is_empty()),
                 Some(Wait::Condition { deadline, .. }) => deadline.is_some_and(|d| now >= d),
                 // An unreadable word faults in the retried call.
+                Some(Wait::CriticalSection(cs)) => {
+                    crate::kernel32::sync::section_free(m, *cs, th.tid).unwrap_or(true)
+                }
                 Some(Wait::Srw { lock, shared } | Wait::Relock { lock, shared, .. }) => m
                     .mem()
                     .read_u32(*lock)

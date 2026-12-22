@@ -109,3 +109,8 @@ fn invoke(
 pub fn main_tid(m: &Machine) -> u32 {
     crate::state(m).threads.main_tid()
 }
+
+/// How often the scheduler has switched guest threads.
+pub fn thread_switches(m: &Machine) -> u64 {
+    crate::state(m).threads.switches
+}

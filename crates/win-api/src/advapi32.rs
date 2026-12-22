@@ -569,6 +569,7 @@ fn crypt_gen_random(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (h, n, out) = (m.arg(0)?, m.arg(1)?, m.arg(2)?);
     let r = provider_type(m, h).map(|_| ());
     if r.is_ok() {
+        m.mem().check(out, n as usize)?;
         let mut b = vec![0u8; n as usize];
         state_mut(m).random.fill(&mut b);
         m.mem_mut().write_bytes(out, &b)?;
@@ -600,8 +601,7 @@ fn crypt_create_hash(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// `BOOL CryptHashData(HCRYPTHASH, const BYTE*, DWORD len, DWORD)`: fails once the value was read.
 fn crypt_hash_data(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (h, data, n) = (m.arg(0)?, m.arg(1)?, m.arg(2)?);
-    let mut b = vec![0u8; n as usize];
-    m.mem().read_bytes(data, &mut b)?;
+    let b = m.mem().read_vec(data, n as usize)?;
     let r = match state_mut(m).handles.get_mut(h) {
         Some(Object::CryptHash(Hash::Running(s))) => {
             s.update(&b);

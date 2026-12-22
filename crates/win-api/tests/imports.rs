@@ -116,3 +116,29 @@ fn every_thread_has_its_copy_of_static_tls() {
         "the threads did not touch the main thread's"
     );
 }
+
+/// A thread that has ended needs no copy. It has no context either, and must not be taken for the
+/// running thread, which would get a second copy in place of its first.
+#[test]
+fn an_ended_thread_gets_no_static_tls() {
+    let block_after_table = |ended: bool| {
+        let d = common::dirs();
+        let mut m = common::machine(&d);
+        let start = common::routine(&mut m, &[], 0, 4);
+        let suspended = if ended { 0 } else { 4 };
+        let h = k32(&mut m, "CreateThread", &[0, 0, start, 0, suspended, 0]);
+        if ended {
+            assert_eq!(k32(&mut m, "WaitForSingleObject", &[h, 0xFFFF_FFFF]), 0);
+        }
+        let dll = common::tiny_dll(&bump_tls(0), ("KERNEL32.dll", "Sleep"), Some(&[1; 4]));
+        assert_ne!(common::load_dll(&mut m, &d, &dll), 0);
+        let table = m.mem().read_u32(m.cpu().fs_base + 0x2C).unwrap();
+        let index = m.mem().read_u32(PE_TLS_INDEX).unwrap();
+        m.mem().read_u32(table + 4 * index).unwrap() - table
+    };
+    assert_eq!(
+        block_after_table(true),
+        block_after_table(false),
+        "the running thread's first copy is the one made right after its table"
+    );
+}

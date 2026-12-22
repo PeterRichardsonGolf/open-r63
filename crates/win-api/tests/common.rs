@@ -127,6 +127,35 @@ pub fn routine(m: &mut Machine, ops: &[Op], result: u32, pops: u16) -> u32 {
     win_api::testing::scratch(m, &code)
 }
 
+/// A critical section whose owner, another thread, sleeps `ms` in it, and a second thread that waits
+/// for it. Both then count in the returned cell: (section, cell).
+pub fn sleeping_owner_and_a_waiter(m: &mut Machine, ms: u32) -> (u32, u32) {
+    use win_api::testing::{scratch, stdcall};
+    const K: &str = "kernel32.dll";
+    let (cs, count) = (scratch(m, &[0u8; 24]), scratch(m, &[0u8; 4]));
+    stdcall(m, K, "InitializeCriticalSection", &[cs]).unwrap();
+    for sleep in [ms, 0] {
+        let start = routine(
+            m,
+            &[
+                Op::Std(K, "EnterCriticalSection", &[cs]),
+                Op::Std(K, "Sleep", &[sleep]),
+                Op::Inc(count),
+                Op::Std(K, "LeaveCriticalSection", &[cs]),
+            ],
+            0,
+            4,
+        );
+        assert_ne!(
+            stdcall(m, K, "CreateThread", &[0, 0, start, 0, 0, 0]).unwrap(),
+            0
+        );
+    }
+    stdcall(m, K, "Sleep", &[0]).unwrap();
+    assert_eq!(m.mem().read_u32(count).unwrap(), 0, "the owner sleeps");
+    (cs, count)
+}
+
 pub const PE_BASE: u32 = 0x1000_0000;
 /// Where [`tiny_dll`] puts its code, its imported function's address and its thread-local data.
 pub const PE_CODE: u32 = PE_BASE + 0x1000;

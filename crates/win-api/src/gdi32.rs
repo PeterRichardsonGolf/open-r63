@@ -268,8 +268,8 @@ fn cell_rows(c: u16) -> [u8; CELL.1 as usize] {
 }
 
 /// `DWORD GetGlyphOutlineW(HDC, UINT char, UINT format, LPGLYPHMETRICS, DWORD size, LPVOID buffer,
-/// const MAT2*)`: metrics, 1-bit and 65-level grey bitmaps of the fixed cell, untransformed. Without
-/// a buffer it returns the size one needs. Outlines, glyph indices and transforms fail.
+/// const MAT2*)`: metrics, 1-bit and 65-level grey bitmaps of the fixed cell, untransformed. With
+/// size 0 or no buffer it returns the size one needs. Outlines, glyph indices and transforms fail.
 fn get_glyph_outline_w(m: &mut Machine) -> Result<HostRet, ExecError> {
     const GDI_ERROR: u32 = u32::MAX;
     const GGO_METRICS: u32 = 0;
@@ -342,7 +342,7 @@ fn get_glyph_outline_w(m: &mut Machine) -> Result<HostRet, ExecError> {
             })
             .collect()
     };
-    if buf != 0 {
+    if buf != 0 && size != 0 {
         if (size as usize) < out.len() {
             return ret(m, GDI_ERROR, 7);
         }

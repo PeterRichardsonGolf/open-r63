@@ -250,6 +250,22 @@ fn a_critical_section_whose_owner_sleeps_is_waited_for() {
     assert_eq!(read(&m, count), 1);
 }
 
+/// Two threads want the section while its owner sleeps: they block. Taking turns asking for it would
+/// switch threads all the time until the owner wakes.
+#[test]
+fn threads_that_want_a_critical_section_block() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let (cs, count) = common::sleeping_owner_and_a_waiter(&mut m, 50);
+    let before = win_api::testing::thread_switches(&m);
+    k32(&mut m, "EnterCriticalSection", &[cs]);
+    k32(&mut m, "LeaveCriticalSection", &[cs]);
+    let_run(&mut m);
+    assert_eq!(read(&m, count), 2, "the owner and the other waiter had it");
+    let switches = win_api::testing::thread_switches(&m) - before;
+    assert!(switches < 20, "{switches} thread switches");
+}
+
 /// `BOOL once(INIT_ONCE*, void* parameter, void** context)`: Sleep(5); ++*parameter;
 /// *context = 0x1230; return `ok`.
 fn once_routine(m: &mut Machine, ok: u32) -> u32 {
