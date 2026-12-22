@@ -18,9 +18,9 @@ are little-endian.
 | Field | Type | Value in these files |
 |---|---|---|
 | properties | tagged list | only the end mark, the name `None`: 2 bytes in `R6Font`, 1 in `R6HudFonts` |
-| page count | index | 4 |
+| page count | index | 4, or 1 in `Rainbow44`, `46`, `48`, `50` and `60` (see below) |
 | for each page: texture | index (object reference) | the page's `Texture` export |
-| for each page: glyph count | index | 64, or 128 in the three console fonts |
+| for each page: glyph count | index | 64, or 128 in the three console fonts; 33 to 58 in those five |
 | for each glyph: left, top, width, height | 4 x i32 (16 bytes) | texels in the page |
 | characters per page | i32 | 64 or 128 |
 | remap count | index | 0, or 260 in the three console fonts |
@@ -67,8 +67,8 @@ the glyph. The width is the sum of the glyph widths of SETTINGS; add 8 times the
 - The main menu's items use `Rainbow6_36pt` (font slot 14 of the 1.60 script's root window).
 
 ### Which strike for which role
-The nearest cap height to the UI spec's sizes at u = 1. The spec's stand-in, Liberation Sans Bold,
-has caps of about 0.69 of its size.
+The nearest cap height to the launcher's design sizes in a 1280x720 window. Those sizes were set
+with Liberation Sans Bold, whose caps are about 0.69 of its size.
 
 | Role (px) | Wanted cap | Strike | Cap |
 |---|---|---|---|
@@ -76,13 +76,14 @@ has caps of about 0.69 of its size.
 | Buttons (16-19) | 12-13 | `Rainbow6_22pt` | 12 |
 | Tabs (22) | 15 | `Rainbow24` | 14 |
 | QUIT, RETURN, BACK (24), Setup Done title (26) | 17 | `Rainbow30` | 17 |
-| PLAY (30, phone 28) | 19-20 | `Rainbow6_36pt` | 21 |
+| PLAY (30, phone 28) | 19-20 | `Rainbow32` | 20 |
 | Sub-screen title (52) | 35 | none at 1x | 26 (`Rainbow42`) |
 
-**Open for the window task:** no strike is large enough for the 52 px title at 1x. `Rainbow30` at
-2x has a cap of 34 and a SETTINGS width of 256, against 35 and 255 for the stand-in. That is a
-whole-number scale, but the UI spec asks for 1x at 720 to 900 px of window height. Taking
-`Rainbow42` at 1x keeps the rule and gives a title a quarter smaller.
+**Not settled:** no strike is large enough for the 52 px title at 1x. `Rainbow30` at 2x has a cap
+of 34, against 35 for Liberation Sans Bold. Its SETTINGS is 248 wide without tracking, and 256
+with a tracking of 1 pixel on the screen (264 if the tracking is doubled too), against 255. That is
+a whole-number scale, but the design draws at 1x in windows 720 to 900 high. `Rainbow42` at 1x
+keeps to that and gives a title a quarter smaller.
 
 ### Characters
 The same codes are real glyphs in all 13 strikes:
@@ -157,7 +158,7 @@ Boxes in a 640x480 picture with row 0 at the top; right and bottom are exclusive
 
 | Part | Source | Box or rows |
 |---|---|---|
-| Screen border, baked in | all | the outer 3 px; crop to (3, 3, 637, 477), which gives the 474 rows the UI spec scales by |
+| Screen border, baked in | all | the outer 3 px; crop to (3, 3, 637, 477), which leaves 634x474 |
 | Logo | any `Main_menu_*` | about (326, 12, 610, 118) |
 | Red band | any `Main_menu_*` | red rows 45 to 83, softer grey stripes above and below to about row 114, full width |
 | Emblem with its crosshair | any `Main_menu_*` | about (5, 5, 341, 341), centre about (176, 172) |
@@ -169,15 +170,17 @@ Boxes in a 640x480 picture with row 0 at the top; right and bottom are exclusive
 - Header rows 0 to 45 are identical in six of the ten sub-screen files.
 
 ### What it means for the reader and the window
-- The reader needs a TGA function beside `read_texture`. The plan's `read_texture(pkg, export)`
-  cannot reach this art.
+- The reader needs a TGA function beside `read_texture`. A function that takes a
+  package and an export cannot reach this art.
 - The logo and the emblem are opaque, painted on their ground. Either show the band strip whole,
   with the logo in it, or cut a matte at run time by comparing with the ground.
 - There is no clean ground: the main menu has the emblem and logos on it, and each sub-screen has
   panel frames. In `R6MenuBG.utx`, `SingleMenu.SingleLeft/Right` are a
   plain grid with no map, and `Backgrounds.GenericLoad0/1` are a note to map makers.
-  `CampNew_BG.tga` has thin frame lines only, and 87 % of its pixels are the same (within 2 of
-  255) in another sub-screen file, so its lines can be filled from the others.
+  `CampNew_BG.tga` is the nearest: it has thin frame lines only. Compared with the other nine
+  sub-screen files over all 640x480 pixels, where "the same" means red, green and blue each within
+  2 of 255: 78.1 % of its pixels are the same in the best single file (`CampResume_BG.tga`), and
+  91.3 % in at least one of the nine. Filling its lines from the others was not tried.
 - A mod folder can have its own `Backgrounds` folder; file and folder names there differ in case
   (`Main_Menu_01.tga`, `Main_menu_01.tga`), so match without case on Linux.
-- If any of this is missing, use the neutral ground, as the UI spec says.
+- If any of this is missing, use a plain ground without game art.

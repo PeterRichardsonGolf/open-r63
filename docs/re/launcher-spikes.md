@@ -28,16 +28,22 @@ Wayland, so the second choice, `gilrs`, was not tried.
 | State | X11 femtovg | X11 software | Wayland femtovg | Wayland software |
 |---|---|---|---|---|
 | Window has the focus | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
-| Another window has the focus | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| Focus taken away | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
 | Window hidden | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
 | Window shown again | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
 | SDL shut down and started again 5 times | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
 | 100 starts: window, 2 presses, close | 100 good | 100 good | 100 good | 100 good |
 | Time per start and close: median (slowest) | 235 ms (331) | 180 ms (189) | 232 ms (299) | 187 ms (190) |
 
+- "Focus taken away" differs. On Wayland a second window took the focus. On X11 there was no second
+  window: the focus was moved to the root window.
+- **What the focus and hidden rows do not show:** how a real pad behaves. The virtual pad is set and
+  polled in the same timer call, and SDL has no window here, so nothing in SDL depends on the
+  focus. The rows show that the timer and SDL's queue keep running in those states. A real pad
+  must be tried by hand.
 - All of them closed cleanly: exit code 0, no hang (the limit was 20 s), no process left behind.
-- With weston's headless back end the software renderer passed the same states. The window never
-  has the focus there.
+- With weston's headless back end the software renderer passed one run of the same states. The
+  window never has the focus there. femtovg was not run on it.
 - The order does not matter: SDL before the window or after it, both pass (the second order was
   tried on Wayland).
 - A key press reached the window beside the pad on X11, and in one of three runs on Wayland. The
