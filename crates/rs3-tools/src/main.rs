@@ -17,8 +17,11 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+/// `rs3 --version`: the version and the commit it was built from (`unknown` outside git).
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), ")");
+
 #[derive(Parser)]
-#[command(name = "rs3", about = "Raven Shield 1.60 engine tools")]
+#[command(name = "rs3", about = "Raven Shield 1.60 engine tools", version = VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
