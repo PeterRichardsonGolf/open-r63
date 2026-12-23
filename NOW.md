@@ -1,12 +1,16 @@
 # NOW
 
-Updated: 2026-12-12. The short current state. Every open item is in the plan of record, `docs/roadmap.md`.
+Updated: 2026-12-23. The short current state. Every open item is in the plan of record, `docs/roadmap.md`.
 
 ## What works
 - **Single player** on Linux x86-64: missions and Terrorist Hunt, on the stock 1.60 game, the Community Edition pack and
   Elite Counter-Terror.
 - **The native backend** is the default on Linux x86-64: the game's own 32-bit code runs directly. `RS3_EXEC=jit` runs the
   translator instead, which Windows uses and macOS will.
+- **The launcher** (`open-r63`): a window for mouse, keyboard and pad that finds the game and sets it up, keeps the mod
+  profiles (import, rename, remove, restore, repair), changes the settings, starts the game and tells of a new release.
+  Everything it does also works with `rs3` in a terminal. It is not in a release yet, and its Windows build is not
+  tested on hardware.
 - **Mod profiles**, the widescreen HUD, most of EnhancedRS3's fixes, Steam Controller support, and our two script mods,
   SmartTarget and ECTFix (prebuilt in `data/prebuilt/`).
 - **Recent:** the Fast order, and a round of fixes to the breaching tools.
