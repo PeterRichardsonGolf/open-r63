@@ -131,6 +131,23 @@ fn smart_command_routes_by_group_and_leaves_the_ungrouped_path_alone() {
     assert!(cmd.contains("RegroupOnMe()"), "{cmd}");
 }
 
+/// The game calls a door open from 90 degrees on and its default order there is Close: the door the team is going in by
+/// is looked for before anything else, but not for a selected group, whose tap is its own.
+#[test]
+fn a_tap_at_the_door_of_a_running_entry_comes_before_the_open_and_closed_split() {
+    let cmd = body(CA, "SmartCommandNow");
+    let running = cmd.find("!GroupActive() && GoingIn(D)").expect("the running entry");
+    assert!(running < cmd.find("D.m_bIsDoorClosed").unwrap() && running < cmd.find("TeamActionRequest(Q)").unwrap(), "{cmd}");
+}
+
+/// No game run makes the runner refuse a check, so its caption is checked here.
+#[test]
+fn a_refused_check_is_captioned() {
+    let stack = body(CA, "StackAt");
+    let refused = &stack[stack.find("log(\"[Cmd] refused:\" @ sWhy)").expect("the refusal")..];
+    assert!(refused.contains("CaptionOrder(") && refused.contains("sWhy"), "{stack}");
+}
+
 #[test]
 fn group_orders_are_standalone_only_and_need_no_other_console() {
     let on = body(CA, "GroupActive");

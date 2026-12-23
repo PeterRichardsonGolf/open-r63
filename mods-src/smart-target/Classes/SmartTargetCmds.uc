@@ -10,7 +10,7 @@
 //=============================================================================
 class SmartTargetCmds extends Object abstract;
 
-static function int NameCount() { return 166; }
+static function int NameCount() { return 167; }
 
 static function string NameAt(int i)
 {
@@ -182,6 +182,7 @@ static function string NameAt(int i)
         case 163: return "CmdTestKillBloodOn_EX";
         case 164: return "CmdDeviceRaised_EX";
         case 165: return "CmdDeviceFarUp_EX";
+        case 166: return "CmdBreachKillFront_EX";
     }
     return "";
 }

@@ -25,6 +25,7 @@
 //   CmdBreachTeamUp_EX  the AI members put behind the player, on his side of the test door
 //   CmdBreachStockClear_EX  the stock Clear at the test door (the door orders' shared path)
 //   CmdBreachKillWorker_EX  arms: the running order's worker dies once its grenade step begins
+//   CmdBreachKillFront_EX  the AI member nearest the test door dies now (a stacked team's front man)
 //   CmdBreachZuluOnPlace_EX arms: the Zulu go code is given 2 s into the charge placement
 //   CmdBreachGoWatch_EX arms: logs whether the team's go code reads Zulu during a non-Zulu charge placement
 //   CmdBreachSetterStay_EX arms: once the charge is set, the setter is put 57 uu from it (in its blast)
@@ -644,6 +645,27 @@ static function CloseOrder(SmartTargetCA CA)
     CA.DoorStockOrder(CA.m_Player.m_CurrentCircumstantialAction, CA.m_BreachTestDoor, 5, -1, false, "Close");
 }
 
+static function KillFront(SmartTargetCA CA)
+{
+    local R6Rainbow R, Best;
+    local int k;
+
+    if (CA.m_BreachTestDoor == None)
+        return;
+    for (k = 0; k < 3; k++)
+    {
+        R = AiMember(CA, k);
+        if (R != None && (Best == None || VSize(R.Location - CA.m_BreachTestDoor.Location) < VSize(Best.Location - CA.m_BreachTestDoor.Location)))
+            Best = R;
+    }
+    if (Best == None)
+        return;
+    Best.ServerForceKillResult(4);
+    Best.R6TakeDamage(8000, 8000, Best, Best.Location, vect(0,0,0), 0);
+    Best.ServerForceKillResult(0);
+    log("[BreachTest] killed front" @ Best.Name @ "alive=" $ Best.IsAlive());
+}
+
 static function bool Run(SmartTargetCA CA, string N)
 {
     if (N ~= "CmdBreachSetup_EX") Setup(CA, -1);
@@ -670,6 +692,7 @@ static function bool Run(SmartTargetCA CA, string N)
     else if (N ~= "CmdBreachStockClear_EX") StockClear(CA);
     else if (N ~= "CmdBreachCloseDoor_EX") SwingDoor(CA, 0.0);
     else if (N ~= "CmdBreachKillWorker_EX") { CA.m_iBreachTestKill = 1; log("[BreachTest] kill armed"); }
+    else if (N ~= "CmdBreachKillFront_EX") KillFront(CA);
     else if (N ~= "CmdBreachZuluOnPlace_EX") { CA.m_iBreachTestZulu = 1; log("[BreachTest] zulu on place armed"); }
     else if (N ~= "CmdBreachProbe_EX") Probe(CA);
     else if (N ~= "CmdOverlapSwitch_EX") OverlapSwitch(CA);
