@@ -52,7 +52,7 @@ body:
     id: mods
     attributes:
       label: Mods and profile
-      description: The profile you played (`rs3 mods list` shows them), the mods in it, and whether the SmartTarget or ECTFix layers are added. Write "vanilla" for none.
+      description: The profile you played (`rs3 mods list` shows them), the mods in it, whether `squad_orders` is off in your settings, and whether you put in a SmartTarget or ECTFix build of your own. Write "vanilla" for the plain game.
     validations:
       required: true
   - type: textarea

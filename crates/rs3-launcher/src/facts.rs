@@ -218,7 +218,9 @@ fn profile(data: &Path, name: &str) -> Profile {
         "Raven Shield 1.60 (build 412) as shipped".to_string()
     } else {
         let names: Vec<String> = layers.iter().map(|l| layer_title(l)).collect();
-        if names.is_empty() {
+        if names.is_empty() && !p.layers.is_empty() {
+            "Raven Shield with our squad orders".into()
+        } else if names.is_empty() {
             p.mod_keyword.clone()
         } else {
             names.join(" + ")
@@ -348,6 +350,15 @@ mod tests {
         let z = &f.profiles[1];
         assert_eq!(z.what, "Community Edition base + Zombies");
         assert_eq!(z.layers.len(), 2, "{:?}", z.layers);
+        // As `rs3 mods smart-target vanilla ... --as smart` makes it.
+        p.name = "smart".into();
+        p.mod_keyword = "RavenShield".into();
+        p.layers = vec!["smart-target".into()];
+        p.save(d.path()).unwrap();
+        let f = Facts::load(d.path());
+        let smart = f.profiles.iter().find(|p| p.name == "smart").unwrap();
+        assert_eq!(smart.what, "Raven Shield with our squad orders");
+        assert!(smart.layers.is_empty(), "{:?}", smart.layers);
     }
 
     #[test]
