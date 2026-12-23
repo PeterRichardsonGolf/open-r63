@@ -1752,8 +1752,13 @@ mod tests {
             }
             assert_eq!(view().text, named("Zombies 23"));
             press("4".into());
-            press(Key::Backspace.into());
-            assert_eq!(view().text, named("Zombies 2"), "it took no 4");
+            assert_eq!(view().text, named("Zombies 234"), "nothing is cut");
+            assert!(!view().can_save, "40 are the most");
+            for _ in 0..2 {
+                press(Key::Backspace.into());
+            }
+            assert_eq!(view().text, named("Zombies 2"));
+            assert!(view().can_save);
             // In the middle.
             for _ in 0..2 {
                 press(Key::LeftArrow.into());
@@ -1765,8 +1770,10 @@ mod tests {
                 l.input(|s| s.act(Act::Refresh, Input::Pad));
                 settle();
                 press("Y".into());
-                assert_eq!(view().text, named("ZombiesX  "), "40 are the most");
-                press(Key::Backspace.into());
+                assert_eq!(view().text, named("ZombiesX  Y"));
+                for _ in 0..2 {
+                    press(Key::Backspace.into());
+                }
                 press("Y".into());
                 assert_eq!(
                     view().text,

@@ -204,8 +204,13 @@ impl Facts {
 
     /// The name that is shown for this profile, also when it is not there (any more).
     pub fn shown(&self, name: &str) -> String {
+        self.shown_or(name, None)
+    }
+
+    /// The same, with the title that the mod has when the profile is not there.
+    pub fn shown_or(&self, name: &str, title: Option<&str>) -> String {
         let there = self.profiles.iter().find(|p| p.name == name);
-        there.map_or_else(|| names::shown(name, None), |p| p.title().into())
+        there.map_or_else(|| names::shown(name, title), |p| p.title().into())
     }
 
     /// Only what a few small files say: enough for the first picture.

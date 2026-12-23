@@ -533,6 +533,7 @@ pub fn mods_import(
     replace: bool,
 ) -> Result<ExitCode, String> {
     use rs3_launch::launcher::profiles::Newer;
+    use rs3_launch::names::Names;
     let data = rs3_launch::devenv::data_dir();
     let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
     let game = game.as_path();
@@ -548,12 +549,13 @@ pub fn mods_import(
             Newer::KeepBoth
         }
     };
-    let replaced = |made: &[String]| {
+    let replaced = |names: &Names, made: &[String]| {
         for name in others
             .borrow()
             .iter()
             .filter(|n| replace && made.contains(n))
         {
+            let name = names.shown(name);
             println!(
                 "{name} was replaced. The old one is under Removed profiles in the launcher for 30 days, \
                  with its campaign saves."
@@ -565,10 +567,11 @@ pub fn mods_import(
             Ok(r) => r,
             Err(e) => {
                 // The error is not about these.
+                let names = Names::of(&data);
                 if !e.made.is_empty() {
-                    println!("finished before the error: {}", e.made.join(", "));
+                    println!("finished before the error: {}", names.all(&e.made));
                 }
-                replaced(&e.made);
+                replaced(&names, &e.made);
                 return Err(e.text);
             }
         };
@@ -580,22 +583,30 @@ pub fn mods_import(
         }
     };
     println!("new layers:   {}", list(&r.layers));
-    println!("new profiles: {}", list(&r.profiles));
+    let names = Names::of(&data);
+    let new = if r.profiles.is_empty() {
+        "none".into()
+    } else {
+        names.all(&r.profiles)
+    };
+    println!("new profiles: {new}");
     if !r.kept_profiles.is_empty() {
         println!(
             "already there, left as they were: {}",
-            r.kept_profiles.join(", ")
+            names.all(&r.kept_profiles)
         );
     }
-    replaced(&r.profiles);
+    replaced(&names, &r.profiles);
     for name in others.borrow().iter().filter(|_| !replace) {
+        let name = names.shown(name);
         println!(
             "Your {name} has other files than the pack's, so the pack's is a second profile beside it and \
              yours was not changed. `--replace` puts the pack's in its place."
         );
     }
-    for (name, why) in &r.not_made {
-        println!("{name} was not imported: {why}");
+    for n in &r.not_made {
+        let name = names.shown_or(&n.name, n.title.as_deref());
+        println!("{name} was not imported: {}", n.why);
     }
     for renamed in &r.renamed {
         println!("{renamed}");
@@ -610,6 +621,9 @@ pub fn mods_import(
     }
     if r.skipped.len() > 20 {
         println!("  ... {} more", r.skipped.len() - 20);
+    }
+    if !r.profiles.is_empty() {
+        println!("Start one with `rs3 play --profile <name>` (`rs3 mods list` has the names).");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1099,6 +1113,23 @@ mod tests {
         for (line, start) in all.iter().zip(starts) {
             assert!(line.starts_with(start), "{line}");
         }
+    }
+
+    /// A profile file can be edited: its title does not make a line of its own or turn one round.
+    #[test]
+    fn mods_list_has_one_line_for_each_profile() {
+        let d = tempfile::tempdir().unwrap();
+        ModProfile {
+            name: "randomops".into(),
+            mod_keyword: "X".into(),
+            title: Some("Random\n\u{202e}Ops\u{2028}  profile: vanilla\u{1b}[2J".into()),
+            ..ModProfile::vanilla()
+        }
+        .save(d.path())
+        .unwrap();
+        let all = mods_list_lines(d.path());
+        let want = "Random Ops profile: vanilla [2J  profile: randomops  layers";
+        assert!(all[1].starts_with(want), "{:?}", all[1]);
     }
 
     #[test]

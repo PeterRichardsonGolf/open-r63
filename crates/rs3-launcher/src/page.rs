@@ -1,5 +1,6 @@
 //! What the Mods, Settings and News pages share.
 
+use rs3_launch::names;
 use slint::ModelRc;
 
 use crate::osk::TextAsk;
@@ -76,10 +77,20 @@ pub(crate) fn column(title: &str, width: f32) -> ui::Column {
     }
 }
 
+/// A name for a row that may be too narrow for it, see [`names::in_two`].
+pub(crate) fn parts(name: &str) -> ui::NameParts {
+    let (start, end) = names::in_two(name);
+    ui::NameParts {
+        start: start.into(),
+        end: end.into(),
+    }
+}
+
 pub(crate) fn row(lead: &str, name: &str, cells: &[&str]) -> ui::SheetRow {
     ui::SheetRow {
         lead: lead.into(),
         name: name.into(),
+        parts: parts(name),
         cells: strings(cells.iter().copied()),
         ..ui::SheetRow::default()
     }

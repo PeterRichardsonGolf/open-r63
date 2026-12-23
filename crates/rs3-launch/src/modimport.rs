@@ -36,13 +36,22 @@ pub struct ImportReport {
     /// Profiles that already existed and were left as they were.
     pub kept_profiles: Vec<String>,
     /// The mods of which no profile was made, and why.
-    pub not_made: Vec<(String, String)>,
+    pub not_made: Vec<NotMade>,
     /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
     pub bytes_copied: u64,
     /// The saves and key binds that the new profiles got.
     pub saves: CopyReport,
     /// See [`ImportPlan::renamed`].
     pub renamed: Vec<Renamed>,
+}
+
+/// A mod of a pack of which no profile was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotMade {
+    pub name: String,
+    /// See [`ModProfile::title`].
+    pub title: Option<String>,
+    pub why: String,
 }
 
 /// A mod of a pack that is named like one of our own layers, and the layer it gets instead.
@@ -710,8 +719,6 @@ pub(crate) fn plan_checked(
         }
         // Community Edition 2.6 (the first with the HD menu package): its main mod has a feature list.
         let features = (name == OVERHAUL && sys_pkgs.contains("r6cemenuhd")).then(|| "ce-2.6".to_string());
-        let own = layers.last().filter(|_| !crate::names::is_known(&name));
-        let title = own.and_then(|l| own_name(l, kw));
         profiles.push(ModProfile {
             name,
             mod_keyword: kw.clone(),
@@ -719,7 +726,7 @@ pub(crate) fn plan_checked(
             hidden_gadgets: Vec::new(),
             features,
             made_by_setup: false,
-            title,
+            title: None,
         });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
@@ -735,6 +742,13 @@ pub(crate) fn plan_checked(
         } else {
             layers[0].add(abs, rel, &mut skipped);
         }
+    }
+
+    for p in profiles
+        .iter_mut()
+        .filter(|p| !crate::names::is_known(&p.name))
+    {
+        p.title = own_name(&layers, p);
     }
 
     if let Some(ect) = ect {
@@ -765,25 +779,56 @@ pub(crate) fn plan_checked(
     Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
 }
 
-/// What the mod with this keyword calls itself in the game's menus: `ModName` in the section of its
-/// keyword, in `R6Mod.int` first and then in any other `.int` file of the mod.
-fn own_name(layer: &PlannedLayer, keyword: &str) -> Option<String> {
-    let ints = layer.files.iter().filter(|f| lower_ext(&f.rel) == "int");
-    let (first, rest): (Vec<_>, Vec<_>) = ints.partition(|f| lower_stem(&f.rel) == "r6mod");
-    first.into_iter().chain(rest).find_map(|f| {
-        // A text of a few lines. What is much larger is none.
-        let small = std::fs::metadata(&f.src).is_ok_and(|m| m.len() < 1 << 20);
-        let bytes = small.then(|| std::fs::read(&f.src).ok())??;
-        mod_name_in(&int_text(&bytes), keyword)
+/// What the mod of this profile calls itself in the game's menus: `ModName` in the section of its
+/// keyword, in the layer that wins first. Each has it in `R6Mod.int`; the mod's own may have it in
+/// any other `.int` file.
+fn own_name(layers: &[PlannedLayer], p: &ModProfile) -> Option<String> {
+    let chain = p.layers.iter().rev();
+    let chain = chain.filter_map(|n| layers.iter().find(|l| l.name == *n));
+    chain.enumerate().find_map(|(i, layer)| {
+        let ints = layer.files.iter().filter(|f| lower_ext(&f.rel) == "int");
+        let (first, mut rest): (Vec<_>, Vec<_>) = ints.partition(|f| lower_stem(&f.rel) == "r6mod");
+        if i > 0 {
+            rest.clear();
+        }
+        first.into_iter().chain(rest).find_map(|f| {
+            // A text of a few lines. What is much larger is none.
+            let small = std::fs::metadata(&f.src).is_ok_and(|m| m.len() < 1 << 20);
+            let bytes = small.then(|| std::fs::read(&f.src).ok())??;
+            mod_name_in(&int_text(&bytes), &p.mod_keyword)
+        })
     })
 }
 
-/// UTF-16 with its mark, UTF-8, or else one byte for each letter.
+/// UTF-16 or UTF-8 with its mark, UTF-8 without one, or else what Windows had before those.
 fn int_text(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xff, 0xfe]) || std::str::from_utf8(bytes).is_ok() {
-        ini_text(bytes)
-    } else {
-        bytes.iter().map(|b| char::from(*b)).collect()
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.into(),
+            Err(_) => bytes.iter().map(|b| windows_1252(*b)).collect(),
+        },
+    }
+}
+
+/// The letter of a byte in the code page of Western Windows. Five bytes have none.
+fn windows_1252(byte: u8) -> char {
+    const FROM_80: [char; 32] = [
+        '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}',
+        '\u{fffd}', '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}',
+        '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}',
+        '\u{fffd}', '\u{17e}', '\u{178}',
+    ];
+    match byte {
+        0x80..=0x9f => FROM_80[usize::from(byte - 0x80)],
+        _ => char::from(byte),
     }
 }
 
@@ -796,11 +841,9 @@ fn mod_name_in(text: &str, keyword: &str) -> Option<String> {
             && let Some((key, value)) = line.split_once('=')
             && key.trim().eq_ignore_ascii_case("ModName")
         {
-            let name = value.trim().trim_matches('"').trim();
+            let name = crate::names::clean(value.trim().trim_matches('"'));
             // It has to fit in a list.
-            let good =
-                !name.is_empty() && name.chars().count() <= 40 && !name.contains(char::is_control);
-            return good.then(|| name.into());
+            return name.filter(|n| n.chars().count() <= 40);
         }
     }
     None
@@ -1217,7 +1260,19 @@ mod tests {
             let units = text.encode_utf16().flat_map(u16::to_le_bytes);
             [0xff, 0xfe].into_iter().chain(units).collect()
         };
-        for name in ["RandomOps", "Budget", "Latin", "Plain", "Empty", "Zombies"] {
+        for name in [
+            "RandomOps",
+            "Budget",
+            "Latin",
+            "Plain",
+            "Empty",
+            "Zombies",
+            "Mark",
+            "Big",
+            "Quote",
+            "Turned",
+            "Base",
+        ] {
             put(
                 &pack,
                 &format!("Mods/{name}.mod"),
@@ -1253,6 +1308,30 @@ mod tests {
             "Mods/Zombies/System/R6Mod.int",
             b"[Zombies]\nModName=ZOMBIES!\n",
         );
+        int(
+            "Mods/Mark/System/R6Mod.int",
+            b"\xef\xbb\xbf[Mark]\nModName=With a mark\n",
+        );
+        let big = "[Big]\r\nModName=Big first\r\n".encode_utf16();
+        let big: Vec<u8> = big.flat_map(u16::to_be_bytes).collect();
+        int(
+            "Mods/Big/System/R6Mod.int",
+            &[&[0xfe, 0xff][..], &big].concat(),
+        );
+        // Windows' own apostrophe, dash and euro sign.
+        int(
+            "Mods/Quote/System/R6Mod.int",
+            b"[Quote]\nModName=Ding\x92s \x96 5 \x80\n",
+        );
+        int(
+            "Mods/Turned/System/R6Mod.int",
+            &wide("[Turned]\r\nModName=\u{202e}Turned\u{2028}round\u{200f}\r\n"),
+        );
+        // In the pack's own file for all of its mods.
+        int(
+            "System/R6Mod.int",
+            b"[Base]\nModName=From the base\n[Budget]\nModName=No\n",
+        );
         import_pack(&pack, &game, &data, None).unwrap();
         for (name, want) in [
             ("randomops", "Random Ops"),
@@ -1261,8 +1340,19 @@ mod tests {
             ("plain", "plain"),
             ("empty", "empty"),
             ("zombies", "Zombies"),
+            ("mark", "With a mark"),
+            ("big", "Big first"),
+            ("quote", "Ding\u{2019}s \u{2013} 5 \u{20ac}"),
+            ("turned", "Turned round"),
+            ("base", "From the base"),
         ] {
-            assert_eq!(ModProfile::load(&data, name).unwrap().shown(), want);
+            let p = ModProfile::load(&data, name).unwrap();
+            assert_eq!(
+                p.title.as_deref().unwrap_or(want),
+                want,
+                "clean in the file"
+            );
+            assert_eq!(p.shown(), want);
         }
     }
 

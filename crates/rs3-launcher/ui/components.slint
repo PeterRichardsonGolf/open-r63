@@ -9,8 +9,12 @@ export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
 export struct Hint { keys: [Key], text: string }
 
+/// A name in two: when there is no room for all of it, `start` is cut and `end` stays.
+export struct NameParts { start: string, end: string }
+
 export struct Row {
     name: string,
+    parts: NameParts,
     /// Who made it, in the line under the name.
     author: string,
     /// Muted, at the right: the plans it has.
@@ -373,6 +377,32 @@ export component Ready inherits HorizontalLayout {
     }
 }
 
+export component NameLine inherits Rectangle {
+    in property <NameParts> parts;
+    in property <float> size: 18;
+    in property <int> weight: 400;
+    in property <color> ink: Theme.white;
+    out property <length> wanted: start.preferred-width + end.preferred-width;
+    start := Line {
+        x: 0;
+        width: min(self.preferred-width, max(0px, root.width - end.width));
+        height: 100%;
+        text: root.parts.start;
+        size: root.size;
+        font-weight: root.weight;
+        color: root.ink;
+    }
+    end := Line {
+        x: start.width;
+        width: min(self.preferred-width, root.width);
+        height: 100%;
+        text: root.parts.end;
+        size: root.size;
+        font-weight: root.weight;
+        color: root.ink;
+    }
+}
+
 export component ProfileRow inherits Rectangle {
     in property <Row> entry;
     in property <bool> focused;
@@ -401,18 +431,18 @@ export component ProfileRow inherits Rectangle {
     if !root.open: shut := Rectangle {
         property <length> x0: Theme.px(12);
         property <length> gap: Theme.px(14);
-        property <bool> long: name.preferred-width + root.long-tag + shut.gap <= root.width - Theme.px(10) - shut.x0;
+        property <bool> long: name.wanted + root.long-tag + shut.gap <= root.width - Theme.px(10) - shut.x0;
         property <length> side: root.entry.status != ""
             ? (shut.long ? root.long-tag : short.wanted) + Theme.px(10)
             : plans.preferred-width + Theme.px(12);
-        name := Line {
+        name := NameLine {
             x: shut.x0;
-            width: min(self.preferred-width, root.width - shut.side - shut.gap - shut.x0);
+            width: min(self.wanted, root.width - shut.side - shut.gap - shut.x0);
             height: 100%;
-            text: root.entry.name;
+            parts: root.entry.parts;
             size: (Theme.stacked ? 19 : 21) * (root.focused ? 1.08 : 1);
-            font-weight: 700;
-            color: root.state;
+            weight: 700;
+            ink: root.state;
         }
         if root.entry.status != "" && shut.long: Tag {
             x: root.width - Theme.px(10) - self.width;
@@ -451,16 +481,16 @@ export component ProfileRow inherits Rectangle {
             height: wide.art;
             source: Native.emblem(Theme.count(self.width), Native.serial);
         }
-        Line {
+        NameLine {
             x: wide.tx;
             y: Theme.px(22) - self.height / 2;
             width: wide.room;
             height: Theme.px(26);
-            text: root.entry.name;
+            parts: root.entry.parts;
             // A name that is a little too long for the room gets smaller letters.
             size: 19 * min(root.focused ? 1.08 : 1, max(0.85, wide.room / whole.preferred-width));
-            font-weight: 700;
-            color: root.state;
+            weight: 700;
+            ink: root.state;
         }
         whole := Line {
             visible: false;

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::profiles::{
-    Answer, ModHave, Newer, PackLook, PackMod, Removed, RenameError,
+    self, Answer, ModHave, Newer, PackLook, PackMod, Removed, RenameError,
 };
 use rs3_launch::modimport::ImportReport;
 use rs3_launch::names;
@@ -17,7 +17,7 @@ use rs3_launch::setup::size_text;
 use crate::facts::{Facts, Profile, Source, VANILLA, layer_title};
 use crate::folder_pick::{FolderList, Listing, Picked, SHOWN};
 use crate::osk::TextAsk;
-use crate::page::{Lie, Out, column, pairs, round, row, sheet};
+use crate::page::{Lie, Out, column, pairs, parts, round, row, sheet};
 use crate::setup_flow::{Copied, listed, percent, short_size, time_left};
 use crate::state::{
     Act, Action, Dialog, Effect, Input, count, model, plans, saves, shown_path, strings,
@@ -147,7 +147,8 @@ pub(crate) enum Selected {
 /// What an open question to remove or delete is about.
 enum Asked {
     Profile(String),
-    Removed(Removed),
+    /// With what was shown for it.
+    Removed(Box<Removed>, String),
 }
 
 /// A pack folder that was looked at.
@@ -201,8 +202,8 @@ pub struct Mods {
     stopping: bool,
     /// The launcher ends when the import has stopped.
     quit_after: bool,
-    /// The profile that is being renamed, and what was shown for it.
-    renaming: Option<(String, String)>,
+    /// The file name of the profile that is being renamed.
+    renaming: Option<String>,
     /// Its old and new name, until that is done.
     renamed: Option<(String, String)>,
     asked: Option<Asked>,
@@ -251,8 +252,11 @@ impl Mods {
         !self.import && self.row == f.mods().len() && !f.removed.is_empty()
     }
 
-    fn gone<'a>(&self, f: &'a Facts) -> Option<&'a Removed> {
-        f.removed.get(self.removed).filter(|_| self.on_removed(f))
+    /// The removed profile that is selected, and what is shown for it.
+    fn gone<'a>(&self, f: &'a Facts) -> Option<(&'a Removed, String)> {
+        let gone = f.removed.get(self.removed).filter(|_| self.on_removed(f))?;
+        let name = profiles::shown_removed(&f.removed).swap_remove(self.removed);
+        Some((gone, name))
     }
 
     pub(crate) fn is_copying(&self) -> bool {
@@ -744,7 +748,7 @@ impl Mods {
                         .map(|p| (p.name.clone(), p.title().to_string()))
                         .collect(),
                 });
-                self.renaming = Some((name, shown.into()));
+                self.renaming = Some(name);
             }
             Do::OpenFolder => {
                 let dir = self.profile(f).map(|p| p.folder.clone());
@@ -776,17 +780,22 @@ impl Mods {
                 );
             }
             Do::Restore => {
-                if let Some(r) = self.gone(f).cloned() {
+                if let Some((r, _)) = self.gone(f) {
+                    let r = r.clone();
                     self.change("Restoring a profile...", String::new(), Job::Restore(r));
                 }
             }
             Do::AskDelete => {
-                if let Some(r) = self.gone(f).cloned() {
+                if let Some((r, name)) = self.gone(f).map(|(r, name)| (r.clone(), name)) {
+                    // The title has one line, which may be too short for all of the name.
+                    let what = match names::in_two(&name) {
+                        (_, "") => "Its mod files, saves and key binds".to_string(),
+                        _ => format!("The mod files, saves and key binds of {name}"),
+                    };
                     self.out.dialog = Some(Dialog {
-                        title: format!("DELETE {} NOW?", r.shown().to_uppercase()),
+                        title: format!("DELETE {} NOW?", name.to_uppercase()),
                         text: format!(
-                            "Its mod files, saves and key binds ({}) are deleted at once. This \
-                             cannot be undone.",
+                            "{what} ({}) are deleted at once. This cannot be undone.",
                             size_text(r.bytes)
                         ),
                         tail: "Your Steam folder and pack folders are not changed.".into(),
@@ -795,22 +804,21 @@ impl Mods {
                         width: 640.0,
                         ..Dialog::default()
                     });
-                    self.asked = Some(Asked::Removed(r));
+                    self.asked = Some(Asked::Removed(Box::new(r), name));
                 }
             }
             Do::Delete => {
-                let Some(Asked::Removed(r)) = self.asked.take() else {
+                let Some(Asked::Removed(r, name)) = self.asked.take() else {
                     return;
                 };
                 if !f.removed.iter().any(|now| is_same(now, &r)) {
                     self.note = Some(format!(
-                        "{} is not in Removed profiles any more. Nothing was deleted.",
-                        r.shown()
+                        "{name} is not in Removed profiles any more. Nothing was deleted."
                     ));
                     return;
                 }
-                let said = format!("{} is deleted.", r.shown());
-                self.change("Deleting a profile...", said, Job::DeleteNow(r));
+                let said = format!("{name} is deleted.");
+                self.change("Deleting a profile...", said, Job::DeleteNow(*r));
             }
             Do::PickPack => self.pick(from),
             Do::Make => {
@@ -877,9 +885,7 @@ impl Mods {
 
     /// The player wrote a name.
     pub(crate) fn written(&mut self, to: String) {
-        if let Some((from, shown)) = self.renaming.take()
-            && shown != to
-        {
+        if let Some(from) = self.renaming.take() {
             self.renamed = Some((from.clone(), to.clone()));
             let job = Job::Rename { from, to };
             self.change("Renaming a profile...", String::new(), job);
@@ -1021,14 +1027,25 @@ impl Mods {
         }
     }
 
-    /// What is shown for that profile.
-    fn shown_for(&self, m: &PackMod, f: &Facts) -> String {
-        let name = self.name_of(m);
-        if f.profiles.iter().any(|p| p.name == name) {
-            f.shown(name)
-        } else {
-            shown_as(m, name)
-        }
+    /// What will be shown for those profiles, in the order of the pack's mods.
+    fn shown_after(&self, look: &PackLook, f: &Facts) -> Vec<String> {
+        let mods = look.mods.iter().map(|m| {
+            let name = self.name_of(m);
+            let there = f.profiles.iter().find(|p| p.name == name);
+            let title = match there {
+                Some(p) => p.own_title.clone(),
+                None => names::copied(m.title.as_deref(), &m.name, name),
+            };
+            (name, title)
+        });
+        let mods: Vec<_> = mods.collect();
+        let others = f.profiles.iter();
+        let others = others.filter(|p| !mods.iter().any(|(name, _)| *name == p.name));
+        let others = others.map(|p| (p.name.as_str(), p.own_title.as_deref()));
+        let all = mods.iter().map(|(name, title)| (*name, title.as_deref()));
+        let mut shown = names::shown_in_list(&all.chain(others).collect::<Vec<_>>());
+        shown.truncate(mods.len());
+        shown
     }
 
     /// Asks it, or starts the import when nothing is left to ask.
@@ -1276,7 +1293,7 @@ impl Mods {
                 f.profiles.iter_mut().for_each(|p| {
                     if p.name == *from {
                         p.name.clone_from(to);
-                        p.own_title = names::typed(to);
+                        p.own_title = Some(to.clone());
                         // It has the old name.
                         p.folder.clear();
                     }
@@ -1410,6 +1427,7 @@ impl Mods {
     pub(crate) fn view(&self, f: &Facts, stacked: bool) -> ui::ModsView {
         let rows = f.mods().into_iter().map(|p| ui::Row {
             name: p.title().into(),
+            parts: parts(p.title()),
             tag: if f.unread {
                 "".into()
             } else {
@@ -1533,10 +1551,9 @@ impl Mods {
             }
             .into();
         }
-        if let Some(r) = self.gone(f) {
+        if let Some((_, name)) = self.gone(f) {
             return format!(
-                "Restore puts {} back in Mods and on Home, with its saves. Delete now asks first.",
-                r.shown()
+                "Restore puts {name} back in Mods and on Home, with its saves. Delete now asks first."
             );
         }
         let mut out = "Remove asks first and keeps the profile in Removed profiles for 30 days. \
@@ -1549,11 +1566,12 @@ impl Mods {
     }
 
     fn removed_sheet(&self, f: &Facts, stacked: bool) -> ui::SheetView {
-        let rows = f.removed.iter().map(|r| {
+        let shown = profiles::shown_removed(&f.removed);
+        let rows = f.removed.iter().zip(&shown).map(|(r, name)| {
             let until = r.when + Duration::from_secs(30 * 24 * 60 * 60);
             let mut row = row(
                 "",
-                &r.shown(),
+                name,
                 &[
                     &local_date(r.when),
                     &local_date(until),
@@ -1564,7 +1582,7 @@ impl Mods {
             row
         });
         let mut more = Vec::new();
-        if let Some(r) = self.gone(f) {
+        if let Some((r, _)) = self.gone(f) {
             more.push((
                 "ITS PLANS",
                 match r.plans {
@@ -1718,8 +1736,11 @@ impl Mods {
                         p.look
                             .mods
                             .iter()
-                            .find(|m| has(m, &c.layer))
-                            .map_or_else(|| layer_title(&c.layer), |m| self.shown_for(m, f)),
+                            .position(|m| has(m, &c.layer))
+                            .map_or_else(
+                                || layer_title(&c.layer),
+                                |i| self.shown_after(&p.look, f).swap_remove(i)
+                            ),
                         size_text(c.bytes_done),
                         size_text(c.bytes),
                         time_left(c)
@@ -1761,7 +1782,7 @@ impl Mods {
                     let lines = r
                         .not_made
                         .iter()
-                        .map(|(m, why)| format!("{}: {why}", f.shown(m)));
+                        .map(|n| format!("{}: {}", f.shown_or(&n.name, n.title.as_deref()), n.why));
                     more.push(("NOT MADE", lines.collect::<Vec<_>>().join("\n")));
                 }
                 if !r.renamed.is_empty() {
@@ -1818,14 +1839,14 @@ impl Mods {
         stacked: bool,
         say: impl Fn(&PackMod) -> (String, ui::Mark, bool),
     ) {
-        let rows = p.look.mods.iter().map(|m| {
+        let names = if self.is_copying() {
+            self.shown_after(&p.look, f)
+        } else {
+            p.look.shown()
+        };
+        let rows = p.look.mods.iter().zip(names).map(|(m, name)| {
             let (word, mark, quiet) = say(m);
             let files = m.amount.files.to_string();
-            let name = if self.is_copying() {
-                self.shown_for(m, f)
-            } else {
-                m.shown()
-            };
             ui::SheetRow {
                 mark,
                 quiet,

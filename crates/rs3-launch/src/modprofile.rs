@@ -22,8 +22,8 @@ pub struct ModProfile {
     /// the player agrees). Setup never changes a profile without it.
     #[serde(default)]
     pub made_by_setup: bool,
-    /// The name to show, when [`crate::names`] has another one for `name` or none: what the mod
-    /// calls itself, or what the player typed.
+    /// The name to show: what the mod calls itself, or what the player typed, also when that is
+    /// `name`. None: the one that [`crate::names`] has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -56,6 +56,14 @@ impl ModProfile {
     /// The name to show for it, where no other profile is shown beside it.
     pub fn shown(&self) -> String {
         crate::names::shown(&self.name, self.title.as_deref())
+    }
+
+    /// For one that takes the place of `old`: it is called what the player knows that one by. Only
+    /// a profile that never had a title gets the mod's own.
+    pub(crate) fn keep_title_of(&mut self, old: &Self) {
+        if old.title.is_some() || self.name != old.name {
+            self.title.clone_from(&old.title);
+        }
     }
 
     pub fn vanilla() -> Self {

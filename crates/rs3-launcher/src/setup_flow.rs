@@ -13,6 +13,7 @@ use rs3_launch::setup::size_text;
 
 use crate::folder_pick::{FolderList, Listing, Picked, SHOWN};
 use crate::input::Act;
+use crate::page::parts;
 use crate::state::{Action, Dialog, Input, count, model, sentence, short_path, strings};
 use crate::ui;
 
@@ -1229,8 +1230,9 @@ impl Flow {
     }
 
     fn ask_refresh(&mut self) {
-        let of = |h: Have| self.look.profiles.iter().filter(move |p| p.have == h);
-        let names: Vec<String> = of(Have::Other).map(|p| p.shown()).collect();
+        let all = self.look.profiles.iter().zip(self.look.shown());
+        let others = all.filter(|(p, _)| p.have == Have::Other);
+        let names: Vec<String> = others.map(|(_, name)| name).collect();
         let short = self.short_for_refresh();
         let mut buttons = vec![Action::Setup(Do::MakeNew), Action::Cancel];
         if short.is_none() {
@@ -1352,9 +1354,9 @@ impl Flow {
         let own = look
             .profiles
             .iter()
-            .find(|p| p.layers.iter().any(|l| l == layer));
+            .position(|p| p.layers.iter().any(|l| l == layer));
         match own {
-            Some(p) => p.shown(),
+            Some(i) => look.shown().swap_remove(i),
             None if layer.is_empty() => "The copy".into(),
             None => "The shared part".into(),
         }
@@ -1366,8 +1368,20 @@ impl Flow {
         let done = |p: &&rs3_launch::setup::run::PlannedProfile| {
             p.have == Have::Nothing && self.has_all(p)
         };
-        let all = look.profiles.iter().filter(done);
-        all.map(|p| p.shown()).collect()
+        let all = look.profiles.iter().zip(look.shown());
+        let all = all.filter(|(p, _)| done(p));
+        all.map(|(_, name)| name).collect()
+    }
+
+    /// What the page shows for the profiles of these names.
+    fn shown_for(&self, names: &[String]) -> Vec<String> {
+        let look = self.current();
+        let shown = look.shown();
+        let one = |name: &String| {
+            let at = look.profiles.iter().position(|p| p.name == *name);
+            at.map_or_else(|| names::shown(name, None), |i| shown[i].clone())
+        };
+        names.iter().map(one).collect()
     }
 
     /// All of the profile is copied: its own part and the part that several share. Which
@@ -2196,7 +2210,7 @@ impl Flow {
         if !r.left_out.is_empty() {
             extra.push(format!(
                 "Not made again, as you renamed or removed them: {}.",
-                r.left_out.join(", ")
+                self.shown_for(&r.left_out).join(", ")
             ));
         }
         v.extra = strings(extra.iter().map(String::as_str));
@@ -2279,12 +2293,7 @@ impl Flow {
         let e = &self.error;
         let at = e.layer.as_deref().map(|l| self.layer_name(l));
         let at = at.map_or(String::new(), |n| format!(" at {n}"));
-        let profiles = &self.current().profiles;
-        let shown = |name: &String| {
-            let p = profiles.iter().find(|p| p.name == *name);
-            p.map_or_else(|| names::shown(name, None), |p| p.shown())
-        };
-        let names: Vec<String> = e.made.iter().map(shown).collect();
+        let names = self.shown_for(&e.made);
         let kept = match &names[..] {
             [] => String::new(),
             [one] => format!(" {one} is copied and kept."),
@@ -2349,6 +2358,7 @@ impl Flow {
         };
         let row = |name: &str, a: Amount| ui::TableRow {
             name: name.into(),
+            parts: parts(name),
             files: a.files.to_string().into(),
             size: short_size(a.bytes).into(),
             ..ui::TableRow::default()
@@ -2366,8 +2376,8 @@ impl Flow {
             r
         };
         let mut rows = Vec::new();
-        for p in &look.profiles {
-            let mut r = row(&p.shown(), p.amount);
+        for (p, name) in look.profiles.iter().zip(look.shown()) {
+            let mut r = row(&name, p.amount);
             let there = match p.have {
                 Have::Nothing => "",
                 Have::Same => "you have it",
@@ -2391,6 +2401,7 @@ impl Flow {
         if rows.len() > ROWS {
             let more = rows.split_off(ROWS - 1).len();
             rows.push(ui::TableRow {
+                parts: parts(&format!("{more} more mod profiles")),
                 name: format!("{more} more mod profiles").into(),
                 quiet: true,
                 ..ui::TableRow::default()
@@ -2500,6 +2511,7 @@ impl Flow {
         const ROWS: usize = 6;
         let of = |name: &String, what: &str, warn: bool| ui::TableRow {
             name: name.as_str().into(),
+            parts: parts(name),
             state: what.into(),
             warn,
             ..ui::TableRow::default()
@@ -2567,7 +2579,7 @@ impl Flow {
         v.lead = "Make mod profiles from this Community Edition folder?".into();
         v.pairs = pairs([("FOUND AT", short_path(&shown(&self.pack)))]);
         let look = &self.pack_look;
-        let row = |p: &rs3_launch::setup::run::PlannedProfile| {
+        let row = |(p, name): (&rs3_launch::setup::run::PlannedProfile, String)| {
             let (state, warn) = match p.have {
                 Have::Nothing => ("new", false),
                 Have::Same => ("you have it", false),
@@ -2576,7 +2588,8 @@ impl Flow {
                 Have::LeftOut => ("renamed or removed", false),
             };
             ui::TableRow {
-                name: p.shown().into(),
+                name: name.as_str().into(),
+                parts: parts(&name),
                 files: p.amount.files.to_string().into(),
                 size: short_size(p.amount.bytes).into(),
                 state: state.into(),
@@ -2585,7 +2598,7 @@ impl Flow {
                 ..ui::TableRow::default()
             }
         };
-        let mut rows: Vec<ui::TableRow> = look.profiles.iter().map(row).collect();
+        let mut rows: Vec<ui::TableRow> = look.profiles.iter().zip(look.shown()).map(row).collect();
         const ROWS: usize = 8;
         let mut more = String::new();
         if rows.len() > ROWS {

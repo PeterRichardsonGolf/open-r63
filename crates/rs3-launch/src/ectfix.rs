@@ -165,7 +165,7 @@ pub fn install(
     write_layer(data, &std::fs::read(package).map_err(io)?).map_err(io)?;
     crate::builtin_layers::stamp_installed(data, LAYER).map_err(io)?;
     if name != base {
-        profile.title = crate::names::typed(name);
+        profile.title = Some(name.into());
     }
     profile.name = name.to_string();
     if !profile.layers.iter().any(|l| l == LAYER) {

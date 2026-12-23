@@ -2,7 +2,7 @@
 //! and no request.
 
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
-use rs3_launch::modimport::ImportReport;
+use rs3_launch::modimport::{ImportReport, NotMade};
 use rs3_launch::setup::run::SetupError;
 use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
@@ -972,7 +972,11 @@ fn keep_both_says_the_name_that_is_made() {
     assert_eq!(table(&mods(&d).detail)[4].0, "Zombies (pack 2)");
     d.did(Did::Imported(Ok(ImportReport {
         profiles: vec!["Merc2".into()],
-        not_made: vec![("Zombies".into(), "The name is taken.".into())],
+        not_made: vec![NotMade {
+            name: "Zombies".into(),
+            title: None,
+            why: "The name is taken.".into(),
+        }],
         ..ImportReport::default()
     })));
     let v = mods(&d).detail;

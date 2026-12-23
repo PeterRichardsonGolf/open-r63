@@ -6,7 +6,7 @@
 //! Setup never writes inside the game folder or a pack folder: it copies out of them only, and it
 //! refuses a data folder inside either.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
@@ -68,6 +68,8 @@ pub struct SetupReport {
     /// Profiles that were not made because the player renamed or removed them after an earlier
     /// setup made them. An import brings them back.
     pub left_out: Vec<String>,
+    /// What the mods of [`Self::left_out`] call themselves, by their names in there.
+    pub titles: BTreeMap<String, String>,
     /// The mods of a pack whose layer has another name than the mod.
     pub renamed: Vec<Renamed>,
 }
@@ -662,6 +664,7 @@ fn run_metered(
         verify_left,
         pack_profiles_unverified,
         left_out: done.left_out,
+        titles: done.titles,
         renamed: done.renamed,
     })
 }
@@ -810,12 +813,6 @@ pub struct PlannedProfile {
     pub amount: Amount,
 }
 
-impl PlannedProfile {
-    /// The name to show for it.
-    pub fn shown(&self) -> String {
-        crate::names::shown(&self.name, self.title.as_deref())
-    }
-}
 
 /// What a run of a [`Part`] would do. Nothing is written to find it out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -836,6 +833,15 @@ pub struct Preview {
     pub packs: Vec<PathBuf>,
     /// Vanilla can run from the folder as it is.
     pub vanilla_ready: bool,
+}
+
+impl Preview {
+    /// The names to show for the profiles in their list.
+    pub fn shown(&self) -> Vec<String> {
+        let all = self.profiles.iter();
+        let all = all.map(|p| (p.name.as_str(), p.title.as_deref()));
+        crate::names::shown_in_list(&all.collect::<Vec<_>>())
+    }
 }
 
 /// Checks the game folder and says what a run would copy. `Err` is what is wrong with the folder.
@@ -903,7 +909,11 @@ pub fn preview(
     };
     let (mut wanted, mut again) = (BTreeSet::new(), BTreeSet::new());
     for p in &plan.profiles {
-        let have = match there.iter().find(|n| n.eq_ignore_ascii_case(&p.name)).map(|n| ModProfile::load(data, n)) {
+        let old = there
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(&p.name))
+            .map(|n| ModProfile::load(data, n));
+        let have = match &old {
             Some(Ok(old)) if old.made_by_setup && p.layers.iter().all(has_files) => Have::Same,
             Some(Ok(old)) if old.made_by_setup => Have::Other,
             Some(_) => Have::Theirs,
@@ -939,7 +949,11 @@ pub fn preview(
             .for_each(|(_, a)| amount += *a);
         out.profiles.push(PlannedProfile {
             name: p.name.clone(),
-            title: p.title.clone(),
+            // The player knows the mod by the profile that is there.
+            title: match &old {
+                Some(Ok(old)) => Some(old.shown()),
+                _ => p.title.clone(),
+            },
             have,
             layers: own,
             amount,
@@ -1031,6 +1045,7 @@ struct Done {
     /// The mod's own layer of each profile that a setup made, earlier or now (lowercase).
     made_layers: BTreeSet<String>,
     left_out: Vec<String>,
+    titles: BTreeMap<String, String>,
     renamed: Vec<Renamed>,
 }
 
@@ -1142,7 +1157,10 @@ fn install_plan(
         match existing.get(&p.name.to_ascii_lowercase()) {
             // Another name that some systems take for this one: the player's.
             None if existing.values().any(|(n, _)| same_name(n, &p.name)) => {}
-            None if own_layer(&p).is_some_and(|l| done.made_layers.contains(&l)) => done.left_out.push(p.name),
+            None if own_layer(&p).is_some_and(|l| done.made_layers.contains(&l)) => {
+                done.titles.extend(p.title.map(|t| (p.name.clone(), t)));
+                done.left_out.push(p.name);
+            }
             None => written.push(p),
             Some((on_disk, Ok(old))) if old.made_by_setup && asker.ask(Ask::RefreshMod(p.name.clone())) => {
                 agreed.insert(p.name.to_ascii_lowercase());
@@ -1158,6 +1176,7 @@ fn install_plan(
                 if old.features.is_some() {
                     p.features = old.features.clone();
                 }
+                p.keep_title_of(old);
                 p.name = on_disk.clone();
                 written.push(p);
             }
@@ -2155,6 +2174,44 @@ mod tests {
         let r = run(&f, &mut yes);
         assert_eq!(r.profiles_refreshed, ["zombies"]);
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "version 2");
+    }
+
+    /// Also when it is the name of the mod's file.
+    #[test]
+    fn a_refresh_keeps_the_name_that_the_player_typed() {
+        use crate::launcher::profiles::rename;
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "v1");
+        add_mod(&f.game, "RandomOps", "v1");
+        write(
+            &f.game,
+            "Mods/RandomOps/System/R6Mod.int",
+            b"[RandomOps]\nModName=Night Patrol\n",
+        );
+        run(&f, &mut yes);
+        let shown = |name: &str| ModProfile::load(&f.data, name).unwrap().shown();
+        assert_eq!(
+            (shown("zombies"), shown("randomops")),
+            ("Zombies".into(), "Night Patrol".into())
+        );
+        rename(&f.data, "zombies", "zombies").unwrap();
+        rename(&f.data, "randomops", "RandomOps").unwrap();
+        add_mod(&f.game, "Zombies", "version 2");
+        add_mod(&f.game, "RandomOps", "version 2");
+        let look = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+        let mut names = look.shown();
+        names.sort();
+        let r = run(&f, &mut yes);
+        assert_eq!(r.profiles_refreshed.len(), 2, "{r:?}");
+        assert_eq!(
+            (shown("zombies"), shown("RandomOps")),
+            ("zombies".into(), "RandomOps".into())
+        );
+        assert_eq!(
+            names,
+            ["RandomOps", "zombies"],
+            "what the player knows them by"
+        );
     }
 
     #[test]

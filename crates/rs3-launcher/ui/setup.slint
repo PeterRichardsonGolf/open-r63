@@ -1,7 +1,7 @@
 // Setup: the steps at the left, the step that is on in the big panel. In the one-column layout
 // they stand one under the other and the page scrolls.
 
-import { Area, ButtonFlow, CapsItem, FocusFrame, Hit, Icon, Logic, Pair, Panel, PathText, Tag } from "components.slint";
+import { Area, ButtonFlow, CapsItem, FocusFrame, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tag } from "components.slint";
 import { Focus } from "home.slint";
 import { Caps, Line, Native, Para, Theme } from "theme.slint";
 
@@ -19,6 +19,7 @@ export struct SetupRow {
 export struct ButtonGroup { labels: [string], off: [bool], primary: int, first: int }
 export struct TableRow {
     name: string,
+    parts: NameParts,
     files: string,
     size: string,
     state: string,
@@ -292,15 +293,15 @@ component Table inherits VerticalLayout {
         accessible-role: AccessibleRole.text;
         accessible-label: row.name + ", " + row.files + ", " + row.size + (row.tick ? @tr(", done") : ", " + row.state + row.tag);
         property <color> ink: row.quiet ? Theme.muted : Theme.white;
-        name := Line {
+        name := NameLine {
             x: 0;
-            width: min(self.preferred-width, parent.width - root.files-w - root.size-w - root.state-w - Theme.px(6)
+            width: min(self.wanted, parent.width - root.files-w - root.size-w - root.state-w - Theme.px(6)
                 - (row.tag != "" ? tag.width + Theme.px(8) : 0px));
             height: 100%;
-            text: row.name;
+            parts: row.parts;
             size: 16;
-            font-weight: row.strong ? 700 : 400;
-            color: parent.ink;
+            weight: row.strong ? 700 : 400;
+            ink: parent.ink;
         }
         tag := HorizontalLayout {
             visible: row.tag != "";

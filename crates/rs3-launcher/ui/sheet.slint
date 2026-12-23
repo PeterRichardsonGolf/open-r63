@@ -2,7 +2,7 @@
 // heading, texts, a table and buttons.
 
 import {
-    Area, ButtonFlow, CapsItem, FocusFrame, HelpBox, Hit, Icon, Logic, Pair, Panel, PathText, Tabs, Tag,
+    Area, ButtonFlow, CapsItem, FocusFrame, HelpBox, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tabs, Tag,
 } from "components.slint";
 import { Focus } from "home.slint";
 import { Caps, Line, Para, Theme } from "theme.slint";
@@ -13,6 +13,7 @@ export struct SheetRow {
     /// Muted, before the name.
     lead: string,
     name: string,
+    parts: NameParts,
     cells: [string],
     /// In its last cell.
     mark: Mark,
@@ -128,13 +129,13 @@ component SheetTable inherits VerticalLayout {
                 size: 17;
                 color: Theme.muted;
             }
-            Line {
+            NameLine {
                 horizontal-stretch: 1;
                 min-width: 0px;
-                text: row.name;
+                parts: row.parts;
                 size: row.strong ? 18 : 17;
-                font-weight: row.strong ? 700 : 400;
-                color: line.ink;
+                weight: row.strong ? 700 : 400;
+                ink: line.ink;
             }
             for c[n] in root.view.columns: cell := Rectangle {
                 property <bool> last: n + 1 == root.view.columns.length;

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::RepairError;
+use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 use rs3_launcher::app::{Pictures, Screen, View};
 use rs3_launcher::facts::{Facts, Layer, NewRelease, Profile, Trouble, VANILLA};
 use rs3_launcher::setup_flow::Stage;
@@ -992,4 +993,93 @@ fn write_the_pictures() {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
     }
+}
+
+/// Two mods have one long title, so the name of the file stands after it in brackets. That part is
+/// there also when the row is too narrow for all of it: another file name makes another picture.
+#[test]
+fn the_brackets_of_a_name_stay_when_a_row_is_too_narrow() {
+    let long = "The mod with a name of exactly forty let";
+    type Draw = fn(&str, [&str; 2], u32, u32) -> Rgba;
+    type AnyDraw = dyn Fn(&str, [&str; 2], u32, u32) -> Rgba;
+    let list = |screen: Screen| {
+        move |long: &str, files: [&str; 2], w: u32, h: u32| {
+            let mut d = page_state("mods-pack", Input::Pad);
+            let mut f = d.state.facts().clone();
+            for (p, file) in f.profiles[3..].iter_mut().zip(files) {
+                p.name = file.into();
+                p.own_title = Some(long.into());
+            }
+            d.state.set_facts(f);
+            shot(screen, &mut d.state, w, h)
+        }
+    };
+    let removed: Draw = |long, files, w, h| {
+        let mut d = page_state("mods-pack", Input::Pad);
+        let mut f = d.state.facts().clone();
+        // The first one has the selection.
+        f.removed = page_states::removed(&[files[0], files[1], "zombies"]);
+        for r in &mut f.removed[1..] {
+            r.title = Some(long.into());
+        }
+        d.state.set_facts(f);
+        d.click(ui::Area::List, 8);
+        page_opened(&mut d, w, h)
+    };
+    let pack: Draw = |long, files, w, h| {
+        let mut d = page_state("mods-pack", Input::Pad);
+        let mut l = page_states::pack_look();
+        for (m, file) in l.mods.iter_mut().zip(files) {
+            m.name = file.into();
+            m.title = Some(long.into());
+        }
+        page_states::looked(&mut d, l, 212_000);
+        page_opened(&mut d, w, h)
+    };
+    let setup: Draw = |long, files, w, h| {
+        let mut d = setup_state("setup-checking", Input::Pad);
+        let profiles = files.map(|file| PlannedProfile {
+            name: file.into(),
+            title: Some(long.into()),
+            have: Have::Nothing,
+            layers: vec!["steam-x".into()],
+            amount: Amount {
+                files: 5,
+                bytes: 5_000_000,
+            },
+        });
+        d.did(rs3_launcher::setup_flow::Did::Checked {
+            look: Ok(Preview {
+                profiles: profiles.into(),
+                ..Preview::default()
+            }),
+            no_data: None,
+        });
+        shot(Screen::Setup, &mut d.state, w, h)
+    };
+    let (home, mods) = (list(Screen::Home), list(Screen::Mods));
+    let all: [(&str, &AnyDraw); 5] = [
+        ("home", &home),
+        ("mods", &mods),
+        ("removed", &removed),
+        ("pack", &pack),
+        ("setup", &setup),
+    ];
+    let mut same = Vec::new();
+    for (what, draw) in all {
+        // High enough for the table under the list.
+        for (w, h) in [(390, 1800), (1280, 720)] {
+            draw(long, ["alpha", "bravo"], w, h);
+            let a = draw(long, ["alpha", "bravo"], w, h);
+            let again = draw(long, ["alpha", "bravo"], w, h);
+            assert!(
+                a.px == again.px,
+                "{what} {w}x{h} is drawn the same each time"
+            );
+            if a.px == draw(long, ["other", "third"], w, h).px {
+                same.push(format!("{what} {w}x{h}"));
+            }
+        }
+    }
+    assert!(same.is_empty(), "the same picture: {same:?}");
 }

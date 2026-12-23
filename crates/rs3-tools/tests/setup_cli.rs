@@ -96,10 +96,12 @@ fn mods_import_replaces_only_when_told_to() {
     let file = |layer: &str| {
         std::fs::read_to_string(data.join(format!("mods/{layer}/Mods/Zombies/System/Zombies.u")))
     };
-    import("one", &[]);
+    let out = import("one", &[]);
+    assert!(out.contains("new profiles: Zombies\n"), "{out}");
     let out = import("second", &[]);
     assert_eq!(file("zombies").unwrap(), "one", "{out}");
-    assert!(out.contains("zombies (pack)"), "{out}");
+    assert!(out.contains("new profiles: Zombies (pack)\n"), "{out}");
+    assert!(out.contains("Your Zombies has other files"), "{out}");
     let out = import("three", &["--replace"]);
     let kept = rs3_launch::launcher::profiles::removed(&data);
     assert_eq!(
@@ -149,8 +151,8 @@ fn mods_import_replaces_after_it_kept_both() {
         ("mine!!".into(), "theirs".into())
     );
     let out = import(&["--replace"]);
-    assert!(out.contains("zombies was replaced"), "{out}");
-    assert!(out.contains("left as they were: zombies (pack)"), "{out}");
+    assert!(out.contains("Zombies was replaced"), "{out}");
+    assert!(out.contains("left as they were: Zombies (pack)"), "{out}");
     assert_eq!(
         (of("zombies"), of("zombies (pack)")),
         ("theirs".into(), "theirs".into())
@@ -202,7 +204,7 @@ fn an_import_that_fails_says_what_it_replaced() {
         String::from_utf8(out.stderr).unwrap(),
     );
     assert!(said.contains("merc was replaced"), "{said}\n{err}");
-    assert!(!said.contains("zombies was replaced"), "{said}");
+    assert!(!said.contains("Zombies was replaced"), "{said}");
     assert!(err.contains("a.pln"), "{err}");
 }
 

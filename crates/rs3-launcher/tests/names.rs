@@ -4,8 +4,8 @@ mod page_states;
 mod setup_states;
 
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer};
-use rs3_launch::modimport::ImportReport;
-use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError};
+use rs3_launch::modimport::{ImportReport, NotMade};
+use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError, SetupReport};
 use rs3_launcher::mods::{Did, Job};
 use rs3_launcher::setup_flow;
 use rs3_launcher::state::{Act, Effect, Input, Screen};
@@ -247,7 +247,13 @@ fn the_import_says_the_names() {
     d.did(Did::Imported(Ok(ImportReport {
         profiles: made.into(),
         kept_profiles: vec!["zombies".into()],
-        not_made: vec![("modu".into(), "The name is taken.".into())],
+        not_made: [("modu", None), ("night", Some("Night Patrol"))]
+            .map(|(name, title)| NotMade {
+                name: name.into(),
+                title: title.map(String::from),
+                why: "The name is taken.".into(),
+            })
+            .into(),
         ..ImportReport::default()
     })));
     let v = d.state.mods_view().detail;
@@ -256,7 +262,7 @@ fn the_import_says_the_names() {
     assert_eq!(pair(&v.pairs, "AS THEY WERE"), "Zombies");
     assert_eq!(
         pair(&v.pairs, "NOT MADE"),
-        "Unlock Mods: The name is taken."
+        "Unlock Mods: The name is taken.\nNight Patrol: The name is taken."
     );
 }
 
@@ -346,4 +352,193 @@ fn setups_lists_say_the_names() {
     d.state.set_facts(pack_facts());
     let mods = pair(&d.state.setup().view().pairs, "MOD PROFILES");
     assert_eq!(mods, SHOWN.join(", "));
+}
+
+/// Two mods with one title, removed on the same day, with as much in them.
+#[test]
+fn nothing_is_deleted_under_a_name_that_another_one_has() {
+    let mut f = pack_facts();
+    f.removed = removed(&["alpha", "beta", "zombies", "zombies"]);
+    for r in &mut f.removed {
+        if r.name != "zombies" {
+            r.title = Some("Patrol".into());
+        }
+    }
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    d.click(Area::List, 8);
+    let rows = first_column(&d.state.mods_view().detail);
+    let mut seen = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(rows.iter().filter(|r| *r == row).count(), 1, "{rows:?}");
+        d.click(Area::Table, i);
+        let help = d.state.mods_view().help;
+        assert!(help.contains(&format!("puts {row} back")), "{help}");
+        d.click(Area::Preview, 1);
+        let v = d.state.dialog_view();
+        assert_eq!(v.title, format!("DELETE {} NOW?", row.to_uppercase()));
+        // The title has one line only.
+        assert!(v.text.contains(row), "{}", v.text);
+        seen.push(row.clone());
+        d.act(Act::Back);
+    }
+    seen.sort();
+    let want = [
+        "Patrol (alpha)",
+        "Patrol (beta)",
+        "Zombies #1",
+        "Zombies #2",
+    ];
+    assert_eq!(seen, want);
+    d.asks();
+    d.click(Area::Table, 0);
+    d.click(Area::Preview, 1);
+    d.answer("DELETE NOW");
+    assert_eq!(d.jobs().len(), 1);
+    d.did(Did::Deleted(Ok(())));
+    let said = d.state.mods_view().said;
+    assert_eq!(said, format!("{} is deleted.", rows[0]));
+}
+
+#[test]
+fn the_mods_of_a_pack_can_be_told_apart() {
+    let mut d = on_mods();
+    let mut l = pack_look();
+    for i in [0, 1] {
+        l.mods[i].title = Some("Patrol".into());
+    }
+    looked(&mut d, l, 212_000);
+    let rows = first_column(&d.state.mods_view().detail);
+    assert_eq!(rows[..2], ["Patrol (merc2)", "Patrol (randomops)"]);
+}
+
+#[test]
+fn setups_mods_can_be_told_apart() {
+    let mut d = setup_state("setup-checking", Input::Pad);
+    let all = [
+        ("alpha", Have::Other),
+        ("beta", Have::Other),
+        ("gamma", Have::Nothing),
+    ];
+    let profiles = all.map(|(name, have)| PlannedProfile {
+        title: Some("Patrol".into()),
+        ..planned(name, have)
+    });
+    let amount = Amount {
+        files: 5,
+        bytes: 5_000_000,
+    };
+    d.did(setup_flow::Did::Checked {
+        look: Ok(Preview {
+            profiles: profiles.into(),
+            to_copy: amount,
+            refresh: amount,
+            free: Some(1 << 40),
+            ..Preview::default()
+        }),
+        no_data: None,
+    });
+    let rows = d.state.setup().view().table.rows;
+    let rows: Vec<String> = rows.iter().take(3).map(|r| r.name.to_string()).collect();
+    assert_eq!(rows, ["Patrol (alpha)", "Patrol (beta)", "Patrol (gamma)"]);
+    d.press(setup_flow::Do::Make);
+    let text = d.state.dialog_view().text;
+    assert!(text.contains("Patrol (alpha) and Patrol (beta)"), "{text}");
+    d.press(setup_flow::Do::MakeNew);
+    d.did(setup_flow::Did::Copied(Err(SetupError {
+        layer: Some("steam-gamma".into()),
+        full: true,
+        ..SetupError::default()
+    })));
+    let text = d.state.setup().view().box_text;
+    assert!(text.contains("Copy stopped at Patrol (gamma)"), "{text}");
+}
+
+/// The words after a finished copy, for mods that the player renamed or removed before.
+#[test]
+fn setup_says_the_names_of_what_it_left_out() {
+    let mut d = setup_state("setup-checking", Input::Pad);
+    d.did(setup_flow::Did::Checked {
+        look: Ok(Preview {
+            profiles: vec![
+                planned("merc2", Have::Nothing),
+                planned("randomops", Have::LeftOut),
+            ],
+            to_copy: Amount {
+                files: 5,
+                bytes: 5_000_000,
+            },
+            free: Some(1 << 40),
+            ..Preview::default()
+        }),
+        no_data: None,
+    });
+    d.press(setup_flow::Do::Make);
+    d.did(setup_flow::Did::Copied(Ok(SetupReport {
+        profiles_made: vec!["merc2".into()],
+        left_out: vec!["randomops".into(), "overhaul".into()],
+        ..SetupReport::default()
+    })));
+    let extra: Vec<String> = d
+        .state
+        .setup()
+        .view()
+        .extra
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    let want = format!("Not made again, as you renamed or removed them: Random Ops, {CE}.");
+    assert!(extra.contains(&want), "{extra:?}");
+}
+
+/// The shown name typed again is a name that the player chose.
+#[test]
+fn the_shown_name_typed_again_renames_the_profile() {
+    let mut d = on_mods();
+    d.click(Area::List, 1);
+    d.act(Act::Secondary);
+    d.act(Act::Done);
+    assert_eq!(d.asks(), [], "not touched");
+    d.act(Act::Secondary);
+    d.state.typed("");
+    d.state.typed("Iron Wrath");
+    assert_eq!(d.state.entry_view().problem, "");
+    d.act(Act::Done);
+    let (from, to) = ("ironwrath".to_string(), "Iron Wrath".to_string());
+    assert_eq!(d.jobs(), [Job::Rename { from, to }]);
+    // No file can have that one, so it is still no new name.
+    let mut d = on_mods();
+    d.click(Area::List, 5);
+    d.act(Act::Secondary);
+    d.state.typed("");
+    d.state.typed(CE);
+    d.act(Act::Done);
+    assert!(!d.state.entry_view().open);
+    assert_eq!(d.asks(), []);
+}
+
+/// A name of ours can be longer than one that the player may type.
+#[test]
+fn a_long_name_is_not_cut_while_it_is_changed() {
+    let long = "The mod with a name of exactly forty let";
+    assert_eq!(long.len(), 40);
+    let mut f = pack_facts();
+    f.profiles[7].name = "randomops (pack)".into();
+    f.profiles[7].own_title = Some(format!("{long} (pack)"));
+    let mut d = Desk::new(f, Input::Keys);
+    d.page(Screen::Mods);
+    d.click(Area::List, 6);
+    d.act(Act::Secondary);
+    let v = d.state.entry_view();
+    assert_eq!(
+        (v.text.to_string(), v.can_save),
+        (format!("{long} (pack)"), true)
+    );
+    let typed = format!("{long} (pack");
+    assert_eq!(d.state.typed(&typed), typed);
+    let v = d.state.entry_view();
+    assert_eq!(v.problem, "The name is too long: 46 of 40 characters.");
+    assert!(!v.can_save);
+    d.state.typed(long);
+    assert_eq!(d.state.entry_view().problem, "");
 }

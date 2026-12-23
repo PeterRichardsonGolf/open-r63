@@ -10,7 +10,7 @@ use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
 use crate::mods::{self, Mods};
 use crate::news::News;
 use crate::osk::{self, Does, Entry, Outcome, Place};
-use crate::page::{Out, pairs};
+use crate::page::{Out, pairs, parts};
 use crate::settings_page::{self, SettingsPage};
 use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
 use crate::ui;
@@ -1445,6 +1445,7 @@ impl State {
             };
             ui::Row {
                 name: p.title().into(),
+                parts: parts(p.title()),
                 author: p.author().unwrap_or_default().into(),
                 tag: if f.unread {
                     "".into()
