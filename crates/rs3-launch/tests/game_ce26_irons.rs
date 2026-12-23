@@ -34,6 +34,8 @@ struct Gun {
     canted: Vec<i32>,
     /// The optic's mesh while it is aimed through the sight; "" for its usual one.
     meshes: Vec<String>,
+    /// The mesh it has now.
+    mesh: String,
     /// Whether the pack hides the gun while it is aimed through the sight.
     hides: bool,
     main_at: Vec3,
@@ -77,6 +79,13 @@ impl Eyes<'_> {
             .filter(|p| p.kind == PropKind::Object)?;
         p.offset += 4 * index;
         self.r.read_ref(self.m, o, &p)
+    }
+
+    /// An object's name in lower case, "" for none.
+    fn name(&mut self, o: Option<u32>) -> String {
+        o.and_then(|o| self.r.object_name(self.m, o))
+            .unwrap_or_default()
+            .to_lowercase()
     }
 
     fn vector(&mut self, o: u32, name: &str) -> Vec3 {
@@ -166,13 +175,12 @@ impl Eyes<'_> {
                 .array(g, "zoomedMesh", 1)
                 .concat()
                 .into_iter()
-                .map(|o| {
-                    self.r
-                        .object_name(self.m, o)
-                        .unwrap_or_default()
-                        .to_lowercase()
-                })
+                .map(|o| self.name(Some(o)))
                 .collect(),
+            mesh: {
+                let now = self.object(main, "StaticMesh", 0);
+                self.name(now)
+            },
             hides: self.array(g, "bNeedsHideModels", 1).concat()[sight as usize] != 0,
             main_at: self.vector(main, "RelativeLocation"),
             held_at: self.vector(w, "m_vPositionOffset"),
@@ -253,6 +261,8 @@ fn pack(test: &str) -> Option<(Vec<PathBuf>, String)> {
 
 /// Frames from a mission's first one (see [`mission`]).
 const BEFORE: u64 = 0;
+/// The pack puts the irons on in the frame after this one.
+const CHOICE: u64 = 260;
 const HIP: u64 = 380;
 const MAIN: u64 = 440;
 const CANTED: u64 = 520;
@@ -288,7 +298,7 @@ fn mission(at: u64, tag: &str) -> String {
         set(10, "OpticsBackupMemory PrimarySight 1"),
         set(90, "OpticsBackupMemory SecondarySight 1"),
         set(170, "OpticsBase bBackupChoiceApplied False"),
-        set(260, "OpticsBase bPendingBackupChoice True"),
+        set(CHOICE, "OpticsBase bPendingBackupChoice True"),
         shot(HIP, "hip"),
         aim(HIP + 10, MAIN_AGAIN + 10),
         shot(MAIN, "main"),
@@ -348,6 +358,7 @@ fn play(name: &str, first: [Kit; 2], second: [Kit; 2]) -> Option<[Frames; 2]> {
     ]
     .into_iter()
     .chain((CANTED..CANTED + 240).step_by(10))
+    .chain(CHOICE - 5..CHOICE + 15)
     .collect();
     let seen: Arc<Mutex<[Frames; 2]>> = Arc::default();
     let out = seen.clone();
@@ -498,7 +509,8 @@ fn check_side_rail(gun: &Gun, front: Vec3, rear: Vec3, eye: Vec3) {
     assert_eq!(gun.rail.len(), 1, "{}: rail", gun.class);
 }
 
-/// A pistol with irons chosen: nothing on it at any time, one sight, and it aims as before.
+/// A pistol with irons chosen: nothing on it but for the frame in which the pack puts them on, one sight, and it
+/// aims as before.
 fn check_pistol(m: &Frames, class: &str) {
     let at = |f: u64| {
         m[&f]
@@ -508,20 +520,22 @@ fn check_pistol(m: &Frames, class: &str) {
     };
     let before = at(BEFORE);
     assert_eq!(before.class, class);
+    let with_irons: Vec<u64> = m
+        .keys()
+        .copied()
+        .filter(|&f| {
+            let g = at(f);
+            let pieces = [g.front.len(), g.rear.len(), g.rail.len()];
+            (g.sights, g.sight, g.angle, pieces) != (1, 0, 0, [0; 3])
+        })
+        .collect();
+    eprintln!("{class}: irons on it at {with_irons:?}");
+    assert!(
+        with_irons.len() <= 1 && with_irons.iter().all(|f| (CHOICE..CHOICE + 15).contains(f)),
+        "{class}: irons on it at frames {with_irons:?}"
+    );
     for &f in m.keys() {
         let g = at(f);
-        assert_eq!(
-            (
-                g.sights,
-                g.sight,
-                g.angle,
-                g.front.len(),
-                g.rear.len(),
-                g.rail.len()
-            ),
-            (1, 0, 0, 0, 0, 0),
-            "{class} at {f}: {g:?}"
-        );
         assert_eq!(
             (g.main_at, g.eyes[0]),
             (before.main_at, before.eyes[0]),
@@ -550,6 +564,8 @@ fn akm_and_saiga_have_a_side_rail_and_their_sidearms_no_irons() {
     let Some([one, two]) = play("ce26-irons-rail", [akm, m1911], [saiga, deagle]) else {
         return;
     };
+    check_pistol(&one, "M1911Normal");
+    check_pistol(&two, "DEagleNormal");
     let gun = check_irons(&one, "AKMSilenced");
     check_side_rail(
         &gun,
@@ -557,7 +573,6 @@ fn akm_and_saiga_have_a_side_rail_and_their_sidearms_no_irons() {
         [0.8, 0.01, -0.15],
         [5.4, -7.88, -4.02],
     );
-    check_pistol(&one, "M1911Normal");
     let gun = check_irons(&two, "AKSUSilenced");
     check_side_rail(
         &gun,
@@ -565,13 +580,14 @@ fn akm_and_saiga_have_a_side_rail_and_their_sidearms_no_irons() {
         [2.2, -0.06, 3.3],
         [-4.8, -13.1, -5.04],
     );
-    check_pistol(&two, "DEagleNormal");
 }
 
 #[test]
 fn a_magnified_akm_has_the_side_rail_and_another_rifle_keeps_the_packs_places() {
     let akm = ("R6AKM.AKMDescription", "FMJ", "ACOG");
     let hk416 = ("SupplyDropSP.hDescHK416", "FMJ", "EOTECH");
+    // Two pistols that say less than the M1911 and the Desert Eagle: their descriptions name irons, but the pack
+    // puts none on their weapon classes, with or without our layer.
     let glock = ("Weaponspackdesc_d.gDescGlock17", "FMJ", "RMR");
     let p226 = ("Weaponspackdesc_d.pDescp226r", "FMJ", "RMR");
     let Some([one, two]) = play("ce26-irons-other", [akm, glock], [hk416, p226]) else {
@@ -610,6 +626,133 @@ fn a_magnified_akm_has_the_side_rail_and_another_rifle_keeps_the_packs_places() 
     check_pistol(&two, "pNormalp226r");
 }
 
+/// The EXPS with a flip magnifier (black and tan) has two sights of its own, so the irons are the third. The
+/// magnifier folds away to where they are, so it stays in line behind them, from the first frame on.
+#[test]
+fn a_flip_magnifier_stays_out_of_the_irons_way() {
+    const NAME: &str = "ce26-irons-flip";
+    const BEFORE: u64 = 170;
+    const SECOND: u64 = 460;
+    const CANTED: u64 = 560;
+    let Some((layers, keyword)) = pack(NAME) else {
+        return;
+    };
+    common::fixed_fps(30);
+    for (optic, up) in [("HHS-1", "hybrid_up"), ("HHS-1 TAN", "hybrid_tan_up")] {
+        let name = format!("{NAME}-{up}");
+        let plan = plan(
+            &name,
+            "Garage/Terrorist Hunt/GAR_TERRORIST_ACTION.pln",
+            [
+                ("R6AKM.AKMDescription", "FMJ", optic),
+                ("R6CEGunDescriptions.CEM1911Description", "FMJ", "RMR"),
+            ],
+        );
+        let set = |f: u64, what: &str| format!("{} console set optics20_d.{what}\n", FIRST + f);
+        let press = |f: u64, vk: char, held: u64| {
+            let (at, vk) = (FIRST + f, u32::from(vk));
+            format!("{at} key {vk:#x} down\n{} key {vk:#x} up\n", at + held)
+        };
+        let mut script = [
+            format!("0 map Garage game hunt plan {}\n", plan.display()),
+            set(10, "OpticsBackupMemory PrimarySight 1"),
+            set(90, "OpticsBase bBackupChoiceApplied False"),
+            set(180, "OpticsBase bPendingBackupChoice True"),
+            press(320, 'Z', 300),
+            press(390, 'V', 25),
+            press(SECOND + 10, 'V', 25),
+            format!("{} quit\n", FIRST + CANTED + 20),
+        ]
+        .concat();
+        // The move from the magnifier to the irons, for a reader.
+        for f in SECOND + 14..SECOND + 28 {
+            script += &format!("{} shot move-{}\n", FIRST + f, f - SECOND);
+        }
+        script += &format!("{} shot canted\n", FIRST + CANTED);
+        let seen: Arc<Mutex<Frames>> = Arc::default();
+        let out = seen.clone();
+        let probe = FrameProbe::new(move |frame, m| {
+            let f = frame.wrapping_sub(FIRST);
+            if [BEFORE, 310].contains(&f) || (SECOND..=CANTED).contains(&f) {
+                let r = Reflect::probe(m).expect("the object table");
+                let guns = Eyes { r, m: &mut *m }.guns();
+                out.lock().unwrap().insert(f, guns);
+            }
+        });
+        let gpu = common::skip_reason(true).is_none();
+        let binds = [("Z", "Zoom"), ("V", "SecondaryFire")];
+        let size = if std::env::var_os("RS3_BIG_SHOTS").is_some() {
+            (1920, 1080)
+        } else {
+            (640, 480)
+        };
+        common::run_mod_probe_at(
+            &name,
+            &script,
+            gpu,
+            size,
+            &binds,
+            layers.clone(),
+            &keyword,
+            probe,
+        );
+        let seen = seen.lock().unwrap().clone();
+        let at = |f: u64| seen[&f][0].clone();
+        for f in [BEFORE, 310, SECOND, CANTED] {
+            eprintln!("{optic} frame {f}: {:?}", at(f));
+        }
+        let moved: Vec<_> = seen
+            .range(SECOND + 1..)
+            .map(|(f, g)| (*f, g[0].sight, g[0].angle, g[0].mesh.clone()))
+            .collect();
+        eprintln!("{optic}: {:?}", &moved[..40]);
+        let g = at(310);
+        assert_eq!(
+            (g.eyes.len(), &g.still[..], &g.canted[..]),
+            (3, &[0, 0, 1][..], &[0, 0, -8192][..]),
+            "{optic}: an entry per sight"
+        );
+        assert_eq!(
+            g.meshes[1..],
+            [format!("{up}_zoom_1st_sm"), format!("{up}_1st_sm")],
+            "{optic}: the magnifier is in front of the irons"
+        );
+        // The magnifier's own eye point is the pack's, and it is held there.
+        let (before, second) = (at(BEFORE), at(SECOND));
+        for g in [&g, &second] {
+            assert!(
+                near(g.eyes[1], before.eyes[1]),
+                "{optic}: the magnifier's eye point moved: {:?}, was {:?}",
+                g.eyes,
+                before.eyes
+            );
+        }
+        assert!(
+            second.in_pos
+                && second.sight == 1
+                && second.angle == 0
+                && held(&second, before.eyes[1]),
+            "{optic} through the magnifier: {second:?}"
+        );
+        let canted = at(CANTED);
+        assert!(
+            canted.in_pos
+                && canted.sight == 2
+                && canted.angle == -8192
+                && held(&canted, [5.4, -7.88, -4.02]),
+            "{optic} canted: {canted:?}"
+        );
+        let folded: Vec<_> = moved
+            .iter()
+            .filter(|(_, sight, _, mesh)| *sight == 2 && *mesh != format!("{up}_1st_sm"))
+            .collect();
+        assert!(
+            folded.is_empty(),
+            "{optic}: the magnifier flips on the way to the irons: {folded:?}"
+        );
+    }
+}
+
 /// The player goes on as another man and comes back: the first man's gun has all its pieces or none, and none is
 /// left in the level without its gun.
 #[test]
@@ -619,7 +762,6 @@ fn no_piece_stays_behind_when_the_player_goes_on_as_another_man() {
         return;
     };
     common::fixed_fps(30);
-    // The EXPS with a magnifier has two sights of its own, so the irons are the third.
     let akm = ("R6AKM.AKMDescription", "FMJ", "HHS-1");
     let plan = plan(
         NAME,
@@ -681,18 +823,6 @@ fn no_piece_stays_behind_when_the_player_goes_on_as_another_man() {
         ),
         (1, 1, 1),
         "the first man's rifle"
-    );
-    let g = &first.0[0];
-    assert_eq!(
-        (g.eyes.len(), &g.still[..], &g.canted[..]),
-        (3, &[0, 0, 1][..], &[0, 0, -8192][..]),
-        "an entry per sight"
-    );
-    // The magnifier folds away to where the irons are, so it stays in line behind them too.
-    assert_eq!(
-        g.meshes[1..],
-        ["hybrid_up_zoom_1st_sm", "hybrid_up_1st_sm"],
-        "the magnifier is in front of the irons"
     );
     assert!(other.0[0].in_hands, "no other man");
     for (guns, [front, rear, on_front, on_rear]) in [other, back] {
@@ -790,8 +920,9 @@ impl Eyes<'_> {
     }
 }
 
-/// The gear page's frames, for a pistol, a machine pistol of the pack (the Saiga 9 mm) and the pistol again.
-const PANELS: [u64; 3] = [1000, 1200, 1400];
+/// The gear page's frames, for a pistol, a machine pistol of the pack (the Saiga 9 mm), the pistol again, and the
+/// machine pistol in another level, after leaving with the pistol's panel open.
+const PANELS: [u64; 4] = [1000, 1200, 1400, 3860];
 
 #[test]
 fn the_sight_panel_offers_irons_for_a_machine_pistol_but_not_for_a_pistol() {
@@ -837,11 +968,11 @@ fn the_sight_panel_offers_irons_for_a_machine_pistol_but_not_for_a_pistol() {
     }
     let seen = seen.lock().unwrap().clone();
     eprintln!("{seen:#?}");
-    let [pistol, saiga, again] = &seen[..] else {
-        panic!("not three looks at the panel")
+    let [pistol, saiga, again, later] = &seen[..] else {
+        panic!("not four looks at the panel")
     };
     assert!(
-        pistol.open && saiga.open && again.open,
+        pistol.open && saiga.open && again.open && later.open,
         "the panel is not open"
     );
     for p in [pistol, again] {
@@ -857,17 +988,15 @@ fn the_sight_panel_offers_irons_for_a_machine_pistol_but_not_for_a_pistol() {
             "a gap in the pistol's panel"
         );
     }
-    assert_eq!(saiga.weapon, "CESaigaMachineDescription");
-    assert_eq!(
-        saiga.rows.map(|r| r.0),
-        [true; 3],
-        "the machine pistol's rows"
-    );
-    assert_eq!(
-        (saiga.rows[2].2, saiga.height),
-        (106.0, 148.0),
-        "the machine pistol's panel"
-    );
+    for p in [saiga, later] {
+        assert_eq!(p.weapon, "CESaigaMachineDescription");
+        assert_eq!(p.rows.map(|r| r.0), [true; 3], "the machine pistol's rows");
+        assert_eq!(
+            (p.rows[2].2, p.height),
+            (106.0, 148.0),
+            "the machine pistol's panel"
+        );
+    }
     // Irons were chosen for the machine pistol: they are not on the pistol, and its panel says so.
     assert_eq!(
         again.rows.map(|r| r.1),

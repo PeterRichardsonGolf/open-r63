@@ -29,6 +29,8 @@ struct Slot
 {
     var Actor Optic, Front, Rail;
     var string sFront;                // the front sight as the optic names it
+    var Actor Flip;                   // a flip magnifier, and its mesh for the irons
+    var StaticMesh InLine;
 };
 var Slot Slots[2];
 
@@ -44,7 +46,8 @@ var bool m_bPistol;
 function PostBeginPlay()
 {
     Super.PostBeginPlay();
-    if (DynamicLoadObject("optics20_d.OpticsBackupSettings", class'Class', true) == None)
+    // A dedicated server has no player whose view this is about.
+    if (Level.NetMode == NM_DedicatedServer || DynamicLoadObject("optics20_d.OpticsBackupSettings", class'Class', true) == None)
     {
         Destroy();
         return;
@@ -65,6 +68,8 @@ event Tick(float Delta)
             if (Viewport(P.Player) != None)
             {
                 m_PC = P;
+                // An actor ticks after its owner: a sight chosen in this frame is seen in this frame.
+                SetOwner(P);
                 break;
             }
         if (m_PC == None)
@@ -114,10 +119,15 @@ function Watch(int i, R6Weapons W)
         f = FitOf(W);
         if (f >= 0)
             TakeOver(i, W, G, f);
-        LastSight(G);
+        LastSight(i, G);
         log("[SmartTarget] irons:" @ W.Class @ "side rail" @ (Slots[i].Rail != None) @ "eyes" @ G.GetPropertyText("vZoomedPos"));
     }
     IdleHands(W, G);
+    // The pack folds the magnifier away at the start of the move from it to the irons, and gives it the irons' mesh
+    // at the end: without this it flips away and back.
+    if (Slots[i].InLine != None && G.GetPropertyText("iCurrentSight") == "2" && Slots[i].Flip != None
+        && !Slots[i].Flip.bDeleteMe && Slots[i].Flip.StaticMesh != Slots[i].InLine)
+        Slots[i].Flip.SetStaticMesh(Slots[i].InLine);
 }
 
 // Lets go of a slot. An optic that still has its rear sight (the player went on as another man) gets its front
@@ -138,6 +148,8 @@ function Drop(int i)
     Slots[i].Optic = None;
     Slots[i].Front = None;
     Slots[i].Rail = None;
+    Slots[i].Flip = None;
+    Slots[i].InLine = None;
 }
 
 // A pistol's irons off again, in the frame after the pack put them on. The sight is the last one, and with
@@ -211,7 +223,7 @@ function bool WriteEye(Actor G, vector Eye)
 // The entries of the last sight, the irons. Still hands: the pack writes that entry for its red dot only. The
 // roll: the pack appends it, which is one too early for an optic with two sights of its own and one entry (the
 // EXPS with a magnifier), so that the magnifier is canted and the irons are not. The mesh: see below.
-function LastSight(Actor G)
+function LastSight(int iSlot, Actor G)
 {
     local string sFix, sRoll, sFixes, sRolls, sMeshes, sUp;
     local int i, n;
@@ -236,7 +248,13 @@ function LastSight(Actor G)
         sUp = EntryAt(sMeshes, 1);
         i = InStr(sUp, "_zoom");
         if (i >= 0)
-            G.SetPropertyText("zoomedMesh", "(" $ EntryAt(sMeshes, 0) $ "," $ sUp $ "," $ Left(sUp, i) $ Mid(sUp, i + 5) $ ")");
+        {
+            sFix = Left(sUp, i) $ Mid(sUp, i + 5);
+            G.SetPropertyText("zoomedMesh", "(" $ EntryAt(sMeshes, 0) $ "," $ sUp $ "," $ sFix $ ")");
+            sFix = Mid(sFix, InStr(sFix, "'") + 1);
+            Slots[iSlot].InLine = StaticMesh(DynamicLoadObject(Left(sFix, InStr(sFix, "'")), class'StaticMesh', true));
+            Slots[iSlot].Flip = Named(G, "m_FPMiniScopeModel");
+        }
     }
 }
 
@@ -379,6 +397,7 @@ function FitPanel()
     Panel.WinHeight -= m_RowStep;
 }
 
+// Also called at a level change (SmartTargetInstaller): the menu may outlive this actor.
 function PutBack()
 {
     local UWindowWindow W;

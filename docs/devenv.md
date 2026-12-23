@@ -1493,6 +1493,8 @@ found on a gun; `True` for the guns of its table, the AKM and the Saiga 9 mm; th
 `irons: <weapon class> none on a pistol` (taken off again) and `irons: the sight panel of <weapon class> offers irons
 <b>` (the gear screen's panel opened for another sidearm). Tests: `game_ce26_irons` with `RS3_CE26_DATA_DIR`, a player
 data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes its pictures 1920x1080.
+Limit: on the Saiga 9 mm the eye point of the side rail is fixed; an offset the player stored for this sight with the
+pack's alignment tool (`R6WeaponAlignment`) is not applied to it.
 
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the

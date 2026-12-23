@@ -28,7 +28,7 @@ const BY_HAND: &str = "installed by hand\n";
 /// The version of the built-in packages. Raise it whenever a file in `data/prebuilt/` changes, or
 /// players who have the older layer keep it (a test pins it to the files' bytes). 1 stands for the
 /// releases without stamps, 0 in a stamp for a write that was cut short (see [`BuiltIn::ensure`]).
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 const SMART_TARGET_U: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.u");
 const SMART_TARGET_INT: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.int");
@@ -315,11 +315,13 @@ impl BuiltIn {
             Due::Nothing => Ok(()),
             Due::All => {
                 std::fs::create_dir_all(&dir)?;
-                // All that is there now is ours, as is what comes.
+                // All that is there now is ours, as is what comes. What cannot be read (a link to nothing) has no
+                // fingerprint; it is written over.
                 let mut prints = self.built_in_prints();
                 for ((name, _), prints) in self.files.iter().zip(&mut prints) {
-                    if let Some(old) = self.on_disk_as(&dir, name) {
-                        prints.push(fingerprint(&std::fs::read(old)?));
+                    let old = self.on_disk_as(&dir, name);
+                    if let Some(Ok(old)) = old.map(std::fs::read) {
+                        prints.push(fingerprint(&old));
                     }
                 }
                 let half = Stamp { version: 0, prints };
@@ -1159,6 +1161,24 @@ mod tests {
         }
     }
 
+    /// The first builds with stamps noted no fingerprints for a write that was cut short: all files are ours, also
+    /// one that cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_short_write_is_finished_over_a_link_to_nothing() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = older(b, d.path());
+            fs::write(dir.join(STAMP_FILE), "version 0\n").unwrap();
+            let package = dir.join("system").join(b.package);
+            fs::remove_file(&package).unwrap();
+            std::os::unix::fs::symlink("/nowhere/build.u", &package).unwrap();
+            ensure_layers(d.path()).unwrap();
+            assert!(b.is_current(&dir), "{}: not finished", b.layer);
+            assert_eq!(fs::read_to_string(dir.join(STAMP_FILE)).unwrap(), b.stamp());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_dangling_link_for_the_settings_file_is_kept() {
@@ -1351,9 +1371,9 @@ mod tests {
         assert_eq!(
             (VERSION, all),
             (
-                6,
+                7,
                 vec![
-                    0x93e3_8afa_a558_249d,
+                    0xd766_5b62_917f_94ec,
                     0xc553_f7bd_9a60_8da5,
                     0x68e7_7894_467c_c0a0
                 ]
