@@ -78,6 +78,42 @@ unsafe fn cs_and_rip(uc: *const libc::ucontext_t) -> (u64, u64) {
     )
 }
 
+/// Trap numbers of the exceptions a trapped `cpuid` or `rdtsc` (general protection) and a
+/// patched `cpuid` site (invalid opcode) raise.
+const TRAP_UD: i64 = 6;
+const TRAP_GP: i64 = 13;
+
+/// The second byte of the `0F xx` instruction that raised this signal, or `None` when the signal
+/// is not one an instruction the handlers answer can raise.
+///
+/// Nothing is read unless the CPU fetched it. A page fault (which includes a jump to an unmapped
+/// address, where RIP itself cannot be read) never gets as far as the read, and the second byte
+/// is read only after a first byte that needs one: a one-byte instruction may end its page.
+///
+/// # Safety
+/// `uc` is the kernel's `ucontext_t` for the signal `sig`.
+pub(super) unsafe fn trapped_0f(sig: libc::c_int, uc: *const libc::ucontext_t) -> Option<u8> {
+    // SAFETY: caller contract.
+    let g = unsafe { &(*uc).uc_mcontext.gregs };
+    let trap = match sig {
+        libc::SIGSEGV => TRAP_GP,
+        libc::SIGILL => TRAP_UD,
+        _ => return None,
+    };
+    let rip = g[libc::REG_RIP as usize] as u64;
+    // Some CPUs report a jump to a non-canonical address at the target, as general protection.
+    if g[libc::REG_TRAPNO as usize] != trap || rip >> 47 != 0 {
+        return None;
+    }
+    // SAFETY: the instruction at RIP was fetched and decoded before it raised a general
+    // protection or invalid opcode exception, so its bytes are mapped; `0F` is never a whole
+    // instruction.
+    unsafe {
+        let p = rip as *const u8;
+        (p.read() == 0x0F).then(|| p.add(1).read())
+    }
+}
+
 /// Whether the interrupted code may run with the guest's FS base: 32-bit guest code, or the
 /// first instructions of the 64-bit `landing` stub before it restores the host base.
 fn guest_fs_possible(cs: u64, rip: u64) -> bool {

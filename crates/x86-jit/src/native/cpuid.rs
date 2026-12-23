@@ -188,25 +188,27 @@ pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError>
 /// it rewrote the context to continue after the instruction.
 ///
 /// # Safety
-/// `uc` is the kernel's `ucontext_t` for this signal; the interrupted RIP points at mapped code.
+/// `uc` is the kernel's `ucontext_t` for this signal.
 pub(crate) unsafe fn emulate(sig: libc::c_int, uc: *mut libc::ucontext_t) -> bool {
+    // SAFETY: caller contract.
+    let Some(op) = (unsafe { super::signals::trapped_0f(sig, uc) }) else {
+        return false;
+    };
     // SAFETY: caller contract.
     let g = unsafe { &mut (*uc).uc_mcontext.gregs };
     let cs = g[libc::REG_CSGSFS as usize] as u64 & 0xFFFF;
     let rip = g[libc::REG_RIP as usize] as u64;
-    // SAFETY: RIP is the instruction that trapped, so its two bytes are mapped and readable.
-    let op = unsafe { std::ptr::read_unaligned(rip as *const [u8; 2]) };
     let guest = cs == u64::from(super::stubs::USER32_CS);
     let answer = match (sig, op, guest, mode()) {
-        (libc::SIGSEGV, [0x0F, 0xA2], true, Some(CpuidMode::Faulting)) => {
+        (libc::SIGSEGV, 0xA2, true, Some(CpuidMode::Faulting)) => {
             crate::cpuid_table(g[libc::REG_RAX as usize] as u32)
         }
-        (libc::SIGILL, [0x0F, 0x0B], true, Some(CpuidMode::Patched))
+        (libc::SIGILL, 0x0B, true, Some(CpuidMode::Patched))
             if is_site(rip as u32) =>
         {
             crate::cpuid_table(g[libc::REG_RAX as usize] as u32)
         }
-        (libc::SIGSEGV, [0x0F, 0xA2], false, _) if faulting_here() => {
+        (libc::SIGSEGV, 0xA2, false, _) if faulting_here() => {
             let (leaf, sub) = (g[libc::REG_RAX as usize] as u32, g[libc::REG_RCX as usize] as u32);
             set_faulting(false);
             // Faulting is off for this one instruction.

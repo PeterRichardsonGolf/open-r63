@@ -26,6 +26,7 @@ const IAT: u32 = DATA + 0x100;
 
 const CTX_EAX: i32 = 0xB0;
 const CTX_EIP: i32 = 0xB8;
+const CTX_ESP: i32 = 0xC4;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -130,6 +131,44 @@ fn access_violation_reaches_guest_handler() {
     assert_eq!(r(SEEN_P0), 0, "a read");
     assert_eq!(r(SEEN_P1), 0, "at address 0");
     assert_eq!(r(m.cpu().fs_base), seh::CHAIN_END, "chain restored");
+}
+
+/// Records code and address; returns from the call that faulted (the context's EIP from its
+/// stack); continues.
+fn returning_handler(a: &mut CodeAssembler) -> Result<Vec<CodeLabel>, IcedError> {
+    a.mov(edx, dword_ptr(esp + 4))?;
+    a.mov(ecx, dword_ptr(edx))?;
+    a.mov(dword_ptr(SEEN_CODE), ecx)?;
+    a.mov(ecx, dword_ptr(edx + 0xC))?;
+    a.mov(dword_ptr(SEEN_ADDR), ecx)?;
+    a.mov(edx, dword_ptr(esp + 12))?;
+    a.mov(ecx, dword_ptr(edx + CTX_ESP))?;
+    a.mov(ecx, dword_ptr(ecx))?;
+    a.mov(dword_ptr(edx + CTX_EIP), ecx)?;
+    a.add(dword_ptr(edx + CTX_ESP), 4)?;
+    a.xor(eax, eax)?;
+    a.ret()?;
+    Ok(vec![])
+}
+
+#[test]
+fn a_call_to_an_unmapped_address_reaches_guest_handler() {
+    const UNMAPPED: u32 = 0x0069_0074;
+    let _g = lock();
+    let mut m = machine();
+    place(&mut m, HANDLER, returning_handler);
+    place(&mut m, CODE, |a| {
+        push_frame(a, HANDLER)?;
+        a.mov(eax, UNMAPPED)?;
+        a.call(eax)?;
+        pop_frame(a)?;
+        a.mov(eax, 77)?;
+        a.ret()?;
+        Ok(vec![])
+    });
+    assert_eq!(m.call(CODE, &[]), Ok(77));
+    let r = |a| m.mem().read_u32(a).unwrap();
+    assert_eq!((r(SEEN_CODE), r(SEEN_ADDR)), (seh::EXCEPTION_ACCESS_VIOLATION, UNMAPPED));
 }
 
 /// Records the code; skips the 2-byte `div ecx` by moving the context's EIP; continues.
