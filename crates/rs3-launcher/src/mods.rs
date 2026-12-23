@@ -203,6 +203,8 @@ pub struct Mods {
     /// Its old and new name, until that is done.
     renamed: Option<(String, String)>,
     asked: Option<Asked>,
+    /// The launcher deletes files that are not needed any more, and has the lock for it.
+    pub(crate) held: bool,
     /// The profiles changed since the pack folder was looked at.
     stale: bool,
     /// What is being done to the profiles, and what the player reads when it is done.
@@ -256,7 +258,10 @@ impl Mods {
         if self.is_copying() {
             return Some("Mods is importing a pack...");
         }
-        self.doing.as_ref().map(|(what, _)| *what)
+        let doing = self.doing.as_ref().map(|(what, _)| *what);
+        doing.or(self
+            .held
+            .then_some("Deleting files that are not needed any more..."))
     }
 
     /// Goes to this profile.
@@ -494,6 +499,15 @@ impl Mods {
                     None => Spot::Row,
                 }
             }
+            // There they stand one below the other, or in rows.
+            (Spot::Button(i), Act::Down) if stacked && buttons.iter().any(|b| *b > i) => {
+                let next = buttons.iter().find(|b| **b > i);
+                next.map_or(self.spot, |b| Spot::Button(*b))
+            }
+            (Spot::Button(i), Act::Up) if stacked && buttons.iter().any(|b| *b < i) => {
+                let before = buttons.iter().rev().find(|b| **b < i);
+                before.map_or(self.spot, |b| Spot::Button(*b))
+            }
             (Spot::Button(_), Act::Up | Act::Down) => {
                 // In the one column the text is above the buttons, and only their end is below.
                 let read = if stacked && !down {
@@ -648,7 +662,12 @@ impl Mods {
                 Vec::new()
             };
             for b in &mut out {
-                b.2 = !waits || b.0 == Do::OpenFolder;
+                // Not known yet: its folder, and whether it has plans to keep.
+                b.2 = match b.0 {
+                    Do::OpenFolder => !f.unread,
+                    Do::AskRemove => !waits && !f.unread,
+                    _ => !waits,
+                };
             }
             return out;
         }
@@ -1284,12 +1303,21 @@ impl Mods {
     pub(crate) fn view(&self, f: &Facts, stacked: bool) -> ui::ModsView {
         let rows = f.mods().into_iter().map(|p| ui::Row {
             name: p.title().into(),
-            tag: plans(p.plans).into(),
+            tag: if f.unread {
+                "".into()
+            } else {
+                plans(p.plans).into()
+            },
             ..ui::Row::default()
         });
         let gone = f.removed.len();
         let mut detail = if self.import {
             self.import_sheet(stacked)
+        } else if let Some(p) = self.profile(f).filter(|_| f.unread) {
+            ui::SheetView {
+                text: "Reading the profile...".into(),
+                ..sheet("LAYERS AND SAVES", p.title())
+            }
         } else if let Some(p) = self.profile(f) {
             profile_sheet(p, f, stacked)
         } else if self.on_removed(f) {
@@ -1318,9 +1346,31 @@ impl Mods {
             help: self.help(f).into(),
             said: match &self.doing {
                 Some((what, _)) => (*what).into(),
-                None => self.note.as_deref().unwrap_or_default().into(),
+                None => {
+                    let note = self.note.clone().or_else(|| self.unused(f, true));
+                    note.unwrap_or_default().into()
+                }
             },
         }
+    }
+
+    /// The mod files that no profile uses, while the list has the focus. They may be the player's own,
+    /// so nothing here deletes them.
+    fn unused(&self, f: &Facts, short: bool) -> Option<String> {
+        let (layers, bytes) = f.unused;
+        let here = !self.import && matches!(self.spot, Spot::Row | Spot::Import | Spot::Return);
+        (layers > 0 && here).then(|| {
+            let place = if short {
+                ""
+            } else {
+                ", in your Open-R63 folder"
+            };
+            format!(
+                "No profile uses {} of mod files, {}{place}. Import their pack again to use them.",
+                count(layers, "layer"),
+                size_text(bytes)
+            )
+        })
     }
 
     fn help(&self, f: &Facts) -> String {
@@ -1329,6 +1379,9 @@ impl Mods {
         }
         if let Some(note) = &self.note {
             return note.clone();
+        }
+        if let Some(unused) = self.unused(f, false) {
+            return unused;
         }
         if self.import {
             return match &self.stage {
@@ -1681,14 +1734,24 @@ fn is_same(a: &Removed, b: &Removed) -> bool {
 }
 
 fn ask_remove(p: &Profile, f: &Facts) -> Dialog {
-    let bytes = p.layers.iter().map(|l| l.bytes).sum::<u64>() + p.saves.bytes;
+    // Only its own layers go; one that another profile uses stays.
+    let own: Vec<_> = p.layers.iter().filter(|l| !l.shared).collect();
+    let bytes = own.iter().map(|l| l.bytes).sum::<u64>() + p.saves.bytes;
+    let moves = match own.len() {
+        0 => "its saves".into(),
+        n => count(n, "layer"),
+    };
+    let stays = match p.layers.len() - own.len() {
+        0 => String::new(),
+        1 => " 1 layer stays: another profile uses it.".into(),
+        n => format!(" {n} layers stay: other profiles use them."),
+    };
     let its = plans(p.plans);
     Dialog {
         title: format!("REMOVE {}?", p.title().to_uppercase()),
         text: format!(
-            "It moves to Removed profiles in Mods: {}, {}. You can restore it there for 30 days; \
-             then it is deleted.",
-            count(p.layers.len(), "layer"),
+            "It moves to Removed profiles in Mods: {moves}, {}.{stays} You can restore it there for \
+             30 days; then it is deleted.",
             size_text(bytes)
         ),
         note: only_copy(p, f).map_or(String::new(), |why| {

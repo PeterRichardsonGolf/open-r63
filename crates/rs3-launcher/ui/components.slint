@@ -18,6 +18,8 @@ export struct Row {
     status-short: string,
     what: string,
     saves: string,
+    /// What is in it is not known yet.
+    reading: bool,
 }
 
 export struct Pair { key: string, value: string }
@@ -350,15 +352,17 @@ export component NoticeStrip inherits Rectangle {
 export component Ready inherits HorizontalLayout {
     in property <float> size: 17;
     in property <color> colour: Theme.label;
+    /// Not known yet.
+    in property <bool> reading;
     height: Theme.px(22);
     spacing: Theme.px(8);
     alignment: start;
     Line {
-        text: @tr("Ready to play");
+        text: root.reading ? @tr("Reading...") : @tr("Ready to play");
         size: root.size;
         color: root.colour;
     }
-    VerticalLayout {
+    if !root.reading: VerticalLayout {
         alignment: center;
         Icon {
             size: 15;
@@ -465,6 +469,7 @@ export component ProfileRow inherits Rectangle {
             y: Theme.px(48) - self.height / 2;
             size: 16;
             colour: Theme.white;
+            reading: root.entry.reading;
         }
         // Three lines in all: what it is comes first.
         what := Para {

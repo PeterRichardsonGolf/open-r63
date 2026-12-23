@@ -29,7 +29,10 @@ fn main() -> ExitCode {
     ));
     let result = match attempt.fail {
         Some(why) => Err(why.to_string()),
-        None => app::run(&data, attempt.renderer, &mut first).map_err(|e| e.to_string()),
+        None => {
+            let ran = app::run(&data, attempt.renderer, &mut first);
+            ran.map_err(|e| fallback::reason(&e.to_string()))
+        }
     };
     let Err(why) = result else {
         return ExitCode::SUCCESS;

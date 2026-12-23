@@ -169,8 +169,9 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 17] = [
+const HOME: [&str; 18] = [
     "home",
+    "home-reading",
     "home-mouse",
     "home-vanilla-only",
     "home-vanilla-blocked",
@@ -210,6 +211,10 @@ fn state(name: &str) -> State {
             .collect();
     };
     match name {
+        "home-reading" => {
+            f.release = None;
+            f = page_states::unread(f);
+        }
         "home-vanilla-only" => {
             f.profiles.truncate(1);
             f.last_profile = None;

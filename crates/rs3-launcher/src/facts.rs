@@ -49,6 +49,8 @@ pub struct Layer {
     pub files: usize,
     pub bytes: u64,
     pub from: Source,
+    /// It stays when the profile is removed.
+    pub shared: bool,
 }
 
 /// Where mod files came from.
@@ -94,6 +96,8 @@ pub struct NewRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
+    /// The profiles are only names yet: what is in them is still being read.
+    pub unread: bool,
     /// Setup has run to its end.
     pub set_up: bool,
     /// The player's data folder, and whether another one can be chosen: no mod profile is in it yet.
@@ -117,6 +121,8 @@ pub struct Facts {
     pub release: Option<NewRelease>,
     /// The removed profiles that can be restored.
     pub removed: Vec<Removed>,
+    /// Finished layers in the mods folder that no profile uses, and their size.
+    pub unused: (usize, u64),
     /// The player put in a build of the squad orders of their own.
     pub own_build: bool,
     /// The size of the player's data folder, and the free space on its drive.
@@ -132,6 +138,7 @@ pub struct Facts {
 impl Default for Facts {
     fn default() -> Self {
         Self {
+            unread: false,
             set_up: false,
             data: PathBuf::new(),
             can_move_data: false,
@@ -147,6 +154,7 @@ impl Default for Facts {
             trouble: None,
             release: None,
             removed: Vec::new(),
+            unused: (0, 0),
             own_build: false,
             used: 0,
             free: None,
@@ -191,6 +199,7 @@ impl Facts {
             last_profile: state.last_profile,
             vanilla_ready: state.vanilla_ready,
             update_check: state.update_check,
+            unread: true,
             ..facts
         }
     }
@@ -203,7 +212,10 @@ impl Facts {
         };
         f.profiles = f.profiles.iter().map(|p| profile(data, &p.name)).collect();
         f.trouble = last_trouble(data);
+        f.unread = false;
         f.removed = profiles::removed(data);
+        let unused = profiles::unused_layers(data);
+        f.unused = (unused.len(), unused.iter().map(|l| l.1.bytes).sum());
         f.own_build = own_build(data);
         f.used = profiles::amount_in(data).bytes;
         f.free = free_space(data);
@@ -327,6 +339,7 @@ fn profile(data: &Path, name: &str) -> Profile {
                 files: l.amount.files,
                 bytes: l.amount.bytes,
                 from: source_of(&l.from),
+                shared: l.shared,
             })
             .collect(),
         saves: profiles::amount_in(&overlay),
@@ -446,7 +459,13 @@ mod tests {
                 .map(|p| p.name.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&Facts::quick(d.path())), names(&f));
+        let quick = Facts::quick(d.path());
+        assert_eq!(names(&quick), names(&f));
+        assert!(quick.unread && !f.unread, "only names at first");
+        // An import that was cut short left them, or somebody made them by hand.
+        assert_eq!(f.unused, (0, 0));
+        put(d.path(), "mods/merc2/System/Merc2.u", "four");
+        assert_eq!(Facts::load(d.path()).unused, (1, 4));
     }
 
     #[test]

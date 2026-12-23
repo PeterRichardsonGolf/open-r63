@@ -179,12 +179,17 @@ fn emblem(art: Option<&Art>, side: i32) -> Image {
     }
 }
 
+/// Work that is left for later.
+type Rest = Box<dyn FnOnce() + Send>;
+
 /// What the launcher has done outside its window. The tests put failures in its place.
 #[derive(Clone, Copy)]
 struct Work {
     play: fn(&PlayRequest) -> Ended,
     trouble: fn(&Path, &str, Option<PathBuf>) -> Trouble,
     facts: fn(&Path) -> Facts,
+    /// Finishes what was cut short. What is left to do only deletes files.
+    tidy: fn(&Path) -> Option<Rest>,
     check: fn(&Path) -> Result<(), String>,
     repair: fn(&Path, &str) -> Result<RepairReport, RepairError>,
     setup: fn(&Worker, Job, &mut dyn FnMut(Did)),
@@ -199,6 +204,10 @@ const WORK: Work = Work {
     play: launcher::play,
     trouble,
     facts: Facts::load,
+    tidy: |data| {
+        let purge = profiles::start_purge(data, SystemTime::now())?;
+        Some(Box::new(move || purge.finish()))
+    },
     check: check_folder,
     repair: repair_profile,
     setup: |worker, job, tell| worker.work(job, tell),
@@ -259,7 +268,8 @@ struct Launcher {
     pad_timer: Timer,
     /// The pads' clock.
     since: Instant,
-    /// Deletes profiles that were removed long ago. It holds the lock that the game needs.
+    /// Finishes what was cut short and deletes what is not needed any more. It holds the lock that
+    /// the game needs.
     tidying: RefCell<Option<JoinHandle<()>>>,
 }
 
@@ -334,33 +344,17 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
     launcher.input(State::begin);
 
     // The rest needs the disk, so it comes when the window is up.
-    let (data, game) = (
-        data.to_path_buf(),
-        launcher.state.borrow().facts().game_dir.clone(),
-    );
+    let game = launcher.state.borrow().facts().game_dir.clone();
     slint::Timer::single_shot(Duration::ZERO, move || {
         log::note("[launcher] the window is open");
-        let (tidying, tidied) = std::sync::mpsc::channel::<()>();
-        on_window(move |l| {
-            let data = l.data.borrow().clone();
-            let tidy = std::thread::spawn(move || {
-                let _until_done = tidying;
-                profiles::purge_old(&data, SystemTime::now());
-            });
-            l.tidying.replace(Some(tidy));
+        on_window(|l| {
+            l.read_disk();
             l.open_pads();
         });
         std::thread::spawn(|| {
             if system::less_motion() {
                 on_window(|l| l.view.app.global::<ui::Shown>().set_less_motion(true));
             }
-        });
-        std::thread::spawn(move || {
-            // It also finishes what was cut short, and until then profiles may seem damaged. Nothing is
-            // sent: this waits for the end of the thread.
-            let _ = tidied.recv();
-            let facts = Facts::load(&data);
-            on_window(|l| l.change(|s| s.set_facts(facts)));
         });
         std::thread::spawn(move || {
             let pictures = Pictures::load(&game);
@@ -593,6 +587,35 @@ impl Launcher {
                 && let Some(did) = failed
             {
                 tell(did);
+            }
+        });
+    }
+
+    /// Reads what is in the profiles, and deletes what is not needed any more. The first does not
+    /// wait for the second, but PLAY does.
+    fn read_disk(&self) {
+        let (data, work) = (self.data.borrow().clone(), self.work);
+        // Each time that the disk is another one: when the profiles are settled, and at the end.
+        let (tell, changed) = std::sync::mpsc::channel::<()>();
+        let from = data.clone();
+        let tidy = std::thread::spawn(move || {
+            let rest = guarded(|| (work.tidy)(&from)).flatten();
+            if rest.is_some() {
+                on_window(|l| l.change(|s| s.set_tidying(true)));
+            }
+            let _ = tell.send(());
+            if let Some(rest) = rest {
+                let _ = guarded(rest);
+                on_window(|l| l.change(|s| s.set_tidying(false)));
+                let _ = tell.send(());
+            }
+        });
+        self.tidying.replace(Some(tidy));
+        std::thread::spawn(move || {
+            for () in changed {
+                if let Some(facts) = guarded(|| (work.facts)(&data)) {
+                    on_window(|l| l.change(|s| s.set_facts(facts)));
+                }
             }
         });
     }
@@ -917,6 +940,7 @@ mod tests {
         play: |_| panic!("play"),
         trouble: |_, _, _| panic!("trouble"),
         facts: |_| panic!("facts"),
+        tidy: |_| None,
         check: |_| panic!("check"),
         repair: |_, _| panic!("repair"),
         setup: |_, _, _| panic!("setup"),
@@ -1118,6 +1142,44 @@ mod tests {
         l.hear_pads();
         assert_eq!(l.state.borrow().screen, Screen::Home, "held from before");
         setup_works_beside_the_window(&events, &d);
+        the_saves_are_read_before_the_tidying_ends(&events, &d);
+    }
+
+    /// Set to end the made-up tidying.
+    static TIDIED: AtomicBool = AtomicBool::new(false);
+
+    fn the_saves_are_read_before_the_tidying_ends(events: &Receiver<Event>, d: &tempfile::TempDir) {
+        let tidies = Work {
+            tidy: |_| {
+                Some(Box::new(|| {
+                    while !TIDIED.load(Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }))
+            },
+            facts: |_| Facts {
+                set_up: true,
+                vanilla_ready: true,
+                used: 1 + u64::from(TIDIED.load(Relaxed)),
+                ..Facts::default()
+            },
+            ..FAILS
+        };
+        let l = launcher(tidies, d.path());
+        l.read_disk();
+        answer_of(events, "the tidying");
+        answer_of(events, "the facts");
+        assert_eq!(
+            l.state.borrow().facts().used,
+            1,
+            "read before the end of it"
+        );
+        assert!(l.state.borrow().waits_for().is_some(), "PLAY waits");
+        TIDIED.store(true, Relaxed);
+        answer_of(events, "the end of the tidying");
+        assert!(l.state.borrow().waits_for().is_none());
+        answer_of(events, "the facts again");
+        assert_eq!(l.state.borrow().facts().used, 2);
     }
 
     /// Setup's work is on other threads: the window goes on, asks before it closes in the middle of

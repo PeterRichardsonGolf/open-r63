@@ -145,6 +145,9 @@ pub(crate) fn begin(data: &Path) -> Result<GameLock, String> {
             "The game is running, or its files are being changed. Try again when that is done.",
         )?;
     finish_interrupted(data)?;
+    for dir in leftovers(data) {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     Ok(lock)
 }
 
@@ -177,9 +180,6 @@ fn settle(data: &Path) {
     {
         let _ = std::fs::remove_file(&journal);
     }
-    if !exists(&journal) && real_dir(&data.join(REFRESH)) {
-        let _ = std::fs::remove_dir_all(data.join(REFRESH));
-    }
     let journal = data.join(RENAMING);
     if let Some(r) = read_json::<Renaming>(&journal)
         && valid_name(&r.from).and(valid_name(&r.to)).is_ok()
@@ -198,15 +198,21 @@ fn settle(data: &Path) {
             Step::Removed => Ok(()),
         };
     }
-    for dir in half_copied(data) {
-        let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What refreshes and removed profiles left behind: folders that nothing needs any more.
+fn leftovers(data: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let refresh = data.join(REFRESH);
+    if !exists(&data.join(REFRESHING)) && real_dir(&refresh) {
+        out.push(refresh);
     }
-    for dir in folders(&data.join(HOLDING)) {
-        if file_name(&dir).starts_with(DELETING) && real_dir(&dir) && real_dir(&data.join(HOLDING))
-        {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    let holding = data.join(HOLDING);
+    if real_dir(&holding) {
+        let gone = |d: &PathBuf| file_name(d).starts_with(DELETING) && real_dir(d);
+        out.extend(folders(&holding).into_iter().filter(gone));
     }
+    out
 }
 
 /// The copies of mod files that an import was making when it was cut short; under the game lock
@@ -1049,19 +1055,64 @@ fn half_moved(e: &Entry) -> String {
     )
 }
 
-/// Deletes the profiles removed 30 days ago or earlier, and does nothing while the game runs. A
-/// wrong clock must not delete anything, so the first purge that sees one that old only notes the
-/// time, and one a day or more later deletes it if it is still that old. What fails is logged and
-/// tried again by the next purge.
+/// The folders that a purge has still to delete. Nothing else may change the profiles until then.
+pub struct Purge {
+    data: PathBuf,
+    dirs: Vec<PathBuf>,
+    _lock: GameLock,
+}
+
+impl Purge {
+    /// Deletes them, which can take long. What fails is logged and tried again by the next purge.
+    pub fn finish(self) {
+        for dir in &self.dirs {
+            let done = std::fs::remove_dir_all(dir);
+            if file_name(dir).ends_with(IMPORTING) {
+                // Without its name: that is the player's.
+                super::log::note(match done {
+                    Ok(()) => "[launcher] a half-made copy of mod files is deleted".to_string(),
+                    Err(e) => format!(
+                        "[launcher] a half-made copy of mod files is still there: {}",
+                        e.kind()
+                    ),
+                });
+            } else if let Err(e) = done {
+                super::log::say(format_args!(
+                    "[launcher] files that are not needed any more are still there: {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir(self.data.join(HOLDING));
+    }
+}
+
+/// Deletes the profiles removed 30 days ago or earlier and the half-made copies of an import that
+/// was killed, and does nothing while the game runs.
 pub fn purge_old(data: &Path, now: SystemTime) {
+    if let Some(purge) = start_purge(data, now) {
+        purge.finish();
+    }
+}
+
+/// The quick part of [`purge_old`]: after it the profiles are as they will be. Returns what is left
+/// to delete, if anything is.
+///
+/// A wrong clock must not delete anything, so the first purge that sees a removed profile that is
+/// 30 days old only notes the time, and one a day or more later deletes it if it is still that old.
+pub fn start_purge(data: &Path, now: SystemTime) -> Option<Purge> {
     let left = [RENAMING, REFRESHING, REFRESH];
     if !real_dir(&data.join(HOLDING))
         && !left.iter().any(|f| exists(&data.join(f)))
         && half_copied(data).is_empty()
     {
-        return;
+        return None;
     }
-    let Ok(_lock) = begin(data) else { return };
+    let lock = GameLock::take(data).ok()??;
+    settle(data);
+    if is_half_refreshed(data) {
+        return None;
+    }
     let today = seconds(now);
     for (dir, mut e) in entries(data) {
         if !matches!(e.step, Step::Removed) {
@@ -1077,7 +1128,7 @@ pub fn purge_old(data: &Path, now: SystemTime) {
                 None => e.old_since = Some(today),
                 Some(seen) if seen > today => e.old_since = None,
                 Some(seen) if today - seen >= DAY => {
-                    if let Err(why) = delete_entry(data, &dir) {
+                    if let Err(why) = put_out(data, &dir) {
                         super::log::say(format_args!("[launcher] a profile removed long ago is still there: {why}"));
                     }
                     continue;
@@ -1091,9 +1142,48 @@ pub fn purge_old(data: &Path, now: SystemTime) {
             super::log::say(format_args!("[launcher] {}: {why}", dir.join(ENTRY).display()));
         }
     }
+    let mut dirs = leftovers(data);
+    dirs.extend(half_copied(data));
+    (!dirs.is_empty()).then(|| Purge {
+        data: data.into(),
+        dirs,
+        _lock: lock,
+    })
+}
+
+/// The finished layers in `mods/` that no profile uses, also no removed one, by name. An import that
+/// was killed leaves them, and the next one of that pack uses them; or somebody made them by hand. None
+/// when that cannot be told, because a profile cannot be read.
+pub fn unused_layers(data: &Path) -> Vec<(String, Amount)> {
+    let Some(mut used) = layers_in_use(data, "") else {
+        return Vec::new();
+    };
+    used.extend(
+        entries(data)
+            .into_iter()
+            .flat_map(|(_, e)| e.layers)
+            .map(|l| l.name),
+    );
+    let mut out: Vec<_> = folders(&data.join("mods"))
+        .into_iter()
+        .map(|d| (file_name(&d), d))
+        .filter(|(n, _)| !n.starts_with('.') && !is_built_in(n))
+        .filter(|(n, _)| !used.iter().any(|u| same_name(u, n)))
+        .map(|(n, d)| (n, amount_in(&d)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 fn delete_entry(data: &Path, dir: &Path) -> Result<(), String> {
+    let gone = put_out(data, dir)?;
+    std::fs::remove_dir_all(&gone).map_err(|e| format!("deleting {}: {e}", gone.display()))?;
+    let _ = std::fs::remove_dir(data.join(HOLDING));
+    Ok(())
+}
+
+/// Takes an entry out of the list. Returns its folder, which is still to be deleted.
+fn put_out(data: &Path, dir: &Path) -> Result<PathBuf, String> {
     // A layer that another removed profile needs goes to that one's entry.
     let all = entries(data);
     for at in folders(&dir.join("mods")) {
@@ -1113,9 +1203,7 @@ fn delete_entry(data: &Path, dir: &Path) -> Result<(), String> {
     // Out of the list in one step; `remove_dir_all` deletes links, not what they lead to.
     let gone = holding(data)?.join(format!("{DELETING}{}", file_name(dir)));
     move_one(dir, &gone)?;
-    std::fs::remove_dir_all(&gone).map_err(|e| format!("deleting {}: {e}", gone.display()))?;
-    let _ = std::fs::remove_dir(data.join(HOLDING));
-    Ok(())
+    Ok(gone)
 }
 
 /// Whether the profile's mod files may be nowhere else: a layer came from the game's own folder
@@ -1180,6 +1268,8 @@ pub struct Part {
     pub from: Option<Origin>,
     /// What is in its folder now.
     pub amount: Amount,
+    /// It stays when the profile is removed: another one uses it, or may.
+    pub shared: bool,
 }
 
 /// The layers of a profile, the lowest first, without our own.
@@ -1187,11 +1277,17 @@ pub fn parts(data: &Path, p: &ModProfile) -> Vec<Part> {
     let mods = data.join("mods");
     let game = SetupState::load(data).map(|s| s.game_dir);
     let layers = p.layers.iter().filter(|l| !is_built_in(l));
+    let in_use = layers_in_use(data, &p.name);
+    let shared = |l: &str| {
+        let used = in_use.as_ref();
+        used.is_none_or(|u| u.iter().any(|n| same_name(n, l)))
+    };
     layers
         .map(|l| Part {
             layer: l.clone(),
             from: origin_of(data, game.as_deref(), l),
             amount: layer_dir(&mods, l).map_or(Amount::default(), |d| amount_in(&d)),
+            shared: shared(l),
         })
         .collect()
 }
@@ -2358,6 +2454,7 @@ mod tests {
         fs::remove_file(data.join("kept/zombies")).unwrap();
         finish_interrupted(data).unwrap();
         assert_eq!(read(data.join("mods/zombies/Mods/zombies.mod")), "newer");
+        purge_old(data, at_day(0));
         assert!(!data.join(REFRESH).exists());
         // Renames that leave the data folder are not done.
         put(data, "mods/.refreshing/x", "x");
@@ -3023,8 +3120,130 @@ mod tests {
         assert!(data.join("mods/.merc.importing/Maps/a.rsm").exists());
         drop(game);
         purge_old(data, at_day(0));
-        let left = tree(data);
-        assert_eq!(left.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+        let mut left = tree(data);
+        left.remove(Path::new("game.lock"));
+        assert_eq!(left, before);
+    }
+
+    /// Only a real folder with that very name is a half-made copy.
+    #[cfg(unix)]
+    #[test]
+    fn what_only_looks_like_a_half_made_copy_stays() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        fs::rename(two_profiles().keep(), &data).unwrap();
+        put(d.path(), "theirs/a.txt", "x");
+        put(&data, "mods/x.importing/a.txt", "x");
+        put(&data, "mods/.importing.txt", "x");
+        let skip_lock = |mut t: BTreeMap<PathBuf, Option<Vec<u8>>>| {
+            t.remove(Path::new("data/game.lock"));
+            t
+        };
+        let before = skip_lock(tree(d.path()));
+        let link = data.join("mods/.y.importing");
+        symlink(d.path().join("theirs"), &link).unwrap();
+        purge_old(&data, at_day(0));
+        fs::remove_file(&link).expect("the link is still there");
+        assert_eq!(skip_lock(tree(d.path())), before);
+        // The folder of the mods is a link.
+        fs::rename(data.join("mods"), d.path().join("elsewhere")).unwrap();
+        put(d.path(), "elsewhere/.z.importing/a.txt", "x");
+        symlink(d.path().join("elsewhere"), data.join("mods")).unwrap();
+        purge_old(&data, at_day(0));
+        assert!(d.path().join("elsewhere/.z.importing/a.txt").exists());
+    }
+
+    /// The renames come first and the list is right; the deletion, which can take long, is a second
+    /// step, and the game waits for it.
+    #[test]
+    fn a_purge_deletes_after_everything_else_is_done() {
+        let d = two_profiles();
+        let data = d.path();
+        remove(data, "merc", false, at_day(0)).unwrap();
+        purge_old(data, at_day(30));
+        put(data, "mods/.zombies.importing/a", "half");
+        let purge = start_purge(data, at_day(31)).expect("something to delete");
+        assert!(removed(data).is_empty());
+        assert!(data.join("mods/.zombies.importing/a").exists(), "not yet");
+        assert!(GameLock::take(data).unwrap().is_none());
+        purge.finish();
+        assert!(!data.join("mods/.zombies.importing").exists());
+        assert!(!exists(&data.join(HOLDING)));
+        assert!(GameLock::take(data).unwrap().is_some());
+        assert!(start_purge(data, at_day(31)).is_none());
+    }
+
+    /// A change of a profile, or the start of the game, does not wait for that.
+    #[test]
+    fn a_change_leaves_a_half_made_copy_to_the_purge() {
+        let d = two_profiles();
+        put(d.path(), "mods/.x.importing/a", "half");
+        finish_interrupted(d.path()).unwrap();
+        assert!(d.path().join("mods/.x.importing/a").exists());
+    }
+
+    /// A launcher that is killed in the second mod's layer leaves the finished ones, which no
+    /// profile has: they are named, they stay, and the next import uses them.
+    #[test]
+    fn a_killed_import_leaves_finished_layers_that_are_named() {
+        let f = packs();
+        let killed = f.game.parent().unwrap().join("killed");
+        let mut seen = Vec::new();
+        import_watched(plan_of(&f), &f.data, &|n| not_asked(n).into(), &mut |p| {
+            if !seen.contains(&p.layer.to_string()) {
+                seen.push(p.layer.to_string());
+                if seen.len() == 3 {
+                    fs::create_dir_all(&killed).unwrap();
+                    plant(&killed, &tree(&f.data));
+                }
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        purge_old(&killed, at_day(0));
+        let mut left: Vec<_> = folders(&killed.join("mods"))
+            .iter()
+            .map(|d| file_name(d))
+            .collect();
+        left.sort();
+        seen.sort();
+        assert!(
+            left.len() == 2 && left.iter().all(|l| seen.contains(l)),
+            "{left:?}"
+        );
+        assert_eq!(ModProfile::list(&killed), ["vanilla"]);
+        let unused = unused_layers(&killed);
+        assert_eq!(
+            unused.iter().map(|u| &u.0).collect::<Vec<_>>(),
+            left.iter().collect::<Vec<_>>()
+        );
+        assert!(unused.iter().all(|u| u.1.bytes > 0));
+
+        let plan = plan_import(&f.pack, &f.game, None).unwrap();
+        import_choosing(plan, &killed, &not_asked).unwrap();
+        assert!(unused_layers(&killed).is_empty(), "the import used them");
+        assert_eq!(folders(&killed.join("mods")).len(), 3);
+        // A removed profile still has its shared layer, and one that cannot be read may have any.
+        remove(&killed, "merc", false, at_day(0)).unwrap();
+        assert!(unused_layers(&killed).is_empty());
+        put(&killed, "mods/by-hand/a", "x");
+        assert_eq!(unused_layers(&killed).len(), 1);
+        put(&killed, "mod-profiles/odd.json", "{");
+        assert!(unused_layers(&killed).is_empty());
+    }
+
+    #[test]
+    fn a_part_says_whether_it_stays_when_the_profile_goes() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let p = ModProfile::load(&f.data, "zombies").unwrap();
+        let stays =
+            |p: &ModProfile| -> Vec<bool> { parts(&f.data, p).iter().map(|m| m.shared).collect() };
+        assert_eq!(stays(&p), [true, false]);
+        remove(&f.data, "merc", false, at_day(0)).unwrap();
+        assert_eq!(stays(&p), [false, false]);
     }
 
     // ---- what the files on disk say

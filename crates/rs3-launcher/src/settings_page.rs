@@ -17,6 +17,9 @@ enum Looks {
     Check,
 }
 
+/// Before the disk was read.
+const READING: &str = "Reading...";
+
 /// One setting.
 struct Item {
     key: &'static str,
@@ -694,15 +697,21 @@ impl SettingsPage {
             } else {
                 "".into()
             },
-            uses: format!(
-                "{}: {}, your saves and settings",
-                size_text(f.used),
-                count(mods, "mod profile")
-            )
-            .into(),
-            free: f.free.map_or("It cannot be told".into(), |b| {
-                format!("{} on that drive", size_text(b)).into()
-            }),
+            uses: if f.unread {
+                READING.into()
+            } else {
+                format!(
+                    "{}: {}, your saves and settings",
+                    size_text(f.used),
+                    count(mods, "mod profile")
+                )
+                .into()
+            },
+            free: match f.free {
+                _ if f.unread => READING.into(),
+                Some(b) => format!("{} on that drive", size_text(b)).into(),
+                None => "It cannot be told".into(),
+            },
             about: self.about(item, last_checked),
             said: if self.said.is_some() || f.settings.is_err() {
                 head.as_str().into()

@@ -8,6 +8,8 @@ export struct Preview {
     name: string,
     /// Empty: it is ready to play.
     status: string,
+    /// What is in it is not known yet.
+    reading: bool,
     pairs: [Pair],
     buttons: [string],
     layers: [Layer],
@@ -210,7 +212,7 @@ component PreviewPanel inherits Panel {
         if root.view.status == "": VerticalLayout {
             height: Theme.px(36);
             alignment: center;
-            Ready { }
+            Ready { reading: root.view.reading; }
         }
         for pair[i] in root.view.pairs: VerticalLayout {
             // One that does not fit whole is left out.

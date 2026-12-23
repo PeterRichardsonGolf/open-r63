@@ -13,7 +13,9 @@ use rs3_launcher::ui::{self, Area};
 use slint::{Model, ModelRc, SharedString};
 
 mod page_states;
-use page_states::{Desk, PACK, facts, last, look, looked, on, page_state, releases, removed};
+use page_states::{
+    Desk, PACK, facts, last, look, looked, on, page_state, releases, removed, unread,
+};
 
 fn texts(m: &ModelRc<SharedString>) -> Vec<String> {
     m.iter().map(|t| t.to_string()).collect()
@@ -86,6 +88,85 @@ fn a_profile_shows_its_layers_and_three_buttons() {
         assert_eq!(pair(&v.detail.pairs, "ONLY COPY"), "");
         assert!(v.help.contains("files that the mod no longer has stay"));
     }
+}
+
+/// Before the disk was read nobody knows how many saves there are, and nothing says that there are
+/// none.
+#[test]
+fn nothing_is_said_of_saves_before_they_are_read() {
+    let mut d = Desk::new(unread(facts()), Input::Keys);
+    d.asks();
+    for stacked in [false, true] {
+        d.state.set_stacked(stacked);
+        let v = d.state.home();
+        assert!(v.preview.reading && v.preview.pairs.row_count() == 0);
+        for r in v.rows.iter() {
+            assert!(r.reading);
+            assert_eq!((&*r.tag, &*r.saves, &*r.what), ("", "", ""));
+        }
+        assert_eq!(v.help.head, "Reading your profiles and saves...");
+    }
+    d.page(Screen::Mods);
+    let v = mods(&d);
+    assert!(v.rows.iter().all(|r| r.tag.is_empty()));
+    assert_eq!(v.detail.rows.row_count(), 0);
+    assert_eq!(v.detail.text, "Reading the profile...");
+    // A removal now would not ask about the plans.
+    assert_eq!(v.detail.off.iter().collect::<Vec<_>>(), [false, true, true]);
+    d.page(Screen::Settings);
+    let v = settings(&d);
+    assert_eq!((&*v.uses, &*v.free), ("Reading...", "Reading..."));
+    d.state.set_facts(facts());
+    let v = d.state.home();
+    assert!(!v.preview.reading);
+    assert_eq!(pair(&v.preview.pairs, "LAST PLAYED"), "Never");
+}
+
+/// Files are deleted that an import or a removal left: the game needs the lock that this holds.
+#[test]
+fn play_and_changes_wait_for_the_tidying() {
+    let mut d = Desk::new(facts(), Input::Pad);
+    d.asks();
+    d.state.set_tidying(true);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), []);
+    let v = d.state.home();
+    assert!(v.waits);
+    assert!(v.help.head.starts_with("Deleting files"), "{}", v.help.head);
+    d.page(Screen::Mods);
+    let off: Vec<_> = mods(&d).detail.off.iter().collect();
+    assert_eq!(off, [true, false, true]);
+    d.state.set_tidying(false);
+    d.page(Screen::Home);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::Play("Community Edition".into())]);
+}
+
+#[test]
+fn mod_files_that_no_profile_uses_are_named() {
+    let mut d = page_state("mods-unused", Input::Pad);
+    let v = mods(&d);
+    assert!(
+        v.help.contains("3 layers of mod files, 9.8 GB"),
+        "{}",
+        v.help
+    );
+    let short =
+        "No profile uses 3 layers of mod files, 9.8 GB. Import their pack again to use them.";
+    assert_eq!(v.said, short, "for the one-column layout");
+    d.act(Act::Right);
+    assert!(mods(&d).help.starts_with("Remove asks first"));
+    let mut f = facts();
+    f.profiles.truncate(1);
+    f.unused = (1, 4_000_000);
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    assert!(mods(&d).help.contains("1 layer of mod files, 4 MB"));
+    assert!(
+        !mods(&on_page(Screen::Mods, Input::Pad))
+            .help
+            .contains("No profile")
+    );
 }
 
 /// The input table's rows for Mods, with the pad's and the keys' way to each.
@@ -288,6 +369,34 @@ fn a_removal_says_when_it_is_the_only_copy() {
         let v = ask(from, true, ready).state.dialog_view();
         assert_eq!(v.note, format!("{only} {why}"));
     }
+}
+
+/// Files that another profile uses stay, so they are not counted.
+#[test]
+fn a_removal_counts_only_what_it_moves() {
+    let ask = |shared: [bool; 2]| {
+        let mut f = facts();
+        for (l, s) in f.profiles[1].layers.iter_mut().zip(shared) {
+            l.shared = s;
+        }
+        let mut d = Desk::new(f, Input::Pad);
+        d.page(Screen::Mods);
+        d.click(Area::Preview, 2);
+        d.state.dialog_view().text.to_string()
+    };
+    let some = ask([true, false]);
+    assert!(some.contains("in Mods: 1 layer, 303 MB."), "{some}");
+    assert!(
+        some.contains("1 layer stays: another profile uses it."),
+        "{some}"
+    );
+    let none = ask([true, true]);
+    assert!(none.contains("in Mods: its saves, 3 MB."), "{none}");
+    assert!(
+        none.contains("2 layers stay: other profiles use them."),
+        "{none}"
+    );
+    assert!(!ask([false, false]).contains("stay"));
 }
 
 #[test]
@@ -955,6 +1064,33 @@ fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
     });
     d.act(Act::Down);
     assert_eq!((d.asks(), d.focus()), (vec![], (Area::Preview, 0)));
+}
+
+/// There the buttons stand one below the other.
+#[test]
+fn down_goes_through_the_buttons_of_the_one_column() {
+    let mut d = page_state("import-preview", Input::Keys);
+    d.state.set_stacked(true);
+    let button = |i| (Area::Preview, i);
+    assert_eq!(d.focus(), button(0));
+    for (act, want) in [
+        (Act::Down, button(1)),
+        (Act::Down, button(2)),
+        (Act::Down, (Area::Quit, 0)),
+        (Act::Up, button(2)),
+        (Act::Up, button(1)),
+        (Act::Up, button(0)),
+        (Act::Up, (Area::Add, 0)),
+    ] {
+        d.act(act);
+        assert_eq!(d.focus(), want, "{act:?}");
+    }
+    // One that is off is passed.
+    let mut d = page_state("import-short", Input::Keys);
+    d.state.set_stacked(true);
+    assert_eq!(d.focus(), button(1));
+    d.act(Act::Up);
+    assert_eq!(d.focus(), (Area::Add, 0));
 }
 
 // ---- Settings

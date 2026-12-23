@@ -316,6 +316,33 @@ mod tests {
     }
 
     #[test]
+    fn a_full_log_makes_room_and_keeps_the_newest_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let log = Log {
+            data: d.path().into(),
+            private: Private::default(),
+        };
+        let long = "ä".repeat(LONGEST);
+        for i in 0..200 {
+            log.write(&format!("message {i}\n{long}")).unwrap();
+        }
+        let size = |name: &str| d.path().join(name).metadata().unwrap().len();
+        assert!(
+            size(FILE) <= FULL && size(OLD) <= FULL,
+            "{} {}",
+            size(FILE),
+            size(OLD)
+        );
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
+        let newest = std::fs::read_to_string(d.path().join(FILE)).unwrap();
+        assert!(
+            newest.contains("message 199\n    ä"),
+            "a later line of a message stands apart"
+        );
+        assert!(size(OLD) > FULL / 2);
+    }
+
+    #[test]
     fn a_log_that_cannot_be_put_aside_goes_on() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join(OLD).join("in the way")).unwrap();
@@ -331,9 +358,10 @@ mod tests {
         assert!(log.len() as u64 <= FULL && log.contains("message 199\n"));
     }
 
-    /// The panic hook writes in the log too, on the same thread.
+    /// The panic hook writes in the log too, on the same thread. If this fails, its thread keeps the
+    /// lock, and other tests that log may wait for ever.
     #[test]
-    fn a_message_that_panics_does_not_wait_for_itself() {
+    fn a_message_that_logs_does_not_wait_for_itself() {
         struct Says(std::sync::mpsc::Sender<()>);
         impl Display for Says {
             fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -348,5 +376,7 @@ mod tests {
         std::thread::spawn(move || note(Says(done)));
         let long = std::time::Duration::from_secs(20);
         assert!(wait.recv_timeout(long).is_ok(), "it waits for itself");
+        // Its folder goes now. The other tests write no log.
+        *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

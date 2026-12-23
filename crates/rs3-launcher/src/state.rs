@@ -303,7 +303,7 @@ impl State {
             has_files: f.has_files,
             can_leave: f.set_up,
             mod_profiles: mods.map(|p| p.title().to_string()).collect(),
-            saves: vanilla.map_or(String::new(), saves),
+            saves: vanilla.filter(|_| !f.unread).map_or(String::new(), saves),
             game: game.cloned(),
             stacked: self.stacked,
         });
@@ -519,6 +519,12 @@ impl State {
         self.busy
             .or(copy.then_some("Setup is copying mod files..."))
             .or(self.mods.waits_for())
+    }
+
+    /// Files are being deleted that the game must wait for.
+    pub fn set_tidying(&mut self, on: bool) {
+        self.mods.held = on;
+        self.mods.settle(&self.facts);
     }
 
     pub fn set_stacked(&mut self, stacked: bool) {
@@ -1005,7 +1011,7 @@ impl State {
                 self.busy = Some("Looking at the game folder...");
                 return vec![Effect::CheckAgain];
             }
-            Action::Repair if self.busy.is_none() => {
+            Action::Repair if self.busy.is_none() && !self.mods.held => {
                 self.busy = Some("Repairing the profile...");
                 return vec![Effect::Repair(name)];
             }
@@ -1396,11 +1402,16 @@ impl State {
             };
             ui::Row {
                 name: p.title().into(),
-                tag: plans(p.plans).into(),
+                tag: if f.unread {
+                    "".into()
+                } else {
+                    plans(p.plans).into()
+                },
                 status: status.into(),
                 status_short: status_short.into(),
                 what: p.what.as_str().into(),
-                saves: saves(p).into(),
+                saves: if f.unread { "".into() } else { saves(p).into() },
+                reading: f.unread,
             }
         });
         let new = f.new_mods.len();
@@ -1454,7 +1465,7 @@ impl State {
             let (happened, to_do) = trouble_text(p, t);
             pairs.push(("WHAT HAPPENED", happened));
             pairs.push(("WHAT TO DO", to_do));
-        } else {
+        } else if !self.facts.unread {
             pairs.push(("WHAT IT IS", p.what.clone()));
             pairs.extend(p.made.clone().map(|m| ("MADE FROM", m)));
             pairs.push(("SAVES", saves(p)));
@@ -1476,6 +1487,7 @@ impl State {
             buttons: strings(self.actions().into_iter().map(Action::label)),
             layers: model(layers.collect()),
             dense,
+            reading: self.facts.unread,
         }
     }
 
@@ -1595,6 +1607,12 @@ impl State {
             (
                 head,
                 format!("Press {y} to run Setup again{make}. {plays} still plays."),
+            )
+        } else if f.unread {
+            amber = false;
+            (
+                "Reading your profiles and saves...".into(),
+                "PLAY works already.".into(),
             )
         } else if let Some(r) = &f.release {
             amber = false;

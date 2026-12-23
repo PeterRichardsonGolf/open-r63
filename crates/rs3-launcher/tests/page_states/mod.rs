@@ -18,8 +18,10 @@ use rs3_launcher::setup_flow::Copied;
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
-pub const MODS: [&str; 33] = [
+pub const MODS: [&str; 35] = [
     "mods",
+    "mods-reading",
+    "mods-unused",
     "mods-mouse",
     "mods-button",
     "mods-made-again",
@@ -185,6 +187,7 @@ pub fn facts() -> Facts {
         files,
         bytes: mb * MB,
         from,
+        shared: false,
     };
     let base = || layer("Community Edition base", 1180, 2100, Source::Game);
     let profile = |name: &str, plans, layers: Vec<Layer>| Profile {
@@ -234,6 +237,21 @@ pub fn facts() -> Facts {
         used: 4_600 * MB,
         free: Some(212_000 * MB),
         ..Facts::default()
+    }
+}
+
+/// What is known before the disk was read: the names.
+pub fn unread(f: Facts) -> Facts {
+    let name = |p: Profile| Profile {
+        name: p.name,
+        ..Profile::default()
+    };
+    Facts {
+        unread: true,
+        profiles: f.profiles.into_iter().map(name).collect(),
+        used: 0,
+        free: None,
+        ..f
     }
 }
 
@@ -399,6 +417,8 @@ fn mods_state(name: &str, from: Input) -> Desk {
     let mut f = facts();
     match name {
         "mods-only-copy" | "mods-remove-only-copy" => f.profiles[1].only_copy = true,
+        "mods-reading" => f = unread(f),
+        "mods-unused" => f.unused = (3, 9_800 * MB),
         "mods-own-build" => f.own_build = true,
         "mods-empty" => f.profiles.truncate(1),
         "mods-removed" | "mods-delete-now" => {
@@ -419,7 +439,8 @@ fn mods_state(name: &str, from: Input) -> Desk {
         d.did(on("pmccommand", 420));
     };
     match name {
-        "mods" | "mods-mouse" | "mods-only-copy" | "mods-own-build" | "mods-empty" => {}
+        "mods" | "mods-reading" | "mods-unused" | "mods-mouse" | "mods-only-copy"
+        | "mods-own-build" | "mods-empty" => {}
         "mods-button" => d.acts(&[Act::Down, Act::Right, Act::Right]),
         "mods-made-again" => {
             d.act(Act::Secondary);

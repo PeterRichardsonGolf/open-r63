@@ -50,12 +50,34 @@ pub fn attempt(variable: Option<&str>) -> Attempt {
     }
 }
 
+/// Why no window opened, for the player: without the place in the window library's source, which is
+/// a path on the computer that built it (`os error at <file>:<line>: `).
+pub fn reason(why: &str) -> String {
+    let Some((before, rest)) = why.split_once("os error at ") else {
+        return why.into();
+    };
+    let mut ends = rest.match_indices(": ").map(|(i, _)| i);
+    let end = ends.find(|i| {
+        let line = rest[..*i].rsplit_once(':').map_or("", |(_, line)| line);
+        !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+    });
+    end.map_or(why.into(), |i| format!("{before}{}", &rest[i + 2..]))
+}
+
 /// What the message box says when no window opens.
 pub fn no_window(why: &str, rs3: &Path, profile: Option<&str>) -> String {
     let rs3 = rs3.display();
     let profile = profile.unwrap_or(crate::facts::VANILLA);
+    // The library's own words for a system without a desktop, or without the libraries of one.
+    let no_desktop = ["xlib", "X server", "DISPLAY"];
+    let hint = if no_desktop.iter().any(|w| why.contains(w)) {
+        "It needs a desktop (X11 or Wayland) and the libraries that come with one."
+    } else {
+        "An update of the graphics driver may help."
+    };
+    let why = why.trim_end_matches('.');
     format!(
-        "Open-R63 could not open its window: {why}.\n\nAn update of the graphics driver may help. \
+        "Open-R63 could not open its window: {why}.\n\n{hint} \
          You can still play. Start the game from a terminal with:\n\n\"{rs3}\" play --profile \"{profile}\""
     )
 }
@@ -93,5 +115,35 @@ mod tests {
         assert!(text.contains("no display"));
         assert!(text.ends_with("\"/opt/rs3\" play --profile \"Iron Wrath\""));
         assert!(no_window("x", Path::new("rs3"), None).ends_with("\"vanilla\""));
+    }
+
+    /// The window library names the place in its own source, on the computer that built it.
+    #[test]
+    fn the_reason_names_no_file_of_the_build() {
+        for (said, want) in [
+            (
+                "Error initializing: os error at /build/lib/x11/mod.rs:788: no X server",
+                "Error initializing: no X server",
+            ),
+            (r"os error at D:\b\mod.rs:12: gone: really", "gone: really"),
+            ("os error at sea", "os error at sea"),
+            ("no display", "no display"),
+        ] {
+            assert_eq!(reason(said), want);
+        }
+    }
+
+    #[test]
+    fn a_driver_is_only_named_where_there_is_a_desktop() {
+        let text = |why| no_window(why, Path::new("rs3"), None);
+        for why in [
+            "Failed to load one of xlib's shared libraries",
+            "Failed to open connection to X server",
+            "neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.",
+        ] {
+            assert!(!text(why).contains("driver"), "{why}");
+            assert!(text(why).contains("needs a desktop"), "{why}");
+        }
+        assert!(text("no OpenGL context").contains("graphics driver"));
     }
 }
