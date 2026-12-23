@@ -14,6 +14,9 @@ const SHOW: &[u8; 14] = b"open-r63 show\n";
 const SHOWN: &[u8; 15] = b"open-r63 shown\n";
 const WAIT: Duration = Duration::from_secs(2);
 
+/// What [`claim`] writes in the data folder.
+pub const FILES: [&str; 2] = ["launcher.lock", "launcher.port"];
+
 /// The right to be the launcher of a data folder.
 pub struct First {
     _lock: Option<File>,

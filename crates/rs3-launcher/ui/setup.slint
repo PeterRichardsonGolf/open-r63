@@ -34,9 +34,6 @@ export struct SetupTable { title: string, columns: [string], rows: [TableRow], m
 /// One of the things to do in order.
 export struct Task {
     text: string,
-    note: string,
-    /// Beside its buttons.
-    beside: string,
     under: string,
     locked: bool,
     off: bool,
@@ -276,12 +273,12 @@ component RightCaption inherits Rectangle {
 component Table inherits VerticalLayout {
     in property <SetupTable> table;
     property <length> state-w: root.table.state-room == 2 ? Theme.px(Theme.stacked ? 130 : 210)
-        : Theme.px(root.table.state-room == 1 ? 88 : 52);
+        : Theme.px(root.table.state-room == 1 ? 88 : Theme.stacked && root.counts ? 42 : 52);
     /// In the one column the words need the room of the file counts.
     property <bool> counts: root.numbers && (root.table.state-room == 0 || !Theme.stacked);
     property <bool> numbers: root.table.columns.length > 1 && root.table.columns[1] != "";
-    property <length> files-w: root.counts ? Theme.px(root.table.state-room == 1 ? 46 : 54) : 0px;
-    property <length> size-w: root.numbers ? Theme.px(84) : 0px;
+    property <length> files-w: root.counts ? Theme.px(root.table.state-room == 1 ? 46 : Theme.stacked ? 50 : 54) : 0px;
+    property <length> size-w: root.numbers ? Theme.px(Theme.stacked && root.counts ? 70 : 84) : 0px;
     HorizontalLayout {
         height: Theme.px(26);
         LeftCaption { horizontal-stretch: 1; height: Theme.px(26); text: root.table.columns.length > 0 ? root.table.columns[0] : ""; }
@@ -504,12 +501,6 @@ component TaskBox inherits Rectangle {
                 }
             }
         }
-        if root.task.note != "": Line {
-            height: Theme.px(20);
-            text: root.task.note;
-            size: 16;
-            color: Theme.muted-off;
-        }
         if root.task.has-bar: Rectangle {
             height: Theme.px(17);
             border-width: Theme.line(1);
@@ -534,12 +525,6 @@ component TaskBox inherits Rectangle {
             origin: root.origin;
             reveal(t, h) => { root.reveal(t, h); }
         }
-        if root.task.beside != "": Line {
-            height: Theme.px(20);
-            text: root.task.beside;
-            size: 16;
-            color: root.task.off ? Theme.muted-off : Theme.label;
-        }
     }
 }
 
@@ -555,6 +540,22 @@ component Content inherits Rectangle {
     property <length> col-w: root.beside ? (root.width - root.gap) * 0.49 : root.width;
     out property <length> wanted: root.beside ? max(left.y + left.height, right.y + right.height)
         : root.view.work ? right.y + right.height : left.y + left.height;
+    // Where the things are that can have the focus.
+    out property <length> left-from: left.y;
+    out property <length> left-to: left.y + left.height;
+    out property <length> table-from: left.y + under-table.y;
+    out property <length> table-to: self.table-from + under-table.height;
+    out property <length> box-from: right.y + boxed.y;
+    out property <length> box-to: self.box-from + boxed.height;
+    out property <length> tasks-from: right.y + tasks.y;
+    out property <length> task0-from: self.tasks-from + t0.y;
+    out property <length> task1-from: self.tasks-from + t1.y;
+    out property <length> task2-from: self.tasks-from + t2.y;
+    out property <length> task3-from: self.tasks-from + t3.y;
+    out property <length> task0-to: self.task0-from + t0.height;
+    out property <length> task1-to: self.task1-from + t1.height;
+    out property <length> task2-to: self.task2-from + t2.height;
+    out property <length> task3-to: self.task3-from + t3.height;
 
     top := VerticalLayout {
         x: 0;
@@ -631,7 +632,7 @@ component Content inherits Rectangle {
             for line in root.view.extra: Para { text: line; size: 16; pitch: 21; color: Theme.label; }
         }
         if root.view.after != "": Para { text: root.view.after; size: 16; pitch: 22; }
-        Buttons {
+        under-table := Buttons {
             group: root.view.under-table;
             focus-at: root.button;
             again: root.again;
@@ -648,7 +649,7 @@ component Content inherits Rectangle {
         spacing: Theme.px(8);
         LeftCaption { text: @tr("DO THIS IN ORDER"); }
         if root.view.work && root.view.box-text != "": Note { text: root.view.box-text; amber: root.view.box-amber; }
-        Buttons {
+        boxed := Buttons {
             group: root.view.boxed;
             high: 32;
             focus-at: root.button;
@@ -656,7 +657,7 @@ component Content inherits Rectangle {
             origin: root.absolute-position.y;
             reveal(t, h) => { root.reveal(t, h); }
         }
-        VerticalLayout {
+        tasks := VerticalLayout {
             t0 := TaskBox { tasks: root.view.tasks; number: 0; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
             t1 := TaskBox { tasks: root.view.tasks; number: 1; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
             t2 := TaskBox { tasks: root.view.tasks; number: 2; focus-at: root.button; again: root.again; origin: root.absolute-position.y; reveal(t, h) => { root.reveal(t, h); } }
@@ -708,12 +709,6 @@ export component SetupPage inherits Rectangle {
     property <bool> shown: root.focus-on.shown && !root.covered;
     property <int> button: root.shown && root.focus-on.area == Area.preview ? root.focus-on.index : -1;
     property <bool> row-focused: root.shown && root.focus-on.area == Area.list;
-    property <bool> at-top: root.shown && root.focus-on.area == Area.add;
-    changed at-top => {
-        if (root.at-top) {
-            flick.content-y = 0;
-        }
-    }
     property <string> stage: root.view.title;
     property <int> again;
     changed stage => {
@@ -724,11 +719,30 @@ export component SetupPage inherits Rectangle {
     changed seen-h => { self.again += 1; }
     changed width => { self.again += 1; }
 
-    // For the tests: where the page is scrolled to, and how far it can be.
+    // Where the page is scrolled to, how far it can be, and where on the window it is seen.
     out property <length> scrolled: -flick.content-y;
     out property <length> beyond: flick.content-height - flick.height;
     out property <length> view-top: flick.y;
     out property <length> view-end: flick.y + flick.height;
+
+    // Where on the page the things are that can have the focus.
+    out property <length> rows-from: content.y + content.left-from;
+    out property <length> rows-to: content.y + content.left-to;
+    out property <length> table-from: content.y + content.table-from;
+    out property <length> table-to: content.y + content.table-to;
+    out property <length> box-from: content.y + content.box-from;
+    out property <length> box-to: content.y + content.box-to;
+    out property <length> task0-from: content.y + content.task0-from;
+    out property <length> task0-to: content.y + content.task0-to;
+    out property <length> task1-from: content.y + content.task1-from;
+    out property <length> task1-to: content.y + content.task1-to;
+    out property <length> task2-from: content.y + content.task2-from;
+    out property <length> task2-to: content.y + content.task2-to;
+    out property <length> task3-from: content.y + content.task3-from;
+    out property <length> task3-to: content.y + content.task3-to;
+    public function scroll-to(to: length) {
+        flick.content-y = -max(0px, min(to, root.beyond));
+    }
 
     // Brings a part into view; `top` is where it is in the window.
     function reveal(top: length, high: length) {
@@ -742,7 +756,7 @@ export component SetupPage inherits Rectangle {
     if !root.view.done: Line {
         x: root.m;
         y: Theme.px(34) - self.height / 2;
-        width: root.width - 2 * root.m - Theme.px(170);
+        width: root.width - 2 * root.m - Theme.px(Theme.stacked ? 130 : 170);
         height: Theme.px(24);
         text: root.view.lead-in;
         size: Theme.stacked ? 15 : 18;

@@ -1,10 +1,12 @@
 //! Setup from an empty data folder to its end, on made-up game folders: the screens' own logic with
 //! its real work behind it, but no window.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use rs3_launch::devenv::{choose_data_dir_from, chosen_data_dir};
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
@@ -76,6 +78,8 @@ struct Player {
     outside: Vec<String>,
     /// What the system's window for folders answers.
     system: Option<Picked>,
+    /// The player's settings folder.
+    config: PathBuf,
 }
 
 impl Player {
@@ -102,7 +106,8 @@ impl Player {
         );
         put(&game, "Save/Profiles/user.ini", b"theirs");
         put(&game, "Save/Plan/Peaks/Mission/Mine.pln", b"plan");
-        let data = root.join("data");
+        // The usual one: see `env`.
+        let data = root.join("rs3");
         let worker = Worker {
             data: data.clone(),
             stock: Arc::new(stock),
@@ -112,6 +117,7 @@ impl Player {
         let mut state = State::new(Facts::quick(&data));
         state.input = from;
         Self {
+            config: root.join("config"),
             _dir: dir,
             root,
             game,
@@ -172,8 +178,9 @@ impl Player {
                         todo.extend(self.state.setup_did(turn, Did::Picked(p)));
                     }
                 }
-                Job::UseData { dir, game } => {
-                    let used = use_data(&dir, &game, |_| Ok(())).map(|(data, _)| data);
+                Job::UseData(dir) => {
+                    let used = use_data(&dir, |d| choose_data_dir_from(d, self.env()))
+                        .map(|(data, _)| data);
                     if let Ok(data) = &used {
                         self.worker.data.clone_from(data);
                         self.state.set_facts(Facts::load(data));
@@ -212,6 +219,27 @@ impl Player {
     fn act(&mut self, act: Act) {
         let effects = self.state.act(act, self.from);
         self.do_all(effects);
+    }
+
+    /// The environment of a player whose usual data folder is the one that the test began with.
+    fn env(&self) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let (home, config) = (self.root.clone(), self.config.clone());
+        move |k: &str| match k {
+            "XDG_DATA_HOME" => Some(home.clone().into()),
+            "XDG_CONFIG_HOME" => Some(config.clone().into()),
+            _ => None,
+        }
+    }
+
+    /// Picks a folder: in the system's window, or with a pad in the launcher's own list.
+    fn pick(&mut self, dir: &Path) {
+        self.system = Some(Picked::Folder(dir.into()));
+        self.act(Act::Activate);
+        if self.from == Input::Pad {
+            self.system = None;
+            go_to(self, dir);
+            self.act(Act::Secondary);
+        }
     }
 
     fn view(&self) -> ui::SetupView {
@@ -274,7 +302,7 @@ fn focused(s: &State) -> String {
         ui::Area::Dialog => d.buttons.iter().nth(i).unwrap().into(),
         ui::Area::Preview => all_buttons(&v)[i].0.clone(),
         ui::Area::Quit => v.back.into(),
-        ui::Area::Add => "the top".into(),
+        ui::Area::Add => "the page".into(),
         _ => {
             let row = v.rows.iter().find(|r| r.selected);
             row.map_or(String::new(), |r| r.name.into())
@@ -382,8 +410,8 @@ fn a_modded_game_goes_through_every_step() {
             [
                 "merc",
                 "zombies",
-                "Shared by all mod profiles",
-                "Your saves and key binds",
+                "Shared by all profiles",
+                "Saves and key binds",
                 "Total"
             ]
         );
@@ -732,18 +760,8 @@ fn too_little_space_and_another_folder() {
         p.act(Act::Refresh);
         assert_eq!(p.view().help, "There is still not enough space.");
         // Not in the game folder.
-        let list = |p: &mut Player, dir: &Path| {
-            p.system = Some(Picked::Folder(dir.into()));
-            p.act(Act::Activate);
-            if p.from == Input::Pad {
-                // It gets the list instead.
-                p.system = None;
-                go_to(p, dir);
-                p.act(Act::Secondary);
-            }
-        };
         let game = p.game.clone();
-        list(&mut p, &game);
+        p.pick(&game);
         assert_eq!(p.stage(), Stage::NoData);
         assert!(!game.join("Open-R63").exists());
         assert_eq!(labels(&p.state), ["CHOOSE ANOTHER FOLDER", "CHECK AGAIN"]);
@@ -751,9 +769,10 @@ fn too_little_space_and_another_folder() {
         p.free = None;
         let big = p.root.join("big");
         put(&big, "something else", b"");
-        list(&mut p, &big);
+        p.pick(&big);
         assert_eq!(p.stage(), Stage::Ready);
         assert_eq!(p.data(), big.join("Open-R63"));
+        assert_eq!(chosen_data_dir(p.env()), p.data(), "the next start uses it");
         p.act(Act::Activate);
         assert_eq!(p.stage(), Stage::Made);
         assert!(big.join("Open-R63/mods/steam-zombies").is_dir());
@@ -782,15 +801,202 @@ fn go_to(p: &mut Player, dir: &Path) {
 fn a_data_folder_that_cannot_be_written() {
     both(|mut p| {
         // A file is in its way: that stops an administrator as well.
-        put(&p.root, "data", b"a file");
+        put(&p.root, "rs3", b"a file");
         p.start();
         p.act(Act::Activate);
         assert_eq!(p.stage(), Stage::NoData);
         assert_eq!(labels(&p.state), ["CHOOSE ANOTHER FOLDER", "CHECK AGAIN"]);
         assert_eq!(p.view().steps.row_data(2).unwrap().warning, "no folder");
-        std::fs::remove_file(p.root.join("data")).unwrap();
+        // Another one, with the first still as it is.
+        let other = p.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        p.pick(&other);
+        assert_eq!(p.stage(), Stage::Done);
+        assert_eq!(
+            (p.data(), chosen_data_dir(p.env())),
+            (&*other, other.clone())
+        );
+        assert!(SetupState::load(&other).is_some());
+        assert_eq!(std::fs::read(p.root.join("rs3")).unwrap(), b"a file");
+    });
+    both(|mut p| {
+        put(&p.root, "rs3", b"a file");
+        p.start();
+        p.act(Act::Activate);
+        assert_eq!(p.stage(), Stage::NoData);
+        std::fs::remove_file(p.root.join("rs3")).unwrap();
         p.act(Act::Refresh);
         assert_eq!(p.stage(), Stage::Done);
+    });
+}
+
+#[test]
+fn a_choice_that_fails_leaves_nothing_behind() {
+    let p = Player::new(Input::Keys);
+    let (big, empty) = (p.root.join("big"), p.root.join("empty"));
+    put(&big, "something else", b"");
+    std::fs::create_dir_all(&empty).unwrap();
+    // It cannot be written down: a file is where the folder of settings would be.
+    put(&p.root, "config", b"");
+    let before = tree(&p.root);
+    let choose = |dir: &Path| use_data(dir, |d| choose_data_dir_from(d, p.env())).map(drop);
+    for dir in [&big, &empty, &big.join("not/yet")] {
+        assert!(choose(dir).is_err());
+        assert_eq!(tree(&p.root), before);
+        assert!(!big.join("Open-R63").exists() && !big.join("not").exists());
+        assert!(empty.is_dir(), "it was the player's");
+    }
+    // Another launcher has it: its files stay.
+    let theirs = rs3_launcher::single::claim(&empty).unwrap();
+    assert!(choose(&empty).is_err());
+    assert!(empty.join("launcher.lock").exists() && empty.join("launcher.port").exists());
+    drop(theirs);
+}
+
+#[test]
+fn no_game_folder_and_no_pack_gets_the_players_data() {
+    let p = Player::new(Input::Keys);
+    let pack = add_pack(&p);
+    // Setup does not know of this one: the player said not to offer it, or it is elsewhere.
+    let other = p.root.join("elsewhere/Raven Shield");
+    put(&other, "system/Core.u", &package(1, 380, 300));
+    let before = tree(&p.root);
+    for game in [&p.game, &pack, &other] {
+        for dir in [game.clone(), game.join("Maps/deep"), game.join("Open-R63")] {
+            let e = use_data(&dir, |d| choose_data_dir_from(d, p.env()))
+                .map(drop)
+                .unwrap_err();
+            assert!(e.contains("inside a game folder"), "{e}");
+            assert!(
+                !e.contains("RS3_DATA_DIR"),
+                "a player with a window has no use for that: {e}"
+            );
+        }
+    }
+    assert_eq!(tree(&p.root), before);
+    assert!(!pack.join("Open-R63").exists() && !pack.join("Maps/deep").exists());
+    // Nor when the folder was there first.
+    let mut p = Player::new(Input::Keys);
+    p.worker.data = p.game.join("rs3");
+    p.start();
+    p.act(Act::Activate);
+    assert_eq!(p.stage(), Stage::NoData);
+    assert!(!p.game.join("rs3").exists());
+}
+
+/// No mod profile is there yet, but the saves are.
+#[test]
+fn another_folder_can_be_chosen_after_a_first_copy_that_stopped() {
+    both(|mut p| {
+        p.add_mod("Zombies", "zombies");
+        p.start();
+        p.act(Act::Activate);
+        p.during = Some(Box::new(|_, w, _| w.stop.store(true, Relaxed)));
+        p.act(Act::Activate);
+        p.during = None;
+        assert_eq!(p.stage(), Stage::Ready);
+        assert!(SetupState::load(p.data()).unwrap().unfinished);
+        put(p.data(), "settings.toml", b"fov = 90\n");
+        p.free = Some(3);
+        p.start();
+        assert!(p.state.facts().has_files);
+        assert_eq!(focused(&p.state), "CHOOSE ANOTHER FOLDER");
+        let old = p.data().to_path_buf();
+        let other = p.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        p.pick(&other);
+        assert_eq!(p.data(), other);
+        let help = p.view().help;
+        assert!(
+            help.contains("saves and settings") && help.contains("stay there"),
+            "{help}"
+        );
+        assert!(old.join("settings.toml").is_file());
+        // Not once there is a profile.
+        p.free = None;
+        p.act(Act::Refresh);
+        p.press("MAKE MOD PROFILES");
+        assert!(!p.state.facts().can_move_data);
+    });
+}
+
+#[test]
+fn a_refresh_that_has_no_room_is_not_offered() {
+    both(|mut p| {
+        p.add_mod("Zombies", "zombies");
+        p.start();
+        p.act(Act::Activate);
+        p.act(Act::Activate);
+        p.act(Act::Secondary);
+        // Room for the new profile alone, and then not even that is needed.
+        p.add_mod("Zombies", "zombies, and a great many more of them");
+        p.add_mod("Ops", "o");
+        p.free = Some(60);
+        p.state.set_facts(Facts::load(p.data()));
+        p.act(Act::Down);
+        p.act(Act::Refresh);
+        assert_eq!(p.stage(), Stage::Ready);
+        p.press("MAKE MOD PROFILES");
+        assert_eq!(p.dialog(), "REFRESH YOUR MOD PROFILES TOO?");
+        assert_eq!(labels(&p.state), ["KEEP AS THEY ARE", "CANCEL"]);
+        assert_eq!(focused(&p.state), "KEEP AS THEY ARE");
+        let text = p.state.dialog_view().text;
+        assert!(text.contains("not enough space to refresh them"), "{text}");
+        p.act(Act::Activate);
+        assert_eq!(p.stage(), Stage::Made);
+        p.free = Some(3);
+        p.act(Act::Back);
+        p.act(Act::Activate);
+        assert_eq!(
+            labels(&p.state),
+            ["KEEP THEM AS THEY ARE", "CHECK SPACE AGAIN"]
+        );
+        assert!(!p.view().space.contains("Enough"), "{}", p.view().space);
+        p.free = None;
+        p.act(Act::Refresh);
+        assert_eq!(p.view().help, "There is enough space now.");
+        assert_eq!(labels(&p.state), ["KEEP THEM AS THEY ARE", "REFRESH THEM"]);
+    });
+}
+
+#[test]
+fn a_refresh_that_is_stopped_changes_nothing() {
+    both(|mut p| {
+        p.add_mod("Zombies", "zombies");
+        p.start();
+        p.act(Act::Activate);
+        p.act(Act::Activate);
+        p.act(Act::Secondary);
+        p.add_mod("Zombies", "zombies, version 2");
+        let mods = p.data().join("mods");
+        let before = tree(&mods);
+        p.state.set_facts(Facts::load(p.data()));
+        p.act(Act::Down);
+        p.act(Act::Refresh);
+        let from = p.from;
+        let mut asked = false;
+        p.during = Some(Box::new(move |s, w, did| {
+            if asked || !matches!(did, Did::Progress(c) if c.layer.ends_with("zombies")) {
+                return;
+            }
+            asked = true;
+            s.act(Act::Back, from);
+            let text = s.dialog_view().text;
+            assert!(
+                text.contains("A refresh that did not finish changes nothing."),
+                "{text}"
+            );
+            w.stop.store(true, Relaxed);
+        }));
+        p.press("REFRESH THEM");
+        p.during = None;
+        assert_eq!(p.stage(), Stage::Ready);
+        assert!(
+            p.view().help.contains("did not finish changed nothing"),
+            "{}",
+            p.view().help
+        );
+        assert_eq!(tree(&mods), before);
     });
 }
 
@@ -859,6 +1065,7 @@ fn add_pack(p: &Player) -> PathBuf {
         let rel = path.strip_prefix(&p.game).unwrap();
         put(&pack, rel.to_str().unwrap(), &bytes);
     }
+    put(&pack, "System/R6ModernMenus.u", b"menus");
     put(&pack, "Mods/Athena.mod", b"m_szKeyword=Athena\n");
     put(&pack, "Mods/Athena/System/Athena.u", b"athena");
     pack
@@ -1108,7 +1315,7 @@ fn a_profile_is_ticked_when_all_of_it_is_copied() {
         [
             "Community Edition",
             "Elite Counter-Terror",
-            "Shared by all mod profiles"
+            "Shared by all profiles"
         ]
     );
 }

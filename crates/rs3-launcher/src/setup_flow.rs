@@ -21,6 +21,8 @@ const IN_LIBRARY: &str = "If the Steam game is installed in another library, pic
 const VERIFY: &str = "In Steam: open Rainbow Six 3, press the gear, then Properties > Installed \
                       Files > Verify integrity of game files.";
 
+const STAYS: &str = "The saves and settings in the folder above stay there.";
+
 /// A game folder that Steam, or an earlier setup, knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -68,12 +70,8 @@ pub enum Job {
         start: Option<PathBuf>,
     },
     List(Option<PathBuf>),
-    /// Use this folder, or one in it, for the player's data from now on. Not one in the game
-    /// folder.
-    UseData {
-        dir: PathBuf,
-        game: PathBuf,
-    },
+    /// Use this folder, or one in it, for the player's data from now on. Not one in a game folder.
+    UseData(PathBuf),
     /// Show a folder in the desktop's file manager.
     Open(PathBuf),
 }
@@ -265,8 +263,46 @@ enum Spot {
     Row,
     Button(Do),
     Back,
-    /// Nothing: the one-column layout is scrolled to its top.
-    Top,
+    /// Nothing: the arrows scroll the page, before or after the buttons in it.
+    Page {
+        below: bool,
+    },
+}
+
+/// How Setup's page lies in its window, in the window's own lengths.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PageAt {
+    /// How far it is scrolled, how far it can be, and how much of it is seen.
+    pub at: f32,
+    pub beyond: f32,
+    pub seen: f32,
+    /// Where on it the things are that can have the focus, from where to where: the rows of a list,
+    /// the buttons under the table, those under the box, and each task.
+    pub places: [(f32, f32); 7],
+}
+
+impl PageAt {
+    /// There is more of it below, or above. A few pixels of its margin do not count.
+    fn more(&self, down: bool) -> bool {
+        let left = if down { self.beyond - self.at } else { self.at };
+        left > self.seen * 0.02
+    }
+
+    /// Scrolls by most of what is seen, so that no line is left out.
+    fn scroll(&mut self, down: bool) -> f32 {
+        let by = self.seen * if down { 0.8 } else { -0.8 };
+        self.at = (self.at + by).clamp(0.0, self.beyond.max(0.0));
+        self.at
+    }
+
+    /// The place begins in view, or for the way up, ends in it.
+    fn sees(&self, (from, to): (f32, f32), down: bool) -> bool {
+        if down {
+            from < self.at + self.seen
+        } else {
+            to > self.at
+        }
+    }
 }
 
 /// What Setup asks of the rest of the launcher.
@@ -279,14 +315,18 @@ pub struct Out {
     pub close_dialog: bool,
     pub leave: Option<Leave>,
     pub quit: bool,
+    /// Scroll the page to here.
+    pub scroll: Option<f32>,
 }
 
 /// What Setup knows from the rest of the launcher.
 #[derive(Debug, Clone, Default)]
 pub struct Around {
     pub data: PathBuf,
-    /// The player may choose another Open-R63 folder: nothing is in this one yet.
+    /// The player may choose another Open-R63 folder: no mod profile is in this one yet.
     pub can_move_data: bool,
+    /// Saves or settings are in it, and would stay there.
+    pub has_files: bool,
     /// There are profiles to go back to.
     pub can_leave: bool,
     pub mod_profiles: Vec<String>,
@@ -302,6 +342,7 @@ pub struct Flow {
     /// Goes up when what was asked before does not matter any more.
     turn: u64,
     spot: Spot,
+    page: PageAt,
     around: Around,
     found: Vec<Found>,
     versions: Vec<(PathBuf, Result<(), CheckError>)>,
@@ -328,6 +369,8 @@ pub struct Flow {
     opened_from: Stage,
     /// The system's window is open for this.
     asked: Option<Wanted>,
+    /// The Open-R63 folder has saves or settings, and another one is being chosen.
+    left_files_in_old: bool,
     /// Said in the help box until something else happens.
     note: Option<String>,
     pack_made: bool,
@@ -340,6 +383,7 @@ impl Default for Flow {
             stage: Stage::Finding,
             turn: 0,
             spot: Spot::Back,
+            page: PageAt::default(),
             around: Around::default(),
             found: Vec::new(),
             versions: Vec::new(),
@@ -362,6 +406,7 @@ impl Default for Flow {
             folders: FolderList::default(),
             opened_from: Stage::Find,
             asked: None,
+            left_files_in_old: false,
             note: None,
             pack_made: false,
             out: Out::default(),
@@ -383,6 +428,11 @@ impl Flow {
     pub fn set_around(&mut self, around: Around) {
         self.around = around;
         self.keep_spot();
+    }
+
+    /// Where the page is now. The window says it before each input.
+    pub fn set_page(&mut self, page: PageAt) {
+        self.page = page;
     }
 
     // ---- From screen to screen
@@ -516,7 +566,8 @@ impl Flow {
                 self.look.free = free;
                 self.pack_look.free = free;
                 self.spot = self.first_spot();
-                let short = self.short().is_some();
+                let refresh = !self.has_new() && self.has_other() && self.stage == Stage::Ready;
+                let short = self.short().is_some() || refresh && self.short_for_refresh().is_some();
                 self.note = Some(match short {
                     true => "There is still not enough space.".into(),
                     false => "There is enough space now.".into(),
@@ -576,9 +627,17 @@ impl Flow {
                 self.keep_spot();
             }
             Did::Data(Ok(dir)) => {
-                self.around.data = dir;
+                let old = std::mem::replace(&mut self.around.data, dir);
+                let left = std::mem::take(&mut self.left_files_in_old);
                 let game = self.game.clone();
                 self.check(game);
+                self.note = left.then(|| {
+                    format!(
+                        "Your Open-R63 folder is the new one now. The saves and settings in {} \
+                         stay there.",
+                        short_path(&shown(&old))
+                    )
+                });
             }
             Did::Data(Err(why)) => {
                 self.no_data = why;
@@ -641,9 +700,16 @@ impl Flow {
                 });
             }
             Err(e) if e.stopped => {
+                let refresh = self.refreshes();
                 let game = self.game.clone();
                 self.check(game);
-                self.note = Some("The copy was stopped. Finished profiles are kept.".into());
+                self.note = Some(if refresh {
+                    "The copy was stopped. Finished profiles are kept; a refresh that did not \
+                     finish changed nothing."
+                        .into()
+                } else {
+                    "The copy was stopped. Finished profiles are kept.".into()
+                });
             }
             Err(e) => {
                 self.error = e;
@@ -722,8 +788,6 @@ impl Flow {
         let mut out = Vec::new();
         if self.has_rows() {
             out.push(Spot::Row);
-        } else if self.around.stacked {
-            out.push(Spot::Top);
         }
         let buttons = self.buttons();
         out.extend(
@@ -751,7 +815,7 @@ impl Flow {
     }
 
     fn keep_spot(&mut self) {
-        if !self.spots().contains(&self.spot) {
+        if !matches!(self.spot, Spot::Page { .. }) && !self.spots().contains(&self.spot) {
             self.spot = self.first_spot();
         }
     }
@@ -789,25 +853,104 @@ impl Flow {
                     ok
                 }
             };
-            if moved || act == Act::Up || act == Act::Left {
+            if moved || act == Act::Left {
                 return;
             }
         }
         let spots = self.spots();
-        let at = spots.iter().position(|s| *s == self.spot).unwrap_or(0);
-        let to = match act {
-            Act::Up | Act::Left => at.saturating_sub(1),
-            _ => (at + 1).min(spots.len() - 1),
+        let on_page = self.on_page();
+        let n = on_page.len();
+        let back = matches!(act, Act::Up | Act::Left);
+        // Where it is among the spots; between two of them on the page itself.
+        let (before, after) = match self.spot {
+            Spot::Page { below } => {
+                let i = if below { n } else { 0 };
+                (i.checked_sub(1), i)
+            }
+            spot => {
+                let i = spots.iter().position(|s| *s == spot).unwrap_or(0);
+                (i.checked_sub(1), i + 1)
+            }
         };
-        self.spot = spots[to];
+        let next = if back { before } else { Some(after) };
+        let next = next.filter(|i| *i < spots.len());
+        let reading = matches!(self.spot, Spot::Page { .. });
+        if act == Act::Down && next.is_none() && !reading && spots.len() > n {
+            // The last thing of the foot. Without one there may be text below the buttons.
+            return;
+        }
+        if matches!(act, Act::Up | Act::Down) && self.read(act == Act::Down, next, &on_page) {
+            return;
+        }
+        if let Some(i) = next {
+            self.spot = spots[i];
+        }
+    }
+
+    /// The places of the spots that scroll with the page. They come first of all.
+    fn on_page(&self) -> Vec<(f32, f32)> {
+        let rows = self.has_rows().then_some(self.page.places[0]);
+        let buttons = self.buttons();
+        let on = buttons
+            .iter()
+            .filter(|b| b.on)
+            .filter_map(|b| match b.place {
+                Place::Foot => None,
+                Place::Table => Some(self.page.places[1]),
+                Place::Box => Some(self.page.places[2]),
+                Place::Task(i) => self.page.places.get(3 + i).copied(),
+            });
+        rows.into_iter().chain(on).collect()
+    }
+
+    /// Scrolls the page when there is something to read before the focus gets to `next`. Returns
+    /// whether that is all that the key does.
+    fn read(&mut self, down: bool, next: Option<usize>, on_page: &[(f32, f32)]) -> bool {
+        let n = on_page.len();
+        let reading = matches!(self.spot, Spot::Page { .. });
+        let place = next.and_then(|i| on_page.get(i).copied());
+        // From the foot, or from the text above or below the buttons.
+        let into_page = match (down, next) {
+            // Between two buttons of the page, or two at its foot.
+            (true, Some(i)) if i != n && !(reading && i < n) => return false,
+            (false, Some(i)) if i >= n => return false,
+            (false, Some(i)) if i + 1 < n => return false,
+            // The last button, with the focus on the way up from the foot.
+            _ => place,
+        };
+        if into_page.is_some_and(|p| self.page.sees(p, down)) {
+            return false;
+        }
+        if self.page.more(down) {
+            let below = match (down, next) {
+                (true, Some(i)) => i >= n,
+                (true, None) => true,
+                (false, next) => next.is_some(),
+            };
+            self.spot = Spot::Page {
+                below: below && n > 0,
+            };
+            self.out.scroll = Some(self.page.scroll(down));
+            return true;
+        }
+        // Nothing above: from the foot to the text, so that it can be scrolled down.
+        if !down && !reading && n == 0 && self.page.more(true) {
+            self.spot = Spot::Page { below: false };
+            return true;
+        }
+        false
     }
 
     fn next_area(&mut self, forward: bool) {
+        if let Spot::Page { .. } = self.spot {
+            self.spot = self.first_spot();
+            return;
+        }
         // The buttons are one area.
         let mut areas = self.spots();
         let is_button = |s: &Spot| matches!(s, Spot::Button(_));
         let first = areas.iter().copied().find(is_button);
-        areas.retain(|s| *s != Spot::Top && (!is_button(s) || Some(*s) == first));
+        areas.retain(|s| !is_button(s) || Some(*s) == first);
         let here = if is_button(&self.spot) {
             first
         } else {
@@ -832,7 +975,7 @@ impl Flow {
             },
             Spot::Button(d) => self.run(d, from),
             Spot::Back => self.back(),
-            Spot::Top => self.spot = self.first_spot(),
+            Spot::Page { .. } => self.spot = self.first_spot(),
         }
     }
 
@@ -1013,11 +1156,9 @@ impl Flow {
         match wanted {
             Wanted::Game => self.check(dir),
             Wanted::Data => {
+                self.left_files_in_old = self.around.has_files;
                 self.go(Stage::Checking);
-                self.job(Job::UseData {
-                    dir,
-                    game: self.game.clone(),
-                });
+                self.job(Job::UseData(dir));
             }
         }
     }
@@ -1045,10 +1186,15 @@ impl Flow {
             }
             .into(),
             text: format!(
-                "{} stops at {}%.{kept}\nYour game folder stays as it is. Make mod profiles again \
-                 later to finish.",
+                "{} stops at {}%.{kept}{}\nYour game folder stays as it is. Make mod profiles \
+                 again later to finish.",
                 self.layer_name(&self.copied.layer),
-                self.layer_percent()
+                self.layer_percent(),
+                if self.refreshes() {
+                    " A refresh that did not finish changes nothing."
+                } else {
+                    ""
+                }
             ),
             buttons: vec![Action::Setup(stop), Action::Setup(Do::KeepCopying)],
             focus: 1,
@@ -1058,23 +1204,40 @@ impl Flow {
         });
     }
 
+    /// The copy brings profiles up to date that are there. All of them change at once at its end.
+    fn refreshes(&self) -> bool {
+        self.stage == Stage::Copying && self.refresh && self.has_other()
+    }
+
+    /// How much space a refresh needs besides what there is: the new profiles are made with it.
+    fn short_for_refresh(&self) -> Option<u64> {
+        let need = self.look.to_copy.bytes + self.look.refresh.bytes;
+        need.checked_sub(self.look.free?).filter(|more| *more > 0)
+    }
+
     fn ask_refresh(&mut self) {
         let of = |h: Have| self.look.profiles.iter().filter(move |p| p.have == h);
         let names: Vec<String> = of(Have::Other).map(|p| p.name.clone()).collect();
+        let short = self.short_for_refresh();
+        let mut buttons = vec![Action::Setup(Do::MakeNew), Action::Cancel];
+        if short.is_none() {
+            buttons.insert(0, Action::Setup(Do::MakeAndRefresh));
+        }
         self.out.dialog = Some(Dialog {
             title: "REFRESH YOUR MOD PROFILES TOO?".into(),
             text: format!(
                 "You have {} already, made from other files. A refresh copies the files that \
-                 changed in your game folder ({}). Saves, plans and key binds are kept either way.",
+                 changed in your game folder ({}). Saves, plans and key binds are kept either \
+                 way.{}",
                 listed(&names),
-                size_text(self.look.refresh.bytes)
+                size_text(self.look.refresh.bytes),
+                short.map_or(String::new(), |more| format!(
+                    "\nThere is not enough space to refresh them: {} more is needed.",
+                    size_text(more)
+                ))
             ),
-            buttons: vec![
-                Action::Setup(Do::MakeAndRefresh),
-                Action::Setup(Do::MakeNew),
-                Action::Cancel,
-            ],
-            focus: 1,
+            focus: usize::from(short.is_none()),
+            buttons,
             width: 680.0,
             ..Dialog::default()
         });
@@ -1188,7 +1351,7 @@ impl Flow {
         let look = self.current();
         // A layer that is not copied is there already.
         let done = |p: &&rs3_launch::setup::run::PlannedProfile| {
-            matches!(p.have, Have::Nothing | Have::Other) && self.has_all(p)
+            p.have == Have::Nothing && self.has_all(p)
         };
         let all = look.profiles.iter().filter(done);
         all.map(|p| p.name.clone()).collect()
@@ -1280,8 +1443,11 @@ impl Flow {
                     out.push(b);
                 } else {
                     out.push(but(Do::MakeNew, "KEEP THEM AS THEY ARE", Task(0)).primary());
-                    let room = self.look.free.is_none_or(|f| f >= self.look.refresh.bytes);
+                    let room = self.short_for_refresh().is_none();
                     out.push(but(Do::MakeAndRefresh, "REFRESH THEM", Task(0)).on(room));
+                    if !room && !short {
+                        out.push(but(Do::CheckSpace, "CHECK SPACE AGAIN", Task(0)));
+                    }
                 }
                 if short {
                     if self.around.can_move_data {
@@ -1390,7 +1556,7 @@ impl Flow {
                 (ui::Area::Preview, at.unwrap_or(0))
             }
             Spot::Back => (ui::Area::Quit, 0),
-            Spot::Top => (ui::Area::Add, 0),
+            Spot::Page { .. } => (ui::Area::Add, 0),
         }
     }
 
@@ -1422,7 +1588,7 @@ impl Flow {
             }
             Spot::Button(d) => out.push(('A', label(d))),
             Spot::Back => out.push(('A', sentence(back))),
-            Spot::Top => {}
+            Spot::Page { .. } => {}
         }
         let here = match self.spot {
             Spot::Button(d) => Some(d),
@@ -1463,6 +1629,8 @@ impl Flow {
             done: self.stage == Stage::Done,
             lead_in: if self.around.can_leave && self.stage != Stage::Done {
                 "Run Setup again"
+            } else if self.around.stacked {
+                "Not set up yet"
             } else {
                 "Raven Shield is not set up yet"
             }
@@ -1710,6 +1878,10 @@ impl Flow {
                 "Open the folder that holds System and Maps, then Use this folder. The launcher \
                  never changes it."
             }
+            Wanted::Data if self.around.has_files => {
+                "Copies, saves and settings go into this folder from now on. Those in the old \
+                 folder stay there."
+            }
             Wanted::Data => {
                 "Copies, saves and settings go into this folder from now on. Pick one on a drive \
                  with enough space."
@@ -1783,6 +1955,9 @@ impl Flow {
         let mut bullets = vec!["Connect its drive if it is not connected, then press Check again."];
         if self.around.can_move_data {
             bullets.push("Or choose another folder. Copies, saves and settings go there then.");
+            if self.around.has_files {
+                bullets.push(STAYS);
+            }
         } else {
             bullets
                 .push("Make sure that you may write in it, and that its drive is not read-only.");
@@ -1800,15 +1975,18 @@ impl Flow {
                  too."
             );
         }
+        let mods = count(n, "mod");
+        if self.stage == Stage::Made {
+            return format!("Your Steam folder is {GAME} with {mods} copied in by hand.");
+        }
         let each = if n == 1 {
             "It becomes its own mod profile"
         } else {
             "Each mod becomes its own mod profile"
         };
         format!(
-            "Your Steam folder is {GAME} with {} copied in by hand. {each}. Your saves and key \
-             binds go into every profile, vanilla too.",
-            count(n, "mod")
+            "Your Steam folder is {GAME} with {mods} copied in by hand. {each}. Your saves and \
+             key binds go into every profile, vanilla too."
         )
     }
 
@@ -1867,10 +2045,17 @@ impl Flow {
                     v.help = "A refresh copies the files that changed in your game folder. Saves, \
                               plans and key binds are kept either way."
                         .into();
-                    task(format!(
-                        "Your mod profiles were made from other files. Refresh them ({})?",
-                        size_text(self.look.refresh.bytes)
-                    ))
+                    let size = size_text(self.look.refresh.bytes);
+                    task(match self.short_for_refresh() {
+                        Some(more) => format!(
+                            "Your mod profiles were made from other files. A refresh ({size}) needs \
+                             {} more space.",
+                            size_text(more)
+                        ),
+                        None => format!(
+                            "Your mod profiles were made from other files. Refresh them ({size})?"
+                        ),
+                    })
                 }
                 None => {
                     let n = self.look.profiles.iter();
@@ -1909,17 +2094,20 @@ impl Flow {
         if verify || self.stage == Stage::Made {
             let made = self.stage == Stage::Made;
             tasks.push(ui::Task {
-                text: if made { VERIFY } else { "Run Steam's Verify" }.into(),
-                note: if made { "" } else { "After step 1" }.into(),
+                text: if made {
+                    VERIFY
+                } else {
+                    "Run Steam's Verify after step 1"
+                }
+                .into(),
                 locked: !made,
                 ..ui::Task::default()
             });
             tasks.push(ui::Task {
-                text: "Check the folder again".into(),
-                beside: if made {
-                    "After Steam says it's done"
+                text: if made {
+                    "Check the folder again after Steam says it's done."
                 } else {
-                    "After step 2"
+                    "Check the folder again after step 2"
                 }
                 .into(),
                 off: !made,
@@ -1927,7 +2115,6 @@ impl Flow {
             });
             if made && !self.around.mod_profiles.is_empty() {
                 tasks.push(ui::Task {
-                    beside: "Vanilla waits for Verify.".into(),
                     apart: true,
                     ..ui::Task::default()
                 });
@@ -1976,11 +2163,17 @@ impl Flow {
             ));
         }
         v.extra = strings(extra.iter().map(String::as_str));
-        v.help = format!(
-            "Opens Rainbow Six 3 in Steam. Verify puts back {stock}; your mod profiles keep their \
-             own checked copies."
-        )
-        .into();
+        v.help = if self.spot == Spot::Button(Do::PlayNow) {
+            "Your mod profiles have their own checked copies and work now. Only Vanilla waits for \
+             Verify."
+                .into()
+        } else {
+            format!(
+                "Opens Rainbow Six 3 in Steam. Verify puts back {stock}; your mod profiles keep \
+                 their own checked copies."
+            )
+            .into()
+        };
         ui::Task {
             text: "Mod profiles made.".into(),
             tick: true,
@@ -2054,6 +2247,10 @@ impl Flow {
             [] => String::new(),
             [one] => format!(" {one} is copied and kept."),
             more => format!(" {} are copied and kept.", listed(more)),
+        };
+        let kept = match self.refresh && self.stage == Stage::Failed && self.has_other() {
+            true => kept + " A refresh that did not finish changed nothing.",
+            false => kept,
         };
         let gone = [&self.game, &self.pack]
             .into_iter()
@@ -2156,17 +2353,13 @@ impl Flow {
             let is_at = !at.is_empty() && !self.is_own(at);
             let done = self.has_shared();
             rows.push(state(
-                row("Shared by all mod profiles", look.shared),
+                row("Shared by all profiles", look.shared),
                 is_at,
                 done,
             ));
         }
         if look.saves.files > 0 {
-            rows.push(state(
-                row("Your saves and key binds", look.saves),
-                false,
-                false,
-            ));
+            rows.push(state(row("Saves and key binds", look.saves), false, false));
         }
         let mut total = row("Total", self.total());
         total.strong = true;
@@ -2200,6 +2393,12 @@ impl Flow {
                 )
             }
             Some(_) => return,
+            None if self.stage == Stage::Ready
+                && self.has_other()
+                && self.short_for_refresh().is_some() =>
+            {
+                format!("Free space on that drive: {}.", size_text(free))
+            }
             None => format!("Free space on that drive: {}. Enough.", size_text(free)),
         }
         .into();

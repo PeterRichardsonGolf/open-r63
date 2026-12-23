@@ -642,6 +642,8 @@ fn what_has_the_focus_in_setup_is_all_in_view() {
                 Act::Down,
                 Act::Down,
                 Act::Down,
+                Act::Down,
+                Act::Down,
             ] {
                 let p = shot(Screen::Setup, &mut d.state, w, h);
                 let f = d.state.focus();
@@ -657,10 +659,73 @@ fn what_has_the_focus_in_setup_is_all_in_view() {
                         f.index
                     );
                 }
-                d.act(act);
+                d.state.set_setup_page(bench().view.setup_page());
+                if let Some(to) = d.scrolls(act) {
+                    bench().view.app.invoke_scroll_setup(to);
+                }
             }
         }
     }
+}
+
+/// All of a page is seen with the arrows alone, its text too, on every screen and at every size.
+#[test]
+fn all_of_a_page_of_setup_is_read_with_the_arrows_alone() {
+    let b = bench();
+    for (w, h) in [(390, 844), (390, 640), (1280, 720), (1000, 700)] {
+        for name in SETUP {
+            let what = format!("{name} at {w}x{h}");
+            let mut d = setup_state(name, Input::Pad);
+            if d.state.dialog_view().open {
+                continue;
+            }
+            shot(Screen::Setup, &mut d.state, w, h);
+            let mut seen = Vec::new();
+            for act in [Act::Up, Act::Down] {
+                loop {
+                    // The rows of a list have the arrows first.
+                    let rows = |d: &setup_states::Desk| {
+                        let total = d.state.setup().view().total;
+                        let f = d.state.focus();
+                        f.area == ui::Area::List && act == Act::Down && f.index + 1 < total
+                    };
+                    while rows(&d) {
+                        d.scrolls(act);
+                    }
+                    let (page, focus) = (b.view.setup_page(), d.state.focus());
+                    seen.push((page.at, page.at + page.seen));
+                    d.state.set_setup_page(page);
+                    if let Some(to) = d.scrolls(act) {
+                        b.view.app.invoke_scroll_setup(to);
+                    }
+                    shot(Screen::Setup, &mut d.state, w, h);
+                    if b.view.setup_page().at == page.at && d.state.focus() == focus {
+                        break;
+                    }
+                }
+            }
+            let page = b.view.setup_page();
+            seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let slack = page.seen * 0.02 + 1.0;
+            let mut to = slack;
+            for (a, z) in seen {
+                assert!(a <= to + 1.0, "{what}: {to} to {a} is never seen");
+                to = z.max(to);
+            }
+            let end = page.beyond + page.seen;
+            assert!(to + slack >= end, "{what}: {to} to {end} is never seen");
+        }
+    }
+}
+
+/// The whole of the last step is on the smallest wide screen without scrolling.
+#[test]
+fn what_to_do_after_the_copy_fits_on_a_small_screen() {
+    setup_shot("setup-made", Input::Pad, 1280, 720);
+    let page = bench().view.setup_page();
+    assert_eq!(page.at, 0.0);
+    let play = page.places[6];
+    assert!(play.0 < play.1 && play.1 <= page.seen, "{page:?}");
 }
 
 /// The game's art comes up at the end of Setup in 250 ms.
@@ -686,6 +751,18 @@ fn setup_ends_with_a_fade_to_the_games_art() {
         half[0] > start[0] + 10 && half[0] + 10 < ground(&end)[0],
         "{half:?}"
     );
+}
+
+#[test]
+fn nothing_fades_when_the_desktop_asks_for_less_motion() {
+    let b = bench();
+    b.view.set_pictures(Pictures::load(made_up_game().path()));
+    b.view.app.global::<ui::Shown>().set_less_motion(true);
+    setup_shot("setup-made", Input::Pad, 1280, 720);
+    let mut done = setup_state("setup-done", Input::Pad).state;
+    let first = draw(Screen::Setup, &mut done, 1280, 720);
+    CLOCK.set(CLOCK.get() + 1000);
+    assert_eq!(first.px, draw(Screen::Setup, &mut done, 1280, 720).px);
 }
 
 #[test]

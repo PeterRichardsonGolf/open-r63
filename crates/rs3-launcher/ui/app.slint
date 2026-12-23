@@ -21,6 +21,8 @@ export global Shown {
     /// The last input was a pad's: glyphs of its buttons are shown, not keys.
     in property <bool> pad;
     in property <string> version;
+    /// The desktop asks for less motion: nothing fades.
+    in property <bool> less-motion;
 }
 
 /// Ties the scale to the window: a global cannot see it.
@@ -109,6 +111,16 @@ export component App inherits Window {
     // For the tests: how far Setup's page is scrolled, how far it can be, and what it shows.
     out property <[length]> setup-boxes: [setup.scrolled, setup.beyond, setup.view-top, setup.view-end];
 
+    // How Setup's page lies: how far it is scrolled, how far it can be, how much of it is seen, and
+    // where the things on it are that can have the focus.
+    out property <[length]> setup-page: [
+        setup.scrolled, setup.beyond, setup.view-end - setup.view-top,
+        setup.rows-from, setup.rows-to, setup.table-from, setup.table-to, setup.box-from, setup.box-to,
+        setup.task0-from, setup.task0-to, setup.task1-from, setup.task1-to,
+        setup.task2-from, setup.task2-to, setup.task3-from, setup.task3-to,
+    ];
+    public function scroll-setup(to: length) { setup.scroll-to(to); }
+
     Image {
         x: 0;
         y: 0;
@@ -116,8 +128,8 @@ export component App inherits Window {
         height: 100%;
         source: Native.ground(Shown.ground, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial);
     }
-    // At the end of Setup the game's art comes up under it. Slint leaves the animation out when
-    // the desktop asks for less motion.
+    // At the end of Setup the game's art comes up under it, at once when the desktop asks for less
+    // motion. Slint knows that by itself on Windows only.
     Image {
         x: 0;
         y: 0;
@@ -126,7 +138,7 @@ export component App inherits Window {
         visible: self.opacity > 0 && Shown.page == Page.setup;
         opacity: Shown.ground == GroundKind.neutral ? 1 : 0;
         source: self.visible ? Native.ground(GroundKind.neutral, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial) : @image-url("");
-        animate opacity { duration: Shown.page == Page.setup ? 250ms : 0ms; }
+        animate opacity { duration: Shown.page == Page.setup && !Shown.less-motion ? 250ms : 0ms; }
     }
     Hit { }
 

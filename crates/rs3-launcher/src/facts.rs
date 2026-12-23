@@ -65,9 +65,11 @@ pub struct NewRelease {
 pub struct Facts {
     /// Setup has run to its end.
     pub set_up: bool,
-    /// The player's data folder, and whether another one can be chosen: nothing is in it yet.
+    /// The player's data folder, and whether another one can be chosen: no mod profile is in it yet.
     pub data: PathBuf,
     pub can_move_data: bool,
+    /// There are saves or settings in it.
+    pub has_files: bool,
     pub game_dir: PathBuf,
     pub game_missing: bool,
     /// Vanilla first.
@@ -87,14 +89,18 @@ pub struct Facts {
 impl Facts {
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
+        let names = ModProfile::list(data);
+        // The list has Vanilla always, also without a file of it.
+        let no_mods = names.iter().all(|n| n == VANILLA);
+        let save = child_ci(&ModProfile::vanilla().overlay_dir(data), "Save");
+        let facts = Self {
+            data: data.to_path_buf(),
+            can_move_data: no_mods && can_choose_data_dir(),
+            has_files: save.is_some() || data.join("settings.toml").is_file(),
+            ..Self::default()
+        };
         let Some(state) = SetupState::load(data) else {
-            // The list has Vanilla always, also without a file of it.
-            let empty = ModProfile::list(data).iter().all(|n| n == VANILLA);
-            return Self {
-                data: data.to_path_buf(),
-                can_move_data: empty && can_choose_data_dir(),
-                ..Self::default()
-            };
+            return facts;
         };
         let profile = |name| Profile {
             name,
@@ -102,13 +108,12 @@ impl Facts {
         };
         Self {
             set_up: !state.unfinished,
-            data: data.to_path_buf(),
             game_missing: !state.game_dir.is_dir(),
             game_dir: state.game_dir,
-            profiles: ModProfile::list(data).into_iter().map(profile).collect(),
+            profiles: names.into_iter().map(profile).collect(),
             last_profile: state.last_profile,
             vanilla_ready: state.vanilla_ready,
-            ..Self::default()
+            ..facts
         }
     }
 

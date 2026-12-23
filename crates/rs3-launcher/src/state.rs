@@ -7,7 +7,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Profile, Trouble, VANILLA};
 use crate::osk::{self, Does, Entry, Outcome, Place, TextAsk};
-use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave};
+use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt};
 use crate::ui;
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::Ended;
@@ -49,7 +49,7 @@ pub enum Spot {
 }
 
 /// What the window has to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Play(String),
     Quit,
@@ -63,6 +63,8 @@ pub enum Effect {
     Written(String),
     /// A part of Setup's work, for [`State::setup_did`] with this number.
     Setup(u64, Job),
+    /// Scroll Setup's page to here ([`PageAt`]).
+    Scroll(f32),
 }
 
 /// What a button does.
@@ -229,6 +231,11 @@ impl State {
         self.after_setup()
     }
 
+    /// How Setup's page lies in its window: for the input that comes next.
+    pub fn set_setup_page(&mut self, page: PageAt) {
+        self.setup.set_page(page);
+    }
+
     /// What Setup needs to know of the rest.
     fn tell_setup(&mut self) {
         let f = &self.facts;
@@ -238,6 +245,7 @@ impl State {
         self.setup.set_around(Around {
             data: f.data.clone(),
             can_move_data: f.can_move_data,
+            has_files: f.has_files,
             can_leave: f.set_up,
             mod_profiles: mods.map(|p| p.title().to_string()).collect(),
             saves: vanilla.map_or(String::new(), saves),
@@ -293,6 +301,7 @@ impl State {
         if out.quit {
             effects.push(Effect::Quit);
         }
+        effects.extend(out.scroll.map(Effect::Scroll));
         effects
     }
 

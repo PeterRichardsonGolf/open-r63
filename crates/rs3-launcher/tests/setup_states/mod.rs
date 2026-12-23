@@ -105,6 +105,17 @@ impl Desk {
         self.hear(next);
     }
 
+    /// The same, and where the page scrolls to then.
+    pub fn scrolls(&mut self, act: Act) -> Option<f32> {
+        let next = self.state.act(act, self.from);
+        let to = next.iter().find_map(|e| match e {
+            Effect::Scroll(to) => Some(*to),
+            _ => None,
+        });
+        self.hear(next);
+        to
+    }
+
     /// Presses a button wherever it is.
     fn press(&mut self, d: Do) {
         let next = self.state.press_in_setup(d);

@@ -16,7 +16,7 @@ use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::run::check_again;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
-use slint::{CloseRequestResponse, ComponentHandle, Image, Timer, TimerMode};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
 
 use crate::art::{self, Art, Ground};
 use crate::caps::{self, Caps, Strikes};
@@ -24,7 +24,7 @@ use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
 use crate::folder_pick::{Listing, Picked};
 use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
-use crate::setup_flow::{Did, Job, Stage};
+use crate::setup_flow::{Did, Job, PageAt, Stage};
 use crate::setup_work::{self, Worker};
 use crate::single::First;
 use crate::state::{Effect, Input, State};
@@ -95,6 +95,18 @@ impl View {
         let window = self.app.window();
         let size = window.size().to_logical(window.scale_factor());
         scale::stacked(size.width, size.height)
+    }
+
+    /// Where Setup's page is and what is where on it.
+    pub fn setup_page(&self) -> PageAt {
+        let all: Vec<f32> = self.app.get_setup_page().iter().collect();
+        let at = |i: usize| all.get(i).copied().unwrap_or_default();
+        PageAt {
+            at: at(0),
+            beyond: at(1),
+            seen: at(2),
+            places: std::array::from_fn(|i| (at(3 + 2 * i), at(4 + 2 * i))),
+        }
     }
 
     pub fn show(&self, state: &State) {
@@ -301,6 +313,11 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
             l.tidying.replace(Some(tidy));
             l.open_pads();
         });
+        std::thread::spawn(|| {
+            if system::less_motion() {
+                on_window(|l| l.view.app.global::<ui::Shown>().set_less_motion(true));
+            }
+        });
         std::thread::spawn(move || {
             let facts = Facts::load(&data);
             on_window(|l| l.change(|s| s.set_facts(facts)));
@@ -412,9 +429,9 @@ impl Launcher {
         match job {
             Job::StopCopy => worker.stop.store(true, Relaxed),
             Job::Open(dir) => system::open(dir.as_os_str()),
-            Job::UseData { dir, game } => {
+            Job::UseData(dir) => {
                 std::thread::spawn(move || {
-                    let used = guarded(|| setup_work::use_data(&dir, &game, choose_data_dir))
+                    let used = guarded(|| setup_work::use_data(&dir, choose_data_dir))
                         .unwrap_or_else(|| Err(FAULT.into()));
                     let facts = used.as_ref().ok().map(|(data, _)| Facts::load(data));
                     on_window(move |l| {
@@ -555,6 +572,7 @@ impl Launcher {
     fn input(self: &Rc<Self>, f: impl FnOnce(&mut State) -> Vec<Effect>) {
         let effects = {
             let mut s = self.state.borrow_mut();
+            s.set_setup_page(self.view.setup_page());
             f(&mut s)
         };
         self.refresh();
@@ -575,6 +593,7 @@ impl Launcher {
             // No page asks for text yet.
             Effect::Written(_) => {}
             Effect::Setup(turn, job) => self.setup_job(turn, job),
+            Effect::Scroll(to) => self.view.app.invoke_scroll_setup(to),
             Effect::CheckAgain => {
                 std::thread::spawn(move || {
                     let result =

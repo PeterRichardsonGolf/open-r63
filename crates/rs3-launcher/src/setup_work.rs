@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rs3_launch::setup::check::{CheckError, check_game};
 use rs3_launch::setup::copy::free_space;
 use rs3_launch::setup::run::{
-    self, Ask, Part, Preview, Progress, check_error_text, decline_pack, guard_data, run_setup,
+    self, Ask, Part, Preview, Progress, check_error_text, decline_pack, game_around, run_setup,
 };
 use rs3_launch::setup::steam::{find_installs, steam_roots};
 use rs3_launch::setup::stocklist::StockList;
@@ -59,8 +59,8 @@ impl Worker {
             }
             Job::Check(game) => {
                 let look = self.look(&game, Part::Folder);
-                let no_data = look.as_ref().ok().and_then(|look| {
-                    guard_data(&self.data, &game, &look.packs)
+                let no_data = look.as_ref().ok().and_then(|_| {
+                    outside_games(&self.data)
                         .and_then(|()| can_write(&self.data))
                         .err()
                 });
@@ -108,7 +108,7 @@ impl Worker {
             }
             Job::List(dir) => tell(Did::Listed(folder_pick::list(dir.as_deref()))),
             // The window does these itself.
-            Job::StopCopy | Job::UseData { .. } | Job::Open(_) => {}
+            Job::StopCopy | Job::UseData(_) | Job::Open(_) => {}
         }
     }
 
@@ -160,6 +160,19 @@ impl Worker {
     }
 }
 
+/// Open-R63 never writes in a game folder: not in the one it was set up with, nor in another
+/// install or a pack.
+fn outside_games(data: &Path) -> Result<(), String> {
+    match game_around(data) {
+        None => Ok(()),
+        Some(game) => Err(format!(
+            "It is inside a game folder ({}), and Open-R63 never writes there. Pick a folder \
+             outside it.",
+            game.display()
+        )),
+    }
+}
+
 /// Makes the folder when it is not there, and writes in it to see that it can be done.
 fn can_write(dir: &Path) -> Result<(), String> {
     let probe = dir.join(".can-write");
@@ -182,16 +195,33 @@ fn data_folder_in(dir: &Path) -> PathBuf {
 }
 
 /// Makes the player's data folder in the picked one, becomes its launcher, and has `choose`
-/// remember it.
+/// remember it. When that fails nothing new is left behind.
 pub fn use_data(
     dir: &Path,
-    game: &Path,
     choose: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(PathBuf, First), String> {
     let data = data_folder_in(dir);
-    guard_data(&data, game, &[])?;
-    can_write(&data)?;
-    let first = single::claim(&data).ok_or("Another Open-R63 launcher uses this folder.")?;
-    choose(&data).map_err(|e| e.to_string())?;
-    Ok((data, first))
+    outside_games(&data)?;
+    let files = single::FILES.map(|f| data.join(f));
+    let parents = data.ancestors().map(Path::to_path_buf);
+    let new: Vec<PathBuf> = files
+        .into_iter()
+        .chain(parents)
+        .filter(|p| !p.exists())
+        .collect();
+    let used = can_write(&data).and_then(|()| {
+        let first = single::claim(&data).ok_or("Another Open-R63 launcher uses this folder.")?;
+        choose(&data).map_err(|e| e.to_string())?;
+        Ok(first)
+    });
+    match used {
+        Ok(first) => Ok((data, first)),
+        Err(e) => {
+            // The files first, then the folders from the inside out. One with something in it stays.
+            for p in new {
+                let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p));
+            }
+            Err(e)
+        }
+    }
 }
