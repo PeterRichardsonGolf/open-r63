@@ -44,6 +44,7 @@ impl Worker {
             Job::Restore(r) => tell(Did::Restored(profiles::restore(data, &r))),
             Job::DeleteNow(r) => tell(Did::Deleted(profiles::delete_now(data, &r))),
             Job::Look(pack) => tell(Did::Looked(self.look(&pack))),
+            Job::Space => tell(Did::Space(free_space(data))),
             Job::Import { pack, answers } => {
                 let done = self.import(&pack, &answers, tell);
                 tell(Did::Imported(done));

@@ -564,7 +564,10 @@ impl Launcher {
         };
         let (work, failed) = (self.work, mods_failure(&job));
         // It holds the lock that a change of the profiles needs.
-        let changes = !matches!(job, Job::Look(_) | Job::AskSystem { .. } | Job::List(_));
+        let changes = !matches!(
+            job,
+            Job::Look(_) | Job::Space | Job::AskSystem { .. } | Job::List(_)
+        );
         let tidying = changes.then(|| self.tidying.take()).flatten();
         std::thread::spawn(move || {
             if let Some(t) = tidying {
@@ -826,6 +829,7 @@ fn mods_failure(job: &mods::Job) -> Option<mods::Did> {
         Job::Restore(_) => Did::Restored(Err(fault())),
         Job::DeleteNow(_) => Did::Deleted(Err(fault())),
         Job::Look(_) => Did::Looked(Err(fault())),
+        Job::Space => Did::Space(None),
         Job::Import { .. } => Did::Imported(Err(SetupError {
             text: fault(),
             lost: true,

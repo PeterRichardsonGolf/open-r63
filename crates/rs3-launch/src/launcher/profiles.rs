@@ -1738,6 +1738,9 @@ pub struct PackMod {
     /// Its own layers, without those that several mods of the pack share, and what is in them.
     pub layers: Vec<String>,
     pub amount: Amount,
+    /// The saves and key binds of the pack that a new profile of it gets. One that takes the place
+    /// of an old profile gets none of them.
+    pub saves: Amount,
     /// The player's folder has them already: nothing of them is copied.
     pub there: bool,
 }
@@ -1810,13 +1813,14 @@ pub fn look_at_pack(data: &Path, plan: &ImportPlan) -> Result<PackLook, String> 
         for l in &own {
             amount += sizes.get(l.as_str()).copied().unwrap_or_default();
         }
+        let mut saves = Amount::default();
         if made(&have) {
             // Kept beside the old one it is a new profile, with all of the pack's.
             let overlay = match have {
                 Have::Nothing => p.overlay_dir(data),
                 _ => data.join("overlays/.new"),
             };
-            let saves = saves_for(plan.saves_of(p), &overlay);
+            saves = saves_for(plan.saves_of(p), &overlay);
             out.parts.push((vec![p.name.clone()], saves));
         }
         let needs = if own.is_empty() { &p.layers } else { &own };
@@ -1836,6 +1840,7 @@ pub fn look_at_pack(data: &Path, plan: &ImportPlan) -> Result<PackLook, String> 
             beside,
             layers: own,
             amount,
+            saves,
             there,
         });
     }
@@ -3842,6 +3847,15 @@ mod tests {
         assert_eq!(l.mods[0].have, ModHave::Nothing);
         assert_eq!(there(&l), [true, false]);
         assert_eq!((l.to_copy.files, without(&l, &["zombies"])), (2, 0));
+    }
+
+    #[test]
+    fn the_look_says_how_much_of_a_mod_are_saves() {
+        let f = packs();
+        put(&f.pack, "Save/Profiles/user.ini", "binds");
+        let l = look_at_pack(&f.data, &plan_of(&f)).unwrap();
+        let saves: Vec<_> = l.mods.iter().map(|m| (m.saves.files, m.saves.bytes)).collect();
+        assert_eq!(saves, [(1, 5), (1, 5)]);
     }
 
     #[test]

@@ -476,7 +476,8 @@ fn an_import_shows_what_is_new_and_what_the_player_has() {
     ];
     let want: Vec<_> = want.map(|(a, b)| (a.to_string(), b.to_string())).into();
     assert_eq!(table(&v), want);
-    assert_eq!(texts(&v.buttons), ["MAKE 4 PROFILES", "CANCEL"]);
+    let buttons = ["MAKE 4 PROFILES", "PICK ANOTHER FOLDER", "CANCEL"];
+    assert_eq!(texts(&v.buttons), buttons);
     assert!(v.foot.starts_with("Copies up to 1.3 GB"), "{}", v.foot);
     let v = mods(&page_state("import-short", Input::Pad)).detail;
     assert!(v.foot_amber && v.foot.ends_with("That is not enough."));
@@ -664,7 +665,7 @@ fn a_look_at_a_pack_goes_on_while_a_profile_is_renamed() {
     assert_eq!(mods(&d).detail.heading, "Community Edition", "it waits");
     d.click(Area::Add, 0);
     assert_eq!(mods(&d).detail.heading, "3 new mods in this pack");
-    assert_eq!(d.asks(), [], "the folder is picked already");
+    assert_eq!(d.jobs(), [Job::Space], "the folder is picked already");
     let mut f = facts();
     f.profiles[1].name = "Overhaul".into();
     d.state.set_facts(f);
@@ -696,7 +697,27 @@ fn a_look_at_a_pack_can_be_cancelled_with_every_input() {
     let (mut d, _) = looking(Input::Pad);
     d.act(Act::Right);
     d.did(Did::Looked(Ok((look(), None))));
-    assert_eq!(d.focus(), (Area::Preview, 1), "CANCEL, not MAKE");
+    assert_eq!(d.focus(), (Area::Preview, 2), "CANCEL, not MAKE");
+}
+
+/// The player left a pack that was looked at, and comes back to it.
+#[test]
+fn a_pack_that_was_seen_is_not_the_only_one_that_import_offers() {
+    let mut d = page_state("import-short", Input::Pad);
+    d.click(Area::List, 2);
+    d.asks();
+    d.click(Area::Add, 0);
+    assert_eq!(mods(&d).detail.heading, "3 new mods in this pack");
+    assert_eq!(d.jobs(), [Job::Space], "the drive may have more room now");
+    d.did(Did::Space(Some(9_000_000_000)));
+    let v = mods(&d).detail;
+    assert!(v.foot.contains("Free on that drive: 9.0 GB"), "{}", v.foot);
+    assert_eq!((v.foot_amber, v.off.row_data(0)), (false, Some(false)));
+    d.state.input = Input::Mouse;
+    d.click(Area::Preview, 1);
+    assert_eq!(d.jobs(), [Job::AskSystem { start: None }]);
+    d.did(Did::Picked(Picked::Folder("/other/pack".into())));
+    assert_eq!(d.jobs(), [Job::Look("/other/pack".into())]);
 }
 
 /// The name in the question is the one that is made, and the table has it too.
@@ -822,6 +843,22 @@ fn a_mod_that_is_skipped_needs_no_room() {
     let said = mods(&d).said.to_string();
     assert!(said.contains("1.3 GB") && said.contains("1.2 GB"), "{said}");
     assert_eq!(mods(&d).detail.heading, "3 new mods in this pack");
+}
+
+/// A profile that takes the place of an old one keeps the old one's saves: the pack's are not copied.
+#[test]
+fn a_replaced_mod_needs_no_room_for_the_packs_saves() {
+    for (answer, jobs) in [("REPLACE", 1), ("KEEP BOTH", 0)] {
+        let mut l = look();
+        l.parts = vec![(vec!["Zombies".into()], l.mods[4].amount)];
+        l.mods[4].saves.bytes = 200_000_000;
+        let mut d = on_page(Screen::Mods, Input::Pad);
+        looked(&mut d, l, 1200);
+        d.asks();
+        d.act(Act::Activate);
+        d.answer(answer);
+        assert_eq!(d.jobs().len(), jobs, "{answer}: {}", mods(&d).said);
+    }
 }
 
 #[test]

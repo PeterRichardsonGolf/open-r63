@@ -38,6 +38,8 @@ pub enum Job {
     DeleteNow(Removed),
     /// Look at a pack folder.
     Look(PathBuf),
+    /// The free space on the drive of the player's data, again.
+    Space,
     /// Import it. The answers for the mods that the player has with other files, by profile.
     Import {
         pack: PathBuf,
@@ -62,6 +64,7 @@ pub enum Did {
     Deleted(Result<(), String>),
     /// And the free space on the drive of the player's data.
     Looked(Result<(PackLook, Option<u64>), String>),
+    Space(Option<u64>),
     Progress(Copied),
     Imported(Result<ImportReport, SetupError>),
     Picked(Picked),
@@ -676,6 +679,7 @@ impl Mods {
                     let fits = p.free.is_none_or(|b| b >= p.least().bytes);
                     vec![
                         (Do::Make, format!("MAKE {n} {what}"), fits && !waits),
+                        but(Do::PickPack, "PICK ANOTHER FOLDER"),
                         but(Do::Close, "CANCEL"),
                     ]
                 }
@@ -859,8 +863,12 @@ impl Mods {
         match self.stage {
             // It is there already.
             Stage::Copying(..) | Stage::Looking(_) => {}
-            // The look ended while the player was elsewhere.
-            Stage::Ready(_) if back => drop(self.look_again()),
+            // A pack that was looked at stays. It has a button for another one.
+            Stage::Ready(_) if back => {
+                if !self.look_again() {
+                    self.job(Job::Space);
+                }
+            }
             _ => self.pick(from),
         }
         self.spot = self.first_spot(f);
@@ -952,6 +960,19 @@ impl Mods {
         }
     }
 
+    /// The pack's saves for profiles that take the place of old ones: those keep their own.
+    fn not_wanted(&self, p: &Pack) -> Amount {
+        let mut out = Amount::default();
+        for m in &p.look.mods {
+            if let ModHave::Other(old) = &m.have
+                && self.answer(old).is_some_and(|a| a.newer == Newer::Replace)
+            {
+                out += m.saves;
+            }
+        }
+        out
+    }
+
     /// The name of the profile that the import makes of it.
     fn name_of<'a>(&'a self, m: &'a PackMod) -> &'a str {
         match &m.have {
@@ -1008,6 +1029,7 @@ impl Mods {
         let skipped = p.look.mods.iter().filter(|m| self.is_skipped(m));
         let skipped: Vec<&str> = skipped.map(|m| m.name.as_str()).collect();
         let need = p.look.to_copy_without(&skipped).bytes;
+        let need = need.saturating_sub(self.not_wanted(&p).bytes);
         let all = skipped.len() == p.look.mods.len();
         if let Some(free) = p.free.filter(|b| *b < need && !all) {
             self.note = Some(format!(
@@ -1149,6 +1171,11 @@ impl Mods {
                         }
                         _ => {}
                     }
+                }
+            }
+            Did::Space(free) => {
+                if let Stage::Ready(p) = &mut self.stage {
+                    p.free = free;
                 }
             }
             Did::Picked(Picked::Folder(dir)) => {
