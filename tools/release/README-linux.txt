@@ -32,7 +32,7 @@ To have the launcher in your desktop's menu, open a terminal in the unpacked fol
 
 Without the launcher
 --------------------
-Everything also works in a terminal opened in the unpacked folder. Run setup once, then play:
+You can set up and play in a terminal opened in the unpacked folder too. Run setup once, then play:
 
     ./rs3 setup
     ./rs3 play

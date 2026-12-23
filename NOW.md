@@ -9,8 +9,8 @@ Updated: 2026-12-23. The short current state. Every open item is in the plan of 
   translator instead, which Windows uses and macOS will.
 - **The launcher** (`open-r63`): a window for mouse, keyboard and pad that finds the game and sets it up, keeps the mod
   profiles (import, rename, remove, restore, repair), changes the settings, starts the game and tells of a new release.
-  Everything it does also works with `rs3` in a terminal. It is not in a release yet, and its Windows build is not
-  tested on hardware.
+  Setup, importing and starting the game also work with `rs3` in a terminal; the other changes of a profile and the
+  release check do not. It is not in a release yet, and its Windows build is not tested on hardware.
 - **Mod profiles**, the widescreen HUD, most of EnhancedRS3's fixes, Steam Controller support, and our two script mods,
   SmartTarget and ECTFix (prebuilt in `data/prebuilt/`).
 - **Recent:** the Fast order, and a round of fixes to the breaching tools.
