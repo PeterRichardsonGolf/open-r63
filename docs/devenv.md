@@ -15,7 +15,7 @@ folder (`$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`, on Windows `%LOCALAPPD
 | `overlay/` | The game's writable view: `Save/` (plans, profiles), `ScreenShots/`, `system/` (ini files, `RavenShield.log`). |
 | `sessions/<yyyymmdd-hhmmss>-<pid>/` | One per run (UTC time). The newest 20 are kept. |
 | `current` | A link to the newest session. |
-| `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, rename, remove, restore, repair) take it too, so they are refused while the game runs or another one is under way. |
+| `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, `smart-target` and `ect-fix`, rename, remove, restore, repair) take it too, so they are refused while the game runs or another one is under way. |
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
 | `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`), but never our own two script mods, which every mod profile plays with. Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
 | `kept/<layer>/` | Mod files that a repair or a setup refresh replaced. Nothing deletes them. |

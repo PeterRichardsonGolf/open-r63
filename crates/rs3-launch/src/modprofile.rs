@@ -80,12 +80,17 @@ impl ModProfile {
         Ok(p)
     }
 
-    /// Writes the profile; a write that fails leaves the old file as it was.
-    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+    /// Each name in the profile that is used as a file or folder name.
+    fn check_names(&self) -> std::io::Result<()> {
         valid_name(&self.name)
             .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
             .and_then(|()| self.features.iter().try_for_each(|f| valid_name(f)))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    }
+
+    /// Writes the profile; a write that fails leaves the old file as it was.
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        self.check_names()?;
         let path = profile_path(data, &self.name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -97,9 +102,7 @@ impl ModProfile {
     /// Writes the profile only when no file of that name exists yet (created exclusively, so
     /// another profile's file is never replaced). Returns whether it wrote.
     pub fn save_new(&self, data: &Path) -> std::io::Result<bool> {
-        valid_name(&self.name)
-            .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        self.check_names()?;
         let path = profile_path(data, &self.name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -294,6 +297,17 @@ mod tests {
         ok.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "v1..2").unwrap(), ok);
         assert!(ok.resolve(&d).is_ok());
+    }
+
+    #[test]
+    fn a_new_profile_with_a_bad_feature_list_name_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = prof("x", &[]);
+        p.features = Some("../../x".into());
+        assert_eq!(p.save_new(d.path()).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!d.path().join("mod-profiles").exists());
+        p.features = Some("ce-2.6".into());
+        assert!(p.save_new(d.path()).unwrap());
     }
 
     #[test]

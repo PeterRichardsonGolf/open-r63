@@ -2037,6 +2037,36 @@ mod tests {
         assert!(data.join("mods/.refreshing/x").exists());
     }
 
+    #[test]
+    fn a_script_mod_is_installed_only_when_nothing_else_changes_the_files() {
+        type Install = fn(&Path, &Path, &str, Option<&str>) -> Result<String, String>;
+        let mods: [(&str, &str, Install); 2] = [
+            ("smart-target", "SmartTarget.u", crate::smarttarget::install),
+            ("ect-fix", "ECTFix.u", crate::ectfix::install),
+        ];
+        for (layer, file, install) in mods {
+            let d = two_profiles();
+            let data = d.path();
+            let from = tempfile::tempdir().unwrap();
+            put(from.path(), file, "my build");
+            let package = from.path().join(file);
+            let game = GameLock::take(data).unwrap().unwrap();
+            let e = install(data, &package, "zombies", None).unwrap_err();
+            assert!(e.contains("running"), "{e}");
+            assert!(!data.join("mods").join(layer).exists());
+            drop(game);
+            // A refresh that was cut short is finished first, or its old profile file would win.
+            let (_, r) = copied_refresh(&d);
+            let swaps = r.swaps.clone();
+            std::mem::forget(r);
+            write_json(&data.join(REFRESHING), &swaps).unwrap();
+            install(data, &package, "zombies", None).unwrap();
+            assert!(!data.join(REFRESHING).exists());
+            let layers = ModProfile::load(data, "zombies").unwrap().layers;
+            assert_eq!(layers, ["base", "zombies", "mine", layer]);
+        }
+    }
+
     fn at_day(day: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(20_600 * DAY + day * DAY)
     }

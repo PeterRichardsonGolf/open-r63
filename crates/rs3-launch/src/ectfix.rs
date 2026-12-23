@@ -137,6 +137,7 @@ pub(crate) fn write_layer(data: &Path, package: &[u8]) -> std::io::Result<()> {
 
 /// Installs the layer from a compiled package and adds it to a profile (as
 /// [`crate::smarttarget::install`] does for its layer). Returns the profile written.
+/// Refused while the game runs.
 pub fn install(
     data: &Path,
     package: &Path,
@@ -153,6 +154,7 @@ pub fn install(
     if !is_package || !package.is_file() {
         return Err(format!("{} is not an ECTFix.u file", package.display()));
     }
+    let _lock = crate::launcher::profiles::begin(data)?;
     let mut profile = ModProfile::load(data, base)?;
     let layer = data.join("mods").join(LAYER);
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());

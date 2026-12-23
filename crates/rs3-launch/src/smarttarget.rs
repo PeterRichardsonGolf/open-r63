@@ -228,6 +228,7 @@ pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> st
 /// Installs the layer from a compiled package and adds it to a profile. `base` is the profile
 /// to start from (`vanilla` is built in and cannot hold layers, so it needs `as_name`); the
 /// result is saved as `as_name`, else over `base`. Returns the profile written.
+/// Refused while the game runs.
 pub fn install(
     data: &Path,
     package: &Path,
@@ -246,6 +247,7 @@ pub fn install(
     if !is_package || !package.is_file() {
         return Err(format!("{} is not a SmartTarget.u file", package.display()));
     }
+    let _lock = crate::launcher::profiles::begin(data)?;
     let mut profile = ModProfile::load(data, base)?;
     let layer = data.join("mods").join(LAYER);
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());
