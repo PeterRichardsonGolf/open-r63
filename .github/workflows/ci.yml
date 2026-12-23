@@ -57,3 +57,36 @@ jobs:
       - name: Disk use
         if: always()
         run: df -h / && du -sh target
+
+  # The compiler target of the release. Without SDL3, so without game pads: release.yml builds that.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RS3_SKIP_GAME_TESTS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust 1.100
+        run: |
+          rustup toolchain install 1.100-x86_64-pc-windows-gnu --profile minimal
+          rustup default 1.100-x86_64-pc-windows-gnu
+      - name: Build both programs
+        run: cargo build --locked -p rs3-tools -p rs3-launcher
+      - name: Check their tests
+        run: cargo check --locked --tests -p rs3-tools -p rs3-launcher -p rs3-launch -p rs3-pad
+      - name: Test the launcher
+        run: cargo test --locked --no-fail-fast -p rs3-launcher
+      - name: Test setup, mod profiles and the import
+        run: |
+          cargo test --locked --no-fail-fast -p rs3-launch --lib -- \
+            launcher:: setup:: modimport:: modprofile::
+      - name: Test the one-game lock
+        run: cargo test --locked -p rs3-tools --test play_lock

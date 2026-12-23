@@ -545,9 +545,11 @@ mod tests {
         put(&from, "Profiles/user.ini", "theirs");
         put(&to, "profiles/USER.ini", "mine");
         let r = copy_missing(&from, &to, dir.path()).unwrap();
-        assert_eq!(r.skipped_existing, [to.join("profiles/USER.ini")]);
+        // Windows finds it under either name.
+        let there = if cfg!(windows) { "Profiles/user.ini" } else { "profiles/USER.ini" };
+        assert_eq!(r.skipped_existing, [to.join(there)]);
         assert!(r.copied.is_empty());
-        assert!(!to.join("Profiles").exists(), "no second folder in another case");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "no second folder in another case");
     }
 
     #[test]
@@ -637,6 +639,7 @@ mod tests {
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_replaced_file_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt;

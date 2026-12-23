@@ -1204,6 +1204,8 @@ mod tests {
         assert!(e.contains("Nope"), "{e}");
     }
 
+    // Windows has no two folders whose names differ only in case.
+    #[cfg(not(windows))]
     #[test]
     fn new_operative_files_follow_the_base_rule() {
         let (pack, game) = (tmp("no-pack"), game_dir("no-game"));
@@ -1238,6 +1240,7 @@ mod tests {
         assert_eq!((p.mod_keyword.as_str(), p.layers), ("RavenShield", vec!["ect".to_string()]));
     }
 
+    #[cfg(not(windows))] // as above
     #[test]
     fn case_only_duplicate_dirs_merge_into_one() {
         let (pack, game) = (tmp("d-pack"), game_dir("d-game"));
@@ -1567,7 +1570,7 @@ mod tests {
         assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
         assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
         assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
-        assert!(!data.join("mod-profiles/zombies.json").exists());
+        assert_eq!(fs::read_dir(data.join("mod-profiles")).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(data.join("mods/Zombies/mine.txt")).unwrap(), "mine");
     }
 
@@ -1629,10 +1632,10 @@ mod tests {
         put(&dir, "sounds/High/x.SB0", "bbbb");
         put(&dir, "System/R6Ammo.int", "x=2");
         let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
-        assert_eq!(
-            rels(layer(&plan, "ce-base")),
-            ["System/R6Ammo.int", "maps/Untouched.tga", "sounds/High/x.SB0"]
-        );
+        // On Windows a folder keeps the spelling it was first made with.
+        let mut found: Vec<String> = rels(layer(&plan, "ce-base")).iter().map(|r| r.to_lowercase()).collect();
+        found.sort();
+        assert_eq!(found, ["maps/untouched.tga", "sounds/high/x.sb0", "system/r6ammo.int"]);
         assert_eq!(plan.vanilla_dropped, STEAM_FILES);
     }
 

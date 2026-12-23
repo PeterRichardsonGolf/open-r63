@@ -2393,7 +2393,7 @@ mod tests {
     /// The pack has the mods Zombies and Merc and a base file.
     fn packs() -> Packs {
         let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().canonicalize().unwrap();
+        let at = canonical(dir.path()).unwrap();
         let f = Packs {
             _dir: dir,
             game: at.join("game"),
@@ -3175,6 +3175,7 @@ mod tests {
         let plans = data.join("overlays/zombies/Save/Plan");
         put(&plans, "Peaks/Mission/mine.pln", "zombies'");
         put(&plans, "Peaks/Mission/same.pln", "same");
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut want = vec!["Peaks/Mission/Mine.pln".to_string()];
         #[cfg(unix)]
         {
@@ -3182,7 +3183,13 @@ mod tests {
             std::os::unix::fs::symlink(data.join("mods"), plans.join("linked")).unwrap();
             want.push("linked".into());
         }
-        assert_eq!(remove(data, "zombies", true, at_day(0)).unwrap(), want);
+        let mut left = remove(data, "zombies", true, at_day(0)).unwrap();
+        if cfg!(windows) {
+            // There both spellings are the one file.
+            assert!(left[0].eq_ignore_ascii_case(&want[0]));
+            left[0].clone_from(&want[0]);
+        }
+        assert_eq!(left, want);
         assert!(remove(data, "merc", false, at_day(0)).unwrap().is_empty());
     }
 

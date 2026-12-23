@@ -621,6 +621,8 @@ mod tests {
         assert!(list.get("system/link.u").is_none(), "links are not listed");
     }
 
+    // Windows allows no quotes in a name.
+    #[cfg(not(windows))]
     #[test]
     fn paths_with_commas_and_quotes_are_quoted() {
         let dir = tempfile::tempdir().unwrap();

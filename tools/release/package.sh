@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# package.sh linux-x64|windows-x64 TAG BINARY OUT_DIR
+# package.sh linux-x64|windows-x64 TAG BUILD_DIR OUT_DIR
 #
-# Checks a release binary and packs it: OUT_DIR/open-r63-TAG-linux-x64.tar.gz or
-# OUT_DIR/open-r63-TAG-windows-x64.zip, with one folder of the same name inside. Build the binary
-# first, with SDL3 linked in:
+# Checks the two programs of a release, the engine (rs3) and the launcher (open-r63), and packs them:
+# OUT_DIR/open-r63-TAG-linux-x64.tar.gz or OUT_DIR/open-r63-TAG-windows-x64.zip, with one folder of
+# the same name inside. Build them first, with SDL3 linked in; BUILD_DIR is where cargo puts them:
 #
-#   cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+#   cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled \
 #     [--target x86_64-pc-windows-gnu]
 #
-# It fails when TAG is not `v` + the version in crates/rs3-tools/Cargo.toml, when the binary needs
-# a library the player may not have, or when a licence text is missing. The Linux binary
+# It fails when TAG is not `v` + the version in crates/rs3-tools/Cargo.toml, when a program needs
+# a library the player may not have, or when a licence text is missing. The Linux programs
 # may need glibc 2.35 at most; RS3_MAX_GLIBC raises that for a trial build on a newer system (do
 # not publish one). Needs objdump, cargo, rustc and python3.
 #
@@ -34,8 +34,8 @@ die() {
   exit 1
 }
 
-[ $# -eq 4 ] || die "usage: package.sh linux-x64|windows-x64 TAG BINARY OUT_DIR"
-platform=$1 tag=$2 binary=$3 out=$4
+[ $# -eq 4 ] || die "usage: package.sh linux-x64|windows-x64 TAG BUILD_DIR OUT_DIR"
+platform=$1 tag=$2 build=$3 out=$4
 root=$(cd "$(dirname "$0")/../.." && pwd)
 max_glibc=${RS3_MAX_GLIBC:-2.35}
 
@@ -43,41 +43,54 @@ max_glibc=${RS3_MAX_GLIBC:-2.35}
 linux_libraries='ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1
   libgcc_s.so.1 libasound.so.2'
 # DLLs that every Windows 10 and 11 ships.
-windows_libraries='advapi32.dll api-ms-win-core-synch-l1-2-0.dll api-ms-win-core-winrt-error-l1-1-0.dll
-  bcrypt.dll bcryptprimitives.dll combase.dll dwmapi.dll dxgi.dll gdi32.dll imm32.dll kernel32.dll
-  mmdevapi.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll
-  setupapi.dll shell32.dll user32.dll userenv.dll uxtheme.dll version.dll winmm.dll ws2_32.dll'
+windows_libraries='advapi32.dll api-ms-win-core-path-l1-1-0.dll api-ms-win-core-synch-l1-2-0.dll
+  api-ms-win-core-winrt-error-l1-1-0.dll bcrypt.dll bcryptprimitives.dll cfgmgr32.dll combase.dll
+  comctl32.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll imm32.dll kernel32.dll mmdevapi.dll
+  msvcrt.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll setupapi.dll
+  shell32.dll shlwapi.dll uiautomationcore.dll user32.dll userenv.dll uxtheme.dll version.dll
+  winmm.dll ws2_32.dll'
 
 case $platform in
-linux-x64) target=x86_64-unknown-linux-gnu format=elf64-x86-64 allowed=$linux_libraries ;;
-windows-x64) target=x86_64-pc-windows-gnu format=pei-x86-64 allowed=$windows_libraries ;;
+linux-x64) target=x86_64-unknown-linux-gnu format=elf64-x86-64 allowed=$linux_libraries exe= ;;
+windows-x64) target=x86_64-pc-windows-gnu format=pei-x86-64 allowed=$windows_libraries exe=.exe ;;
 *) die "unknown platform '$platform' (linux-x64 or windows-x64)" ;;
 esac
 "$root/tools/release/version.sh" "$tag" >/dev/null
-[ -f "$binary" ] || die "no binary at $binary"
+programs=("rs3$exe" "open-r63$exe")
 
-headers=$(LC_ALL=C objdump -p "$binary") || die "objdump cannot read $binary"
-grep -Eq "file format $format\$" <<<"$headers" || die "$binary is not in the $format format"
-if [ "$platform" = linux-x64 ]; then
-  libraries=$(awk '$1 == "NEEDED" { print $2 }' <<<"$headers")
-  if grep -Eq '^ *(RPATH|RUNPATH) ' <<<"$headers"; then
-    die "$binary has a library search path (rpath) from the build machine"
+check() {
+  local binary=$1 headers libraries library kind
+  [ -f "$binary" ] || die "no program at $binary"
+  headers=$(LC_ALL=C objdump -p "$binary") || die "objdump cannot read $binary"
+  grep -Eq "file format $format\$" <<<"$headers" || die "$binary is not in the $format format"
+  if [ "$platform" = linux-x64 ]; then
+    libraries=$(awk '$1 == "NEEDED" { print $2 }' <<<"$headers")
+    if grep -Eq '^ *(RPATH|RUNPATH) ' <<<"$headers"; then
+      die "$binary has a library search path (rpath) from the build machine"
+    fi
+    "$root/tools/check-glibc.sh" "$binary" "$max_glibc"
+    # SDL built without the libudev headers compiles, but never sees the Steam Controller.
+    grep -aq 'libudev\.so\.1' "$binary" || die "$binary has no Steam Controller support (SDL3 built without libudev-dev?)"
+  else
+    libraries=$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$headers" | tr '[:upper:]' '[:lower:]')
+    # The launcher must not open a terminal window, and the messages of rs3 belong in one.
+    kind=$(awk '$1 == "Subsystem" { print $2 + 0 }' <<<"$headers")
+    case $binary in
+    */open-r63.exe) [ "$kind" = 2 ] || die "$binary is not a window program" ;;
+    *) [ "$kind" = 3 ] || die "$binary is not a terminal program" ;;
+    esac
   fi
-  "$root/tools/check-glibc.sh" "$binary" "$max_glibc"
-  if [ "$max_glibc" != 2.35 ]; then
-    echo "package.sh: warning: the glibc limit is $max_glibc, not 2.35: a trial build, not for publishing" >&2
-  fi
-  # SDL built without the libudev headers compiles, but never sees the Steam Controller.
-  grep -aq 'libudev\.so\.1' "$binary" || die "$binary has no Steam Controller support (SDL3 built without libudev-dev?)"
-else
-  libraries=$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$headers" | tr '[:upper:]' '[:lower:]')
+  [ -n "$libraries" ] || die "$binary lists no libraries"
+  for library in $libraries; do
+    grep -Fqxi "$library" <<<"$(tr -s '[:space:]' '\n' <<<"$allowed")" ||
+      die "$binary needs $library, which players may not have"
+  done
+  echo "libraries of ${binary##*/}: $(sort -u <<<"$libraries" | tr '\n' ' ')"
+}
+for program in "${programs[@]}"; do check "$build/$program"; done
+if [ "$platform" = linux-x64 ] && [ "$max_glibc" != 2.35 ]; then
+  echo "package.sh: warning: the glibc limit is $max_glibc, not 2.35: a trial build, not for publishing" >&2
 fi
-[ -n "$libraries" ] || die "$binary lists no libraries"
-for library in $libraries; do
-  grep -Fqxi "$library" <<<"$(tr -s '[:space:]' '\n' <<<"$allowed")" ||
-    die "$binary needs $library, which players may not have"
-done
-echo "libraries: $(sort -u <<<"$libraries" | tr '\n' ' ')"
 
 name=open-r63-$tag-$platform
 work=$(mktemp -d)
@@ -91,6 +104,8 @@ put_crlf() { sed "s/@TAG@/$tag/g; s/\r*\$/\r/" "$root/$1" >"$work/$name/$2" && c
 
 put LICENSE LICENSE
 put CREDITS.md CREDITS.md
+put crates/rs3-launcher/fonts/LICENSE LICENSE-fonts.txt
+for program in "${programs[@]}"; do install -m 755 "$build/$program" "$work/$name/$program"; done
 for f in SmartTarget.u SmartTarget.int ECTFix.u; do
   put "data/prebuilt/$f" "mods/$f"
 done
@@ -101,12 +116,12 @@ sdl_notices=$root/tools/release/licenses/sdl3-src-$sdl-notices.txt
 notices=(--extra "Notices inside SDL's source files=$sdl_notices"
   --rust-notices "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
 if [ "$platform" = linux-x64 ]; then
-  install -m 755 "$binary" "$work/$name/rs3"
   sed "s/@TAG@/$tag/g" "$root/tools/release/README-linux.txt" >"$work/$name/README.txt"
   chmod 644 "$work/$name/README.txt"
   put tools/udev/70-rs3-steam-controller.rules 70-rs3-steam-controller.rules
+  put tools/release/open-r63.desktop open-r63.desktop
+  put tools/release/open-r63.svg open-r63.svg
 else
-  install -m 755 "$binary" "$work/$name/rs3.exe"
   put_crlf tools/release/README-windows.txt README.txt
   put_crlf tools/windows/play.bat play.bat
 fi
@@ -173,7 +188,9 @@ if [ -z "$rust" ]; then
   rust_commit=$(sed -n 's/^commit-hash: //p' <<<"$about")
   [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $rust_commit =~ ^[0-9a-f]{40}$ ]] || unread "the Rust version" RUST_SOURCE
   # The standard library leaves the commit it was built from in the program.
-  grep -aqF "/rustc/$rust_commit/" "$binary" || die "$binary was not built with this rustc ($release)"
+  for program in "${programs[@]}"; do
+    grep -aqF "/rustc/$rust_commit/" "$build/$program" || die "$program was not built with this rustc ($release)"
+  done
   rust="Rust $release, commit $rust_commit
       https://github.com/rust-lang/rust/tree/$release
       https://static.rust-lang.org/dist/rustc-$release-src.tar.xz"

@@ -440,8 +440,8 @@ found`).
 draft pre-release; a manual run only keeps the files as artifacts. The tag must be `v` + the version
 of `crates/rs3-tools`. The same steps by hand:
 
-    cargo build --release --locked -p rs3-tools --features steam-controller-bundled
-    tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release/rs3 dist
+    cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled
+    tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release dist
 
 `package.sh` allows glibc 2.35 at most, so a build from a newer system is refused; the workflow
 builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through.
@@ -449,9 +449,12 @@ builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive
 For Windows (needs the mingw-w64 C and C++ compilers):
 
     export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-    cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+    cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled \
       --target x86_64-pc-windows-gnu
-    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release/rs3.exe dist
+    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release dist
+
+Both programs go into the archive: the engine (`rs3`) and the launcher (`open-r63`), which starts the
+`rs3` beside it. `package.sh` checks that `open-r63.exe` is a window program and `rs3.exe` a terminal one.
 
 The compilers link parts of their runtime libraries into the program, so `package.sh` adds the notices
 of those libraries. It reads them where Debian and Ubuntu keep them and fails when one is missing. On
@@ -469,8 +472,8 @@ Before the first tag is pushed, add a tag ruleset for `v*` in the repository set
 updates and deletions. The workflow compares the tag with the built commit only when it makes the
 draft, so without the ruleset the tag could still move before the draft is published.
 
-`package.sh` checks the tag against the source's version, but it does not run the binary, so it cannot
-tell whether the binary has that version. The workflow's start checks do that. Do not publish an
+`package.sh` checks the tag against the source's version, but it does not run the programs, so it cannot
+tell whether they have that version. The workflow's start checks do that. Do not publish an
 archive built by hand: the program holds the folder paths of the machine that built it. Publish the
 workflow's files.
 

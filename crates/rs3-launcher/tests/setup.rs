@@ -2,7 +2,7 @@
 //! its real work behind it, but no window.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -87,6 +87,8 @@ impl Player {
     fn new(from: Input) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        // Windows puts this before the path, and the launcher's list does not.
+        let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
         let steam = root.join("Steam");
         let game = steam.join("steamapps/common/Rainbow Six 3 Gold");
         for (path, bytes) in [
@@ -785,9 +787,13 @@ fn go_to(p: &mut Player, dir: &Path) {
     while p.view().pairs.row_data(0).unwrap().value != "Your drives" {
         p.act(Act::Left);
     }
-    p.press("The whole system");
-    for part in dir.iter().skip(1) {
-        let part = part.to_string_lossy();
+    let mut parts = dir.components().peekable();
+    match parts.next_if(|c| matches!(c, Component::Prefix(_))) {
+        Some(drive) => p.press(&format!("Drive {}", drive.as_os_str().to_string_lossy())),
+        None => p.press("The whole system"),
+    }
+    for part in parts.skip(1) {
+        let part = part.as_os_str().to_string_lossy();
         while focused(&p.state) != part {
             p.act(Act::Down);
             let at = p.state.focus().area;

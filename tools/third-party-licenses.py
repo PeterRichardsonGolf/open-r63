@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes THIRD-PARTY-LICENSES.txt: the licences of everything linked into a release binary.
+"""Writes THIRD-PARTY-LICENSES.txt: the licences of everything linked into the two programs of a
+release, rs3 and open-r63.
 
 The crates come from `cargo metadata` (their folders and licences) and `cargo tree` (which of them
 this target and these features really link in). Crates used only by tests, build scripts and
@@ -25,7 +26,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXTS = os.path.join(ROOT, "tools", "release", "licenses")
-PACKAGE = "rs3-tools"
+# The packages of the two programs.
+PACKAGES = ("rs3-tools", "rs3-launcher")
 # Build dependencies whose code ends up in the binary.
 LINKED_BUILD_DEPS = {"sdl3-src"}
 # Slint offers a choice of licences: we use it under this one, and its text alone is copied.
@@ -60,14 +62,14 @@ def is_linked_dep(dep, by_id):
     return None in kinds or ("build" in kinds and package["name"] in LINKED_BUILD_DEPS)
 
 
-def select(metadata, tree):
-    """The packages linked into PACKAGE, sorted by name and version."""
+def select(metadata, tree, program=PACKAGES[0]):
+    """The packages linked into `program`, sorted by name and version."""
     by_id = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     names = linked_names(tree)
-    todo = [p["id"] for p in metadata["packages"] if p["name"] == PACKAGE and p["source"] is None]
+    todo = [p["id"] for p in metadata["packages"] if p["name"] == program and p["source"] is None]
     if not todo:
-        raise LicenceError(f"{PACKAGE} is not in the cargo metadata")
+        raise LicenceError(f"{program} is not in the cargo metadata")
     seen = set()
     while todo:
         at = todo.pop()
@@ -216,16 +218,16 @@ def render(packages, texts, rust_notices=None, extras=()):
         "Third-party licences",
         "====================",
         "",
-        "The rs3 program contains code from the projects below. Each entry names the numbered licence",
-        "texts that apply to it; the texts follow the lists. Where an entry offers a choice of licences,",
-        "any one of them may be used.",
+        "The programs rs3 and open-r63 contain code from the projects below. Each entry names the numbered",
+        "licence texts that apply to it; the texts follow the lists. Where an entry offers a choice of",
+        "licences, any one of them may be used.",
         "",
         "Rust crates (SDL's own code is in sdl3-src)",
         "-------------------------------------------",
         *crates,
     ]
     if ported:
-        out += ["", "Code ported from other projects (see CREDITS.md)", "-" * 48, *ported]
+        out += ["", "Code and fonts from other projects (see CREDITS.md)", "-" * 51, *ported]
     for title, path in extras:
         out += ["", title, "-" * len(title), f"text {pool.add(read(path))}"]
     if rust_notices:
@@ -244,24 +246,27 @@ def cargo(*args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Collect the licences of everything linked into rs3.")
+    ap = argparse.ArgumentParser(description="Collect the licences of everything linked into rs3 and open-r63.")
     ap.add_argument("--target", required=True)
     ap.add_argument("--features", default="")
     ap.add_argument("--out", required=True)
     ap.add_argument("--rust-notices", help="the toolchain's share/doc/rust/COPYRIGHT-library.html")
     ap.add_argument("--extra", action="append", default=[], metavar="TITLE=FILE")
     args = ap.parse_args(argv)
-    manifest = ["--manifest-path", os.path.join("crates", PACKAGE, "Cargo.toml")]
-    options = [*manifest, "--locked", "--features", args.features]
     try:
         extras = [tuple(e.split("=", 1)) for e in args.extra]
         if any(len(e) != 2 for e in extras):
             raise LicenceError("--extra needs TITLE=FILE")
-        metadata = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", args.target, *options))
-        tree = cargo(
-            "tree", "--target", args.target, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}", *options
-        )
-        packages = select(metadata, tree)
+        found = {}
+        for program in PACKAGES:
+            manifest = os.path.join("crates", program, "Cargo.toml")
+            options = ["--manifest-path", manifest, "--locked", "--features", args.features]
+            metadata = cargo("metadata", "--format-version", "1", "--filter-platform", args.target, *options)
+            tree = cargo(
+                "tree", "--target", args.target, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}", *options
+            )
+            found.update((p["id"], p) for p in select(json.loads(metadata), tree, program))
+        packages = sorted(found.values(), key=lambda p: (p["name"], p["version"]))
         text = render(packages, TEXTS, args.rust_notices, extras)
     except (LicenceError, OSError, subprocess.CalledProcessError) as e:
         print(f"third-party-licenses: {e}", file=sys.stderr)

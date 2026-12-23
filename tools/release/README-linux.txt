@@ -12,19 +12,29 @@ You need
 - A graphics driver with Vulkan.
 - The ALSA library, libasound.so.2. Most desktop systems have it. If rs3 says it is missing, install
   the package libasound2 or libasound2t64 (Debian, Ubuntu) or alsa-lib (Fedora, Arch).
+- For the launcher's window: a desktop with X11 or Wayland.
 
 Start
 -----
-1. Unpack the archive anywhere except inside the game folder.
-2. Open a terminal in the unpacked folder and run setup once:
+1. Unpack the archive anywhere except inside the game folder. Keep its files together.
+2. Start open-r63, the launcher: with a double click, or in a terminal with ./open-r63
+3. The first time it sets the game up: it looks for it in your Steam libraries, or you pick the
+   folder that holds System and Maps. Your game folder is only read, never changed.
+4. Pick a mod profile and press PLAY.
 
-       ./rs3 setup
+To have the launcher in your desktop's menu, open a terminal in the unpacked folder and run this
+(again if you move the folder):
 
-   It looks for the game in your Steam libraries. If it finds none, it asks for the folder that
-   holds System and Maps. Your game folder is only read, never changed.
-3. Play:
+    mkdir -p "$HOME/.local/share/applications"
+    sed "s|^Exec=.*|Exec=\"$PWD/open-r63\"|; s|^Icon=.*|Icon=$PWD/open-r63.svg|" \
+        open-r63.desktop > "$HOME/.local/share/applications/open-r63.desktop"
 
-       ./rs3 play
+Without the launcher
+--------------------
+Everything also works in a terminal opened in the unpacked folder. Run setup once, then play:
+
+    ./rs3 setup
+    ./rs3 play
 
 Run ./rs3 setup again after you add mods or Steam updates the game. ./rs3 play --help lists the
 options, for example --window 1600x1200. Online play is not built yet.
@@ -60,7 +70,8 @@ in $RS3_DATA_DIR):
 
     overlay/Save                     saves of the plain game
     overlays/<profile>/Save          saves of a mod profile
-    settings.toml                    your settings, if you make one
+    settings.toml                    your settings, once you change one
+    launcher.log                     what the launcher did, for a bug report
 
 Keep that folder when you change to a newer Open-R63. To remove Open-R63, delete the unpacked
 folder, and that folder too if you do not want the saves.
@@ -74,7 +85,7 @@ Your user must be allowed to open the controller. Install the rule in this folde
     sudo udevadm trigger
 
 Then unplug the controller and plug it in again. Turn Steam Input off for the game. Other
-controllers are not supported yet.
+controllers work in the launcher's window, but not in the game yet.
 
 Source code
 -----------
@@ -86,5 +97,7 @@ Help and licences
 -----------------
 Bug reports: https://github.com/PeterRichardsonGolf/open-r63/issues
 Open-R63 is free software under the GPL, version 3 or later: see LICENSE. CREDITS.md and
-THIRD-PARTY-LICENSES.txt name the projects it builds on.
+THIRD-PARTY-LICENSES.txt name the projects it builds on. The launcher's window is made with Slint
+(https://slint.dev), used under the GPL, version 3, so the program open-r63 as a whole is under
+version 3. LICENSE-fonts.txt is the licence of its fonts.
 Not affiliated with or endorsed by Ubisoft or Red Storm Entertainment.

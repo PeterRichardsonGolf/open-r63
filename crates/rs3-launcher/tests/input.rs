@@ -17,6 +17,12 @@ use setup_states::setup_state;
 mod page_states;
 use page_states::page_state;
 
+/// A whole path on this system.
+const GAME: &str = if cfg!(windows) {
+    "C:/games/rs3"
+} else {
+    "/games/rs3"
+};
 const XBOX: PadNow = PadNow {
     kind: PadKind::Other,
     game_supports: false,
@@ -39,7 +45,7 @@ fn facts() -> Facts {
     };
     Facts {
         set_up: true,
-        game_dir: "/games/rs3".into(),
+        game_dir: GAME.into(),
         profiles: [VANILLA, "Iron Wrath", "Zombies"].map(profile).into(),
         last_profile: Some("Iron Wrath".into()),
         vanilla_ready: true,
@@ -200,6 +206,7 @@ fn not_set_up() -> State {
 /// the same, and what comes of it.
 #[test]
 fn every_row_of_the_pad_and_keyboard_tables() {
+    let check = format!("Setup Setup(1, Check({GAME:?}))").leak();
     use Btn::{DDown, DLeft, DRight, DUp, East, LShoulder, North, RShoulder, South, Start, West};
     let backtab = || Keys(Key::Backtab.into(), true, true);
     let tab = || Keys(Key::Tab.into(), true, false);
@@ -304,7 +311,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             changed,
             North,
             vec![key(Key::F5)],
-            "Setup Setup(1, Check(\"/games/rs3\"))",
+            check,
         ),
         // Setup
         (

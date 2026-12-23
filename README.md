@@ -2,7 +2,7 @@
 
 Open-R63 is an open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with Windows and macOS planned.
 
-It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten over time. No game code is included here, and your install is left untouched. The program is called `rs3`.
+It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
 ## Status
 
@@ -54,7 +54,9 @@ There is no download yet: today you build Open-R63 from source (next section). W
 cargo build --release
 ```
 
-The binary is `target/release/rs3`. The commands below assume you are in the repository folder and that `rs3` is `target/release/rs3`.
+The programs are `target/release/open-r63` and `target/release/rs3`. Keep them in one folder: the launcher starts the `rs3` beside it.
+
+**The launcher:** `target/release/open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Everything it does also works in a terminal, as follows. The commands below assume you are in the repository folder and that `rs3` is `target/release/rs3`.
 
 **Run.** First run setup once, then play:
 
@@ -88,7 +90,7 @@ Your mod profiles are not changed either way. The two mods live in `mods/smart-t
 **Steam Controller** (optional, needs SDL3):
 
 ```sh
-cargo build --release --features steam-controller
+cargo build --release -p rs3-tools -p rs3-launcher --features steam-controller
 target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoomed
 ```
 
