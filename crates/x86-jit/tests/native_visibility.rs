@@ -144,8 +144,6 @@ fn a_trapped_cpuid_at_the_end_of_the_mapped_code_is_answered() {
 #[test]
 fn a_trapped_rdtsc_at_the_end_of_the_mapped_code_is_answered() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // The clock's first read calibrates it with `cpuid`: not inside the trap.
-    x86_jit::guest_ns_peek();
     ends_the_mapped_code([0x0F, 0x31], NativeOptions { virtual_tsc: true, ..Default::default() });
 }
 
