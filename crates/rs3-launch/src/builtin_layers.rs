@@ -85,6 +85,22 @@ fn cannot_read(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display()))
 }
 
+/// The bytes of the regular file at `path` (or that a link there leads to). Anything else is not
+/// opened: a pipe with no writer, or a device, could keep the start waiting for ever.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    if std::fs::metadata(path)?.is_file() {
+        std::fs::read(path)
+    } else {
+        Err(io::Error::other("not a regular file"))
+    }
+}
+
+/// [`read_file`] as text.
+fn read_text(path: &Path) -> io::Result<String> {
+    String::from_utf8(read_file(path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error()))
+}
+
 /// Writes `path` whole or not at all: another copy of the program may be reading it.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -197,8 +213,7 @@ impl BuiltIn {
     fn on_disk_is(&self, dir: &Path, prints: &[u64]) -> bool {
         prints.len() == self.files.len()
             && self.files.iter().zip(prints).all(|((name, _), print)| {
-                std::fs::read(dir.join("system").join(name))
-                    .is_ok_and(|b| fingerprint(&b) == *print)
+                read_file(&dir.join("system").join(name)).is_ok_and(|b| fingerprint(&b) == *print)
             })
     }
 
@@ -227,7 +242,7 @@ impl BuiltIn {
         let Some(file) = self.on_disk_as(dir, name) else {
             return Ok(None);
         };
-        match std::fs::read(&file) {
+        match read_file(&file) {
             Ok(bytes) => Ok(Some(fingerprint(&bytes))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(cannot_read(&file, e)),
@@ -267,7 +282,7 @@ impl BuiltIn {
 
     /// What a start has to write.
     fn due(&self, dir: &Path) -> io::Result<Due> {
-        let text = match std::fs::read_to_string(dir.join(STAMP_FILE)) {
+        let text = match read_text(&dir.join(STAMP_FILE)) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Not a layer yet: no folder, or what a first write left that was stopped before its stamp.
@@ -303,7 +318,7 @@ impl BuiltIn {
     /// Whether the layer is the player's own copy: other files than its stamp says, or none of our stamps on
     /// files that are not a release's. Not when one of them cannot be read.
     fn is_the_players(&self, dir: &Path) -> bool {
-        match std::fs::read_to_string(dir.join(STAMP_FILE)) {
+        match read_text(&dir.join(STAMP_FILE)) {
             Ok(text) => match self.read_stamp(&text) {
                 None => self.can_be_read(dir).is_ok(),
                 Some(stamp) => {
@@ -365,7 +380,7 @@ impl BuiltIn {
             Due::Missing => {
                 // Not up to date: the changed file stays, so the stamp keeps its version and the fingerprints
                 // of what is not written.
-                let text = std::fs::read_to_string(dir.join(STAMP_FILE))?;
+                let text = read_text(&dir.join(STAMP_FILE))?;
                 let mut stamp = self.read_stamp(&text).ok_or(io::ErrorKind::InvalidData)?;
                 for ((name, bytes), prints) in self.files.iter().zip(&mut stamp.prints) {
                     if self.on_disk_as(&dir, name).is_none() {
@@ -1283,6 +1298,51 @@ mod tests {
                 assert!(b.is_the_players(&dir), "{}: {stamp:?}", b.layer);
                 assert_eq!(fs::read(&package).unwrap(), b"his own build");
             }
+        }
+    }
+
+    /// A named pipe without a writer in place of a file: opening it would wait for ever. It counts as a file
+    /// that cannot be read, whatever the stamp says.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_a_layer_does_not_hold_up_the_start() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // A thread of its own: with the fault it never comes back.
+        std::thread::spawn(move || {
+            let b = &SMART_TARGET;
+            for file in ["system/SmartTarget.u", "system/SmartTarget.int", STAMP_FILE] {
+                for stamp in [BY_HAND.to_string(), b.stamp(), String::new()] {
+                    let d = tempfile::tempdir().unwrap();
+                    b.ensure(d.path()).unwrap();
+                    let dir = b.dir(d.path());
+                    fs::write(dir.join("system").join(b.package), "his own build").unwrap();
+                    if stamp.is_empty() {
+                        fs::remove_file(dir.join(STAMP_FILE)).unwrap();
+                    } else {
+                        fs::write(dir.join(STAMP_FILE), &stamp).unwrap();
+                    }
+                    let pipe = dir.join(file);
+                    let _ = fs::remove_file(&pipe);
+                    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+                    assert!(made.unwrap().success());
+                    let e = ensure_layers(d.path()).unwrap_err().to_string();
+                    let players = b.is_the_players(&dir);
+                    let usable = b.is_usable(&dir, true);
+                    tx.send((file, stamp, pipe, e, players, usable)).unwrap();
+                }
+            }
+        });
+        for _ in 0..9 {
+            let (file, stamp, pipe, e, players, usable) = rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the start waits for a pipe");
+            let case = format!("{file} {stamp:?}");
+            assert!(
+                e.contains(&format!("cannot read {}", pipe.display())),
+                "{case}: {e}"
+            );
+            assert!(!players, "{case}");
+            assert_eq!(usable, file != "system/SmartTarget.u", "{case}");
         }
     }
 

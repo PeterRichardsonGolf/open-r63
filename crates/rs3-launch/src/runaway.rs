@@ -114,7 +114,7 @@ pub fn asked(value: Option<&str>) -> Result<Option<u32>, String> {
 
 /// Writes `limit` with `write` at each of `places`. When one fails, [`STOCK`] goes back there too, as
 /// a write can fail after its copy (the page's protection is given back last), and in all places before
-/// it. The error names those that do not read [`STOCK`] then.
+/// it. The error names those that do not read [`STOCK`] then, and those that do but whose write failed.
 fn write_all(
     m: &mut Machine,
     places: &[u32],
@@ -125,17 +125,28 @@ fn write_all(
         let Err(e) = write(m, at, limit) else {
             continue;
         };
-        let mut left = String::new();
+        let (mut left, mut open) = (String::new(), String::new());
         for &at in &places[..=k] {
-            let _ = write(m, at, STOCK);
+            let back = write(m, at, STOCK);
             if m.mem().read_u32(at) != Ok(STOCK) {
                 left.push_str(&format!(" {at:#x}"));
+            } else if let Err(e) = back {
+                open.push_str(&format!(" {at:#x} ({e})"));
             }
         }
-        return Err(match left.is_empty() {
-            true => e.into(),
-            false => ExecError::Host(format!("{e}; 1.60's limit could not be put back at{left}")),
-        });
+        if left.is_empty() && open.is_empty() {
+            return Err(e.into());
+        }
+        let mut why = e.to_string();
+        if !left.is_empty() {
+            why.push_str(&format!("; 1.60's limit could not be put back at{left}"));
+        }
+        if !open.is_empty() {
+            why.push_str(&format!(
+                "; 1.60's limit is back, but the page may have kept another protection at{open}"
+            ));
+        }
+        return Err(ExecError::Host(why));
     }
     Ok(())
 }
@@ -241,5 +252,24 @@ mod tests {
         .to_string();
         assert_eq!(numbers(&m), [LIMIT, STOCK, STOCK]);
         assert!(e.ends_with("could not be put back at 0x10000"), "{e}");
+    }
+
+    /// The number is back everywhere, but the second page's protection is not: the error says where.
+    #[test]
+    fn a_page_that_keeps_another_protection_is_named() {
+        let mut m = machine();
+        let e = write_all(&mut m, &PLACES, LIMIT, |m, at, v| {
+            m.mem_mut().write_u32(at, v)?;
+            match at {
+                0x1_0004 => Err(MemError::Os("protection".into())),
+                _ => Ok(()),
+            }
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(numbers(&m), [STOCK; 3]);
+        assert!(!e.contains("could not be put back"), "{e}");
+        assert!(e.contains("another protection at 0x10004 ("), "{e}");
+        assert!(!e.contains("0x10000"), "{e}");
     }
 }

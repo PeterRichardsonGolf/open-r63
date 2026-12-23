@@ -152,9 +152,28 @@ struct Stock {
     swapped: (u32, u32, u32, Option<u32>),
     /// The actor whose batched skin was replaced: itself, its entries before the collection and after.
     reskinned: (u32, u32, Option<u32>),
-    /// Each other actor that had entries before all that: itself, and its batches then and at the end.
-    others: Vec<(u32, Vec<u32>, Vec<u32>)>,
+    /// How many other actors had entries, before the new mesh and before the collection.
+    others: Vec<usize>,
+    /// Those of them whose entries were not the same right after it: itself, before and after.
+    changed: Vec<(u32, Vec<u32>, Vec<u32>)>,
     stats: Option<staticbatch::Stats>,
+}
+
+impl Stock {
+    /// Runs `f`, and notes which of `actors` have other entries right after it. No frame is drawn in
+    /// between: the engine itself empties the entries of an actor a dynamic light reaches.
+    fn watch(&mut self, m: &mut Machine, actors: &[u32], f: impl FnOnce(&mut Machine)) {
+        let entries = |m: &Machine, a: u32| heads(m, a + BATCHES, ENTRY);
+        let before: Vec<_> = actors.iter().map(|&a| (a, entries(m, a))).collect();
+        f(m);
+        self.others.push(actors.len());
+        for (a, old) in before {
+            let new = entries(m, a);
+            if new != old {
+                self.changed.push((a, old, new));
+            }
+        }
+    }
 }
 
 /// Without a mod: an actor given a mesh with more sections than its own has no old entries left while
@@ -199,17 +218,17 @@ fn only_the_actors_with_stale_entries_lose_them() {
                 with_a_batched_skin(m, &all).expect("an actor with a batched skin");
             let one = |a: &&u32| **a != skinned && word(m, **a + BATCHES + 4) == 1;
             let small = *all.iter().find(one).expect("an actor with one section");
-            let others = all.iter().filter(|&&a| a != small && a != skinned);
-            s.others = others
-                .map(|&a| (a, heads(m, a + BATCHES, ENTRY), Vec::new()))
-                .collect();
+            let mut others = all;
+            others.retain(|&a| a != small && a != skinned);
             s.swapped = (small, 1, word(m, mesh + SECTIONS + 4), None);
             s.reskinned = (skinned, word(m, skinned + BATCHES + 4), None);
             let engine = m.module_handle(Some("engine.dll")).unwrap();
             let set = m
                 .get_proc_address(engine, "?SetStaticMesh@AActor@@QAEXPAVUStaticMesh@@@Z")
                 .unwrap();
-            m.call_this(set, small, &[mesh]).unwrap();
+            s.watch(m, &others, |m| {
+                m.call_this(set, small, &[mesh]).unwrap();
+            });
             // No skin there: the mesh's own material.
             for at in skins {
                 m.mem_mut().write_u32(at, 0).unwrap();
@@ -220,22 +239,24 @@ fn only_the_actors_with_stale_entries_lose_them() {
         }
         if frame == 900 {
             s.reskinned.1 = word(m, s.reskinned.0 + BATCHES + 4);
-            assert_eq!(objects::exec(m, "OBJ GARBAGE"), Ok(1));
+            let mut others = batched(m, &r);
+            let (small, skinned) = (s.swapped.0, s.reskinned.0);
+            others.retain(|&a| a != small && a != skinned);
+            s.watch(m, &others, |m| {
+                assert_eq!(objects::exec(m, "OBJ GARBAGE"), Ok(1));
+            });
             s.reskinned.2 = Some(word(m, s.reskinned.0 + BATCHES + 4));
         }
         if frame == 980 {
             s.swapped.3 = Some(word(m, s.swapped.0 + BATCHES + 4));
-            for (a, _, after) in &mut s.others {
-                *after = heads(m, *a + BATCHES, ENTRY);
-            }
             s.stats = staticbatch::stats(m);
         }
     }));
     let out = play(cfg);
     let s = seen.lock().unwrap().clone();
-    let (swapped, reskinned, others) = (s.swapped, s.reskinned, s.others.len());
+    let (swapped, reskinned, others) = (s.swapped, s.reskinned, &s.others);
     eprintln!(
-        "{swapped:x?} {reskinned:x?}, {others} others, {:?}",
+        "{swapped:x?} {reskinned:x?}, {others:?} others, {:?}",
         s.stats
     );
     assert!(out.exit.is_ok(), "{:?}", out.exit);
@@ -255,10 +276,14 @@ fn only_the_actors_with_stale_entries_lose_them() {
         Some(0),
         "entries with the lost skin after a collection"
     );
-    let changed: Vec<_> = s.others.iter().filter(|(_, a, b)| a != b).collect();
     assert!(
-        others > 100 && changed.is_empty(),
-        "every other actor keeps its own entries: {changed:x?}"
+        others.len() == 2 && others.iter().all(|&n| n > 100),
+        "{others:?}"
+    );
+    assert!(
+        s.changed.is_empty(),
+        "every other actor keeps its own entries: {:x?}",
+        s.changed
     );
     let stats = s.stats.expect("the fix is on");
     assert_eq!((stats.mesh_swaps, stats.lost_materials), (1, 1));
