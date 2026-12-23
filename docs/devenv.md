@@ -1336,7 +1336,7 @@ Game log lines (`t=` is seconds since the order):
 - `[Breach] outcome ... outcome=<entered|flood_no_entry|breached|opened|peeked|held:<why>|failed:<why>|cancelled:<why>>`;
 - the doorway caption: while a flood has nobody through, the stock Clear still runs and the
   player stands in the doorway (lateral -24..152, depth -110..48) or within 64 uu of its near door node, from 1.5 s
-  into the flood and every 4 s: the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
+  into the flood and every 4 s (a `flood_no_entry` ends with "<label> stopped"): the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
   player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check also logs
   `[Cmd] caption fit size= text=<widest team word> w= box= ok=` (the caption box is 300 of 800 wide);
 - `[Breach] refused team= door= method= reason=<why>` plus `[Cmd] refused: <why>`; a started order also logs
@@ -1352,7 +1352,7 @@ Test scaffolding (`SmartTargetBreachTest`): `CmdBreachSetup_EX` (face the neares
 `CmdBreachZulu_EX` (next order on Zulu), `CmdKitCharge_EX`, `CmdKitFlash_EX`, `CmdKitGas_EX`,
 `CmdKitShotgun_EX` (press twice), `CmdPlayerThrow_EX`, `CmdLockDoor_EX`, `CmdKitStrip_EX`, `CmdBreachSetupToward_EX`,
 `CmdPlayerOnNode_EX`, `CmdPlayerAside_EX`, `CmdBreachOpenDoor_EX`, `CmdBreachCloseDoor_EX`, `CmdBreachKillWorker_EX`,
-`CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ...` and one line per AI
+`CmdBreachKillFront_EX`, `CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ...` and one line per AI
 member: state, weapon, gadget group).
 
 Any other team order stops a running breach order of that team first (`outcome=cancelled:order`): the team rose's
@@ -1368,18 +1368,29 @@ The door tap (the team key's tap on the pad, `F5`):
   method=TrapCheck lat= depth=`) and scans it for traps: `[Cmd] trap_check team= door= traps=`, the caption "no trap
   found" or "trap on the door". The door stays shut. The list's Check for Traps is the same order.
 - Second tap while the team stands there: Ease Open & Clear (`method=EaseClear`): Ease Open's steps, then the entry of
-  Peek & Clear (`ease`, `flood`, `outcome=entered`). A locked door is picked first, as Ease Open does.
+  Peek & Clear (`ease`, `flood`, `outcome=entered`). A locked door is picked first, as Ease Open does. A door that
+  stands ajar takes both taps too: the second eases it on from where it is.
+- With the player in the doorway (as above) at the second tap the door does not move: "Step out of the doorway" at once and
+  every 4 s (`[Breach] doorway player=<depth>,<lat> deg= secs=`). Once he is out the team goes on by itself
+  (`doorway_free waited=`); after 15 s the order ends (`outcome=held:doorway`, "Ease Open & Clear stopped" and the
+  stock "can't do that" voice) and the team stands stacked as before: the next tap is a second tap again. Defuse Trap asks
+  and waits the same way: `[Cmd] trap wait door= why=doorway`, `[Cmd] trap wait over door= why=<free|doorway|no_trap|order|
+  team_switch|...> secs=`.
 - A second tap during the check is remembered (`[Cmd] tap next door= order=EaseClear fast=<b>`) and goes out when the
-  check ends without a trap. A tap while Ease Open & Clear still picks or eases that door changes nothing
-  (`[Cmd] tap ignored door= running=EaseClear`). At a door with a known trap the team says so and holds; the front man steps
+  check ends without a trap; one that does not go out is said ("Ease Open & Clear dropped", `[Cmd] tap dropped door=
+  why=`; at a trap only the line, as the team has just told of the trap). A tap at that door while Ease Open & Clear runs,
+  to the end of the entry, changes nothing, also past 90 deg, where the game calls the door open and its own order would be
+  Close (`[Cmd] tap ignored door= running=EaseClear step= deg=`, the caption "Already going in" once). At a door with a known trap the team says so and holds; the front man steps
   back from the frame when the scan finds one (`approach ... as=step_back`), so the man who works the trap can pass.
-- Stacked is over with any other order to the team, a team switch, the team following or leaving, or a door that is no
-  longer shut: `[Cmd] stack forgotten door= by=<order|follow|team_action|team_left|team_switch|door_open>`. The next tap
+- Stacked is over with any other order to the team, a team switch, the team following or leaving, or a door that has
+  moved more than 10 deg since the check or stands open: `[Cmd] stack forgotten door= by=<order|follow|team_action|team_left|team_switch|door_open>`. The next tap
   is then a first tap.
 - The checks run on the breach orders' steps as `method=TrapCheck` and `method=StackCheck`, with outcomes `checked`,
   `trap`, `cancelled:<why>` and `failed:<why>`, and are counted in live.json's `breach` block. A cancelled one also logs
   `[Cmd] check cancelled door= by`, a failed one `[Cmd] stack_check door= method=none why=`. `failed:not_at_door`:
-  the front man never reached the side of the door, so nothing was done to it.
+  the front man never reached the side of the door, so nothing was done to it. A check that cannot start says why
+  ("<label>: <why>"). A look through a crack that is cancelled sets the leaf back (`[Breach] close deg= to= why=`), and a
+  trap first seen through the crack ends the check as `trap`.
 
 Doors: the list's Stack & Check scans for traps, then looks: the heartbeat sensor, else Peek's crack (25 deg, from the
 side of the door), look and close (`[Cmd] stack_check_close door= deg=`), also when the team is stacked already; a crack
