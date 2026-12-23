@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rs3_launch::names;
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::run::{Amount, Have, Preview, SetupError, SetupReport};
 use rs3_launch::setup::size_text;
@@ -1229,7 +1230,7 @@ impl Flow {
 
     fn ask_refresh(&mut self) {
         let of = |h: Have| self.look.profiles.iter().filter(move |p| p.have == h);
-        let names: Vec<String> = of(Have::Other).map(|p| p.name.clone()).collect();
+        let names: Vec<String> = of(Have::Other).map(|p| p.shown()).collect();
         let short = self.short_for_refresh();
         let mut buttons = vec![Action::Setup(Do::MakeNew), Action::Cancel];
         if short.is_none() {
@@ -1353,7 +1354,7 @@ impl Flow {
             .iter()
             .find(|p| p.layers.iter().any(|l| l == layer));
         match own {
-            Some(p) => p.name.clone(),
+            Some(p) => p.shown(),
             None if layer.is_empty() => "The copy".into(),
             None => "The shared part".into(),
         }
@@ -1366,7 +1367,7 @@ impl Flow {
             p.have == Have::Nothing && self.has_all(p)
         };
         let all = look.profiles.iter().filter(done);
-        all.map(|p| p.name.clone()).collect()
+        all.map(|p| p.shown()).collect()
     }
 
     /// All of the profile is copied: its own part and the part that several share. Which
@@ -2278,7 +2279,12 @@ impl Flow {
         let e = &self.error;
         let at = e.layer.as_deref().map(|l| self.layer_name(l));
         let at = at.map_or(String::new(), |n| format!(" at {n}"));
-        let names = &e.made;
+        let profiles = &self.current().profiles;
+        let shown = |name: &String| {
+            let p = profiles.iter().find(|p| p.name == *name);
+            p.map_or_else(|| names::shown(name, None), |p| p.shown())
+        };
+        let names: Vec<String> = e.made.iter().map(shown).collect();
         let kept = match &names[..] {
             [] => String::new(),
             [one] => format!(" {one} is copied and kept."),
@@ -2361,7 +2367,7 @@ impl Flow {
         };
         let mut rows = Vec::new();
         for p in &look.profiles {
-            let mut r = row(&p.name, p.amount);
+            let mut r = row(&p.shown(), p.amount);
             let there = match p.have {
                 Have::Nothing => "",
                 Have::Same => "you have it",
@@ -2570,7 +2576,7 @@ impl Flow {
                 Have::LeftOut => ("renamed or removed", false),
             };
             ui::TableRow {
-                name: p.name.as_str().into(),
+                name: p.shown().into(),
                 files: p.amount.files.to_string().into(),
                 size: short_size(p.amount.bytes).into(),
                 state: state.into(),

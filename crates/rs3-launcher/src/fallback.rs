@@ -64,10 +64,14 @@ pub fn reason(why: &str) -> String {
     end.map_or(why.into(), |i| format!("{before}{}", &rest[i + 2..]))
 }
 
-/// What the message box says when no window opens.
-pub fn no_window(why: &str, rs3: &Path, profile: Option<&str>) -> String {
+/// What the message box says when no window opens. `profile`: the name of its file, and the one to
+/// show.
+pub fn no_window(why: &str, rs3: &Path, profile: Option<(&str, &str)>) -> String {
     let rs3 = rs3.display();
-    let profile = profile.unwrap_or(crate::facts::VANILLA);
+    let (profile, start) = match profile {
+        Some((file, shown)) if file != crate::facts::VANILLA => (file, format!("Start {shown}")),
+        _ => (crate::facts::VANILLA, "Start the game".into()),
+    };
     // The library's own words for a system without a desktop, or without the libraries of one.
     let no_desktop = ["xlib", "X server", "DISPLAY"];
     let hint = if no_desktop.iter().any(|w| why.contains(w)) {
@@ -78,7 +82,7 @@ pub fn no_window(why: &str, rs3: &Path, profile: Option<&str>) -> String {
     let why = why.trim_end_matches('.');
     format!(
         "Open-R63 could not open its window: {why}.\n\n{hint} \
-         You can still play. Start the game from a terminal with:\n\n\"{rs3}\" play --profile \"{profile}\""
+         You can still play. {start} from a terminal with:\n\n\"{rs3}\" play --profile \"{profile}\""
     )
 }
 
@@ -111,10 +115,26 @@ mod tests {
 
     #[test]
     fn the_message_says_why_and_how_to_play() {
-        let text = no_window("no display", Path::new("/opt/rs3"), Some("Iron Wrath"));
+        let text = no_window(
+            "no display",
+            Path::new("/opt/rs3"),
+            Some(("Iron Wrath", "Iron Wrath")),
+        );
         assert!(text.contains("no display"));
         assert!(text.ends_with("\"/opt/rs3\" play --profile \"Iron Wrath\""));
         assert!(no_window("x", Path::new("rs3"), None).ends_with("\"vanilla\""));
+    }
+
+    /// The command needs the name of the file, and the player knows another one.
+    #[test]
+    fn the_message_says_the_name_that_players_know() {
+        let mod_profile = Some(("overhaul", "RvS: Community Edition"));
+        let text = no_window("no display", Path::new("rs3"), mod_profile);
+        assert!(
+            text.contains("Start RvS: Community Edition from a terminal"),
+            "{text}"
+        );
+        assert!(text.ends_with("play --profile \"overhaul\""), "{text}");
     }
 
     /// The window library names the place in its own source, on the computer that built it.

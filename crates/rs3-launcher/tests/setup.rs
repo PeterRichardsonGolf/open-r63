@@ -412,7 +412,7 @@ fn a_modded_game_goes_through_every_step() {
             names,
             [
                 "merc",
-                "zombies",
+                "Zombies",
                 "Shared by all profiles",
                 "Saves and key binds",
                 "Total"
@@ -488,7 +488,7 @@ fn the_mod_profiles_can_be_played_before_verify() {
         assert_eq!(p.state.screen, Screen::Home);
         let home = p.state.home();
         let row = home.rows.row_data(home.selected as usize).unwrap();
-        assert_eq!(row.name, "zombies");
+        assert_eq!(row.name, "Zombies");
         p.act(Act::Activate);
         assert_eq!(p.outside, ["Play(\"zombies\")"]);
     });
@@ -732,7 +732,7 @@ fn a_source_that_goes_away_in_the_middle() {
         let v = p.view();
         assert_eq!(
             v.box_text,
-            "Copy stopped at zombies: the folder it copies from can't be found any more. merc is \
+            "Copy stopped at Zombies: the folder it copies from can't be found any more. merc is \
              copied and kept."
         );
         assert_eq!(v.table.rows.row_data(1).unwrap().tag, "stopped");

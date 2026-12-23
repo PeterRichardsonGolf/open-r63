@@ -9,6 +9,7 @@ use rs3_launch::devenv::{can_choose_data_dir, local_date};
 use rs3_launch::launcher::profiles::Removed;
 use rs3_launch::launcher::{LastRun, last_played, log, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
+use rs3_launch::names;
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::{child_ci, free_space};
 use rs3_launch::setup::run::{Amount, stock_changed_since};
@@ -22,6 +23,10 @@ pub const VANILLA: &str = "vanilla";
 pub struct Profile {
     /// The name of its file.
     pub name: String,
+    /// The one in its file, see `ModProfile::title`.
+    pub own_title: Option<String>,
+    /// What it is called on the screen: [`Facts::name_profiles`] writes it.
+    pub shown: String,
     pub what: String,
     /// Where its files came from, when that is known.
     pub made: Option<String>,
@@ -66,11 +71,12 @@ pub enum Source {
 
 impl Profile {
     pub fn title(&self) -> &str {
-        if self.name == VANILLA {
-            "Vanilla"
-        } else {
-            &self.name
-        }
+        &self.shown
+    }
+
+    /// The small line under its name, where the page has one.
+    pub fn author(&self) -> Option<&'static str> {
+        names::author(&self.name, self.own_title.as_deref())
     }
 }
 
@@ -186,6 +192,22 @@ impl Facts {
         all.filter(|p| p.name != VANILLA).collect()
     }
 
+    /// Gives each profile the name that is shown for it. That depends on the others.
+    pub fn name_profiles(&mut self) {
+        let all = self.profiles.iter();
+        let all: Vec<_> = all.map(|p| (&*p.name, p.own_title.as_deref())).collect();
+        let shown = names::shown_in_list(&all);
+        for (p, shown) in self.profiles.iter_mut().zip(shown) {
+            p.shown = shown;
+        }
+    }
+
+    /// The name that is shown for this profile, also when it is not there (any more).
+    pub fn shown(&self, name: &str) -> String {
+        let there = self.profiles.iter().find(|p| p.name == name);
+        there.map_or_else(|| names::shown(name, None), |p| p.title().into())
+    }
+
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
         let names = ModProfile::list(data);
@@ -202,11 +224,12 @@ impl Facts {
         let Some(state) = SetupState::load(data) else {
             return facts;
         };
-        let profile = |name| Profile {
+        let profile = |name: String| Profile {
+            own_title: ModProfile::load(data, &name).ok().and_then(|p| p.title),
             name,
             ..Profile::default()
         };
-        Self {
+        let mut f = Self {
             set_up: !state.unfinished,
             game_missing: !state.game_dir.is_dir(),
             game_dir: state.game_dir,
@@ -216,7 +239,9 @@ impl Facts {
             update_check: state.update_check,
             unread: true,
             ..facts
-        }
+        };
+        f.name_profiles();
+        f
     }
 
     /// All of it. This reads the whole game folder's file list, so not for the window's thread.
@@ -226,6 +251,7 @@ impl Facts {
             return f;
         };
         f.profiles = f.profiles.iter().map(|p| profile(data, &p.name)).collect();
+        f.name_profiles();
         f.trouble = last_trouble(data);
         f.unread = false;
         f.removed = profiles::removed(data);
@@ -260,12 +286,12 @@ impl Facts {
     }
 }
 
-/// `Zombies` of `Mods/Zombies.mod`.
+/// What is shown for `Mods/Zombies.mod`.
 fn mod_name(rel: &str) -> Option<String> {
     let (folder, file) = rel.split_once('/')?;
     let (stem, ext) = file.rsplit_once('.')?;
     let is_mod = folder.eq_ignore_ascii_case("mods") && ext.eq_ignore_ascii_case("mod");
-    (is_mod && !stem.contains('/')).then(|| stem.to_string())
+    (is_mod && !stem.contains('/')).then(|| names::of_mod(stem))
 }
 
 /// The profile of the last run, when that ended before the main menu.
@@ -354,6 +380,8 @@ fn profile(data: &Path, name: &str) -> Profile {
     };
     Profile {
         name: name.into(),
+        own_title: p.title.clone(),
+        shown: String::new(),
         what,
         made,
         source,
@@ -404,6 +432,9 @@ fn count_files(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> usize {
 /// A layer's folder name in the player's words.
 pub(crate) fn layer_title(layer: &str) -> String {
     let name = layer.strip_prefix("steam-").unwrap_or(layer);
+    if let Some(known) = names::layer(name) {
+        return known;
+    }
     match name {
         "ce-base" => "Community Edition base".into(),
         "ect" => "Elite Counter-Terror".into(),
@@ -466,7 +497,7 @@ mod tests {
             panic!("{:?}", f.profiles)
         };
         assert_eq!((v.title(), v.plans, v.key_binds), ("Vanilla", 1, false));
-        assert_eq!((z.title(), z.plans, z.key_binds), ("zombies", 0, true));
+        assert_eq!((z.title(), z.plans, z.key_binds), ("Zombies", 0, true));
         assert_eq!(z.what, "Community Edition base + Zombies");
         let l = &z.layers[1];
         assert_eq!(
@@ -494,6 +525,22 @@ mod tests {
         assert_eq!(f.unused, (0, 0));
         put(d.path(), "mods/merc2/System/Merc2.u", "four");
         assert_eq!(Facts::load(d.path()).unused, (1, 4));
+    }
+
+    #[test]
+    fn a_mods_own_name_is_known_from_the_start() {
+        let d = data();
+        let mut p = ModProfile::load(d.path(), "zombies").unwrap();
+        p.name = "randomops".into();
+        p.title = Some("Random Ops".into());
+        p.layers = vec!["supplydrop".into(), "merc2 (pack)".into()];
+        p.save(d.path()).unwrap();
+        for f in [Facts::quick(d.path()), Facts::load(d.path())] {
+            let names: Vec<&str> = f.profiles.iter().map(Profile::title).collect();
+            assert_eq!(names, ["Vanilla", "Random Ops", "Zombies"], "{}", f.unread);
+        }
+        let what = &Facts::load(d.path()).profiles[1].what;
+        assert_eq!(what, "Supply Drops + Mercenaries 2 (pack)");
     }
 
     #[test]
@@ -536,7 +583,7 @@ mod tests {
         put(d.path(), "game/Mods/Merc2/readme.mod", "");
         let f = Facts::load(d.path());
         assert!(f.folder_changed);
-        assert_eq!(f.new_mods, ["Merc2"]);
+        assert_eq!(f.new_mods, ["Mercenaries 2"]);
         std::fs::remove_dir_all(d.path().join("game")).unwrap();
         assert!(Facts::load(d.path()).game_missing);
         assert!(!Facts::load(Path::new("nowhere")).set_up);

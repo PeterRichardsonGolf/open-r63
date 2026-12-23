@@ -489,7 +489,7 @@ fn resolve_overlay(
     }
 }
 
-/// `rs3 mods list`: one line per profile, `name  layers: a, b  mod: Keyword`.
+/// `rs3 mods list`: one line per profile, `Shown name  profile: name  layers: a, b  mod: Keyword`.
 pub fn mods_list() -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
     for line in mods_list_lines(&data) {
@@ -699,17 +699,31 @@ fn reseed_ini_report(
 }
 
 fn mods_list_lines(data: &std::path::Path) -> Vec<String> {
-    ModProfile::list(data)
-        .into_iter()
-        .map(|name| match ModProfile::load(data, &name) {
+    let names = ModProfile::list(data);
+    let all: Vec<_> = names.iter().map(|n| ModProfile::load(data, n)).collect();
+    let titles = all
+        .iter()
+        .map(|p| p.as_ref().ok().and_then(|p| p.title.as_deref()));
+    let titles: Vec<_> = names.iter().map(String::as_str).zip(titles).collect();
+    let shown = rs3_launch::names::shown_in_list(&titles);
+    let lines = names.iter().zip(shown).zip(all);
+    lines
+        .map(|((name, shown), profile)| match profile {
             Ok(p) => {
                 // Not our own script mods: every mod profile plays with those.
                 let ours = rs3_launch::builtin_layers::is_built_in;
                 let layers: Vec<String> = p.layers.into_iter().filter(|l| !ours(l)).collect();
-                let layers = if layers.is_empty() { "-".into() } else { layers.join(", ") };
-                format!("{name}  layers: {layers}  mod: {}", p.mod_keyword)
+                let layers = if layers.is_empty() {
+                    "-".into()
+                } else {
+                    layers.join(", ")
+                };
+                format!(
+                    "{shown}  profile: {name}  layers: {layers}  mod: {}",
+                    p.mod_keyword
+                )
             }
-            Err(e) => format!("{name}  ({e})"),
+            Err(e) => format!("{shown}  profile: {name}  ({e})"),
         })
         .collect()
 }
@@ -932,6 +946,7 @@ mod tests {
             hidden_gadgets: Vec::new(),
             features: None,
             made_by_setup: false,
+            title: None,
         }
         .save(d.path())
         .unwrap();
@@ -1014,12 +1029,23 @@ mod tests {
     #[test]
     fn mods_list_prints_one_line_per_profile() {
         let d = tempfile::tempdir().unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
-            .save(d.path())
-            .unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["a".into(), "b".into()],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(d.path())
+        .unwrap();
         assert_eq!(
             mods_list_lines(d.path()),
-            ["vanilla  layers: -  mod: RavenShield", "sd  layers: a, b  mod: SupplyDrop"]
+            [
+                "Vanilla  profile: vanilla  layers: -  mod: RavenShield",
+                "sd  profile: sd  layers: a, b  mod: SupplyDrop"
+            ]
         );
     }
 
@@ -1030,16 +1056,66 @@ mod tests {
             let layers = layers.into_iter().map(String::from).collect();
             ModProfile { name: name.into(), mod_keyword: "X".into(), layers, ..ModProfile::vanilla() }.save(d.path()).unwrap();
         }
-        assert_eq!(mods_list_lines(d.path())[1..], ["a  layers: pack  mod: X", "b  layers: -  mod: X"]);
+        assert_eq!(
+            mods_list_lines(d.path())[1..],
+            [
+                "a  profile: a  layers: pack  mod: X",
+                "b  profile: b  layers: -  mod: X"
+            ]
+        );
+    }
+
+    /// The name that players know, and the word for `--profile`.
+    #[test]
+    fn mods_list_says_both_names() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, title) in [
+            ("overhaul", None),
+            ("randomops", Some("Random Ops")),
+            ("Iron Wrath", None),
+            ("ironwrath", None),
+        ] {
+            let title = title.map(String::from);
+            ModProfile {
+                name: name.into(),
+                mod_keyword: "X".into(),
+                title,
+                ..ModProfile::vanilla()
+            }
+            .save(d.path())
+            .unwrap();
+        }
+        std::fs::write(d.path().join("mod-profiles/merc2.json"), "no profile").unwrap();
+        let all = mods_list_lines(d.path());
+        let starts = [
+            "Vanilla  profile: vanilla  layers",
+            "Iron Wrath  profile: Iron Wrath  layers",
+            "Iron Wrath (ironwrath)  profile: ironwrath  layers",
+            "Mercenaries 2  profile: merc2  (bad profile",
+            "RvS: Community Edition  profile: overhaul  layers",
+            "Random Ops  profile: randomops  layers",
+        ];
+        assert_eq!(all.len(), starts.len());
+        for (line, start) in all.iter().zip(starts) {
+            assert!(line.starts_with(start), "{line}");
+        }
     }
 
     #[test]
     fn headless_profile_keeps_layers_but_not_the_players_overlay() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
-            .save(d.path())
-            .unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["base".into()],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(d.path())
+        .unwrap();
         let run = std::path::Path::new(".run");
         let (o, l, m) = resolve_overlay(
             Some("sd"),

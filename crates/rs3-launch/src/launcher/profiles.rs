@@ -38,6 +38,7 @@ use super::staging::{self, Staging, take_back};
 use crate::builtin_layers::is_built_in;
 use crate::modimport::{ImportPlan, ImportReport, PlannedLayer, copy_layer, copy_save, layer_dir};
 use crate::modprofile::{ModProfile, valid_name};
+use crate::names;
 use crate::setup::copy::{
     CopyReport, FileId, GoOn, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
     same_bytes, write_whole,
@@ -81,6 +82,8 @@ pub enum RenameError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
     pub name: String,
+    /// See [`ModProfile::title`].
+    pub title: Option<String>,
     pub when: SystemTime,
     /// Days until it is deleted.
     pub days_left: u32,
@@ -88,6 +91,13 @@ pub struct Removed {
     pub plans: usize,
     /// Its folder's name in the holding folder.
     id: String,
+}
+
+impl Removed {
+    /// The name to show for it.
+    pub fn shown(&self) -> String {
+        crate::names::shown(&self.name, self.title.as_deref())
+    }
 }
 
 /// What a repair did.
@@ -563,8 +573,15 @@ pub fn rename(data: &Path, from: &str, to: &str) -> Result<(), RenameError> {
             "Vanilla is built in and keeps its name.".into(),
         ));
     }
-    open_profile(data, from).map_err(RenameError::Io)?;
+    let mut p = open_profile(data, from).map_err(RenameError::Io)?;
     if from == to {
+        // The player wants to see it, whatever was shown.
+        let title = names::typed(to);
+        if p.title != title {
+            p.title = title;
+            p.save(data)
+                .map_err(|e| RenameError::Io(format!("{from}: {e}")))?;
+        }
         return Ok(());
     }
     check_own_saves(data, from).map_err(RenameError::Io)?;
@@ -592,6 +609,7 @@ fn finish_rename(data: &Path, r: &Renaming) -> Result<(), String> {
     let done = profile.and_then(|mut p| {
         move_all(data, &moves)?;
         p.name = r.to.clone();
+        p.title = names::typed(&r.to);
         p.save(data).map_err(|e| {
             move_back(data, &moves);
             format!("{}: {e}", file.display())
@@ -938,6 +956,7 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
             bytes: amount_in(&dir).bytes,
             plans: plans_in(&dir.join(OVERLAY)),
             id: file_name(&dir),
+            title: read_profile(&dir.join(PROFILE)).ok().and_then(|p| p.title),
             name: e.name,
         })
         .collect();
@@ -1049,6 +1068,7 @@ fn start_restore(data: &Path, dir: &Path, mut entry: Entry) -> Result<(String, E
     let name = restored_name(data, &entry.name);
     let mut new = was.clone();
     new.name = name.clone();
+    new.title = names::copied(was.title.as_deref(), &was.name, &name);
     let mut moves = Vec::new();
     for l in &mut new.layers {
         let known = entry.layers.iter().find(|k| same_name(&k.name, l));
@@ -2145,6 +2165,8 @@ pub enum ModHave {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackMod {
     pub name: String,
+    /// See [`ModProfile::title`].
+    pub title: Option<String>,
     pub have: ModHave,
     /// With [`ModHave::Other`]: the name that it gets when the player keeps both.
     pub beside: Option<String>,
@@ -2156,6 +2178,13 @@ pub struct PackMod {
     pub saves: Amount,
     /// The player's folder has them already: nothing of them is copied.
     pub there: bool,
+}
+
+impl PackMod {
+    /// The name to show for it.
+    pub fn shown(&self) -> String {
+        crate::names::shown(&self.name, self.title.as_deref())
+    }
 }
 
 /// What an import would find and do.
@@ -2252,6 +2281,7 @@ pub fn look_at_pack(data: &Path, plan: &ImportPlan) -> Result<PackLook, String> 
         };
         out.mods.push(PackMod {
             name: p.name.clone(),
+            title: p.title.clone(),
             have,
             beside,
             layers: own,
@@ -2379,6 +2409,8 @@ fn import_with(
                     Newer::KeepBoth => {
                         // The player was told the name: it is this one or none.
                         if let Some(n) = name.as_ref().filter(|n| beside_taken(data, &planned, n)) {
+                            let title = names::copied(p.title.as_deref(), &p.name, n);
+                            let n = names::shown(n, title.as_deref());
                             let why = format!(
                                 "Another profile has the name {n} by now. Import the folder again \
                                  to make this one."
@@ -2386,15 +2418,22 @@ fn import_with(
                             not_made.push((p.name, why));
                             continue;
                         }
-                        p.name = name.unwrap_or_else(|| name_beside(data, &planned, &old.name));
+                        let name = name.unwrap_or_else(|| name_beside(data, &planned, &old.name));
+                        p.title = names::copied(p.title.as_deref(), &p.name, &name);
+                        p.name = name;
                         false
                     }
                     Newer::Replace => {
                         // An earlier version could give it such a name. No new profile gets one.
                         if let Err(why) = check_name(&old.name) {
-                            let why = format!("{why} Rename your profile \"{}\" first.", old.name);
+                            let why =
+                                format!("{why} Rename your profile \"{}\" first.", old.shown());
                             not_made.push((p.name, why));
                             continue;
+                        }
+                        // The player may have named it.
+                        if old.title.is_some() || p.name != old.name {
+                            p.title = old.title;
                         }
                         p.name = old.name;
                         true
@@ -2936,6 +2975,63 @@ mod tests {
         assert!(!data.join("overlays/zombies").exists() && !data.join(RENAMING).exists());
         let s = SetupState::load(data).unwrap();
         assert_eq!(s.save_sources.keys().collect::<Vec<_>>(), ["Зомби (мои)"]);
+    }
+
+    /// What the player types is what is shown, whatever the profile was called before.
+    #[test]
+    fn a_rename_leaves_no_other_name_to_show() {
+        let d = two_profiles();
+        let data = d.path();
+        let mut p = profile("randomops", &["base"]);
+        p.title = Some("Random Ops".into());
+        p.save(data).unwrap();
+        let shown = |name: &str| ModProfile::load(data, name).unwrap().shown();
+        rename(data, "randomops", "mine").unwrap();
+        assert_eq!(shown("mine"), "mine");
+        rename(data, "mine", "overhaul").unwrap();
+        assert_eq!(shown("overhaul"), "overhaul");
+        // Its own file's name, which was not shown.
+        assert_eq!(shown("zombies"), "Zombies");
+        rename(data, "zombies", "zombies").unwrap();
+        assert_eq!(shown("zombies"), "zombies");
+    }
+
+    #[test]
+    fn a_title_goes_with_a_removed_profile_and_comes_back() {
+        let d = two_profiles();
+        let data = d.path();
+        let mut p = profile("randomops", &["base"]);
+        p.title = Some("Random Ops".into());
+        p.save(data).unwrap();
+        remove(data, "randomops", false, SystemTime::now()).unwrap();
+        let gone = removed(data).remove(0);
+        assert_eq!(gone.shown(), "Random Ops");
+        p.save(data).unwrap();
+        let name = restore(data, &gone).unwrap();
+        assert_eq!(name, "randomops (restored)");
+        let back = ModProfile::load(data, &name).unwrap();
+        assert_eq!(back.shown(), "Random Ops (restored)");
+    }
+
+    #[test]
+    fn a_second_profile_of_a_mod_and_a_new_one_keep_its_title() {
+        let f = packs();
+        let int = "Mods/Merc/System/R6Mod.int";
+        put(&f.pack, int, "[Merc]\nModName=Hired Guns\n");
+        import(&f, &not_asked).unwrap();
+        let shown = |name: &str| ModProfile::load(&f.data, name).unwrap().shown();
+        assert_eq!(shown("merc"), "Hired Guns");
+        put(&f.pack, "Mods/Merc/System/Merc.u", package(3, 5, 412, 300));
+        let look = look_at_pack(&f.data, &plan_import(&f.pack, &f.game, None).unwrap()).unwrap();
+        let merc = look.mods.iter().find(|m| m.name == "merc").unwrap();
+        assert_eq!(merc.shown(), "Hired Guns");
+        import(&f, &|_| Newer::KeepBoth).unwrap();
+        assert_eq!(shown("merc (pack)"), "Hired Guns (pack)");
+        remove(&f.data, "merc (pack)", false, SystemTime::now()).unwrap();
+        // One that the player renamed keeps that name when the pack's files take its place.
+        rename(&f.data, "merc", "Merc").unwrap();
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(shown("Merc"), "Merc");
     }
 
     #[test]
@@ -3941,6 +4037,7 @@ mod tests {
         let theirs = tree(outside.path());
         let r = Removed {
             name: "merc".into(),
+            title: None,
             when: at_day(0),
             days_left: 0,
             bytes: 0,
@@ -5062,7 +5159,7 @@ mod tests {
         let why = r.not_made.first().map(|(_, why)| why.clone()).unwrap_or_default();
         assert_eq!((r.profiles, was_there), (vec![], false), "it is not renamed");
         assert_eq!(r.not_made[0].0, "zombies");
-        assert!(why.contains("zombies (pack 2)"), "{why}");
+        assert!(why.contains("Zombies (pack 2)"), "{why}");
         assert_eq!(tree(&f.data), before);
         fs::remove_dir(&taken).unwrap();
         assert_eq!(start().profiles, [shown.clone().unwrap()]);

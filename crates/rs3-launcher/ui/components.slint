@@ -11,6 +11,8 @@ export struct Hint { keys: [Key], text: string }
 
 export struct Row {
     name: string,
+    /// Who made it, in the line under the name.
+    author: string,
     /// Muted, at the right: the plans it has.
     tag: string,
     /// Amber, instead of the tag; and the word for when the name needs the room.
@@ -455,17 +457,33 @@ export component ProfileRow inherits Rectangle {
             width: wide.room;
             height: Theme.px(26);
             text: root.entry.name;
-            size: 19 * (root.focused ? 1.08 : 1);
+            // A name that is a little too long for the room gets smaller letters.
+            size: 19 * min(root.focused ? 1.08 : 1, max(0.85, wide.room / whole.preferred-width));
             font-weight: 700;
             color: root.state;
+        }
+        whole := Line {
+            visible: false;
+            text: root.entry.name;
+            size: 19;
+            font-weight: 700;
         }
         if root.entry.status != "": Tag {
             x: wide.tx;
             y: Theme.px(48) - self.height / 2;
             text: measure.wanted <= wide.room ? root.entry.status : root.entry.status-short;
         }
-        if root.entry.status == "": Ready {
+        author := Line {
+            visible: root.entry.status == "";
             x: wide.tx;
+            y: Theme.px(48) - self.height / 2;
+            width: self.preferred-width;
+            height: Theme.px(22);
+            text: root.entry.author;
+            size: 16;
+        }
+        if root.entry.status == "": Ready {
+            x: wide.tx + (root.entry.author == "" ? 0px : author.width + Theme.px(12));
             y: Theme.px(48) - self.height / 2;
             size: 16;
             colour: Theme.white;

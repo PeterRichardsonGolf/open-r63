@@ -19,6 +19,7 @@ mod media;
 pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
+pub mod names;
 mod pad;
 mod parity;
 mod profile_ini;

@@ -18,8 +18,11 @@ use rs3_launcher::setup_flow::Copied;
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
-pub const MODS: [&str; 37] = [
+pub const MODS: [&str; 40] = [
     "mods",
+    "mods-pack",
+    "mods-pack-remove",
+    "import-pack-newer",
     "mods-reading",
     "mods-unused",
     "mods-tidying",
@@ -242,6 +245,51 @@ pub fn facts() -> Facts {
     }
 }
 
+/// The profiles that an import of the Community Edition pack makes, by the names of their files.
+pub fn pack_facts() -> Facts {
+    let mut f = facts();
+    let like = f.profiles.remove(1);
+    f.profiles.truncate(1);
+    let base = &like.layers[0];
+    for (name, plans, mods) in [
+        ("athenasword", 31, vec![("Athena Sword", 210, 800)]),
+        ("ironwrath", 31, vec![("Iron Wrath", 230, 1100)]),
+        (
+            "ironwrath2",
+            31,
+            vec![("Iron Wrath", 230, 1100), ("Iron Wrath 2", 40, 260)],
+        ),
+        ("merc2", 31, vec![("Mercenaries 2", 140, 420)]),
+        ("modu", 31, vec![("Unlock Mods", 9, 12)]),
+        ("overhaul", 34, vec![("Supply Drops", 412, 2400)]),
+        ("randomops", 31, vec![("Randomops", 18, 25)]),
+        ("zombies", 33, vec![("Zombies", 57, 180)]),
+    ] {
+        let own = mods.into_iter().map(|(title, files, mb)| Layer {
+            title: title.into(),
+            files,
+            bytes: mb * MB,
+            ..base.clone()
+        });
+        let layers: Vec<Layer> = [base.clone()].into_iter().chain(own).collect();
+        let titles: Vec<&str> = layers.iter().map(|l| l.title.as_str()).collect();
+        f.profiles.push(Profile {
+            name: name.into(),
+            own_title: (name == "randomops").then(|| "Random Ops".into()),
+            what: titles.join(" + "),
+            made: Some("Rainbow Six 3 Community Edition, 14 Dec 2026".into()),
+            source: "its pack folder".into(),
+            from: Source::Pack,
+            plans,
+            layers,
+            folder: format!("{DATA}/overlays/{name}").into(),
+            ..like.clone()
+        });
+    }
+    f.last_profile = Some("overhaul".into());
+    f
+}
+
 /// What is known before the disk was read: the names.
 pub fn unread(f: Facts) -> Facts {
     let name = |p: Profile| Profile {
@@ -291,6 +339,7 @@ pub fn removed(names: &[&str]) -> Vec<Removed> {
 pub fn look() -> PackLook {
     let one = |name: &str, have, files, mb: u64| PackMod {
         name: name.into(),
+        title: None,
         beside: match &have {
             ModHave::Other(n) => Some(format!("{n} (pack)")),
             _ => None,
@@ -318,6 +367,25 @@ pub fn look() -> PackLook {
         },
         parts: Vec::new(),
     }
+}
+
+/// The same pack with the names that the files of a real one have.
+pub fn pack_look() -> PackLook {
+    let mut l = look();
+    l.mods.remove(1);
+    let name = |m: &mut PackMod, name: &str, layer: &str| {
+        m.name = name.into();
+        m.layers = vec![layer.into()];
+    };
+    name(&mut l.mods[0], "merc2", "merc2");
+    name(&mut l.mods[1], "randomops", "randomops");
+    l.mods[1].title = Some("Random Ops".into());
+    name(&mut l.mods[2], "overhaul", "supplydrop");
+    l.mods[2].have = ModHave::Other("overhaul".into());
+    l.mods[2].beside = Some("overhaul (pack)".into());
+    name(&mut l.mods[3], "zombies", "zombies");
+    l.mods[3].have = ModHave::Same("zombies".into());
+    l
 }
 
 pub fn releases(newer: bool, own: bool) -> Look {
@@ -418,6 +486,7 @@ pub fn page_state(name: &str, from: Input) -> Desk {
 fn mods_state(name: &str, from: Input) -> Desk {
     let mut f = facts();
     match name {
+        "mods-pack" | "mods-pack-remove" | "import-pack-newer" => f = pack_facts(),
         "mods-only-copy" | "mods-remove-only-copy" => f.profiles[1].only_copy = true,
         "mods-reading" => f = unread(f),
         "mods-unused" => f.unused = (3, 9_800 * MB),
@@ -443,6 +512,16 @@ fn mods_state(name: &str, from: Input) -> Desk {
     match name {
         "mods" | "mods-reading" | "mods-unused" | "mods-mouse" | "mods-only-copy"
         | "mods-own-build" | "mods-empty" => {}
+        "mods-pack" | "mods-pack-remove" => {
+            d.click(Area::List, 5);
+            if name == "mods-pack-remove" {
+                d.click(Area::Preview, 2);
+            }
+        }
+        "import-pack-newer" => {
+            looked(&mut d, pack_look(), 212_000);
+            d.act(Act::Activate);
+        }
         "mods-tidying" => d.state.set_tidying(true),
         "mods-button" => d.acts(&[Act::Down, Act::Right, Act::Right]),
         "mods-made-again" => {

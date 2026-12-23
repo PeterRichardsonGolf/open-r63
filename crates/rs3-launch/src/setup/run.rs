@@ -802,10 +802,19 @@ pub enum Have {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedProfile {
     pub name: String,
+    /// See [`ModProfile::title`].
+    pub title: Option<String>,
     pub have: Have,
     /// The layers that no other profile of the plan uses, and their files.
     pub layers: Vec<String>,
     pub amount: Amount,
+}
+
+impl PlannedProfile {
+    /// The name to show for it.
+    pub fn shown(&self) -> String {
+        crate::names::shown(&self.name, self.title.as_deref())
+    }
 }
 
 /// What a run of a [`Part`] would do. Nothing is written to find it out.
@@ -925,8 +934,16 @@ pub fn preview(
         let shared = |l: &str| plan.profiles.iter().filter(|p| p.layers.iter().any(|n| n == l)).count() > 1;
         let own: Vec<String> = p.layers.iter().filter(|l| !shared(l)).cloned().collect();
         let mut amount = Amount::default();
-        own.iter().filter_map(|l| layers.get(l.as_str())).for_each(|(_, a)| amount += *a);
-        out.profiles.push(PlannedProfile { name: p.name.clone(), have, layers: own, amount });
+        own.iter()
+            .filter_map(|l| layers.get(l.as_str()))
+            .for_each(|(_, a)| amount += *a);
+        out.profiles.push(PlannedProfile {
+            name: p.name.clone(),
+            title: p.title.clone(),
+            have,
+            layers: own,
+            amount,
+        });
     }
     if let Some(why) = unread.take() {
         return Err(broken(why));
@@ -1045,6 +1062,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
         hidden_gadgets: Vec::new(),
         features: None,
         made_by_setup: true,
+        title: None,
     };
     let mut plan = if folder.has_changed_stock() {
         let mut plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
@@ -2201,6 +2219,7 @@ mod tests {
             hidden_gadgets: Vec::new(),
             features: None,
             made_by_setup: false,
+            title: None,
         };
         mine.save(&f.data).unwrap();
         write(&f.data, "mods/mine/a.txt", b"mine");
@@ -2612,6 +2631,7 @@ mod tests {
             hidden_gadgets: Vec::new(),
             features: None,
             made_by_setup: true,
+            title: None,
         };
         made.save(&f.data).unwrap();
         let r = run(&f, &mut yes);

@@ -119,7 +119,7 @@ impl Desk {
     }
 
     /// Presses a button wherever it is.
-    fn press(&mut self, d: Do) {
+    pub fn press(&mut self, d: Do) {
         let next = self.state.press_in_setup(d);
         self.hear(next);
     }
@@ -139,6 +139,7 @@ fn found() -> Vec<Found> {
 fn plan(name: &str, have: Have, files: usize, mb: u64) -> PlannedProfile {
     PlannedProfile {
         name: name.into(),
+        title: None,
         have,
         layers: vec![format!("steam-{}", name.to_lowercase())],
         amount: Amount {
@@ -205,13 +206,13 @@ fn clean() -> Preview {
 fn pack() -> Preview {
     let mut p = clean();
     p.profiles = vec![
-        plan("Overhaul", Have::Same, 96, 300),
-        plan("SupplyDrop", Have::Same, 22, 40),
-        plan("Zombies", Have::Other, 61, 190),
-        plan("Merc2", Have::Nothing, 140, 420),
-        plan("RandomOps", Have::Nothing, 18, 25),
-        plan("PMCCommand", Have::Nothing, 33, 70),
-        plan("AthenaSword", Have::Nothing, 210, 800),
+        plan("overhaul", Have::Same, 96, 300),
+        plan("ironwrath", Have::Same, 22, 40),
+        plan("zombies", Have::Other, 61, 190),
+        plan("merc2", Have::Nothing, 140, 420),
+        plan("modu", Have::Nothing, 18, 25),
+        plan("ironwrath2", Have::Nothing, 33, 70),
+        plan("athenasword", Have::Nothing, 210, 800),
     ];
     p.to_copy = Amount {
         files: 401,

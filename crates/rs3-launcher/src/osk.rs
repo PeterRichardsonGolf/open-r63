@@ -14,8 +14,8 @@ pub struct TextAsk {
     pub text: String,
     /// The most characters it takes.
     pub limit: usize,
-    /// The names that others have.
-    pub taken: Vec<String>,
+    /// The names that others have: the ones of their files, and what is shown for them.
+    pub taken: Vec<(String, String)>,
 }
 
 impl Default for TextAsk {
@@ -125,8 +125,10 @@ pub struct Entry {
     pub title: String,
     pub note: String,
     pub text: String,
+    /// What was in the field at first.
+    first: String,
     limit: usize,
-    taken: Vec<String>,
+    taken: Vec<(String, String)>,
     /// The on-screen keyboard is there. It comes with the first input of a pad and stays.
     pub grid: bool,
     pub at: Place,
@@ -139,6 +141,7 @@ impl Entry {
         let mut e = Self {
             title: ask.title,
             note: ask.note,
+            first: ask.text.clone(),
             text: ask.text,
             limit: ask.limit,
             taken: ask.taken,
@@ -167,15 +170,20 @@ impl Entry {
         !self.text.trim().is_empty() && self.problem().is_none()
     }
 
-    /// Why the text cannot be a name. Nothing is said while there is none.
+    /// Why the text cannot be a name. Nothing is said while there is none, and of the first one: it
+    /// is shown for a file with another name.
     pub fn problem(&self) -> Option<String> {
         let name = self.text.trim();
-        if name.is_empty() {
+        if name.is_empty() || name == self.first {
             return None;
         }
-        let same = |t: &&String| t.to_lowercase() == name.to_lowercase();
-        match self.taken.iter().find(same) {
-            Some(t) => Some(format!("{t} already uses that name.")),
+        let same = |t: &String| t.to_lowercase() == name.to_lowercase();
+        match self
+            .taken
+            .iter()
+            .find(|(file, shown)| same(file) || same(shown))
+        {
+            Some((_, t)) => Some(format!("{t} already uses that name.")),
             None => check_name(name).err(),
         }
     }
@@ -394,6 +402,31 @@ mod tests {
             e.press(Place::Key(key(Does::Done))),
             Outcome::Written("CE (d) x".into())
         );
+    }
+
+    /// The name in the field at first may be one that no file can have.
+    #[test]
+    fn the_first_text_can_stay() {
+        let mut e = Entry::new(ask("RvS: Community Edition"), true);
+        assert_eq!((e.problem(), e.can_save()), (None, true));
+        e.typed("RvS: Community");
+        assert!(e.problem().is_some());
+        e.typed("RvS: Community Edition ");
+        assert_eq!(e.problem(), None);
+    }
+
+    #[test]
+    fn a_name_is_taken_by_what_is_shown_and_by_its_file() {
+        let ask = TextAsk {
+            taken: vec![("merc2".into(), "Mercenaries 2".into())],
+            ..ask("x")
+        };
+        let mut e = Entry::new(ask, true);
+        for name in ["MERC2", "mercenaries 2"] {
+            e.typed(name);
+            let want = "Mercenaries 2 already uses that name.";
+            assert_eq!(e.problem().as_deref(), Some(want));
+        }
     }
 
     #[test]

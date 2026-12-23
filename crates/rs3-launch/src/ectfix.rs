@@ -164,6 +164,9 @@ pub fn install(
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());
     write_layer(data, &std::fs::read(package).map_err(io)?).map_err(io)?;
     crate::builtin_layers::stamp_installed(data, LAYER).map_err(io)?;
+    if name != base {
+        profile.title = crate::names::typed(name);
+    }
     profile.name = name.to_string();
     if !profile.layers.iter().any(|l| l == LAYER) {
         profile.layers.push(LAYER.to_string());
@@ -251,7 +254,17 @@ mod tests {
         let d = tmp("install");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }.save(&d).unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec![],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(&d)
+        .unwrap();
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(ModProfile::load(&d, "sd").unwrap().layers, [LAYER]);
@@ -265,7 +278,17 @@ mod tests {
         let d = tmp("ini");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }.save(&d).unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec![],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(&d)
+        .unwrap();
         install(&d, &pkg, "sd", None).unwrap();
         let ini = d.join("mods/ect-fix/system/ECTFix.ini");
         let text = std::fs::read_to_string(&ini).unwrap();

@@ -198,7 +198,8 @@ pub struct State {
 const SKIP: Action = Action::Mods(mods::Do::Answer(Newer::Skip));
 
 impl State {
-    pub fn new(facts: Facts) -> Self {
+    pub fn new(mut facts: Facts) -> Self {
+        facts.name_profiles();
         let names = |n: &str| facts.profiles.iter().position(|p| p.name == n);
         let last = facts.last_profile.as_deref().and_then(names);
         let blocked = facts.set_up && !facts.vanilla_ready && facts.profiles.len() > 1;
@@ -252,6 +253,7 @@ impl State {
         {
             self.trouble.push((n.clone(), t.clone()));
         }
+        facts.name_profiles();
         self.facts = facts;
         let at = self.facts.profiles.iter().position(|p| p.name == name);
         self.selected = at.unwrap_or(0);
@@ -1443,6 +1445,7 @@ impl State {
             };
             ui::Row {
                 name: p.title().into(),
+                author: p.author().unwrap_or_default().into(),
                 tag: if f.unread {
                     "".into()
                 } else {
@@ -1523,6 +1526,7 @@ impl State {
         });
         ui::Preview {
             name: p.title().into(),
+            author: p.author().unwrap_or_default().into(),
             status: status.into(),
             pairs: model(pairs.collect()),
             buttons: strings(self.actions().into_iter().map(Action::label)),

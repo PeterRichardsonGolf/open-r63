@@ -6,6 +6,8 @@ import { Caps, Line, Native, Para, Theme } from "theme.slint";
 export struct Layer { name: string, files: string }
 export struct Preview {
     name: string,
+    /// Who made it, in the line under the name.
+    author: string,
     /// Empty: it is ready to play.
     status: string,
     /// What is in it is not known yet.
@@ -212,7 +214,12 @@ component PreviewPanel inherits Panel {
         if root.view.status == "": VerticalLayout {
             height: Theme.px(36);
             alignment: center;
-            Ready { reading: root.view.reading; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.px(14);
+                if root.view.author != "": Line { text: root.view.author; size: 17; }
+                Ready { reading: root.view.reading; }
+            }
         }
         for pair[i] in root.view.pairs: VerticalLayout {
             // One that does not fit whole is left out.

@@ -710,7 +710,17 @@ pub(crate) fn plan_checked(
         }
         // Community Edition 2.6 (the first with the HD menu package): its main mod has a feature list.
         let features = (name == OVERHAUL && sys_pkgs.contains("r6cemenuhd")).then(|| "ce-2.6".to_string());
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), features, made_by_setup: false });
+        let own = layers.last().filter(|_| !crate::names::is_known(&name));
+        let title = own.and_then(|l| own_name(l, kw));
+        profiles.push(ModProfile {
+            name,
+            mod_keyword: kw.clone(),
+            layers: chain,
+            hidden_gadgets: Vec::new(),
+            features,
+            made_by_setup: false,
+            title,
+        });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -748,10 +758,52 @@ pub(crate) fn plan_checked(
             hidden_gadgets: Vec::new(),
             features: None,
             made_by_setup: false,
+            title: None,
         });
     }
     let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
     Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
+}
+
+/// What the mod with this keyword calls itself in the game's menus: `ModName` in the section of its
+/// keyword, in `R6Mod.int` first and then in any other `.int` file of the mod.
+fn own_name(layer: &PlannedLayer, keyword: &str) -> Option<String> {
+    let ints = layer.files.iter().filter(|f| lower_ext(&f.rel) == "int");
+    let (first, rest): (Vec<_>, Vec<_>) = ints.partition(|f| lower_stem(&f.rel) == "r6mod");
+    first.into_iter().chain(rest).find_map(|f| {
+        // A text of a few lines. What is much larger is none.
+        let small = std::fs::metadata(&f.src).is_ok_and(|m| m.len() < 1 << 20);
+        let bytes = small.then(|| std::fs::read(&f.src).ok())??;
+        mod_name_in(&int_text(&bytes), keyword)
+    })
+}
+
+/// UTF-16 with its mark, UTF-8, or else one byte for each letter.
+fn int_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xff, 0xfe]) || std::str::from_utf8(bytes).is_ok() {
+        ini_text(bytes)
+    } else {
+        bytes.iter().map(|b| char::from(*b)).collect()
+    }
+}
+
+fn mod_name_in(text: &str, keyword: &str) -> Option<String> {
+    let mut ours = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            ours = section.eq_ignore_ascii_case(keyword);
+        } else if ours
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("ModName")
+        {
+            let name = value.trim().trim_matches('"').trim();
+            // It has to fit in a list.
+            let good =
+                !name.is_empty() && name.chars().count() <= 40 && !name.contains(char::is_control);
+            return good.then(|| name.into());
+        }
+    }
+    None
 }
 
 /// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
@@ -1155,6 +1207,63 @@ mod tests {
         assert_eq!(names, ["overhaul"]);
         assert_eq!(plan.profiles[0].layers, ["ce-base", "supplydrop"]);
         assert_eq!(plan.profiles[0].mod_keyword, "SupplyDrop");
+    }
+
+    /// The game shows `ModName` of the section that has the mod's keyword.
+    #[test]
+    fn a_mod_that_we_do_not_know_brings_its_own_name() {
+        let (pack, game, data) = (tmp("mn-pack"), game_dir("mn-game"), tmp("mn-data"));
+        let wide = |text: &str| -> Vec<u8> {
+            let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+            [0xff, 0xfe].into_iter().chain(units).collect()
+        };
+        for name in ["RandomOps", "Budget", "Latin", "Plain", "Empty", "Zombies"] {
+            put(
+                &pack,
+                &format!("Mods/{name}.mod"),
+                &format!("m_szKeyword={name}\n"),
+            );
+            put(&pack, &format!("Mods/{name}/System/a.u"), "a");
+        }
+        let int = |rel: &str, bytes: &[u8]| {
+            put(&pack, rel, "");
+            fs::write(pack.join(rel), bytes).unwrap();
+        };
+        int(
+            "Mods/RandomOps/System/A.int",
+            b"[RandomOps]\nModName=Not this\n",
+        );
+        int(
+            "Mods/RandomOps/System/R6Mod.INT",
+            &wide("[Other]\r\nModName=No\r\n[randomops]\r\nmodname = Random Ops\r\n"),
+        );
+        int(
+            "Mods/Budget/System/Loc.int",
+            b"[Budget]\nModInfo=x\nModName=\"Budget Ops\"\n",
+        );
+        int(
+            "Mods/Latin/System/R6Mod.int",
+            b"[Latin]\nModName=Op\xe9ration\n",
+        );
+        int(
+            "Mods/Empty/System/R6Mod.int",
+            b"[Empty]\nModName= \n[X]\nModName=X\n",
+        );
+        int(
+            "Mods/Zombies/System/R6Mod.int",
+            b"[Zombies]\nModName=ZOMBIES!\n",
+        );
+        import_pack(&pack, &game, &data, None).unwrap();
+        for (name, want) in [
+            ("randomops", "Random Ops"),
+            ("budget", "Budget Ops"),
+            ("latin", "Op\u{e9}ration"),
+            ("plain", "plain"),
+            ("empty", "empty"),
+            ("zombies", "Zombies"),
+        ] {
+            assert_eq!(ModProfile::load(&data, name).unwrap().shown(), want);
+        }
     }
 
     #[test]
@@ -1686,7 +1795,15 @@ mod tests {
     #[test]
     fn a_new_profile_never_replaces_a_file_made_meanwhile() {
         let data = tmp("cn-data");
-        let p = ModProfile { name: "x".into(), mod_keyword: "X".into(), layers: vec![], hidden_gadgets: vec![], features: None, made_by_setup: true };
+        let p = ModProfile {
+            name: "x".into(),
+            mod_keyword: "X".into(),
+            layers: vec![],
+            hidden_gadgets: vec![],
+            features: None,
+            made_by_setup: true,
+            title: None,
+        };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");
         assert!(!p.save_new(&data).unwrap());

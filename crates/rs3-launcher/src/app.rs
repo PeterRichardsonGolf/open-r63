@@ -1466,6 +1466,7 @@ mod tests {
                     look: Ok(Preview {
                         profiles: vec![PlannedProfile {
                             name: "zombies".into(),
+                            title: None,
                             have: Have::Nothing,
                             layers: vec!["zombies".into()],
                             amount: Amount::default(),

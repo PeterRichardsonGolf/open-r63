@@ -44,7 +44,8 @@ The two script mods
 -------------------
 Our own two mods are part of the program. Every mod profile plays with SmartTarget; ECTFix joins
 where the mod runs the squad AI of Elite Counter-Terror. The plain game stays as it is.
-"./rs3 mods list" shows the names of the mod profiles that setup made for you.
+"./rs3 mods list" shows the mod profiles that setup made for you: the name of each, and after
+"profile:" the word for --profile.
 
 SmartTarget adds order menus, team pages and smart commands. To have it in the plain game, make a
 new profile from the package in the mods folder ("smart" is just a name you choose), then start
@@ -56,8 +57,9 @@ that profile:
 The files SmartTarget.u and ECTFix.u in the mods folder are the same two mods, for commands like
 the one above; the game does not read them from there.
 
-ECTFix repairs the squad AI of Elite Counter-Terror (its Supply Drops build, which the Community
-Edition pack's "overhaul" profile runs). It is used only with that mod.
+ECTFix repairs the squad AI of Elite Counter-Terror (its Supply Drops build, which the
+Community Edition pack's main mod runs: the profile RvS: Community Edition, --profile overhaul).
+It is used only with that mod.
 
 To play without the two mods, put this line in settings.toml (see the next part). It takes
 SmartTarget out of the "smart" profile above too:

@@ -6,6 +6,7 @@
 use std::process::{Command, ExitCode};
 
 use rs3_launch::launcher::log;
+use rs3_launch::modprofile::ModProfile;
 use rs3_launch::setup::state::SetupState;
 use rs3_launcher::{app, fallback, news, single, system};
 
@@ -61,7 +62,12 @@ fn main() -> ExitCode {
         }
     }
     let last = SetupState::load(&data).and_then(|s| s.last_profile);
-    let text = fallback::no_window(&why, &app::beside("rs3"), last.as_deref());
+    let shown = last.as_ref().map(|name| {
+        let title = ModProfile::load(&data, name).ok().and_then(|p| p.title);
+        rs3_launch::names::shown(name, title.as_deref())
+    });
+    let profile = last.as_deref().zip(shown.as_deref());
+    let text = fallback::no_window(&why, &app::beside("rs3"), profile);
     system::message("Open-R63", &text);
     ExitCode::FAILURE
 }

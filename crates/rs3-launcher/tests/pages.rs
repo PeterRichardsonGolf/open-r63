@@ -698,7 +698,7 @@ fn a_mod_with_other_files_is_asked_about() {
     };
     let mut d = two();
     let v = d.state.dialog_view();
-    assert_eq!(v.title, "SUPPLYDROP HAS OTHER FILES IN THIS PACK");
+    assert_eq!(v.title, "SUPPLYDROP HAS OTHER FILES");
     let all = format!("{} {}", v.title, v.text) + &pair(&v.pairs, "KEEP BOTH");
     assert!(!all.to_lowercase().contains("newer"));
     assert!(pair(&v.pairs, "KEEP BOTH").contains("Makes \"SupplyDrop (pack 2)\""));
@@ -710,10 +710,7 @@ fn a_mod_with_other_files_is_asked_about() {
     assert_eq!(d.focus(), (Area::Dialog, 2), "KEEP BOTH");
     d.act(Act::Activate);
     assert_eq!(d.asks(), [], "the other one is asked first");
-    assert_eq!(
-        d.state.dialog_view().title,
-        "ZOMBIES HAS OTHER FILES IN THIS PACK"
-    );
+    assert_eq!(d.state.dialog_view().title, "ZOMBIES HAS OTHER FILES");
     let starts = "The import starts after this answer.";
     assert_eq!(d.state.dialog_view().tail, starts);
     d.answer("REPLACE");
@@ -763,10 +760,7 @@ fn a_mod_with_other_files_is_asked_about() {
             d.asks();
             d.act(Act::Activate);
             assert_eq!(d.state.dialog_view().tail, starts, "also with one question");
-            assert_eq!(
-                d.state.dialog_view().title,
-                "ZOMBIES HAS OTHER FILES IN THIS PACK"
-            );
+            assert_eq!(d.state.dialog_view().title, "ZOMBIES HAS OTHER FILES");
         }
     }
 
