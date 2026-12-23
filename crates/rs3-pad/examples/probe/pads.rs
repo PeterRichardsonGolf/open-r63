@@ -5,6 +5,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::io::Write;
 use std::time::Instant;
 
+use rs3_pad::probe::PadIs;
 use sdl3_sys::events as ev;
 use sdl3_sys::gamepad as g;
 use sdl3_sys::joystick as j;
@@ -40,6 +41,12 @@ impl Log {
         self.start.elapsed().as_secs_f32()
     }
 
+    /// The time of something that was seen earlier, maybe on another thread.
+    #[cfg(windows)]
+    pub fn at(&self, seen: Instant) -> f32 {
+        seen.saturating_duration_since(self.start).as_secs_f32()
+    }
+
     pub fn line(&mut self, text: &str) {
         self.line_at(self.now(), text);
     }
@@ -60,11 +67,19 @@ struct Pad {
     /// Gyro reports, and SDL updates with something new in them, since the last count.
     gyro: u32,
     updates: u32,
+    /// The same since the last [`Pads::take`].
+    taken: (u32, u32),
+    is: PadIs,
     state: String,
 }
 
+/// A pad's number, how it is, and its updates and gyro reports if it is or was open.
+pub type Seen = (u32, PadIs, Option<(u32, u32)>);
+
 pub struct Pads {
     pads: Vec<Pad>,
+    /// Those that went since the last [`Pads::take`].
+    gone: Vec<Seen>,
     opening: bool,
     /// Whether what is done with the pads is written down, and not only how often they report.
     moves: bool,
@@ -146,12 +161,20 @@ impl Pads {
         let now = log.now();
         Ok(Self {
             pads: Vec::new(),
+            gone: Vec::new(),
             opening: !steam,
             moves: steam,
             counted: now,
             sampled: now,
             _sdl: (gamepads, sdl),
         })
+    }
+
+    /// How every pad is, and what it did since the last time. One that went is told once.
+    pub fn take(&mut self) -> Vec<Seen> {
+        let mut all = std::mem::take(&mut self.gone);
+        all.extend(self.pads.iter_mut().map(Pad::take));
+        all
     }
 
     #[cfg(windows)]
@@ -210,13 +233,23 @@ impl Pads {
                 ev::SDL_EVENT_JOYSTICK_REMOVED => {
                     let id = e.jdevice.which;
                     log.line(&format!("pad {} is gone", id.0));
+                    for p in self.pads.iter_mut().filter(|p| p.id == id) {
+                        let (id, _, reports) = p.take();
+                        self.gone.push((id, PadIs::Gone, reports));
+                    }
                     self.pads.retain(|p| p.id != id);
                 }
                 ev::SDL_EVENT_JOYSTICK_UPDATE_COMPLETE => {
-                    self.with(e.jdevice.which, |p| p.updates += 1);
+                    self.with(e.jdevice.which, |p| {
+                        p.updates += 1;
+                        p.taken.0 += 1;
+                    });
                 }
                 ev::SDL_EVENT_GAMEPAD_SENSOR_UPDATE => {
-                    self.with(e.gsensor.which, |p| p.gyro += 1);
+                    self.with(e.gsensor.which, |p| {
+                        p.gyro += 1;
+                        p.taken.1 += 1;
+                    });
                 }
                 // The trackpads' clicks have a number only, no name.
                 ev::SDL_EVENT_JOYSTICK_BUTTON_DOWN | ev::SDL_EVENT_JOYSTICK_BUTTON_UP
@@ -286,8 +319,15 @@ impl Pad {
             raw: std::ptr::null_mut(),
             gyro: 0,
             updates: 0,
+            taken: (0, 0),
+            is: PadIs::Closed,
             state: String::new(),
         }
+    }
+
+    fn take(&mut self) -> Seen {
+        let reports = std::mem::take(&mut self.taken);
+        (self.id.0, self.is, (!self.raw.is_null()).then_some(reports))
     }
 
     fn open(&mut self, log: &mut Log) {
@@ -296,8 +336,10 @@ impl Pad {
         self.raw = unsafe { g::SDL_OpenGamepad(self.id) };
         let took = ms(since);
         if self.raw.is_null() {
+            self.is = PadIs::Failed;
             return log.line(&format!("pad {} does not open: {}", self.id.0, error()));
         }
+        self.is = PadIs::Open;
         // SAFETY: `raw` is live.
         unsafe {
             let gyro = g::SDL_SetGamepadSensorEnabled(self.raw, SDL_SENSOR_GYRO, true);
@@ -363,6 +405,11 @@ pub fn run(secs: f32) {
     while log.now() < end {
         pads.poll(&mut log);
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    for (id, is, reports) in pads.take() {
+        log.line(&format!(
+            "pad {id} at the end: {is:?}, updates and gyro reports {reports:?}"
+        ));
     }
     log.line("end");
     log.flush();

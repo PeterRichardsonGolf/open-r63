@@ -3,15 +3,22 @@
 //!
 //! Raw input is registered for this window alone. The low-level hooks see the input of the whole
 //! desktop, so they are only there while this window is in front, and only key numbers are written.
+//! They have a thread of their own: neither opening a pad nor writing the log holds them up, or
+//! Windows would drop them without a word.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc;
 use std::time::Instant;
 
-use rs3_pad::probe::{Injected, Origin, Step, step_at};
+use rs3_pad::probe::{
+    self, Act, Injected, Origin, PadIs, Step, StepSeen, WITH_MOUSE, WITH_PAD, pad_note, step_at,
+};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, ERROR_NO_MORE_FILES, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::Diagnostics::ToolHelp as tool;
@@ -19,99 +26,44 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input as input;
 use windows_sys::Win32::UI::WindowsAndMessaging as win;
 
-use super::pads::{Log, Pads, updown};
-
-const fn step(secs: f32, open: bool, say: &'static str) -> Step {
-    Step { secs, say, open }
-}
-
-/// First with the pad only listed, so that what it does to the desktop by itself is seen too.
-const WITH_PAD: [Step; 12] = [
-    step(
-        5.0,
-        false,
-        "Take the Steam Controller in your hands.\nDo not press anything yet.",
-    ),
-    step(6.0, false, "Move your thumb around on the RIGHT trackpad."),
-    step(4.0, false, "Push the D-pad up, down, left, right."),
-    step(4.0, true, "Hands still. Do not touch anything."),
-    step(6.0, true, "Move your thumb around on the RIGHT trackpad."),
-    step(5.0, true, "Move your thumb around on the LEFT trackpad."),
-    step(5.0, true, "Turn the LEFT stick in circles."),
-    step(5.0, true, "Turn the RIGHT stick in circles."),
-    step(
-        7.0,
-        true,
-        "Press the four GRIP buttons on the back, one after the other.",
-    ),
-    step(5.0, true, "Push the D-pad up, down, left, right."),
-    step(6.0, true, "Press A, B, X, Y, one after the other."),
-    step(
-        6.0,
-        true,
-        "Pull the left trigger, then the right trigger.\nThen press LB and RB.",
-    ),
-];
-
-const WITH_MOUSE: [Step; 8] = [
-    step(
-        5.0,
-        true,
-        "Put the Steam Controller down.\nTake the real mouse and keyboard.",
-    ),
-    step(8.0, true, "Move the MOUSE around."),
-    step(6.0, true, "Click the left, then the right mouse button."),
-    step(6.0, true, "Turn the mouse wheel up and down."),
-    step(8.0, true, "Press W, A, S, D, one after the other."),
-    step(6.0, true, "Hold W down until the next text comes."),
-    step(6.0, true, "Let go of all keys. Hands still."),
-    step(
-        10.0,
-        true,
-        "Move the mouse with one hand and your thumb\non the RIGHT trackpad with the other.",
-    ),
-];
+use super::pads::{Log, Pads};
 
 /// One event, as Windows gave it.
 struct Seen {
+    /// Counts the raw events and those of the hooks together, in the order they came.
+    number: u64,
     at: Instant,
+    /// Windows' own time of the event in ms: the same clock for raw input and for the hooks.
+    time: u32,
     what: What,
     extra: usize,
 }
 
 enum What {
-    /// Raw input: the device, its own extra information, and the event.
-    Raw(usize, u32, Act),
+    /// Raw input: the device, its own extra information, the event's flags, and the event.
+    Raw(usize, u32, u16, Act),
     Hook(Injected, Act),
 }
 
-enum Act {
-    Move(i32, i32),
-    /// The button flags of raw input, or the message of a hook.
-    Button(u32),
-    Wheel(i16),
-    Key {
-        vk: u32,
-        scan: u32,
-        down: bool,
-    },
-}
-
+/// What the window's thread keeps for its messages.
 #[derive(Default)]
 struct Shared {
-    window: usize,
     text: String,
-    front: bool,
     closed: bool,
-    /// After the last step nothing is taken down any more.
-    done: bool,
-    hooks: Vec<usize>,
-    seen: Vec<Seen>,
 }
 
 thread_local! {
     static SHARED: RefCell<Shared> = RefCell::default();
 }
+
+/// The probe's window, for both threads.
+static WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// After the last step nothing is taken down any more, and the hooks go.
+static DONE: AtomicBool = AtomicBool::new(false);
+/// Raw events that came and could not be read.
+static UNREAD: AtomicU32 = AtomicU32::new(0);
+/// The next event's number, and the events that are not in the log yet.
+static SEEN: Mutex<(u64, Vec<Seen>)> = Mutex::new((1, Vec::new()));
 
 fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     SHARED.with_borrow_mut(f)
@@ -121,32 +73,46 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn see(what: What, extra: usize) {
-    let at = Instant::now();
-    shared(|s| {
-        if s.front && !s.done {
-            s.seen.push(Seen { at, what, extra });
-        }
-    });
+fn last_error() -> std::io::Error {
+    std::io::Error::last_os_error()
 }
 
-/// Whether this window is the one that gets the input now.
+/// Whether the events are for this window now. The clock, the text, the raw events and the hooks all
+/// ask this.
 fn in_front() -> bool {
     // SAFETY: plain call.
-    let front = unsafe { win::GetForegroundWindow() };
-    !front.is_null() && shared(|s| s.window) == front as usize
+    let front = unsafe { win::GetForegroundWindow() } as usize;
+    front != 0 && front == WINDOW.load(SeqCst) && !DONE.load(SeqCst)
+}
+
+/// Takes the event down. Only called while [`in_front`].
+fn see(what: What, extra: usize, time: u32) {
+    let at = Instant::now();
+    let mut seen = SEEN.lock().unwrap();
+    let number = seen.0;
+    seen.0 += 1;
+    seen.1.push(Seen {
+        number,
+        at,
+        time,
+        what,
+        extra,
+    });
 }
 
 unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == win::HC_ACTION as i32 && in_front() {
         // SAFETY: for HC_ACTION `data` points to this struct.
         let m = unsafe { *(data as *const win::MSLLHOOKSTRUCT) };
+        let turned = (m.mouseData >> 16) as i16;
         let act = match message as u32 {
             win::WM_MOUSEMOVE => Act::Move(m.pt.x, m.pt.y),
-            win::WM_MOUSEWHEEL => Act::Wheel((m.mouseData >> 16) as i16),
+            win::WM_MOUSEWHEEL => Act::Wheel(turned),
+            win::WM_MOUSEHWHEEL => Act::SideWheel(turned),
             other => Act::Button(other),
         };
-        see(What::Hook(Injected::of_mouse(m.flags), act), m.dwExtraInfo);
+        let what = What::Hook(Injected::of_mouse(m.flags), act);
+        see(what, m.dwExtraInfo, m.time);
     }
     // SAFETY: the event goes on unchanged.
     unsafe { win::CallNextHookEx(null_mut(), code, message, data) }
@@ -161,50 +127,96 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
             scan: k.scanCode,
             down: k.flags & win::LLKHF_UP == 0,
         };
-        see(What::Hook(Injected::of_key(k.flags), act), k.dwExtraInfo);
+        let what = What::Hook(Injected::of_key(k.flags), act);
+        see(what, k.dwExtraInfo, k.time);
     }
     // SAFETY: the event goes on unchanged.
     unsafe { win::CallNextHookEx(null_mut(), code, message, data) }
 }
 
-/// In front: the hooks are set and the pointer stays inside, so that no click of the pad lands in
-/// another program. Else neither.
-fn front(window: HWND, on: bool) {
-    let old = shared(|s| {
-        s.front = on;
-        std::mem::take(&mut s.hooks)
-    });
-    // SAFETY: the handles are those of the hooks set below; the rectangle is a valid local.
-    unsafe {
-        for h in old {
-            win::UnhookWindowsHookEx(h as _);
+/// What the hooks' thread tells the log: when, the line, and which hooks are there now (mouse, keys).
+type HookNews = (Instant, String, (bool, bool));
+
+/// The hooks' thread: they are there while the window is in front, and gone when it ends.
+fn hooks(news: mpsc::Sender<HookNews>) {
+    let install = |kind, call: win::HOOKPROC| {
+        // SAFETY: the function lives as long as the program; 0 means every thread of the desktop.
+        let hook = unsafe { win::SetWindowsHookExW(kind, call, GetModuleHandleW(null()), 0) };
+        if hook.is_null() {
+            return (hook, format!("FAILED: {}", last_error()));
         }
-        if !on {
-            win::ClipCursor(null());
-            return;
+        (hook, "set".to_string())
+    };
+    let remove = |hook: win::HHOOK| {
+        if hook.is_null() {
+            return "was not there".to_string();
         }
-        let mut r = RECT::default();
-        if win::GetWindowRect(window, &mut r) != 0 {
-            win::ClipCursor(&r);
+        // SAFETY: a hook that was set above and is removed once.
+        if unsafe { win::UnhookWindowsHookEx(hook) } == 0 {
+            return format!("NOT removed: {}", last_error());
         }
-        let module = GetModuleHandleW(null());
-        let hooks = [
-            win::SetWindowsHookExW(win::WH_MOUSE_LL, Some(on_mouse), module, 0),
-            win::SetWindowsHookExW(win::WH_KEYBOARD_LL, Some(on_key), module, 0),
-        ];
-        shared(|s| {
-            s.hooks = hooks
-                .iter()
-                .filter(|h| !h.is_null())
-                .map(|h| *h as usize)
-                .collect()
-        });
+        "removed".to_string()
+    };
+    let mut there: Option<[win::HHOOK; 2]> = None;
+    while !DONE.load(SeqCst) || there.is_some() {
+        let front = in_front();
+        if front != there.is_some() {
+            let (line, now) = if let Some([mouse, key]) = there.take() {
+                let (mouse, key) = (remove(mouse), remove(key));
+                (
+                    format!("mouse hook {mouse}, key hook {key}"),
+                    (false, false),
+                )
+            } else {
+                let (mouse, m) = install(win::WH_MOUSE_LL, Some(on_mouse));
+                let (key, k) = install(win::WH_KEYBOARD_LL, Some(on_key));
+                there = Some([mouse, key]);
+                let now = (!mouse.is_null(), !key.is_null());
+                (format!("mouse hook {m}, key hook {k}"), now)
+            };
+            // Nobody listens any more when the run is over.
+            let _ = news.send((Instant::now(), line, now));
+        }
+        // Windows calls the hooks while this thread looks for messages.
+        pump(20);
+    }
+}
+
+/// Keeps the pointer inside the window, so that no click of the pad lands in another program, or
+/// lets it go.
+fn hold_pointer(window: HWND, on: bool) -> String {
+    let mut r = RECT::default();
+    // SAFETY: the rectangle is a valid local.
+    let done = unsafe {
+        if on {
+            win::GetWindowRect(window, &mut r) != 0 && win::ClipCursor(&r) != 0
+        } else {
+            win::ClipCursor(null()) != 0
+        }
+    };
+    let what = if on { "held in the window" } else { "let go" };
+    if done {
+        // What Windows says now, not what was asked for.
+        // SAFETY: as above.
+        let known = unsafe { win::GetClipCursor(&mut r) } != 0;
+        let area = if known {
+            format!("{},{} to {},{}", r.left, r.top, r.right, r.bottom)
+        } else {
+            "unknown".into()
+        };
+        format!("pointer {what}, it can be in {area}")
+    } else {
+        format!("pointer NOT {what}: {}", last_error())
     }
 }
 
 fn raw_input(handle: LPARAM) {
-    // SAFETY: a message's extra information; no preconditions.
-    let extra = unsafe { win::GetMessageExtraInfo() } as usize;
+    if !in_front() {
+        return;
+    }
+    // SAFETY: about the message that is being handled; no preconditions.
+    let (extra, time) = unsafe { (win::GetMessageExtraInfo(), win::GetMessageTime()) };
+    let (extra, time) = (extra as usize, time as u32);
     let mut raw = input::RAWINPUT::default();
     let mut size = size_of::<input::RAWINPUT>() as u32;
     // SAFETY: `raw` has room for a mouse or keyboard event, and no other kind is registered.
@@ -217,11 +229,10 @@ fn raw_input(handle: LPARAM) {
             size_of::<input::RAWINPUTHEADER>() as u32,
         )
     };
-    if n == u32::MAX || n == 0 {
-        return;
-    }
     let device = raw.header.hDevice as usize;
-    if raw.header.dwType == input::RIM_TYPEKEYBOARD {
+    if n == u32::MAX || n == 0 {
+        UNREAD.fetch_add(1, SeqCst);
+    } else if raw.header.dwType == input::RIM_TYPEKEYBOARD {
         // SAFETY: the type says which field is there.
         let k = unsafe { raw.data.keyboard };
         let act = Act::Key {
@@ -229,20 +240,14 @@ fn raw_input(handle: LPARAM) {
             scan: k.MakeCode.into(),
             down: u32::from(k.Flags) & win::RI_KEY_BREAK == 0,
         };
-        see(What::Raw(device, k.ExtraInformation, act), extra);
+        let what = What::Raw(device, k.ExtraInformation, k.Flags, act);
+        see(what, extra, time);
     } else if raw.header.dwType == input::RIM_TYPEMOUSE {
         // SAFETY: as above.
-        let (m, buttons) = unsafe { (raw.data.mouse, raw.data.mouse.Anonymous.Anonymous) };
-        let own = m.ulExtraInformation;
-        let flags = u32::from(buttons.usButtonFlags);
-        if m.lLastX != 0 || m.lLastY != 0 || flags == 0 {
-            see(What::Raw(device, own, Act::Move(m.lLastX, m.lLastY)), extra);
-        }
-        if flags & win::RI_MOUSE_WHEEL != 0 {
-            let wheel = Act::Wheel(buttons.usButtonData as i16);
-            see(What::Raw(device, own, wheel), extra);
-        } else if flags != 0 {
-            see(What::Raw(device, own, Act::Button(flags)), extra);
+        let (m, b) = unsafe { (raw.data.mouse, raw.data.mouse.Anonymous.Anonymous) };
+        for act in Act::of_raw_mouse(m.lLastX, m.lLastY, b.usButtonFlags, b.usButtonData) {
+            let what = What::Raw(device, m.ulExtraInformation, m.usFlags, act);
+            see(what, extra, time);
         }
     }
 }
@@ -279,7 +284,6 @@ fn paint(window: HWND) {
 
 unsafe extern "system" fn on_message(window: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
-        win::WM_ACTIVATE => front(window, w & 0xFFFF != 0),
         win::WM_INPUT => raw_input(l),
         win::WM_PAINT => {
             paint(window);
@@ -297,46 +301,66 @@ unsafe extern "system" fn on_message(window: HWND, m: u32, w: WPARAM, l: LPARAM)
     unsafe { win::DefWindowProcW(window, m, w, l) }
 }
 
-fn device_path(handle: usize) -> String {
+/// The device's path, or why it cannot be read.
+fn device_path(handle: usize) -> Result<String, String> {
     let mut len = 0;
     // SAFETY: the first call asks for the length, the second fills a buffer of that length.
     unsafe {
-        input::GetRawInputDeviceInfoW(handle as _, input::RIDI_DEVICENAME, null_mut(), &mut len);
+        let ask = |p, len: &mut u32| {
+            input::GetRawInputDeviceInfoW(handle as _, input::RIDI_DEVICENAME, p, len)
+        };
+        if ask(null_mut(), &mut len) == u32::MAX {
+            return Err(last_error().to_string());
+        }
         let mut name = vec![0u16; len as usize];
-        let p = name.as_mut_ptr().cast();
-        input::GetRawInputDeviceInfoW(handle as _, input::RIDI_DEVICENAME, p, &mut len);
-        String::from_utf16_lossy(&name)
-            .trim_end_matches('\0')
-            .to_string()
+        let n = ask(name.as_mut_ptr().cast(), &mut len);
+        if n == u32::MAX {
+            return Err(last_error().to_string());
+        }
+        let name = String::from_utf16_lossy(&name);
+        let name = name.trim_end_matches('\0');
+        if name.is_empty() {
+            return Err("it is empty".into());
+        }
+        Ok(name.to_string())
     }
 }
 
-fn steam_runs() -> bool {
-    let mut found = false;
+/// Whether Steam runs, or why that cannot be told.
+fn steam_runs() -> Result<bool, String> {
     // SAFETY: `e` has its size set, as the calls ask for; the snapshot is closed.
     unsafe {
         let all = tool::CreateToolhelp32Snapshot(tool::TH32CS_SNAPPROCESS, 0);
         if all == INVALID_HANDLE_VALUE {
-            return false;
+            return Err(last_error().to_string());
         }
         let mut e = tool::PROCESSENTRY32W {
             dwSize: size_of::<tool::PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
         let mut more = tool::Process32FirstW(all, &mut e);
+        let mut found = false;
         while more != 0 && !found {
             let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
             found = String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case("steam.exe");
             more = tool::Process32NextW(all, &mut e);
         }
+        let why = last_error();
         CloseHandle(all);
+        // The list has to end by itself, or Steam may be in the rest of it.
+        if !found && why.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+            return Err(why.to_string());
+        }
+        Ok(found)
     }
-    found
 }
 
 /// Whether Steam runs and is in this program, and the mice, keyboards and pads that Windows has.
 pub fn describe(log: &mut Log) {
-    log.line(&format!("Steam is running: {}", steam_runs()));
+    log.line(&match steam_runs() {
+        Ok(yes) => format!("Steam is running: {yes}"),
+        Err(e) => format!("Steam is running: unknown ({e})"),
+    });
     // SAFETY: plain query by name.
     let overlay =
         unsafe { !GetModuleHandleW(wide("GameOverlayRenderer64.dll").as_ptr()).is_null() };
@@ -345,10 +369,16 @@ pub fn describe(log: &mut Log) {
     let mut n = 0;
     // SAFETY: the first call asks for the number, the second fills a list of that length.
     let list = unsafe {
-        input::GetRawInputDeviceList(null_mut(), &mut n, one);
+        let mut got = input::GetRawInputDeviceList(null_mut(), &mut n, one);
         let mut list = vec![input::RAWINPUTDEVICELIST::default(); n as usize];
-        let got = input::GetRawInputDeviceList(list.as_mut_ptr(), &mut n, one);
-        list.truncate(if got == u32::MAX { 0 } else { got as usize });
+        if got != u32::MAX && n > 0 {
+            got = input::GetRawInputDeviceList(list.as_mut_ptr(), &mut n, one);
+        }
+        if got == u32::MAX {
+            let e = last_error();
+            return log.line(&format!("Windows' input devices: unknown ({e})"));
+        }
+        list.truncate(got as usize);
         list
     };
     log.line(&format!("Windows lists {} input devices", list.len()));
@@ -359,7 +389,8 @@ pub fn describe(log: &mut Log) {
             _ => "other",
         };
         let handle = d.hDevice as usize;
-        log.line(&format!("  {kind} {handle:#x} {}", device_path(handle)));
+        let path = device_path(handle).unwrap_or_else(|e| format!("unknown ({e})"));
+        log.line(&format!("  {kind} {handle:#x} {path}"));
     }
 }
 
@@ -397,9 +428,9 @@ fn open_window() -> Result<HWND, String> {
         )
     };
     if window.is_null() {
-        return Err(format!("no window: {}", std::io::Error::last_os_error()));
+        return Err(format!("no window: {}", last_error()));
     }
-    shared(|s| s.window = window as usize);
+    WINDOW.store(window as usize, SeqCst);
     // Usage page 1: 2 is a mouse, 6 a keyboard. Without RIDEV_INPUTSINK they come to this window
     // only while it is in front.
     let devices = [2, 6].map(|usage| input::RAWINPUTDEVICE {
@@ -412,7 +443,7 @@ fn open_window() -> Result<HWND, String> {
     unsafe {
         let one = size_of::<input::RAWINPUTDEVICE>() as u32;
         if input::RegisterRawInputDevices(devices.as_ptr(), 2, one) == 0 {
-            return Err(format!("no raw input: {}", std::io::Error::last_os_error()));
+            return Err(format!("no raw input: {}", last_error()));
         }
         win::ShowWindow(window, win::SW_SHOW);
         win::SetForegroundWindow(window);
@@ -420,11 +451,17 @@ fn open_window() -> Result<HWND, String> {
     Ok(window)
 }
 
-/// Handles the window's messages, or waits 2 ms for one.
-fn pump() {
+/// Handles this thread's messages, or waits so many ms for one.
+fn pump(wait: u32) {
     // SAFETY: `m` is a valid out pointer.
     unsafe {
-        win::MsgWaitForMultipleObjectsEx(0, null(), 2, win::QS_ALLINPUT, win::MWMO_INPUTAVAILABLE);
+        win::MsgWaitForMultipleObjectsEx(
+            0,
+            null(),
+            wait,
+            win::QS_ALLINPUT,
+            win::MWMO_INPUTAVAILABLE,
+        );
         let mut m = win::MSG::default();
         while win::PeekMessageW(&mut m, null_mut(), 0, 0, win::PM_REMOVE) != 0 {
             win::DispatchMessageW(&m);
@@ -439,51 +476,36 @@ fn show(window: HWND, text: String) {
     }
 }
 
-/// What was seen, by step: who made it and how often.
-#[derive(Default)]
-struct Tally {
-    paths: HashMap<usize, String>,
-    counts: BTreeMap<(usize, String), u32>,
-}
-
-impl Tally {
-    /// Writes the event down and counts it.
-    fn add(&mut self, step: usize, e: Seen, now: f32, log: &mut Log) {
-        let (act, who) = match e.what {
-            What::Raw(device, own, act) => {
-                let path = self.paths.entry(device).or_insert_with(|| {
-                    let path = if device == 0 {
-                        String::new()
-                    } else {
-                        device_path(device)
-                    };
-                    log.line_at(now, &format!("device {device:#x} is {path:?}"));
-                    path
-                });
-                let origin = Origin::of(device, path).label();
-                (
-                    act,
-                    format!("raw input, {origin}, device {device:#x}, extra {own:#x}"),
-                )
-            }
-            What::Hook(injected, act) => (act, format!("hook, injected {injected:?}")),
-        };
-        let who = format!("{who}, message extra {:#x}", e.extra);
-        let (kind, detail) = match act {
-            Act::Move(x, y) => ("move", format!("{x},{y}")),
-            Act::Button(b) => ("button", format!("{b:#x}")),
-            Act::Wheel(d) => ("wheel", d.to_string()),
-            Act::Key { vk, scan, down } => (
-                "key",
-                format!("{vk:#04x} scan {scan:#04x} {}", updown(down)),
-            ),
-        };
-        log.line_at(now, &format!("{kind} {detail}: {who}"));
-        *self
-            .counts
-            .entry((step, format!("{kind}: {who}")))
-            .or_default() += 1;
-    }
+/// Writes the event down and counts it for its step.
+fn count(e: Seen, paths: &mut HashMap<usize, Option<String>>, step: &mut StepSeen, log: &mut Log) {
+    let at = log.at(e.at);
+    let (act, who, flags) = match e.what {
+        What::Raw(device, own, flags, act) => {
+            step.raw.add(act);
+            let path = paths.entry(device).or_insert_with(|| {
+                if device == 0 {
+                    return None;
+                }
+                let path = device_path(device);
+                log.line_at(at, &format!("device {device:#x} is {path:?}"));
+                path.ok()
+            });
+            let origin = Origin::of(device, path.as_deref()).label();
+            let who = format!("raw input, {origin}, device {device:#x}, extra {own:#x}");
+            (act, who, format!(", flags {flags:#x}"))
+        }
+        What::Hook(injected, act) => {
+            step.hook.add(act);
+            let who = format!("hook, injected {injected:?}");
+            (act, who, String::new())
+        }
+    };
+    let (kind, detail) = act.text();
+    let who = format!("{who}, message extra {:#x}", e.extra);
+    let (number, time) = (e.number, e.time);
+    let line = format!("#{number} time {time} {kind} {detail}: {who}{flags}");
+    log.line_at(at, &line);
+    *step.who.entry(format!("{kind}: {who}")).or_default() += 1;
 }
 
 /// The `--steam` probe: the steps share `secs` seconds, counted only while the window is in front.
@@ -513,82 +535,131 @@ fn steps_with_window(secs: f32, steps: &[Step], log: &mut Log) -> Result<(), Str
     describe(log);
     let mut pads = Pads::start(log, true)?;
     let window = open_window()?;
+    let (send, news) = mpsc::channel();
+    let hooks = std::thread::spawn(move || hooks(send));
     let scale = steps.iter().map(|s| s.secs).sum::<f32>() / secs.max(1.0);
     let begin = log.now();
-    let (mut t, mut last, mut at) = (0.0, begin, usize::MAX);
-    let mut flushed = begin;
-    let mut tally = Tally::default();
-    let mut was_front = None;
-    loop {
-        pump();
-        pads.poll(log);
-        let now = log.now();
-        let (seen, front, closed) = shared(|s| (std::mem::take(&mut s.seen), s.front, s.closed));
-        for e in seen {
-            let ago = e.at.elapsed().as_secs_f32();
-            tally.add(at, e, now - ago, log);
+    let (mut t, mut last, mut flushed) = (0.0, begin, begin);
+    let mut at = None;
+    let mut seen = vec![StepSeen::default(); steps.len()];
+    let mut paths = HashMap::new();
+    let mut hooked = (false, false);
+    let mut was_front = false;
+    let mut pumped = Instant::now();
+    let closed = loop {
+        let gap = pumped.elapsed();
+        if gap.as_millis() > 200 {
+            log.line(&format!(
+                "GAP: {} ms between two looks at the window's messages",
+                gap.as_millis()
+            ));
         }
-        if was_front.replace(front) != Some(front) {
-            log.line(&format!("window in front: {front}"));
+        pumped = Instant::now();
+        pump(2);
+        pads.poll(log);
+        let front = in_front();
+        let now = log.now();
+        if front != was_front {
+            was_front = front;
+            let pointer = hold_pointer(window, front);
+            log.line(&format!("window in front: {front}, {pointer}"));
+        }
+        let pads_now = pads.take();
+        // What came belongs to the step that was on the screen, before the clock goes on.
+        let i = at.unwrap_or(0);
+        let step: &mut StepSeen = &mut seen[i];
+        for (when, line, there) in news.try_iter() {
+            log.line_at(log.at(when), &line);
+            hooked = there;
+        }
+        if front {
+            t += (now - last) * scale;
+            step.front += now - last;
+            step.hooked.0 |= hooked.0;
+            step.hooked.1 |= hooked.1;
+        }
+        last = now;
+        for (id, is, reports) in &pads_now {
+            step.pad(*id, *is, *reports);
+        }
+        let events = std::mem::take(&mut SEEN.lock().unwrap().1);
+        for e in events {
+            count(e, &mut paths, step, log);
+        }
+        let unread = UNREAD.swap(0, SeqCst);
+        if unread > 0 {
+            step.unread += unread;
+            log.line(&format!("{unread} raw event(s) could not be read"));
         }
         // What is in the log stays there if the program is ended from outside.
         if now - flushed >= 1.0 {
             flushed = now;
             log.flush();
         }
-        if front {
-            t += (now - last) * scale;
-        }
-        last = now;
+        let closed = shared(|s| s.closed);
         // Nobody there: it ends all the same.
         if closed || now - begin > secs * 2.0 + 60.0 {
-            log.line("stopped before the last step");
-            break;
+            log.line(if closed {
+                "stopped early: the window was closed"
+            } else {
+                "stopped early: the time is up"
+            });
+            break closed;
         }
         let Some((i, left)) = step_at(steps, t) else {
-            break;
+            break false;
         };
-        if i != at {
-            at = i;
-            log.line(&format!(
-                "STEP {}: {}",
-                i + 1,
-                steps[i].say.replace('\n', " ")
-            ));
+        if at != Some(i) {
+            at = Some(i);
+            seen[i].reached = true;
             if steps[i].open {
                 pads.open_all(log);
             }
+            let is: Vec<PadIs> = pads.take().iter().map(|p| p.1).collect();
+            log.line(&format!(
+                "STEP {} ({}): {}",
+                i + 1,
+                pad_note(steps[i].open, &is),
+                steps[i].say.replace('\n', " ")
+            ));
         }
-        show(
-            window,
-            if front {
-                format!(
-                    "Step {} of {}\n\n{}\n\n{:.0}",
-                    i + 1,
-                    steps.len(),
-                    steps[i].say,
-                    (left / scale).ceil()
-                )
-            } else {
-                "This window is not in front.\n\nClick on it once with the mouse to go on.".into()
-            },
-        );
+        let text = if front {
+            format!(
+                "Step {} of {}\n\n{}\n\n{:.0}",
+                i + 1,
+                steps.len(),
+                steps[i].say,
+                (left / scale).ceil()
+            )
+        } else {
+            "This window is not in front.\n\nClick on it once with the mouse to go on.".into()
+        };
+        show(window, format!("{text}\n\nAlt+F4 stops early."));
+    };
+    DONE.store(true, SeqCst);
+    let pointer = hold_pointer(window, false);
+    log.line(&pointer);
+    if hooks.join().is_err() {
+        log.line("the hooks' thread ended with an error");
     }
-    shared(|s| s.done = true);
-    log.line("SUMMARY: events by step (0: before the first) and by who made them");
-    for ((step, what), n) in &tally.counts {
-        log.line(&format!("step {}: {n} x {what}", step.wrapping_add(1)));
+    for (when, line, _) in news.try_iter() {
+        log.line_at(log.at(when), &line);
+    }
+    log.line("SUMMARY");
+    for line in probe::summary(steps, &seen) {
+        log.line(&line);
     }
     log.flush();
-    show(
-        window,
-        "Done. Thank you!\n\nThis window closes by itself.".into(),
-    );
+    let text = if closed {
+        "Stopped."
+    } else {
+        "Done. Thank you!"
+    };
+    show(window, format!("{text}\n\nThis window closes by itself."));
     let end = log.now() + 4.0;
     while log.now() < end {
-        pump();
+        pump(2);
     }
-    self::front(window, false);
     // SAFETY: our window, on its own thread.
     unsafe { win::DestroyWindow(window) };
     Ok(())

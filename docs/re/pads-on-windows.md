@@ -14,10 +14,19 @@ Build: `cargo build --release -p rs3-pad --features steam-controller-bundled --e
   written.
 - `probe --steam 64 --log name` (Windows): a window that asks for one move after the other. The log
   `name-<time>.log` beside the program has each mouse and key event that reached the window (raw
-  input: device, its path, extra information; low-level hooks: the injected flag), the pad's state
-  beside them, and a count by step and origin at the end. In the first three steps the pad is not
-  opened, so that they show what it and Steam do by themselves.
+  input: device, its path, flags, extra information; low-level hooks: the injected flag), the pad's
+  state beside them, and a SUMMARY with one block for each step at the end. In the first three steps
+  the pad is closed, so that they show what it and Steam do by themselves. "Closed" means only that
+  `SDL_OpenGamepad` was not called: SDL has the device open all the same, to see whether a pad is
+  there.
 - `probe --steam 60 --real --log name`: the same with the real mouse and keyboard.
+
+To read a log: raw events and those of the hooks share one running number, and `time` is Windows'
+own time of the event in ms, for matching the two. A 0 in the SUMMARY was measured. What was not is
+"unknown": a step that was not reached or never in front, a hook that could not be set, a hook that
+saw nothing although raw events came (Windows drops slow hooks without a word), and the updates of a
+pad that is not open. "No device (handle 0)" is all that Windows says about such an event, not who
+made it. `GAP` lines show when the window's messages had to wait for more than 200 ms.
 
 Started without arguments, the program reads them from `<program>.args` beside it, so Steam can
 start it as a non-Steam game with nothing to type. The hooks are only there while the window is in
@@ -33,18 +42,17 @@ is listed as well.
 
 2026-12-22, Windows 11, SDL 3.4.20 linked in, three runs of `--pads` and a short one of `--steam`,
 **Steam not running**, started from a remote shell, which has no desktop. Connected: the Steam
-Controller's Puck receiver (28de:1304), whose pad sent nothing, and an 8BitDo pad, which was being
-used in the first run and was off in the last one.
+Controller's Puck receiver (28de:1304), whose pad sent nothing, and an 8BitDo pad, which was off in
+the last run.
 
 | Question | Answer | Evidence |
 |---|---|---|
 | Time to start SDL | 0.1 ms for `sdl3::init`; 194 to 240 ms with its gamepads, in four runs | `init 0.1 ms, with its pads 207.9 ms` |
 | Are the pads listed right after the start | the 8BitDo pad yes | `1 pad(s) listed right after` |
-| 8BitDo pad in XInput mode | 2dc8:3106, a gamepad, type `xboxone`, path `XInput#0`; opens in under 0.1 ms; no gyro, no trackpads | `pad 1 is there`, `pad 1 opened in 0.0 ms` |
-| Does it report to a program without a window | yes, buttons and sticks: 5 to 65 updates a second in use | `pad 1 per second` |
-| Its reports while nobody plays | 0 to 7 updates a second: SDL passes on changes only, so silence does not mean that the pad is gone | the second and third run |
+| 8BitDo pad in XInput mode | 2dc8:3106, a gamepad, type `xboxone`, found through XInput; opens in under 0.1 ms; no gyro, no trackpads | `pad 1 is there`, `pad 1 opened in 0.0 ms` |
+| Does it report to a program without a window | yes, 0 to 65 updates a second | `pad 1 per second` |
 | Does a Puck whose pad sends nothing show a pad | no | only the 8BitDo pad was listed |
-| Raw input from a remote shell | none: Windows lists 0 devices there | `Windows lists 0 input devices` |
+| Raw input from a remote shell | no device was listed; whether the list was empty or could not be read was not told apart then | `Windows lists 0 input devices` |
 | Does the Steam Controller open and report, Steam closed | not measured yet | |
 | Does it open and report beside Steam | not measured yet | |
 | Do the reports of an open but untouched Steam Controller arrive | not measured yet | |
@@ -55,14 +63,18 @@ used in the first run and was off in the last one.
 | How a real mouse and keyboard are marked | not measured yet | |
 | Unplugging and plugging in | not measured yet | |
 
-The Puck is four pad slots. Windows shows a mouse, a keyboard and a vendor device for each
-(interfaces 2 to 5), also while no pad is listed.
+The Puck's interfaces 2 to 5 each have a mouse, a keyboard and a vendor device, also while no pad is
+listed. Evidence: `Get-PnpDevice -PresentOnly` on the same day shows `MI_02` to `MI_05` of
+28de:1304 with `COL01` as mouse, `COL02` as keyboard and `COL03` as vendor device. SDL reads
+pads from the same four interfaces (`SDL_hidapi_steam_triton.c`).
 
 ## From SDL's source (3.4.20), not measured
 
 - A pad behind a Puck is listed only when its first report or its "connected" message is read
   (`SDL_hidapi_steam_triton.c`). It can come after the start, so the list right after the start is
   not enough: the "added" events have to be read.
+- SDL passes on changes only (`SDL_joystick.c`): no updates from a pad does not mean that it is
+  gone.
 - SDL switches the Steam Controller's mouse and keyboard mode off every 3 s, but only while the pad
   is open.
 - On Windows the device is opened for shared reading and writing (`hidapi/windows/hid.c`).
