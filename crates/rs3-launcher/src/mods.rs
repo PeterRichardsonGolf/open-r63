@@ -88,6 +88,8 @@ pub enum Do {
     Answer(Newer),
     /// Leave the import.
     Close,
+    /// Leave it at one of the questions.
+    CancelImport,
     AskStop,
     Stop,
     StopAndQuit,
@@ -823,6 +825,10 @@ impl Mods {
                 self.ask_next();
             }
             Do::Close => self.close_import(f),
+            Do::CancelImport => {
+                self.close_import(f);
+                self.note = Some("The import was cancelled. Nothing was copied or changed.".into());
+            }
             Do::AskStop => self.ask_stop(false),
             Do::Stop | Do::StopAndQuit => {
                 if self.is_copying() {
@@ -955,10 +961,15 @@ impl Mods {
     /// The next mod that the player has with other files and was not asked about: the player's
     /// profile, and the name of a second one.
     fn open_question(&self) -> Option<(&str, Option<&str>)> {
-        let Stage::Ready(p) = &self.stage else {
-            return None;
+        self.open_questions().next()
+    }
+
+    fn open_questions(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        let look = match &self.stage {
+            Stage::Ready(p) => &p.look.mods[..],
+            _ => &[],
         };
-        p.look.mods.iter().find_map(|m| match &m.have {
+        look.iter().filter_map(|m| match &m.have {
             ModHave::Other(old) if self.answer(old).is_none() => {
                 Some((&**old, m.beside.as_deref()))
             }
@@ -1012,6 +1023,7 @@ impl Mods {
             return self.copy();
         };
         let beside = beside.unwrap_or(name);
+        let last = self.open_questions().count() == 1;
         self.out.dialog = Some(Dialog {
             title: format!("{} HAS OTHER FILES IN THIS PACK", name.to_uppercase()),
             text: format!(
@@ -1030,10 +1042,24 @@ impl Mods {
                         .into(),
                 ),
                 ("SKIP".into(), "Leaves this mod of the pack out.".into()),
+                (
+                    "CANCEL".into(),
+                    "Leaves the import. Nothing is copied or changed.".into(),
+                ),
             ],
-            buttons: [Newer::Replace, Newer::Skip, Newer::KeepBoth]
-                .map(|n| Action::Mods(Do::Answer(n)))
-                .into(),
+            tail: if last {
+                "The import starts after this answer.".into()
+            } else {
+                String::new()
+            },
+            buttons: [
+                Do::Answer(Newer::Replace),
+                Do::Answer(Newer::Skip),
+                Do::Answer(Newer::KeepBoth),
+                Do::CancelImport,
+            ]
+            .map(Action::Mods)
+            .into(),
             focus: 2,
             back: Some(Action::Mods(Do::Answer(Newer::Skip))),
             width: 680.0,

@@ -749,7 +749,8 @@ export component Dialog inherits Rectangle {
     property <length> w0: root.n > 0 ? max(Theme.px(150), m0.wanted) : 0px;
     property <length> w1: root.n > 1 ? max(Theme.px(150), m1.wanted) : 0px;
     property <length> w2: root.n > 2 ? max(Theme.px(150), m2.wanted) : 0px;
-    property <length> row-w: root.w0 + root.w1 + root.w2 + (root.n - 1) * root.gap;
+    property <length> w3: root.n > 3 ? max(Theme.px(150), m3.wanted) : 0px;
+    property <length> row-w: root.w0 + root.w1 + root.w2 + root.w3 + (root.n - 1) * root.gap;
     property <length> box-w: Theme.stacked ? root.width - 2 * Theme.px(14)
         : min(root.width - 2 * Theme.px(40), max(Theme.px(root.view.width), root.row-w + 2 * root.pad));
     // One above the other when they do not fit side by side.
@@ -763,6 +764,7 @@ export component Dialog inherits Rectangle {
     m0 := Button { visible: false; size: 18; text: root.n > 0 ? root.view.buttons[0] : ""; }
     m1 := Button { visible: false; size: 18; text: root.n > 1 ? root.view.buttons[1] : ""; }
     m2 := Button { visible: false; size: 18; text: root.n > 2 ? root.view.buttons[2] : ""; }
+    m3 := Button { visible: false; size: 18; text: root.n > 3 ? root.view.buttons[3] : ""; }
     box := Panel {
         width: root.box-w;
         height: Theme.px(30) + root.pad + content.preferred-height + Theme.px(22) + root.buttons-h + root.pad;
@@ -901,11 +903,12 @@ export component Dialog inherits Rectangle {
         }
         for label[i] in root.view.buttons: Button {
             x: root.column ? root.pad : box.width - root.pad - root.row-w
-                + (i > 0 ? root.w0 + root.gap : 0px) + (i > 1 ? root.w1 + root.gap : 0px);
+                + (i > 0 ? root.w0 + root.gap : 0px) + (i > 1 ? root.w1 + root.gap : 0px)
+                + (i > 2 ? root.w2 + root.gap : 0px);
             y: root.column
                 ? box.height - root.pad - (root.n - i) * Theme.px(42) - (root.n - 1 - i) * root.gap
                 : box.height - root.pad - Theme.px(42);
-            width: root.column ? box.width - 2 * root.pad : i == 0 ? root.w0 : i == 1 ? root.w1 : root.w2;
+            width: root.column ? box.width - 2 * root.pad : i == 0 ? root.w0 : i == 1 ? root.w1 : i == 2 ? root.w2 : root.w3;
             height: Theme.px(42);
             text: label;
             size: 18;

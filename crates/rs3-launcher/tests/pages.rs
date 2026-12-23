@@ -616,7 +616,11 @@ fn a_mod_with_other_files_is_asked_about() {
     let all = format!("{} {}", v.title, v.text) + &pair(&v.pairs, "KEEP BOTH");
     assert!(!all.to_lowercase().contains("newer"));
     assert!(pair(&v.pairs, "KEEP BOTH").contains("Makes \"SupplyDrop (pack 2)\""));
-    assert_eq!(texts(&v.buttons), ["REPLACE", "SKIP", "KEEP BOTH"]);
+    assert_eq!(
+        texts(&v.buttons),
+        ["REPLACE", "SKIP", "KEEP BOTH", "CANCEL"]
+    );
+    assert_eq!(v.tail, "", "one more comes");
     assert_eq!(d.focus(), (Area::Dialog, 2), "KEEP BOTH");
     d.act(Act::Activate);
     assert_eq!(d.asks(), [], "the other one is asked first");
@@ -624,6 +628,8 @@ fn a_mod_with_other_files_is_asked_about() {
         d.state.dialog_view().title,
         "ZOMBIES HAS OTHER FILES IN THIS PACK"
     );
+    let starts = "The import starts after this answer.";
+    assert_eq!(d.state.dialog_view().tail, starts);
     d.answer("REPLACE");
     let answers = vec![
         (
@@ -645,6 +651,38 @@ fn a_mod_with_other_files_is_asked_about() {
         panic!("no import");
     };
     assert!(answers.iter().all(|a| a.1 == Newer::Skip.into()));
+
+    // CANCEL leaves the import, at the first question and at the last one, with every input.
+    for answered in [0, 1] {
+        for click in [false, true] {
+            let mut d = two();
+            d.acts(&[Act::Activate].repeat(answered));
+            if click {
+                d.answer("CANCEL");
+            } else {
+                d.acts(&[Act::Right, Act::Activate]);
+            }
+            assert_eq!(d.asks(), [], "nothing is imported");
+            assert!(!d.state.dialog_view().open);
+            assert_eq!(d.state.waits_for(), None);
+            let v = mods(&d);
+            assert!(!v.importing);
+            assert_eq!(
+                v.said,
+                "The import was cancelled. Nothing was copied or changed."
+            );
+            assert_eq!(d.focus().0, Area::List);
+            // The answers are not kept for the next time.
+            looked(&mut d, look(), 9000);
+            d.asks();
+            d.act(Act::Activate);
+            assert_eq!(d.state.dialog_view().tail, starts, "also with one question");
+            assert_eq!(
+                d.state.dialog_view().title,
+                "ZOMBIES HAS OTHER FILES IN THIS PACK"
+            );
+        }
+    }
 
     // With nothing left to do, nothing is started.
     let mut l = look();
