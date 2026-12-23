@@ -68,7 +68,7 @@ def run(binary, script, frames, dname, cache_from, trace, extra_env):
     if cache_from:
         shutil.copytree(cache_from, cache)
     env = dict(os.environ, RS3_GAME_DIR=GAME, RS3_SKIP_MOVIES="startup", RS3_DATA_DIR=d,
-               RS3_FRAME_TRACE=trace)
+               RS3_FRAME_TRACE=trace, RS3_EXEC="jit")  # native execution has no list to compare or record
     env.update(extra_env)
     args = ["taskset", "-c", CPUS, binary, "play", "--headless", "--window", "1920x1080", "--no-audio",
             "--script", script, "--frames", str(frames), "--renderer", "wgpu", "--profile", "ab-new"]

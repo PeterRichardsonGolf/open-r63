@@ -615,9 +615,9 @@ there. The fingerprint is the same FNV the player's list holds; the seed is chec
 the player's machine on every launch (about 2.5 MB of guest bytes, the log line `[jit]
 pretranslated ...` gives the time), and nothing of it is saved to disk but the player's own list.
 `RS3_JIT_SEED=0` turns the seed off, `RS3_JIT_SEED=<file.gz>` reads another one (the log line
-`[jit] translation list: N blocks, M from the seed` says what was loaded). Rebuild the seed
+`[jit] translation list: N blocks, M from the seed` says what was loaded; translator only). Rebuild the seed
 with `tools/perf/jit-seed.sh BIN OUT.gz` (the runs save their lists, hashes included, and
-`RS3_JIT_MODULES=<file>` writes the loaded modules; `jit-seed-merge.py` reads the lists only to drop
+`RS3_JIT_MODULES=<file>` writes the loaded modules, translator only; `jit-seed-merge.py` reads the lists only to drop
 duplicates and never writes a hash); `tools/perf/warmjit-ab.py` also compares cold and seeded runs. `RS3_FRAME_TRACE` lines
 now carry `pre_blocks` and `pre_ms` (cumulative list work; translator only): a frame's own
 translation is its `blocks` / `translate_ms` minus the change in those.
