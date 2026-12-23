@@ -825,7 +825,7 @@ pub fn preview(
 }
 
 /// The files under `from` that are not under `to`.
-fn missing_from(from: &Path, to: &Path) -> Amount {
+pub(crate) fn missing_from(from: &Path, to: &Path) -> Amount {
     let mut out = Amount::default();
     for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
         let there = child_ci(to, e.file_name());
