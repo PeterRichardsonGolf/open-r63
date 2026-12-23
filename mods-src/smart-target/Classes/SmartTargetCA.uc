@@ -65,6 +65,11 @@ var R6RainbowTeam m_TrapWaitTeam;
 var vector  m_vTrapWaitInto;         // into the room, seen from the team
 var float   m_fTrapWaitAt;
 var float   m_fTrapWaitAsk;          // when the caption goes up again
+var R6Rainbow m_TrapWaitPawn;        // the man the player was at the order
+var int     m_iTrapWaitAction;       // the team's stock action bits then, and whether it was held apart from him or
+var bool    m_bTrapWaitApart;        // waited for Zulu: a change is another order (TrapWaitReplaced)
+var bool    m_bTrapWaitZulu;
+var float   m_fTapDroppedAt;         // when a remembered tap was dropped: a caption of that instant says so too
 var R6IORotatingDoor m_CloseJobDoor;   // our Close at a door that swings toward the team: the closer first steps out of the arc
 var R6Rainbow m_Closer;
 var R6RainbowTeam m_CloseTeam;     // the team whose closer it is (a team switch drops the job)
@@ -785,6 +790,9 @@ function PerformCircumstantialAction(eCircumstantialActionPerformer ePerformer)
         m_iOrderLogs = 0;
         log("[SmartTarget] order to" @ m_vOrderPoint @ "performer" @ ePerformer @ "choice" @ m_iCurrentMnuChoice);
     }
+    // A tap of the game's Action key at something out of reach: the team's default order there.
+    if (ePerformer == CACTION_Team)
+        BreachCancel(m_Player.m_TeamManager, "order");
     Super.PerformCircumstantialAction(ePerformer);
 }
 
@@ -937,9 +945,18 @@ function PlayerDoorAction()
 
 function ShowHud(string S)
 {
+    SetHud(S);
+    RingPad(S);
+}
+
+// The caption line. The order that drops a remembered tap captions itself in the same instant, over the tap's own
+// caption: its line says both.
+function SetHud(string S)
+{
+    if (m_fTapDroppedAt > 0.0 && m_fTapDroppedAt == m_Player.Level.TimeSeconds)
+        S = S $ ", entry dropped";
     m_sHud = S;
     m_fHudUntil = m_Player.Level.TimeSeconds + 1.6;
-    RingPad(S);
 }
 
 // A team mate (the first live Rainbow after the player, in the player's team) plays the hand signal
@@ -1457,8 +1474,10 @@ function DropTapNext(R6RainbowTeam T, R6IORotatingDoor D, string sWhy)
     m_bTapNext = false;
     log("[Cmd] tap dropped door=" $ class'SmartTargetBreach'.static.WhoName(D) @ "why=" $ class'SmartTargetBreach'.static.Underscore(sWhy));
     sOrder = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.MethodByKey("EaseClear"));
-    if (sWhy != "trap")
-        Caption(TeamCaptionFor(T, sOrder @ "dropped"));
+    if (sWhy == "trap" || !bCaptions)
+        return;
+    Caption(TeamCaptionFor(T, sOrder @ "dropped"));
+    m_fTapDroppedAt = m_Player.Level.TimeSeconds;
 }
 
 // Is the player's team on its way through door D (Ease Open & Clear, from the tap to the end of the entry)?
@@ -1853,6 +1872,10 @@ function bool TrapWait(R6IORotatingDoor D)
         return false;
     m_TrapWaitDoor = D;
     m_TrapWaitTeam = m_Player.m_TeamManager;
+    m_TrapWaitPawn = m_Player.m_pawn;
+    m_iTrapWaitAction = m_TrapWaitTeam.m_iTeamAction;
+    m_bTrapWaitApart = m_TrapWaitTeam.m_bTeamIsSeparatedFromLeader;
+    m_bTrapWaitZulu = m_TrapWaitTeam.m_bCAWaitingForZuluGoCode;
     m_fTrapWaitAt = m_Player.Level.TimeSeconds;
     m_fTrapWaitAsk = 0.0;
     log("[Cmd] trap wait door=" $ D.Name @ "why=doorway");
@@ -1864,34 +1887,79 @@ function TrapWaitTick()
 {
     local R6IORotatingDoor D;
     local float fWaited;
+    local bool bInWay;
+    local string sWhy;
 
     D = m_TrapWaitDoor;
     if (D == None)
         return;
     fWaited = m_Player.Level.TimeSeconds - m_fTrapWaitAt;
-    if (m_TrapWaitTeam != m_Player.m_TeamManager)
-        TrapWaitOver("team_switch");
-    else if (class'SmartTargetDoorKit'.static.FindTrap(D, TrapClasses) == None)
-        TrapWaitOver("no_trap");
-    else if (!class'SmartTargetDoorKit'.static.InDoorway(m_Player.m_pawn, D, m_vTrapWaitInto))
+    sWhy = TrapWaitReplaced();
+    if (sWhy != "")
     {
-        // The order goes through the query an open menu shows: not under his hand.
-        if (CmdListUp() || m_Player.m_bAMenuIsDisplayed)
-            return;
+        TrapWaitOver(sWhy);
+        return;
+    }
+    bInWay = class'SmartTargetDoorKit'.static.InDoorway(m_Player.m_pawn, D, m_vTrapWaitInto);
+    if (class'SmartTargetDoorKit'.static.FindTrap(D, TrapClasses) == None)
+        TrapWaitOver("no_trap");
+    // The order goes through the query an open menu shows: not under his hand.
+    else if (!bInWay && !CmdListUp() && !m_Player.m_bAMenuIsDisplayed)
+    {
         TrapWaitOver("free");
         DefuseTrapOrder(D);
     }
     else if (fWaited >= class'SmartTargetBreach'.default.m_fDoorwaySecs)
     {
-        TrapWaitOver("doorway");
+        if (bInWay)
+            TrapWaitOver("doorway");
+        else
+            TrapWaitOver("menu");
         Caption(TeamCaptionFor(m_Player.m_TeamManager, "Defuse Trap stopped"));
         class'SmartTargetVoice'.static.CantDo(self, m_Player.m_TeamManager);
     }
-    else if (m_Player.Level.TimeSeconds >= m_fTrapWaitAsk)
+    else if (bInWay && m_Player.Level.TimeSeconds >= m_fTrapWaitAsk)
     {
         m_fTrapWaitAsk = m_Player.Level.TimeSeconds + 4.0;
         Caption(TeamCaptionFor(m_Player.m_TeamManager, DoorwayText()));
     }
+}
+
+// Why a waiting Defuse Trap must not go out any more ("" while it may): the player took another team, is dead or is
+// another man now, or the team has an order the mod did not see go out (the mod's own end the wait as they go:
+// EndTrapWait).
+function string TrapWaitReplaced()
+{
+    local R6RainbowTeam T;
+
+    T = m_TrapWaitTeam;
+    if (T == None || T != m_Player.m_TeamManager)
+        return "team_switch";
+    if (m_Player.m_pawn == None || !m_Player.m_pawn.IsAlive())
+        return "dead";
+    if (m_Player.m_pawn != m_TrapWaitPawn)
+        return "new_pawn";
+    // (The bits go to 0 when an order from before the wait is done.)
+    if (T.m_iTeamAction == 0)
+        m_iTrapWaitAction = 0;
+    else if (T.m_iTeamAction != m_iTrapWaitAction)
+        return "team_action";
+    if (T.m_bTeamIsSeparatedFromLeader != m_bTrapWaitApart)
+    {
+        if (m_bTrapWaitApart)
+            return "follow";
+        return "hold";
+    }
+    if (m_bTrapWaitZulu && !T.m_bCAWaitingForZuluGoCode && T.m_iTeamAction != 0)
+        return "zulu";
+    return "";
+}
+
+// Team T has another order: a Defuse Trap that waits is not sent after it.
+function EndTrapWait(R6RainbowTeam T, string sWhy)
+{
+    if (T != None && T == m_TrapWaitTeam)
+        TrapWaitOver(sWhy);
 }
 
 function TrapWaitOver(string sWhy)
@@ -1900,6 +1968,7 @@ function TrapWaitOver(string sWhy)
         $ class'SmartTargetDoorKit'.static.Secs(m_Player.Level.TimeSeconds - m_fTrapWaitAt));
     m_TrapWaitDoor = None;
     m_TrapWaitTeam = None;
+    m_TrapWaitPawn = None;
 }
 
 // Starts the stall watch on an object order (the spec's contingency for Dynamic Ops objects: the AI
@@ -2220,6 +2289,7 @@ function HoldMembers(R6RainbowTeam T, R6RainbowAI bOnly)
         return;
     if (m_Search != None)
         m_Search.CancelTeam(T, "order");
+    EndTrapWait(T, "hold");
     T.TeamIsSeparatedFromLead(true);
     T.m_bTeamIsHoldingPosition = true;
     T.m_bPlayerRequestedTeamReform = false;
@@ -3295,9 +3365,9 @@ function CancelCheck(string sWhy)
 {
     // A later order drops a pending Close too: its shut would meet the next entry.
     CloseJobCancel(sWhy);
-    // A later team order replaces a running breach order of the player's team too.
-    if (m_Player != None && m_Player.m_TeamManager != None && m_Breach[TeamSlot(m_Player.m_TeamManager)] != None)
-        m_Breach[TeamSlot(m_Player.m_TeamManager)].Cancel(sWhy);
+    // And whatever else the player's team still has: its breach order, a Defuse Trap that waits.
+    if (m_Player != None)
+        BreachCancel(m_Player.m_TeamManager, sWhy);
     if (m_Cqb != None)
         m_Cqb.Cancel(sWhy);
     ForgetStack(sWhy);
@@ -3395,7 +3465,8 @@ function R6IORotatingDoor BreachDoor()
 
 // Any other order to a team stops its running breach order first, so the player's order is the last
 // word: the stock rose's clicks (and the list's query lines, which go through them), the go codes but Zulu, team
-// holds and regroups, Stack & Check and Stack Up.
+// holds and regroups, the Action key's team order, Stack & Check and Stack Up; the door and breach orders come
+// through CancelCheck. Every order the mod sees passes here.
 function BreachCancel(R6RainbowTeam T, string sWhy)
 {
     FastDrop(T);
@@ -3403,8 +3474,7 @@ function BreachCancel(R6RainbowTeam T, string sWhy)
         m_Breach[TeamSlot(T)].Cancel(sWhy);
     if (T != None && T == m_CloseTeam)
         CloseJobCancel(sWhy);
-    if (T != None && T == m_TrapWaitTeam)
-        TrapWaitOver(sWhy);
+    EndTrapWait(T, sWhy);
     if (T != None && T == m_ReadyTeam)
         ForgetStack(sWhy);
 }
@@ -4338,7 +4408,7 @@ function Caption(string S)
     if (!bCaptions || S == "")
         return;
     ShowHud(S);
-    log("[SmartTarget] hud:" @ S);
+    log("[SmartTarget] hud:" @ m_sHud);
 }
 
 function string TeamCaption(string S)
@@ -4536,8 +4606,7 @@ function CaptionOrder(string sOrder, optional string sRing)
     RingPad(sRing);
     if (!bCaptions || sOrder == "")
         return;
-    m_sHud = TeamCaption(sOrder);
-    m_fHudUntil = m_Player.Level.TimeSeconds + 1.6;
+    SetHud(TeamCaption(sOrder));
     log("[SmartTarget] hud:" @ m_sHud);
 }
 

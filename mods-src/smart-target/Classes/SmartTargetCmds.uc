@@ -488,7 +488,10 @@ static function Hold(SmartTargetCA CA)
             AI.GotoState('HoldPosition');
         }
         else
+        {
+            CA.EndTrapWait(AI.m_TeamManager, "follow");
             AI.GotoState('FollowLeader');
+        }
     }
     if (!bAnyFollowing)
         CA.ReformTeams();
@@ -709,6 +712,7 @@ static function SnipersPost(SmartTargetCA CA, int iMask, bool bSetUp)
     for (i = 0; i < n; i++)
     {
         AI = S[i];
+        CA.EndTrapWait(AI.m_TeamManager, "order");
         if (bSetUp)
         {
             AI.SniperChangeToPrimaryWeapon();

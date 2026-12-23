@@ -530,6 +530,14 @@ static function StaySetter(SmartTargetBreach B)
     log("[BreachTest] setter kept at the charge" @ B.m_Worker.Name @ "ok=" $ bOk @ "dist=" $ int(VSize(B.m_Worker.Location - B.D.m_vVisibleCenter)));
 }
 
+// The caption on the screen now ("" for none), whatever the log said before it.
+static function string HudShown(SmartTargetCA CA)
+{
+    if (CA.m_Player.Level.TimeSeconds < CA.m_fHudUntil)
+        return CA.m_sHud;
+    return "";
+}
+
 static function Probe(SmartTargetCA CA)
 {
     local int ti, i;
@@ -541,7 +549,8 @@ static function Probe(SmartTargetCA CA)
         @ "player_health=" $ int(CA.m_Player.m_pawn.m_eHealth) @ "player_alive=" $ CA.m_Player.m_pawn.IsAlive()
         @ "run=" $ CA.m_Player.bRun @ "run_to_target=" $ CA.m_Player.GetPropertyText("bRunToTarget")
         @ "team_state=" $ int(CA.m_Player.m_TeamManager.m_eTeamState) @ "go_code=" $ int(CA.m_Player.m_TeamManager.m_eGoCode)
-        @ "door_deg=" $ class'SmartTargetDoorKit'.static.OpeningDeg(CA.m_BreachTestDoor));
+        @ "door_deg=" $ class'SmartTargetDoorKit'.static.OpeningDeg(CA.m_BreachTestDoor)
+        @ "hud=\"" $ HudShown(CA) $ "\"");
     for (ti = 0; ti < 3; ti++)
     {
         T = R6RainbowTeam(R6AbstractGameInfo(CA.m_Player.Level.Game).GetRainbowTeam(ti));
