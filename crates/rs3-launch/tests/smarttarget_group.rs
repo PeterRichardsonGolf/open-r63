@@ -249,6 +249,20 @@ fn a_second_tap_at_a_group_door_breaches_with_the_group_only() {
     assert!(st.contains("EaseClearOrder(") && !st.contains("CA_OpenAndClear"), "{st}");
 }
 
+/// The list's checks with operators picked must never open the door or send them in: that is the tap's second step.
+#[test]
+fn a_check_with_a_group_never_opens_the_door() {
+    let order = body(CA, "CheckOrder");
+    assert!(order.contains("GroupCheck(") && !order.contains("GroupDoorTap("), "{order}");
+    for name in ["GroupCheck", "GroupCheckTick", "GroupLook"] {
+        let t = body(CA, name);
+        for bad in ["ServerPerformDoorAction", "GroupBreach(", "GroupEnter(", "GroupDoorTap("] {
+            assert!(!t.contains(bad), "{name} must not use {bad}:
+{t}");
+        }
+    }
+}
+
 /// Play report (Embassy, group of 3, LB at a hallway carpet): "No target" three times. The group
 /// move had its own crosshair trace (`CrosshairFloor`, bTraceActors false, `Rotation`) apart from
 /// the normal smart move's point finder. One source of truth for where LB aims: the group move

@@ -468,6 +468,7 @@ static function Hold(SmartTargetCA CA)
         log("[SmartTarget] team hold toggled, holding=" $ T.m_bTeamIsHoldingPosition);
         return;
     }
+    CA.GroupCheckDrop("hold");
     n = CA.m_Group.Length;
     for (i = 0; i < n; i++)
     {

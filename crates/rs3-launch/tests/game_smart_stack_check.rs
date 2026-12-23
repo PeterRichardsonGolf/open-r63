@@ -34,6 +34,7 @@ const BINDS: &[(&str, &str)] = &[
     ("M", "CmdPeekClear_EX"),
     ("P", "CmdPossessFirstAi_EX"),
     ("Z", "CmdDeviceRaised_EX"),
+    ("F6", "SelectNext_EX"),
 ];
 
 const BANK: &str = "Banking House/Mission/BNK_MISSION.pln";
@@ -44,6 +45,7 @@ fn code(key: &str) -> u32 {
         "F2" => 0x71,
         "F4" => 0x73,
         "F5" => 0x74,
+        "F6" => 0x75,
         "F7" => 0x76,
         "F8" => 0x77,
         "CapsLock" => 0x14,
@@ -508,6 +510,86 @@ fn a_trap_first_seen_through_the_crack_ends_the_check_as_a_trap() {
     assert_eq!(r.lines("[Cmd] stack_check_trap ").len(), 2, "at the look and at the tap:\n{}", dump(r));
     assert_eq!(probed(r), [0, 0], "{}", dump(r));
     assert!(!r.log.contains("method=EaseClear"), "{}", dump(r));
+}
+
+/// One man picked and stacked at the door with a tap, then line `row` of the list's Investigate page and what follows.
+fn picked(cell: &'static OnceLock<Option<common::Run>>, name: &str, row: &'static str, trap: bool, then: &[(u32, &str)]) -> Option<&'static common::Run> {
+    let mut keys = vec![(1500, "F2"), (1510, "U"), (1530, "F6"), (1560, "F4"), (1566, "F5"), (1740, "V")];
+    if trap {
+        keys.push((1520, "F8"));
+    }
+    keys.extend([(1800, "F7"), (1812, "3"), (1824, row), (1850, "V"), (1900, "V"), (1960, "V")]);
+    keys.extend(then);
+    let quit = keys.iter().map(|k| k.0).max().unwrap() + 60;
+    let r = play(cell, name, false, || script(BANK, &keys, quit))?;
+    assert_eq!(r.lines("[SmartTarget] group: stack 1 ").len(), 1, "stacked by the tap alone:\n{}", group_dump(r));
+    Some(r)
+}
+
+fn group_dump(r: &common::Run) -> String {
+    format!("{}\n{}", r.lines("[SmartTarget] group:").join("\n"), dump(r))
+}
+
+/// The check `order` ran at a shut door, the door was never opened and the man was sent nowhere but to the stack.
+fn checked_from_outside(r: &common::Run, order: &str) -> String {
+    assert!(r.lines("[Cmd] order").iter().any(|l| l.contains(&format!("order={order}"))), "{}", group_dump(r));
+    assert_eq!(probed(r), vec![0; probed(r).len()], "the check opened the door:\n{}", group_dump(r));
+    assert!(!r.log.contains("group: breach") && !r.log.contains("group: enter"), "the check sent him in:\n{}", group_dump(r));
+    assert_eq!(r.lines("[SmartTarget] group: send ").len(), 1, "{}", group_dump(r));
+    let c = r.lines("[Cmd] group_check door=");
+    assert_eq!(c.len(), 1, "{}", group_dump(r));
+    c[0].to_string()
+}
+
+#[test]
+fn stack_and_check_with_a_man_picked_never_opens_the_door() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = picked(&RUN, "group-stack-check", "1", false, &[]) else { return };
+    let c = checked_from_outside(r, "Stack & Check");
+    assert!(c.contains(" traps=0") && (c.contains(" method=hbs ") || c.contains(" method=none ")), "{c}");
+    assert_eq!(said(r, "door clear") + said(r, "no trap found, no sensor"), 1, "{}", group_dump(r));
+}
+
+#[test]
+fn check_for_traps_with_a_man_picked_never_opens_the_door() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = picked(&RUN, "group-trap-check", "3", false, &[]) else { return };
+    let c = checked_from_outside(r, "Check for Traps");
+    assert!(c.contains(" method=traps ") && c.contains(" traps=0"), "{c}");
+    assert_eq!(said(r, "no trap found"), 1, "{}", group_dump(r));
+}
+
+/// A trap he finds: he says so, and the tap that would send him in says it again instead.
+#[test]
+fn a_picked_man_does_not_open_a_door_he_found_a_trap_on() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = picked(&RUN, "group-trap", "3", true, &[(2000, "F4"), (2006, "F5"), (2060, "V"), (2120, "V")]) else { return };
+    let c = checked_from_outside(r, "Check for Traps");
+    assert!(c.contains(" traps=1"), "{c}");
+    assert_eq!(said(r, "trap on the door"), 2, "{}", group_dump(r));
+}
+
+/// The check ordered before he stands there: he walks to the door and checks it then. The tap after it sends him in.
+#[test]
+fn a_picked_man_checks_when_he_gets_to_the_door_and_a_tap_still_sends_him_in() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1530, "F6"),
+        (1560, "F7"),
+        (1572, "3"),
+        (1584, "3"),
+        (1900, "V"),
+        (1960, "F4"),
+        (1966, "F5"),
+        (2040, "V"),
+    ];
+    let Some(r) = play(&RUN, "group-check-walk", false, || script(BANK, &keys, 2150)) else { return };
+    let check = at(r, "[Cmd] group_check door=", at(r, "[SmartTarget] group: send ", 0));
+    assert!(at(r, "[SmartTarget] group: breach ", 0) > check, "{}", group_dump(r));
+    let deg = probed(r);
+    assert!(deg[0] == 0 && deg[1] >= 60, "{deg:?}\n{}", group_dump(r));
+    assert!(r.log.contains("[SmartTarget] group: enter "), "{}", group_dump(r));
 }
 
 #[test]

@@ -142,6 +142,9 @@ var R6IORotatingDoor m_GroupDoor; // the door the group was last stacked at
 var vector  m_vGroupStack;        // its stack point
 var bool    m_bBreachPending;     // the front member has opened the door; the group goes in at m_fBreachAt
 var float   m_fBreachAt;
+var R6IORotatingDoor m_GroupCheckDoor; // the group checks this door once its front member stands there (GroupCheckTick)
+var bool    m_bGroupCheckTraps;   // the trap scan alone
+var float   m_fGroupCheckAt;      // when that check was ordered
 var bool    m_bGroupSent;         // the group has had an order: the next new pick starts a fresh group
 var bool    m_bNewPickRestarts;   // default true: see GroupToggle
 var array<R6RainbowTeam> m_HeldTeams; // the teams put on hold for the group order of m_fHeldAt
@@ -579,6 +582,7 @@ function PostRender(Canvas C)
     ZonesTick();
     ZoneHudTick(C);
     GroupBreachTick();
+    GroupCheckTick();
     StackCheckTick();
     StallTick();
     BreachTick();
@@ -1539,18 +1543,24 @@ function NoteStacked(R6RainbowTeam T, R6IORotatingDoor D)
 
 function bool TeamHasHbs()
 {
-    local int i, w;
-    local R6Rainbow R;
+    local int i;
 
     for (i = 0; i < m_Player.m_TeamManager.m_iMemberCount; i++)
-    {
-        R = m_Player.m_TeamManager.m_Team[i];
-        if (R == None)
-            continue;
-        for (w = 0; w < 4; w++)
-            if (R.m_WeaponsCarried[w] != None && R.m_WeaponsCarried[w].IsA('R6HBSGadget'))
-                return true;
-    }
+        if (HasHbs(m_Player.m_TeamManager.m_Team[i]))
+            return true;
+    return false;
+}
+
+// Does this operator carry a heartbeat sensor?
+function bool HasHbs(R6Rainbow R)
+{
+    local int w;
+
+    if (R == None)
+        return false;
+    for (w = 0; w < 4; w++)
+        if (R.m_WeaponsCarried[w] != None && R.m_WeaponsCarried[w].IsA('R6HBSGadget'))
+            return true;
     return false;
 }
 
@@ -2020,19 +2030,33 @@ function StallTick()
 // The heartbeat sensor's look: counts the live terrorists past the door within 1200 uu, logs the check and captions it.
 function Look(R6RainbowTeam T, R6IORotatingDoor D, string sMethod)
 {
+    local int k;
+
+    k = HbsContacts(D, m_vStackPoint);
+    CheckLine(T, D, sMethod, k, 0);
+    ContactCaption(T, k);
+}
+
+// The live terrorists the sensor finds past door D, seen from vFrom.
+function int HbsContacts(R6IORotatingDoor D, vector vFrom)
+{
     local vector n;
     local R6Terrorist X;
     local int k;
 
-    n = class'SmartTargetDoorKit'.static.IntoRoom(D, m_vStackPoint);
+    n = class'SmartTargetDoorKit'.static.IntoRoom(D, vFrom);
     foreach m_Player.DynamicActors(class'R6Terrorist', X)
         if (X.IsAlive() && VSize(X.Location - D.Location) <= 1200.0 && class'SmartTargetDoorKit'.static.Depth(D, n, X.Location) >= 0.0)
             k++;
-    CheckLine(T, D, sMethod, k, 0);
-    if (k == 0)
+    return k;
+}
+
+function ContactCaption(R6RainbowTeam T, int nContacts)
+{
+    if (nContacts == 0)
         Caption(TeamCaptionFor(T, "door clear"));
     else
-        Caption(TeamCaptionFor(T, k @ "contacts behind the door"));
+        Caption(TeamCaptionFor(T, nContacts @ "contacts behind the door"));
 }
 
 
@@ -2422,6 +2446,7 @@ function GroupStackAt(R6IORotatingDoor D)
     local int i, n, k, iBest;
     local float fD, fBest;
 
+    GroupCheckDrop("order");
     n = Min(m_Group.Length, 16);
     if (!StackPointFor(D, vPoint))
     {
@@ -2525,6 +2550,91 @@ function GroupBreach(R6IORotatingDoor D)
     m_fBreachAt = m_Player.Level.TimeSeconds + 1.5;
 }
 
+// The list's checks for a selected group: it stacks at door D, unless it stands there, and its front member scans the
+// door for traps; without bTrapsOnly a heartbeat sensor one of them carries then looks. The door is never touched, so
+// without a sensor there is no look (the team's crack needs the steps of its breach runner).
+function GroupCheck(R6IORotatingDoor D, bool bTrapsOnly)
+{
+    BreachCancel(m_Player.m_TeamManager, "order");
+    m_bBreachPending = false;
+    if (!GroupStackedAt(D))
+    {
+        GroupStackAt(D);
+        if (m_GroupDoor != D)
+            return;
+    }
+    m_GroupCheckDoor = D;
+    m_bGroupCheckTraps = bTrapsOnly;
+    m_fGroupCheckAt = m_Player.Level.TimeSeconds;
+}
+
+// Every frame: the group's check waits for its front member to stand at the door, and ends when the group is another
+// one or has another order, when the door is opened, or when he never gets there.
+function GroupCheckTick()
+{
+    local R6IORotatingDoor D;
+
+    D = m_GroupCheckDoor;
+    if (D == None)
+        return;
+    if (!GroupActive() || !m_bGroupSent || D != m_GroupDoor)
+        GroupCheckDrop("selection");
+    else if (D.bDeleteMe || D.m_bBroken || !D.m_bIsDoorClosed)
+        GroupCheckDrop("door_open");
+    else if (GroupStackedAt(D) && VSize(GroupFront(m_vGroupStack).Pawn.Velocity) < 10.0)
+    {
+        m_GroupCheckDoor = None;
+        GroupLook(D);
+    }
+    else if (m_Player.Level.TimeSeconds - m_fGroupCheckAt > 30.0)
+    {
+        GroupCheckDrop("not_at_door");
+        ShowHud("Not at the door");
+    }
+}
+
+function GroupCheckDrop(string sWhy)
+{
+    if (m_GroupCheckDoor == None)
+        return;
+    log("[Cmd] group_check dropped door=" $ m_GroupCheckDoor.Name @ "why=" $ sWhy);
+    m_GroupCheckDoor = None;
+}
+
+// The check itself, reported in the word of the front member's team.
+function GroupLook(R6IORotatingDoor D)
+{
+    local R6RainbowAI F;
+    local int i, nTraps, nContacts;
+    local string sMethod;
+
+    F = GroupFront(m_vGroupStack);
+    nTraps = class'SmartTargetDoorKit'.static.ScanTraps(D, TrapClasses);
+    sMethod = "traps";
+    if (nTraps == 0 && !m_bGroupCheckTraps)
+    {
+        sMethod = "none";
+        for (i = 0; i < m_Group.Length; i++)
+            if (m_Group[i] != None && HasHbs(R6Rainbow(m_Group[i].Pawn)))
+                sMethod = "hbs";
+    }
+    if (sMethod == "hbs")
+        nContacts = HbsContacts(D, m_vGroupStack);
+    log("[Cmd] group_check door=" $ D.Name @ "by=" $ F.Pawn.Name @ "method=" $ sMethod @ "contacts=" $ nContacts
+        @ "door_deg=" $ OpeningDeg(D) @ "traps=" $ nTraps);
+    if (nTraps > 0)
+    {
+        NoteTrap(D);
+        Caption(TeamCaptionFor(F.m_TeamManager, "trap on the door"));
+    }
+    else if (sMethod == "hbs")
+        ContactCaption(F.m_TeamManager, nContacts);
+    else if (sMethod == "none")
+        Caption(TeamCaptionFor(F.m_TeamManager, "no trap found, no sensor"));
+    else
+        Caption(TeamCaptionFor(F.m_TeamManager, "no trap found"));
+}
+
 function GroupBreachTick()
 {
     if (m_bBreachPending && m_Player != None && m_Player.Level.TimeSeconds >= m_fBreachAt)
@@ -2605,6 +2715,7 @@ function GroupMoveTo()
         ShowHud("No target");
         return;
     }
+    GroupCheckDrop("order");
     n = m_Group.Length;
     vDir = vFloor - m_Player.m_pawn.Location;
     vDir.Z = 0.0;
@@ -2831,12 +2942,18 @@ function DoorTap(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bFast)
     StackAt(Q, D, true);
 }
 
-// The door order of a selected group: its stack, or its breach once it stands there.
+// The door tap of a selected group: its stack, or its breach once it stands there (not at a trap it has found).
 function GroupDoorTap(R6IORotatingDoor D)
 {
     BreachCancel(m_Player.m_TeamManager, "order");
     if (GroupStackedAt(D))
-        GroupBreach(D);
+    {
+        GroupCheckDrop("order");
+        if (DoorHasTrap(D))
+            Caption(TeamCaptionFor(GroupFront(m_vGroupStack).m_TeamManager, "trap on the door"));
+        else
+            GroupBreach(D);
+    }
     else
         GroupStackAt(D);
 }
@@ -2847,13 +2964,14 @@ function StackCheckOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
     CheckOrder(Q, D, false, "Stack & Check");
 }
 
-// A check from the command list at the list's door, and its [Cmd] order line.
+// A check from the command list at the list's door, and its [Cmd] order line. It never opens the door to go in: that is
+// the tap's second step, for the team and for a selected group.
 function CheckOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bTrapsOnly, string sLabel)
 {
     m_Player.m_RequestedCircumstantialAction = Q;
     GroupSync();
     if (GroupActive())
-        GroupDoorTap(D);
+        GroupCheck(D, bTrapsOnly);
     else
         StackAt(Q, D, bTrapsOnly);
     OrderLine(string(D.Name), sLabel);
