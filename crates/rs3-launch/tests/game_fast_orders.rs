@@ -110,7 +110,7 @@ fn fast_move_runs_to_the_end_and_a_new_order_replaces_the_token() {
 
 const BREACH_BINDS: &[(&str, &str)] = &[("F2", "CmdBreachSetup_EX"), ("J", "CmdKitCharge_EX"), ("F7", "SmartTeamRose"), ("Y", "GoCodeZulu")];
 // Shift is the Run key, as players do (the stock profile binds Run to the right mouse button).
-const TAP_BINDS: &[(&str, &str)] = &[("F4", "SmartAim"), ("F5", "SmartCommand"), ("F6", "CmdFaceDoor_EX"), ("Shift", "Run")];
+const TAP_BINDS: &[(&str, &str)] = &[("F4", "SmartAim"), ("F5", "SmartCommand"), ("F6", "CmdFaceDoor_EX"), ("Shift", "Run"), ("F2", "CmdBreachSetup_EX")];
 
 fn ect_run_binds(cell: &'static OnceLock<Option<common::Run>>, name: &str, script: &str, binds: &'static [(&'static str, &'static str)]) -> Option<&'static common::Run> {
     cell.get_or_init(|| {
@@ -215,6 +215,8 @@ fn the_tap_with_shift_is_fast_and_without_shift_is_not() {
 fn the_second_tap_with_shift_is_fast_too() {
     static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
     let script = include_str!("scripts/fast_tap.txt").replace("2306 key 0x74 down\n2309 key 0x74 up\n", "2305 key 0x10 down\n2306 key 0x74 down\n2309 key 0x74 up\n2311 key 0x10 up\n");
+    // The player beside the door, not in front of it: with him in the doorway nobody gets in.
+    let script = script.replace("key 0x75 ", "key 0x71 ");
     let Some(r) = ect_run_binds(&RUN, "fast-tap-twice", &script, TAP_BINDS) else { return };
     let all = r.lines("[Fast]").join("\n");
     let tok = r.lines("[Fast] token ");
