@@ -35,6 +35,10 @@ const RAMP: f32 = 480.0;
 /// The longest pre-delay in seconds (0.3 s reflections + 0.1 s reverb + the input taps).
 const MAX_PRE: f32 = 0.42;
 
+/// The loudest input sample taken (full scale is 1). What is past it, or not a number, is taken as
+/// silence: the network feeds back into itself and would never lose it.
+const MAX_IN: f32 = 1e6;
+
 /// The values the sample loop uses, ramped toward their targets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Params {
@@ -350,7 +354,9 @@ impl Reverb {
 
     /// Moves toward the listener block `l`: levels and filters over the next 10 ms, and every
     /// delay (the pre-delay taps, the late lines' and diffusers' lengths) by a 20 ms crossfade.
+    /// Its fields are limited to their EAX 3 ranges, outside of which the network can blow up.
     pub fn set_target(&mut self, l: &Listener3) {
+        let l = l.limited();
         self.set_lengths(line_scale(l.environment_size));
         let max_pre = (MAX_PRE * self.rate) as usize - TAPS[3].0 - 1;
         let early = ((l.reflections_delay * self.rate) as usize).min(max_pre);
@@ -429,6 +435,7 @@ impl Reverb {
             let p = self.cur;
             // RoomHF: the part above the HF reference at `room_hf`, the rest as it is.
             let x = 0.5 * (i[0] + i[1]);
+            let x = if x.abs() <= MAX_IN { x } else { 0.0 };
             self.in_lp = (1.0 - a) * x + a * self.in_lp;
             let x = p.room * (self.in_lp + p.room_hf * (x - self.in_lp));
             self.pre.push(x);

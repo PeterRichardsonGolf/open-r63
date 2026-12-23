@@ -76,6 +76,10 @@ pub struct VoiceParams {
 /// Samples a playing voice's send takes from one room's level to the other's: 50 ms.
 const ROOM_FADE: u32 = mixer::RATE / 20;
 
+/// The most frames mixed at once (250 ms): the scratch buffers are made this long at the start, so
+/// that the audio device's callback thread never allocates. A longer block is mixed in pieces.
+const BLOCK: usize = mixer::RATE as usize / 4;
+
 /// Run-wide output telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EngineStats {
@@ -153,7 +157,7 @@ impl EVoice {
 
 struct State {
     /// The EAX 3 listener reverb the game set (`None`: EAX off, the dry mix only), and the
-    /// send bus it reads.
+    /// send bus it reads ([`BLOCK`] frames, as `faded`).
     reverb: Option<crate::reverb::Reverb>,
     bus: Vec<f32>,
     /// Scratch: a voice whose send is fading.
@@ -286,8 +290,8 @@ impl Engine {
             tap: None,
             hash: BlockHashes::from_env(),
             reverb: None,
-            bus: Vec::new(),
-            faded: Vec::new(),
+            bus: vec![0.0; 2 * BLOCK],
+            faded: vec![0.0; 2 * BLOCK],
         })))
     }
 
@@ -297,11 +301,23 @@ impl Engine {
 
     /// The EAX 3 listener block to render (`None`: no reverb).
     pub fn set_reverb(&self, l: Option<crate::eax::Listener3>) {
+        use crate::reverb::Reverb;
+        // Its delay lines are large: they are made and freed without the lock, which the audio
+        // device's callback thread waits for.
+        let mut made =
+            (l.is_some() && self.lock().reverb.is_none()).then(|| Reverb::new(mixer::RATE));
         let mut s = self.lock();
-        match l {
-            Some(l) => s.reverb.get_or_insert_with(|| crate::reverb::Reverb::new(mixer::RATE)).set_target(&l),
-            None => s.reverb = None,
-        }
+        let gone = match &l {
+            Some(l) => {
+                s.reverb
+                    .get_or_insert_with(|| made.take().unwrap_or_else(|| Reverb::new(mixer::RATE)))
+                    .set_target(l);
+                None
+            }
+            None => s.reverb.take(),
+        };
+        drop(s);
+        drop(gone);
     }
 
     /// A new buffer of `len` zero bytes, stopped at frame 0.
@@ -460,6 +476,13 @@ impl Engine {
     /// Mixes every playing voice into `out` (interleaved stereo at the mix rate, overwritten),
     /// advances their cursors, limits the result and records it.
     pub fn render(&self, out: &mut [f32]) {
+        for part in out.chunks_mut(2 * BLOCK) {
+            self.render_block(part);
+        }
+    }
+
+    /// [`Self::render`] for [`BLOCK`] frames at most.
+    fn render_block(&self, out: &mut [f32]) {
         out.fill(0.0);
         let frames = out.len() / 2;
         if frames == 0 {
@@ -479,9 +502,9 @@ impl Engine {
             faded,
             ..
         } = &mut *s;
+        let (bus, faded) = (&mut bus[..out.len()], &mut faded[..out.len()]);
         if reverb.is_some() {
-            bus.clear();
-            bus.resize(out.len(), 0.0);
+            bus.fill(0.0);
         }
         for v in voices.values_mut().filter(|v| v.playing) {
             let Some(bytes) = data.get(&v.data) else {
@@ -508,8 +531,7 @@ impl Engine {
             if reverb.is_some() && v.room_fade.1 > 0 {
                 // A change of room: the span at full level, then into the bus sample by sample
                 // at the fading send.
-                faded.clear();
-                faded.resize(out.len(), 0.0);
+                faded.fill(0.0);
                 let mut sent = voice;
                 sent.gains = (1.0, 1.0);
                 mixer::mix_voice(faded, bytes, &mut sent);

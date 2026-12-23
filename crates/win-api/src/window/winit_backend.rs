@@ -47,6 +47,7 @@ struct App {
     /// Alt+Enter toggles it.
     fullscreen: bool,
     modifiers: ModifiersState,
+    fresh: super::FreshKeys,
     /// Keys with no Win32 mapping, each reported once on stderr (the session log).
     dropped_keys: std::collections::HashSet<String>,
     /// The host's screens, once the event loop has told us.
@@ -201,6 +202,9 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(f) => {
                 self.focused = f;
                 self.apply_grab();
+                if !f {
+                    self.fresh.focus_lost();
+                }
                 HostEvent::Focus(f)
             }
             WindowEvent::CursorMoved {
@@ -238,14 +242,11 @@ impl ApplicationHandler for App {
                 self.modifiers = m.state();
                 return;
             }
-            // X11 and Windows make up releases when the window loses the focus. `WindowSys` does
-            // that itself on every system, and a made-up release would end an F10 still held.
             WindowEvent::KeyboardInput {
                 event,
-                is_synthetic: true,
+                is_synthetic,
                 ..
-            } if event.state == ElementState::Released => return,
-            WindowEvent::KeyboardInput { event, .. } => {
+            } => {
                 let Some((vk, scan)) = keys::win32_key(event.physical_key, &event.logical_key)
                 else {
                     let what = format!("{:?} typing {:?}", event.physical_key, event.logical_key);
@@ -260,11 +261,11 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                HostEvent::Key {
-                    vk,
-                    scan,
-                    down: event.state == ElementState::Pressed,
+                let down = event.state == ElementState::Pressed;
+                if !self.fresh.pass(vk, down, is_synthetic, event.repeat) {
+                    return;
                 }
+                HostEvent::Key { vk, scan, down }
             }
             _ => return,
         };
@@ -313,6 +314,7 @@ impl WinitBackend {
                 windowed: false,
                 fullscreen: host.is_none(),
                 modifiers: ModifiersState::empty(),
+                fresh: super::FreshKeys::default(),
                 dropped_keys: std::collections::HashSet::new(),
                 screens: Vec::new(),
                 screens_settled: false,

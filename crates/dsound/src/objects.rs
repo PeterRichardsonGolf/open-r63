@@ -59,7 +59,9 @@ fn buf(m: &mut Machine, this: u32) -> Result<(u32, Buf), ExecError> {
 fn update(m: &mut Machine, this: u32, f: impl FnOnce(&mut Buf)) -> Result<(), ExecError> {
     let id = id_of(m, this)?;
     if let Some(b) = st(m).buffers.get_mut(&id) {
+        let old = (b.pos3d, b.min_dist, b.max_dist);
         f(b);
+        b.clean(old);
     }
     crate::sync_voice(st(m), id);
     Ok(())

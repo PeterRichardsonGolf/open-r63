@@ -605,3 +605,81 @@ fn five_room_sizes_inside_one_fade_do_not_click() {
         );
     }
 }
+
+/// The loudest sample 10 s after one impulse into the reverb under `l` (not a number if any is).
+fn long_after(l: &Listener3) -> f32 {
+    let mut r = Reverb::new(RATE);
+    r.set_target(l);
+    r.settle();
+    let n = 2 * RATE as usize;
+    let mut input = vec![0.0f32; n];
+    (input[0], input[1]) = (1.0, 1.0);
+    let mut out = vec![0.0f32; n];
+    r.process(&input, &mut out);
+    (0..9).for_each(|_| r.process(&vec![0.0; n], &mut out));
+    out[n * 9 / 10..]
+        .iter()
+        .fold(0.0, |m, x| if x.is_nan() { *x } else { x.abs().max(m) })
+}
+
+#[test]
+fn one_odd_sample_does_not_stay_in_the_reverb() {
+    for odd in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::MAX,
+        -1.0e30,
+    ] {
+        let mut r = Reverb::new(RATE);
+        r.set_target(&generic());
+        r.settle();
+        let mut out = vec![0.0f32; 2 * RATE as usize];
+        r.process(&[odd, odd], &mut out[..2]);
+        let mut input = vec![0.0f32; out.len()];
+        r.process(&input, &mut out);
+        assert!(out.iter().all(|x| x.abs() < 1.0), "{odd} is still in it");
+        // And it works on.
+        (input[0], input[1]) = (1.0, 1.0);
+        out.fill(0.0);
+        r.process(&input, &mut out);
+        assert!(
+            out[4800..].iter().any(|x| x.abs() > 1e-6),
+            "silent after {odd}"
+        );
+    }
+}
+
+/// A block out of the EAX 3 ranges cannot make the network grow.
+#[test]
+fn a_block_out_of_range_is_limited() {
+    type Set = fn(&mut Listener3, f32);
+    let fields: [(&str, Set); 8] = [
+        ("diffusion", |l, v| l.environment_diffusion = v),
+        ("size", |l, v| l.environment_size = v),
+        ("decay time", |l, v| l.decay_time = v),
+        ("HF ratio", |l, v| l.decay_hf_ratio = v),
+        ("reflections delay", |l, v| l.reflections_delay = v),
+        ("reverb delay", |l, v| l.reverb_delay = v),
+        ("HF reference", |l, v| l.hf_reference = v),
+        ("levels", |l, v| {
+            (l.room, l.room_hf, l.reflections, l.reverb) = (v as i32, v as i32, v as i32, v as i32);
+        }),
+    ];
+    for (name, set) in fields {
+        for v in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -1.0,
+            0.0,
+            2.0,
+            1.0e30,
+        ] {
+            let mut l = generic();
+            set(&mut l, v);
+            let left = long_after(&l);
+            assert!(left < 4.0, "{name} {v}: {left}");
+        }
+    }
+}

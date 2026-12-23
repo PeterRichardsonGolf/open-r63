@@ -143,10 +143,21 @@ impl SoundZones {
         if !self.r.is_live(m, level, self.level_class) {
             return None;
         }
-        let model = read(level + at::LEVEL_MODEL)?;
+        let model = read(level.checked_add(at::LEVEL_MODEL)?)?;
         self.r
             .is_live(m, model, self.model_class)
             .then_some((level, model))
+    }
+
+    /// The level's first actor, its `LevelInfo`. `None` while it has no actors: the list's memory is
+    /// not the level's then.
+    fn level_info(m: &Machine, level: u32) -> Option<u32> {
+        let actors = level.checked_add(at::LEVEL_ACTORS)?;
+        let num = m.mem().read_u32(actors.checked_add(4)?).ok()?;
+        if num.cast_signed() <= 0 {
+            return None;
+        }
+        m.mem().read_u32(m.mem().read_u32(actors).ok()?).ok()
     }
 
     /// Identifies the running level for the answers of [`at`](Self::at); `None` without a live
@@ -156,17 +167,17 @@ impl SoundZones {
     /// that agree in all of these are the same map loaded again, whose zones are the same.
     pub fn level_id(&self, m: &Machine) -> Option<u64> {
         use std::hash::{Hash, Hasher};
-        let read = |a: u32| m.mem().read_u32(a).ok();
+        let read = |a: u32, by: u32| m.mem().read_u32(a.checked_add(by)?).ok();
         let (level, model) = self.level(m)?;
-        let nodes = read(model + at::MODEL_NODES)?;
+        let nodes = read(model, at::MODEL_NODES)?;
         let mut h = std::hash::DefaultHasher::new();
         (level, model, nodes, crate::interactions::stats().0).hash(&mut h);
-        read(model + at::MODEL_NODES + 4).hash(&mut h);
-        read(model + at::MODEL_NUM_ZONES).hash(&mut h);
-        read(read(level + at::LEVEL_ACTORS)?).hash(&mut h);
-        read(read(level + layout::OBJ_OUTER)?.wrapping_add(layout::OBJ_NAME)).hash(&mut h);
+        read(model, at::MODEL_NODES + 4).hash(&mut h);
+        read(model, at::MODEL_NUM_ZONES).hash(&mut h);
+        Self::level_info(m, level).hash(&mut h);
+        read(read(level, layout::OBJ_OUTER)?, layout::OBJ_NAME).hash(&mut h);
         for k in 0..4 {
-            read(nodes.wrapping_add(4 * k)).hash(&mut h);
+            read(nodes, 4 * k).hash(&mut h);
         }
         Some(h.finish())
     }
@@ -188,23 +199,23 @@ impl SoundZones {
     /// The zone at the world position `p` in the running level. `None` without a level, or where
     /// the map has no zone (inside a wall, outside the world).
     pub fn at(&self, m: &Machine, p: [f32; 3]) -> Option<Zone> {
-        let read = |a: u32| m.mem().read_u32(a).ok();
         let (level, model) = self.level(m)?;
-        let zones = read(model + at::MODEL_NUM_ZONES)?;
+        let read = |by: u32| m.mem().read_u32(model.checked_add(by)?).ok();
+        let zones = read(at::MODEL_NUM_ZONES)?;
         let number = zone_number(
             m,
-            read(model + at::MODEL_NODES)?,
-            read(model + at::MODEL_NODES + 4)?,
+            read(at::MODEL_NODES)?,
+            read(at::MODEL_NODES + 4)?,
             p,
         )?;
         if number == 0 || u32::from(number) >= zones.min(MAX_ZONES) {
             return None;
         }
-        let own = read(model + at::MODEL_ZONES + at::ZONE_SIZE * u32::from(number))?;
+        let own = read(at::MODEL_ZONES + at::ZONE_SIZE * u32::from(number))?;
         let actor = if own != 0 {
             own
         } else {
-            read(read(level + at::LEVEL_ACTORS)?)?
+            Self::level_info(m, level)?
         };
         let class = self.r.class_of(m, actor)?;
         if !self.is_zone(m, class) || !self.r.is_live(m, actor, class) {
@@ -229,12 +240,21 @@ fn zone_number(m: &Machine, nodes: u32, count: u32, p: [f32; 3]) -> Option<u8> {
             return None;
         }
         let node = nodes.checked_add(i.checked_mul(at::NODE_SIZE)?)?;
-        let f = |k: u32| m.mem().read_f32(node + 4 * k).ok().map(f64::from);
+        let f = |k: u32| {
+            m.mem()
+                .read_f32(node.checked_add(4 * k)?)
+                .ok()
+                .map(f64::from)
+        };
         let d = f64::from(p[0]) * f(0)? + f64::from(p[1]) * f(1)? + f64::from(p[2]) * f(2)? - f(3)?;
         let side = u32::from(d >= 0.0);
-        let next = m.mem().read_u32(node + at::NODE_CHILDREN + 4 * side).ok()?;
+        let next = node.checked_add(at::NODE_CHILDREN + 4 * side)?;
+        let next = m.mem().read_u32(next).ok()?;
         if next == u32::MAX {
-            return m.mem().read_u8(node + at::NODE_ZONES + side).ok();
+            return m
+                .mem()
+                .read_u8(node.checked_add(at::NODE_ZONES + side)?)
+                .ok();
         }
         i = next;
     }
@@ -300,6 +320,7 @@ mod tests {
         let list = w.give_defaults_scratch(16);
         w.set(list, info);
         w.set(level + at::LEVEL_ACTORS, list);
+        w.set(level + at::LEVEL_ACTORS + 4, 1);
         w.set(level + at::LEVEL_MODEL, model);
         w.set(engine + 0x48, level);
         let nodes = w.give_defaults_scratch(3 * at::NODE_SIZE);
@@ -396,6 +417,31 @@ mod tests {
         assert_eq!(s.z.at(&s.w.m, p), None, "another object in its place");
     }
 
+    /// A level going away has no actors, and its list may still point at memory it gave back.
+    #[test]
+    fn a_level_without_actors_has_no_level_info() {
+        let mut s = scene();
+        let (own, info) = ([200.0, 0.0, 0.0], [0.0, -1.0, 1.0]);
+        let (num, id) = (s.level + at::LEVEL_ACTORS + 4, s.z.level_id(&s.w.m));
+        assert!(id.is_some() && s.z.at(&s.w.m, info).is_some());
+        for n in [0, u32::MAX] {
+            s.w.set(num, n);
+            assert_eq!(s.z.at(&s.w.m, info), None, "{n:#x} actors");
+            assert!(s.z.at(&s.w.m, own).is_some(), "a zone with its own actor");
+            assert_ne!(s.z.level_id(&s.w.m), id);
+        }
+        s.w.set(num, 0);
+        let empty = s.z.level_id(&s.w.m);
+        let list = s.level + at::LEVEL_ACTORS;
+        let old = s.w.m.mem().read_u32(list).unwrap();
+        s.w.set(list, old + 4);
+        assert_eq!(
+            s.z.level_id(&s.w.m),
+            empty,
+            "what the list points at does not count"
+        );
+    }
+
     #[test]
     fn a_broken_tree_is_unknown() {
         let mut s = scene();
@@ -406,6 +452,13 @@ mod tests {
         assert_eq!(s.z.at(&s.w.m, p), None, "a child past the nodes");
         s.w.set(s.model + at::MODEL_NODES + 4, 0);
         assert_eq!(s.z.at(&s.w.m, p), None, "no nodes");
+        for nodes in [u32::MAX - 3, u32::MAX - at::NODE_SIZE + 1] {
+            assert_eq!(
+                zone_number(&s.w.m, nodes, 3, p),
+                None,
+                "nodes at {nodes:#x}"
+            );
+        }
     }
 
     #[test]

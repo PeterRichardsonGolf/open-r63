@@ -287,7 +287,7 @@ impl Panels {
         if let Some(p) = &mut self.overlay {
             p.at = (overlay_x(w, p.w), 0);
         }
-        for p in self.each() {
+        for p in self.each().filter(|p| p.at.0 < w && p.at.1 < h) {
             let bind = p.bind.get_or_insert_with(|| {
                 let view = p.tex.create_view(&Default::default());
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -305,14 +305,11 @@ impl Panels {
                     ],
                 })
             });
-            // One window pixel per panel pixel, cut to the window.
-            let (px, py) = (
-                p.at.0.min(w.saturating_sub(1)),
-                p.at.1.min(h.saturating_sub(1)),
-            );
-            let (pw, ph) = (p.w.min(w - px), p.h.min(h - py));
+            // One window pixel per panel pixel: the viewport keeps the panel's size past the
+            // window's edge, and the target cuts it there.
+            let [x, y, pw, ph] = [p.at.0, p.at.1, p.w, p.h].map(|v| v as f32);
             pass.set_pipeline(&blit.pipeline);
-            pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
+            pass.set_viewport(x, y, pw, ph, 0.0, 1.0);
             pass.set_bind_group(0, &*bind, &[]);
             pass.draw(0..3, 0..1);
         }

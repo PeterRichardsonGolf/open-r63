@@ -6,6 +6,8 @@
 use d3d8::{Image, Rect, Renderer, WgpuRenderer};
 use rs3_launch::devenv::fps_counter::{Screen, Shown};
 
+mod common;
+
 const TEXT: &str = "118 FPS   8.5 ms";
 const A8R8G8B8: u32 = 21;
 
@@ -44,8 +46,7 @@ fn back(w: u32, h: u32) -> Vec<u8> {
 #[test]
 fn the_counter_is_drawn_at_its_place_and_only_in_the_window() {
     if !d3d8::gpu_available() {
-        eprintln!("no GPU: skipped");
-        return;
+        return common::skipped("fps_counter", "no GPU");
     }
     for ((w, h), middle, baseline, cap) in PLACES {
         let mut r = WgpuRenderer::new_offscreen(w, h).expect("GPU");

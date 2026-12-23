@@ -62,7 +62,29 @@ pub(crate) struct Buf {
     pub pushed: Option<VoiceParams>,
 }
 
+/// The largest coordinate and factor taken from the game: far past any map, and small enough that no
+/// product of them in the 3D gains overflows.
+const FAR: f32 = 1e12;
+
+/// Cleans a number the game hands in for the 3D gains: within `lo..=hi`, and `old` in place of one
+/// that is not finite. Everything the game sets on a 3D buffer or the listener comes through here
+/// ([`Buf::clean`], [`Listener::clean`]).
+fn clean(v: f32, old: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { old }
+}
+
+fn clean_vec(v: [f32; 3], old: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| clean(v[i], old[i], -FAR, FAR))
+}
+
 impl Buf {
+    /// Cleans the 3D values just set; `old` are the position and distances before.
+    fn clean(&mut self, old: ([f32; 3], f32, f32)) {
+        self.pos3d = clean_vec(self.pos3d, old.0);
+        self.min_dist = clean(self.min_dist, old.1, 0.0, f32::MAX);
+        self.max_dist = clean(self.max_dist, old.2, 0.0, f32::MAX);
+    }
+
     /// 3D processing applies: its gains follow the listener.
     fn three_d(&self) -> bool {
         self.flags & DSBCAPS_CTRL3D != 0 && self.mode3d != 2
@@ -96,6 +118,15 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
+    /// Cleans the values just set; `old` is the listener before.
+    fn clean(&mut self, old: &Self) {
+        self.pos = clean_vec(self.pos, old.pos);
+        self.front = clean_vec(self.front, old.front);
+        self.top = clean_vec(self.top, old.top);
+        self.rolloff = clean(self.rolloff, old.rolloff, 0.0, FAR);
+        self.distance_factor = clean(self.distance_factor, old.distance_factor, 0.0, FAR);
+    }
+
     /// The same listener to the bit (a change of any bit changes 3D gains).
     fn same(&self, o: &Self) -> bool {
         let bits = |l: &Self| {
@@ -557,6 +588,7 @@ pub(crate) fn sync_voice(s: &mut DsState, id: u32) {
 pub(crate) fn set_listener(s: &mut DsState, f: impl FnOnce(&mut Listener)) {
     let mut l = s.listener;
     f(&mut l);
+    l.clean(&s.listener);
     if !l.same(&s.listener) {
         s.listener = l;
         s.listener_moved = true;

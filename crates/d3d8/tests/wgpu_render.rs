@@ -658,9 +658,44 @@ fn the_counter_and_the_dev_panel_are_shown_together_and_never_read_back() {
         near(at(&shown, 45, 21), blue, 2) && near(at(&shown, 20, 1), white, 2),
         "only the counter went"
     );
-    // Partly outside the window: cut, no error.
-    r.set_counter(Some(&panel(20, 4, red)), 60, 62);
-    assert!(near(at(&r.shown_image().unwrap(), 63, 63), red, 2));
+}
+
+/// A panel past the window's edge loses what is outside; the rest stays pixel for pixel. (Every
+/// pixel of these panels has its own colour, so a squashed one shows.)
+#[test]
+fn a_panel_past_the_edge_is_cut_and_not_squashed() {
+    let Some(mut r) = gpu() else { return };
+    let color = |x: u32, y: u32| [(x * 2) as u8, (y * 8) as u8, 200, 255];
+    let panel = |w: u32, h: u32| d3d8::Image {
+        w,
+        h,
+        rgba: (0..w * h).flat_map(|i| color(i % w, i / w)).collect(),
+    };
+    r.clear(1, 0xFF00_0000, 1.0, 0);
+    // Outside altogether, to the right and below: not drawn.
+    for (x, y) in [(64, 0), (0, 64), (500, 500)] {
+        r.set_counter(Some(&panel(20, 8)), x, y);
+        let shown = r.shown_image().unwrap();
+        let black = |p: &[u8]| p[..3].iter().all(|&c| c < 3);
+        assert!(
+            shown.rgba.as_chunks::<4>().0.iter().all(|p| black(p)),
+            "at {x},{y}"
+        );
+    }
+    // Over the right and the lower edge; then the dev panel, wider than the window, from its left.
+    let check = |r: &mut d3d8::WgpuRenderer, (x0, y0): (u32, u32), (w, h): (u32, u32)| {
+        let shown = r.shown_image().unwrap();
+        for (x, y) in (y0..64.min(y0 + h)).flat_map(|y| (x0..64.min(x0 + w)).map(move |x| (x, y))) {
+            let o = ((y * 64 + x) * 4) as usize;
+            let got: [u8; 4] = shown.rgba[o..o + 4].try_into().unwrap();
+            assert!(near(got, color(x - x0, y - y0), 1), "{x},{y}: {got:?}");
+        }
+    };
+    r.set_counter(Some(&panel(20, 8)), 53, 59);
+    check(&mut r, (53, 59), (20, 8));
+    r.set_counter(None, 0, 0);
+    r.set_overlay(Some(&panel(100, 8)));
+    check(&mut r, (0, 0), (100, 8));
 }
 
 #[test]

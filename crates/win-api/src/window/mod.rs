@@ -5,11 +5,13 @@
 //! guest's (host main) thread; native events become `WM_*` messages for the main window and
 //! update the input state that DirectInput reads.
 
+mod fresh;
 mod headless;
 mod winit_backend;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+pub use fresh::FreshKeys;
 pub use headless::HeadlessBackend;
 pub use winit_backend::WinitBackend;
 
@@ -471,6 +473,9 @@ pub struct WindowSys {
     /// it gets their releases when the window loses the focus ([`WindowSys::release_held`]).
     window_keys: Vec<(u8, u16)>,
     window_buttons: [bool; 5],
+    /// The scan codes of the window's keys whose release was given out when the focus went: the
+    /// real one, if it still comes, is not given again.
+    released_early: Vec<u16>,
     /// The scan code of the Shift to record as released after the next event
     /// ([`WindowSys::log_taken_shift`]).
     shift_to_log: Option<u16>,
@@ -480,8 +485,9 @@ pub struct WindowSys {
     claimed_keys: [bool; 256],
     /// While set, the host takes every key and character ([`set_text_capture`]).
     text_capture: bool,
-    /// Keys whose press the host took (the scan code): their release is the host's too.
-    claimed_down: [Option<u16>; 256],
+    /// Keys whose press the host took, with their scan codes (the two Shifts are one key code):
+    /// their release is the host's too.
+    claimed_down: Vec<(u8, u16)>,
     /// The claimed events not yet taken ([`take_claimed`]).
     claimed: Vec<HostEvent>,
     /// The multiplier on physical pointer motion (see [`set_mouse_gain`]).
@@ -537,11 +543,12 @@ impl WindowSys {
             shift_held: [false; 2],
             window_keys: Vec::new(),
             window_buttons: [false; 5],
+            released_early: Vec::new(),
             shift_to_log: None,
             input_log: None,
             claimed_keys: [false; 256],
             text_capture: false,
-            claimed_down: [None; 256],
+            claimed_down: Vec::new(),
             claimed: Vec::new(),
             mouse_gain: 1.0,
         }
@@ -619,24 +626,25 @@ impl WindowSys {
         if matches!(vk, VK_F10 | VK_F12) {
             return false;
         }
-        // A release of a key the game holds is the game's, whatever is claimed now.
-        if !down && self.input.vk[usize::from(vk)] {
+        // A release of a key the game holds is the game's, whatever is claimed now. The key code
+        // alone does not tell: the game may hold one Shift and the host the other.
+        if !down && self.input.vk[usize::from(vk)] && self.input.keys[usize::from(dik(scan))] != 0 {
             return false;
         }
         let target = numpad_vk(scan)
             .filter(|&n| {
                 self.claimed_keys[usize::from(n)]
-                    || (!down && self.claimed_down[usize::from(n)].is_some())
+                    || (!down && self.claimed_down.contains(&(n, scan)))
             })
             .unwrap_or(vk);
-        let i = usize::from(target);
-        let take = if down {
-            let take = self.text_capture || self.claimed_keys[i];
-            self.claimed_down[i] = take.then_some(scan);
-            take
-        } else {
-            self.claimed_down[i].take().is_some() || self.text_capture || self.claimed_keys[i]
-        };
+        let held = self.claimed_down.len();
+        self.claimed_down.retain(|&k| k != (target, scan));
+        let mut take = self.text_capture || self.claimed_keys[usize::from(target)];
+        if !down {
+            take |= self.claimed_down.len() < held;
+        } else if take {
+            self.claimed_down.push((target, scan));
+        }
         if take {
             *e = HostEvent::Key { vk: target, scan, down };
         }
@@ -673,10 +681,12 @@ impl WindowSys {
                 }
                 self.f12_held = down;
             }
-            // The release of a Shift held now may never come. F10 and F12 stay held: a key kept
-            // down over the change repeats afterwards, and that is no new press. If its release
-            // was lost, the next press only clears the way for the one after it.
-            HostEvent::Focus(false) => self.shift_held = [false; 2],
+            // The releases of what is held now may never come, so the next press is a new one. A
+            // key kept down over the change is none: `FreshKeys` drops its repeats.
+            HostEvent::Focus(false) => {
+                self.shift_held = [false; 2];
+                (self.f10_held, self.f12_held) = (false, false);
+            }
             _ => {}
         }
     }
@@ -688,10 +698,8 @@ impl WindowSys {
         if self.input.vk[usize::from(VK_SHIFT)] {
             return; // the game's own Shift is in the record
         }
-        if let (Some(log), Some(scan)) = (
-            &mut self.input_log,
-            self.claimed_down[usize::from(VK_SHIFT)],
-        ) {
+        let shift = self.claimed_down.iter().find(|k| k.0 == VK_SHIFT);
+        if let (Some(log), Some(&(_, scan))) = (&mut self.input_log, shift) {
             log.push(HostEvent::Key {
                 vk: VK_SHIFT,
                 scan,
@@ -709,6 +717,9 @@ impl WindowSys {
         // Events are judged in order, each after the ones before it were delivered.
         for (mut e, from_window) in events {
             self.host_keys(&e);
+            if from_window && self.already_released(&e) {
+                continue;
+            }
             if self.claims(&mut e) {
                 self.claimed.push(e);
                 continue;
@@ -728,6 +739,16 @@ impl WindowSys {
             }
             self.give(e);
         }
+    }
+
+    /// Whether `e` is the release of a key that [`Self::release_held`] released before it.
+    fn already_released(&mut self, e: &HostEvent) -> bool {
+        let HostEvent::Key { scan, down, .. } = *e else {
+            return false;
+        };
+        let known = self.released_early.len();
+        self.released_early.retain(|&s| s != scan);
+        !down && self.released_early.len() < known
     }
 
     /// Records an event of the game and delivers it.
@@ -750,6 +771,7 @@ impl WindowSys {
     /// now. What a pad or a script holds is its own to release.
     fn release_held(&mut self) {
         for (vk, scan) in std::mem::take(&mut self.window_keys) {
+            self.released_early.push(scan);
             self.give(HostEvent::Key {
                 vk,
                 scan,
@@ -764,14 +786,13 @@ impl WindowSys {
                 });
             }
         }
-        for vk in 0..=255u8 {
-            if let Some(scan) = self.claimed_down[usize::from(vk)].take() {
-                self.claimed.push(HostEvent::Key {
-                    vk,
-                    scan,
-                    down: false,
-                });
-            }
+        for (vk, scan) in std::mem::take(&mut self.claimed_down) {
+            self.released_early.push(scan);
+            self.claimed.push(HostEvent::Key {
+                vk,
+                scan,
+                down: false,
+            });
         }
     }
 
@@ -877,6 +898,8 @@ impl WindowSys {
                 self.post(0x20A, ((d as u32) << 16) | self.mouse_keys(), p);
             }
             HostEvent::Resize { w, h } => {
+                // Windows tells of a restored window by its size alone.
+                self.minimized = false;
                 if let Some(wnd) = self.main.and_then(|m| self.windows.get_mut(&m)) {
                     wnd.w = w;
                     wnd.h = h;

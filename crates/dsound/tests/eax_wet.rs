@@ -44,6 +44,8 @@ struct Scene {
     ds: u32,
     b: u32,
     b3: u32,
+    listener: u32,
+    engine: dsound::engine::Engine,
     ks: u32,
     looping: bool,
 }
@@ -88,7 +90,12 @@ impl Scene {
             &mut m,
             win_api::ProcessConfig::new(root.join("game"), root.join("overlay")),
         );
-        dsound::install(&mut m, Box::new(dsound::NullSink::default()));
+        let engine = dsound::engine::Engine::new();
+        dsound::install_engine(
+            &mut m,
+            Box::new(dsound::NullSink::default()),
+            engine.clone(),
+        );
         dsound::freeze_clock(&mut m);
         let mm = &mut m;
         let p = out(mm);
@@ -179,6 +186,8 @@ impl Scene {
             ds,
             b,
             b3,
+            listener,
+            engine,
             ks,
             looping: false,
         }
@@ -882,4 +891,83 @@ fn the_first_sound_of_a_level_has_the_right_echo_at_once() {
     rooms.source.store(7, Relaxed);
     call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
     assert_eq!(found(&s), (Some(7), Some(7)));
+}
+
+/// The playing buffer's gains into the reverb and into the dry mix are between silence and full.
+fn assert_gains(s: &Scene, what: &str) {
+    let id = dsound::playing_3d(&s.m)[0].id;
+    let p = s.engine.params(id).unwrap();
+    for g in [p.send, p.reverb_gain(), p.gains.0, p.gains.1] {
+        assert!((0.0..=1.0).contains(&g), "{what}: {p:?}");
+    }
+}
+
+/// Whatever the game sets, no sample that is not a number reaches the reverb: its send stays between
+/// silence and full, in the listener's room and in another, and the next good value works.
+#[test]
+fn odd_numbers_from_the_game_never_reach_the_reverb() {
+    const BAD: [f32; 7] = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -1.0,
+        -1.0e30,
+        1.0e30,
+        f32::MAX,
+    ];
+    // (interface, method, how many numbers it takes, good ones)
+    let setters = [
+        (LISTENER, "SetRolloffFactor", 1, 1.0),
+        (LISTENER, "SetDistanceFactor", 1, 1.0),
+        (LISTENER, "SetPosition", 3, 0.0),
+        (LISTENER, "SetOrientation", 6, 0.5),
+        (B3D, "SetMinDistance", 1, 1.0),
+        (B3D, "SetMaxDistance", 1, 1.0e9),
+        (B3D, "SetPosition", 3, 10.0),
+    ];
+    for source in [1, 2] {
+        let mut s = Scene::new(Src::ahead(10.0));
+        with_rooms(&mut s, 1, source, 1.0);
+        s.block(block(1.0, 1.49));
+        s.play_loop(1.0);
+        for (iface, method, n, good) in setters {
+            for bad in BAD {
+                let mut set = |v: f32| {
+                    let this = if iface == B3D { s.b3 } else { s.listener };
+                    let mut args = vec![v.to_bits(); n + 1];
+                    args.insert(0, this);
+                    assert_eq!(call(&mut s.m, iface, method, &args), 0);
+                    dsound::end_frame(&mut s.m);
+                    dsound::pump(&mut s.m, Duration::from_millis(20));
+                    assert_gains(&s, &format!("room {source}, {method}({v})"));
+                };
+                set(bad);
+                set(good);
+            }
+        }
+        let after = s.play_loop(1.0);
+        assert!(after.iter().all(|x| x.is_finite()));
+        assert!(after.iter().any(|&x| x != 0.0), "still playing");
+    }
+}
+
+/// The same through the calls that set everything at once.
+#[test]
+fn odd_numbers_in_a_block_of_parameters_are_cleaned_too() {
+    let mut s = Scene::new(Src::ahead(10.0));
+    s.block(block(1.0, 1.49));
+    s.play_loop(1.0);
+    for bad in [f32::NAN, f32::NEG_INFINITY, -1.0] {
+        let words = scratch(&mut s.m, &bad.to_bits().to_le_bytes().repeat(16));
+        let (l, b3) = (s.listener, s.b3);
+        assert_eq!(
+            call(&mut s.m, LISTENER, "SetAllParameters", &[l, words, 0]),
+            0
+        );
+        dsound::end_frame(&mut s.m);
+        assert_gains(&s, &format!("listener {bad}"));
+        assert_eq!(call(&mut s.m, B3D, "SetAllParameters", &[b3, words, 0]), 0);
+        dsound::end_frame(&mut s.m);
+        assert_gains(&s, &format!("buffer {bad}"));
+    }
 }

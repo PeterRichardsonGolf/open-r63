@@ -48,33 +48,64 @@ impl Listener3 {
     /// The block from the guest's 28 dwords, each field clamped to its EAX 3 range.
     pub fn from_words(w: &[u32; 28]) -> Self {
         let f = |i: usize| f32::from_bits(w[i]);
-        let l = |i: usize, lo: i32, hi: i32| (w[i] as i32).clamp(lo, hi);
-        let pan = |i: usize| [clampf(f(i), -1.0, 1.0), clampf(f(i + 1), -1.0, 1.0), clampf(f(i + 2), -1.0, 1.0)];
+        let l = |i: usize| w[i] as i32;
         Self {
             environment: w[0],
-            environment_size: clampf(f(1), 1.0, 100.0),
-            environment_diffusion: clampf(f(2), 0.0, 1.0),
-            room: l(3, -10_000, 0),
-            room_hf: l(4, -10_000, 0),
-            room_lf: l(5, -10_000, 0),
-            decay_time: clampf(f(6), 0.1, 20.0),
-            decay_hf_ratio: clampf(f(7), 0.1, 2.0),
-            decay_lf_ratio: clampf(f(8), 0.1, 2.0),
-            reflections: l(9, -10_000, 1000),
-            reflections_delay: clampf(f(10), 0.0, 0.3),
-            reflections_pan: pan(11),
-            reverb: l(14, -10_000, 2000),
-            reverb_delay: clampf(f(15), 0.0, 0.1),
-            reverb_pan: pan(16),
-            echo_time: clampf(f(19), 0.075, 0.25),
-            echo_depth: clampf(f(20), 0.0, 1.0),
-            modulation_time: clampf(f(21), 0.04, 4.0),
-            modulation_depth: clampf(f(22), 0.0, 1.0),
-            air_absorption_hf: clampf(f(23), -100.0, 0.0),
-            hf_reference: clampf(f(24), 1000.0, 20_000.0),
-            lf_reference: clampf(f(25), 20.0, 1000.0),
-            room_rolloff: clampf(f(26), 0.0, 10.0),
+            environment_size: f(1),
+            environment_diffusion: f(2),
+            room: l(3),
+            room_hf: l(4),
+            room_lf: l(5),
+            decay_time: f(6),
+            decay_hf_ratio: f(7),
+            decay_lf_ratio: f(8),
+            reflections: l(9),
+            reflections_delay: f(10),
+            reflections_pan: [f(11), f(12), f(13)],
+            reverb: l(14),
+            reverb_delay: f(15),
+            reverb_pan: [f(16), f(17), f(18)],
+            echo_time: f(19),
+            echo_depth: f(20),
+            modulation_time: f(21),
+            modulation_depth: f(22),
+            air_absorption_hf: f(23),
+            hf_reference: f(24),
+            lf_reference: f(25),
+            room_rolloff: f(26),
             flags: w[27],
+        }
+        .limited()
+    }
+
+    /// The block with each field clamped to its EAX 3 range.
+    pub fn limited(self) -> Self {
+        let pan = |p: [f32; 3]| p.map(|x| clampf(x, -1.0, 1.0));
+        Self {
+            environment: self.environment,
+            environment_size: clampf(self.environment_size, 1.0, 100.0),
+            environment_diffusion: clampf(self.environment_diffusion, 0.0, 1.0),
+            room: self.room.clamp(-10_000, 0),
+            room_hf: self.room_hf.clamp(-10_000, 0),
+            room_lf: self.room_lf.clamp(-10_000, 0),
+            decay_time: clampf(self.decay_time, 0.1, 20.0),
+            decay_hf_ratio: clampf(self.decay_hf_ratio, 0.1, 2.0),
+            decay_lf_ratio: clampf(self.decay_lf_ratio, 0.1, 2.0),
+            reflections: self.reflections.clamp(-10_000, 1000),
+            reflections_delay: clampf(self.reflections_delay, 0.0, 0.3),
+            reflections_pan: pan(self.reflections_pan),
+            reverb: self.reverb.clamp(-10_000, 2000),
+            reverb_delay: clampf(self.reverb_delay, 0.0, 0.1),
+            reverb_pan: pan(self.reverb_pan),
+            echo_time: clampf(self.echo_time, 0.075, 0.25),
+            echo_depth: clampf(self.echo_depth, 0.0, 1.0),
+            modulation_time: clampf(self.modulation_time, 0.04, 4.0),
+            modulation_depth: clampf(self.modulation_depth, 0.0, 1.0),
+            air_absorption_hf: clampf(self.air_absorption_hf, -100.0, 0.0),
+            hf_reference: clampf(self.hf_reference, 1000.0, 20_000.0),
+            lf_reference: clampf(self.lf_reference, 20.0, 1000.0),
+            room_rolloff: clampf(self.room_rolloff, 0.0, 10.0),
+            flags: self.flags,
         }
     }
 }
