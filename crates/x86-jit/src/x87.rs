@@ -798,8 +798,8 @@ pub fn virtual_clock_now() -> Option<u64> {
     (v != u64::MAX).then(|| v + clock().reads.load(Relaxed) * VIRTUAL_READ_NS)
 }
 
-/// The guest's time-stamp counter: nanoseconds since the first read. The game reads it
-/// thousands of times a frame (stats clocks), so on a CPU with an invariant TSC it is the host
+/// The guest's time-stamp counter: nanoseconds since the first read (or [`calibrate_clock`]). The game
+/// reads it thousands of times a frame (stats clocks), so on a CPU with an invariant TSC it is the host
 /// TSC scaled by a rate measured once (10 ms at the first read) instead of a clock call.
 pub fn guest_ns() -> u64 {
     {
@@ -813,6 +813,17 @@ pub fn guest_ns() -> u64 {
             return v + off;
         }
     }
+    host_ns()
+}
+
+/// Measures the host's clock now, if no read did yet, so that a later [`guest_ns`] only reads. The
+/// measuring runs `cpuid` and waits: not for a signal handler.
+pub(crate) fn calibrate_clock() {
+    host_ns();
+}
+
+/// [`guest_ns`] on the host's clock, also while a virtual one is set.
+fn host_ns() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         // (TSC at the start, nanoseconds per tick); None without an invariant TSC.

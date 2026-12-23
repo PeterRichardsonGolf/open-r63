@@ -39,6 +39,8 @@ pub(crate) fn setup(virtual_tsc: bool) -> Result<(), crate::ExecError> {
     if !virtual_tsc {
         return Ok(());
     }
+    // Not in the fault handler, where a trapped `cpuid` would end the process.
+    crate::x87::calibrate_clock();
     VIRTUAL.store(true, Ordering::Release);
     if set_trapping(true) {
         Ok(())
@@ -86,7 +88,7 @@ pub(crate) unsafe fn emulate(uc: *mut libc::ucontext_t) -> bool {
         }
         GUEST_TRAPS.fetch_add(1, Ordering::Relaxed);
         // A virtual clock is read with atomics alone. Before the frame loop sets one, the guest
-        // clock is the host's, read from the TSC and calibrated on first use: let it run as host
+        // clock is the host's, read from the TSC ([`setup`] calibrated it): let it run as host
         // code (host FS base, TSC enabled) for this call.
         let t = if crate::virtual_clock_now().is_some() {
             crate::guest_ns()
