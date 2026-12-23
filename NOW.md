@@ -16,11 +16,11 @@ Updated: 2026-12-23. The short current state. Every open item is in the plan of 
 - **Recent:** the Fast order, and a round of fixes to the breaching tools.
 
 ## What is open
-- **Online play** is not built. Help is wanted: `docs/online-help-wanted.md`.
+- **Online play** is not built. Work has started on the original networking with OpenRVS. Help is wanted: `docs/online-help-wanted.md`.
 - **The campaign loop** (new campaign, save, reload) has no automated test.
 - **Platforms:** Steam Deck is not tested yet, the Windows build is not tested on hardware, and macOS is planned.
 - **Speed:** matching the original in every scene is still the main performance goal.
-- **In progress:** our own squad and enemy AI (slices 1-2), and a testing environment with fixed game time.
+- **In progress:** ready-made downloads with the launcher in them, our own squad and enemy AI (slices 1-2), and a testing environment with fixed game time.
 
 ## Where things are
 - Plan of record: `docs/roadmap.md`. Where a run writes its data: `docs/devenv.md`.

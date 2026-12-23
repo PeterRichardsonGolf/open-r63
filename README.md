@@ -1,19 +1,28 @@
 # Open-R63
 
-Open-R63 is an open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with Windows and macOS planned.
+Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. Windows and macOS are planned.
 
-It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
+It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
-## Status
+**It is early.** There is no download yet, so for now you [build it yourself](#build-and-run).
 
-- **Single player and the mods work well.** Missions and Terrorist Hunt play on the stock game and with the Community Edition pack and Elite Counter-Terror. The full campaign loop (new campaign, save, reload) has no automated test yet.
-- **Online play is not built yet.** Networking is switched off on purpose: the multiplayer menu opens with no servers. We would love help from people who know networking. See [Online play: help wanted](docs/online-help-wanted.md).
-- **Platforms tested today:** Linux on x86-64 PCs.
-  - Steam Deck runs x86-64 Linux, so the Linux build is expected to work, but it has not been tested on a Deck yet. The Deck's built-in controls have no native support yet.
-  - Windows: the code builds for Windows but has not been tested on Windows hardware.
-  - macOS: planned, and we need help. None of us has a Mac, so this port depends on people who do. See [Help wanted](#help-wanted).
+## What works
 
-The plan of record, with every open item, is [`docs/roadmap.md`](docs/roadmap.md).
+| | Today |
+|---|---|
+| **Single player and Terrorist Hunt** | Playable |
+| **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
+| **Linux** (x86-64 PC) | Tested |
+| **Steam Deck** | Should run, not tested yet. Its built-in controls are not supported yet |
+| **Windows** | Builds, not tested on a real PC yet |
+| **macOS** | Planned. [We need people with a Mac](#help-wanted) |
+| **Steam Controller** | Supported, with gyro aiming |
+| **Xbox and DualSense controllers** | Planned |
+| **Online play** | Not there yet. The first step is the original networking with OpenRVS servers |
+
+The full campaign loop (new campaign, save, reload) has no automated test yet.
+
+**Coming next:** ready-made downloads, with the launcher in them. Every open item is in the [roadmap](docs/roadmap.md).
 
 ## Community Edition compatibility
 
@@ -21,11 +30,11 @@ Open-R63 is compatible with the Rainbow Six 3 Community Edition pack, set up per
 
 Known gaps, checked against the code on 2026-12-11:
 
-- The pack's `.asi` plugins (R6ActiveRagdoll, R6TeammateCollision) are not loaded. A built-in version of the teammate collision rule is planned.
+- The pack's `.asi` plugin (R6TeammateCollision) is not loaded. A built-in version of the teammate collision rule is planned.
 - The pack's `Mods/RavenShield.mod` is not part of the base profile, so the plain Raven Shield mod uses the stock game's `RavenShield.mod`, without the pack's additions (OpenRVS beacon, BloodSplats, RealSmoke and others).
 - Some mods (Zombies, Mercenaries 2, Unlock Mods, Iron Wrath 2) each run as their own mod profile (`--profile zombies`, `merc2`, `modu`, `ironwrath2`), not from the in-game Mods menu.
 - The pack's Discord Rich Presence (its `wsock32.dll` proxy) is not loaded.
-- The guide's optional `user.ini` additions (lower recoil, `hold_zoom`, `irons`) go in the profile's own `user.ini`, `overlays/<profile>/Save/Profiles/user.ini` in the player folder (see "Run" below), not the one in the game folder.
+- The guide's optional `user.ini` additions (lower recoil, `hold_zoom`, `irons`) go in the profile's own `user.ini`, `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)), not the one in the game folder.
 
 Thanks to **blueq** for the Community Edition pack and its guide, and to the **Tactical Gaming Network** ([tactical-gaming.net](https://tactical-gaming.net)), the community Discord where the pack lives and where Raven Shield players, modders and server hosts gather.
 
@@ -56,36 +65,26 @@ cargo build --release
 
 The programs are `target/release/open-r63` and `target/release/rs3`. Keep them in one folder: the launcher starts the `rs3` beside it.
 
-**The launcher:** `target/release/open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod. Setup, importing a pack and starting the game also work in a terminal, as follows. Renaming, removing, restoring and repairing a mod profile, and the check for a new release, are only in the launcher. The commands below assume you are in the repository folder and that `rs3` is `target/release/rs3`.
+**The launcher:** `target/release/open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Setup, importing a pack and starting the game also work in a terminal, as follows. The commands assume you are in the repository folder.
 
-**Run.** First run setup once, then play:
+**Run in a terminal.** First run setup once, then play:
 
 ```sh
 target/release/rs3 setup
 target/release/rs3 play
 ```
 
-`rs3 setup` finds the game in your Steam libraries (or asks for its folder, the one that holds `System/` and `Maps/`; `--game <folder>` names it). It checks that the folder holds version 1.60, makes a mod profile for each mod it finds there, offers to import a Community Edition pack found next to the game, and remembers the folder, so `rs3 play` needs no `--game`. Add-on DLLs in the game folder (such as a `d3d8.dll` or an `.asi` plugin) are turned off for Open-R63, since they would replace parts of it. If stock files were changed, vanilla starts only after Steam's "Verify integrity of game files" and another `rs3 setup`. `--yes` answers every question yes, except copying a mod profile's files again, which needs an answer typed in. Run `rs3 setup` again after adding mods or a Steam update; `rs3 play` says when the folder changed. Each run also fills in save files missing from the profiles setup made, so a save deleted in Open-R63 can come back after `rs3 setup`.
+`rs3 setup` finds the game in your Steam libraries (or asks for its folder), checks its version, and makes a mod profile for each mod it finds. It also offers to import a Community Edition pack found next to the game. The game folder is never written.
 
-`rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else the folder you chose in the launcher's Setup (named in `data-folder.txt` in `$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`; on Windows in `%LOCALAPPDATA%\rs3`), else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (on Windows `%APPDATA%\rs3`; see [`docs/devenv.md`](docs/devenv.md)). When a folder you chose is not there, because its drive is not connected, Open-R63 says so and makes no new one. The game folder is never written: a player folder inside it is refused.
-
-**Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. It never changes the profiles you have: a mod that is there with other files gets a second profile, such as Zombies (pack). With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one; your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it. `rs3 mods list` shows the name of each, as the launcher does, and after `profile:` the word for `--profile`. The pack's main mod is RvS: Community Edition by blueq: `--profile overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
+**Mods.** Each mod gets its own **mod profile**. Import an extracted Community Edition pack, then start a profile by name:
 
 ```sh
-rs3 mods import "/path/to/Rainbow Six 3 Community Edition" --game "/path/to/Rainbow Six 3 Gold"
-rs3 mods list
-rs3 play --game "/path/to/Rainbow Six 3 Gold" --profile overhaul
+target/release/rs3 mods import "/path/to/Rainbow Six 3 Community Edition"
+target/release/rs3 mods list
+target/release/rs3 play --profile <name>
 ```
 
-**Our own script mods** are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the squad orders below), and a profile whose `.mod` sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI`, such as the pack's main one, plays with ECTFix too. ECTFix patches only that build of Elite Counter-Terror's squad AI, not ECT 2.074. Vanilla always stays as it is.
-
-To play without them, put this line in `settings.toml` in the player folder, or set `RS3_SQUAD_ORDERS=off` for one run:
-
-```toml
-squad_orders = off
-```
-
-Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back.
+[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
 
 **Steam Controller** (optional, needs SDL3):
 
@@ -117,9 +116,9 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 - **Menus work from the pad:** it acts as the mouse while a menu is open.
 
 ### Squad command
-These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile (see "Our own script mods" above).
+These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
 - **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
-- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder (see "Run" above). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
+- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
@@ -145,11 +144,12 @@ Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](do
 
 ## Help wanted
 
-- **Mac owners and developers.** We have no Mac to build or test on. Nobody has tried building Open-R63 on one yet, so even "it fails here, with this error" is useful. Developers are welcome to take on the port: the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
-- **Networking people.** Online play is not built yet. See [Online play: help wanted](docs/online-help-wanted.md).
-- **Testers on Windows and Steam Deck.** Both are untested on real hardware.
+- **Testers.** Windows, Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
+- **Mac owners and developers.** We have no Mac to build or test on. Even "it fails here, with this error" is useful. For a port, the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
+- **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
+- **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.
 
-Say hello in GitHub Discussions, or look for issues labelled `help wanted`.
+**The best way to reach us is here on GitHub:** [Discussions](https://github.com/PeterRichardsonGolf/open-r63/discussions) for questions and ideas, [Issues](https://github.com/PeterRichardsonGolf/open-r63/issues) for bugs. In a bug report, please name your system, your graphics card and any mods you use.
 
 ## Contributing
 
