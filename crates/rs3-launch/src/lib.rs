@@ -544,14 +544,10 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // `UObject::execLocalize`), so the layer's `SmartTarget.int` gets a copy there, in the overlay.
     if let Some(src) = vfs.resolve_read(&format!(r"C:\RS3\{dir}\SmartTarget.int")) {
         let guest = format!(r"C:\RS3\Mods\{kw}\System\SmartTarget.int");
-        let out = vfs.resolve_write(&guest).unwrap_or_else(|_| {
-            let d = cfg.overlay_dir.join("Mods").join(kw).join("System");
-            let _ = std::fs::create_dir_all(&d);
-            d.join("SmartTarget.int")
-        });
-        match std::fs::copy(&src, &out) {
-            Ok(_) => eprintln!("launch: smart-target: SmartTarget.int copied to {}", out.display()),
-            Err(e) => eprintln!("warning: smart-target: SmartTarget.int to {}: {e}", out.display()),
+        match copy_strings(&vfs, &src, &guest, &cfg.overlay_dir.join("Mods").join(kw).join("System")) {
+            Ok(Some(out)) => eprintln!("launch: smart-target: SmartTarget.int copied to {}", out.display()),
+            Ok(None) => {}
+            Err(e) => eprintln!("warning: smart-target: SmartTarget.int to {guest}: {e}"),
         }
     }
     // Fallback: the in-game menu root, in the first copy of the defines file on the mod's path
@@ -692,6 +688,43 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
     }
     Ok(())
+}
+
+/// The suffix of the note beside the overlay's `SmartTarget.int`: the fingerprints of the texts we wrote there.
+const STRINGS_NOTE: &str = ".rs3-seed";
+
+/// Puts the strings of `src` at `guest` in the overlay (in `folder` when no tree has that folder yet). Only our own
+/// unchanged copy is replaced: one that the note beside it names or, from before the note, one that we shipped.
+/// Anything else is the player's and stays. The note comes first, so a write that is cut short is still known as ours. Returns the file when it wrote it.
+fn copy_strings(vfs: &win_api::Vfs, src: &Path, guest: &str, folder: &Path) -> std::io::Result<Option<PathBuf>> {
+    use builtin_layers::replace_file;
+    let new = read_file(src)?;
+    let print = |text: &[u8]| format!("{:016x}\n", ini_seed::fingerprint(text));
+    let note_of = |file: &Path| file.with_file_name(format!("SmartTarget.int{STRINGS_NOTE}"));
+    if let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) {
+        let have = read_file(&file)?;
+        let ours = match read_file(&note_of(&file)) {
+            Ok(note) => String::from_utf8_lossy(&note).contains(&print(&have)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => have == new || builtin_layers::is_shipped_int(&have),
+            Err(e) => return Err(e),
+        };
+        if !ours || have == new {
+            return Ok(None);
+        }
+        replace_file(&note_of(&file), format!("{}{}", print(&have), print(&new)).as_bytes())?;
+        replace_file(&file, &new)?;
+        return Ok(Some(file));
+    }
+    let out = match vfs.resolve_write(guest) {
+        Ok(out) => out,
+        Err(_) => {
+            std::fs::create_dir_all(folder)?;
+            folder.join("SmartTarget.int")
+        }
+    };
+    replace_file(&note_of(&out), print(&new).as_bytes())?;
+    replace_file(&out, &new)?;
+    Ok(Some(out))
 }
 
 /// The menu defines file a `.mod` names (`m_szMenuDefinesFile`, default `R6ClassDefines`), without
@@ -4034,6 +4067,72 @@ mod start_mod_tests {
         fs::create_dir_all(&system).unwrap();
         fs::write(system.join(package), "x").unwrap();
         fs::write(dir.join(marker), "x").unwrap();
+    }
+
+    /// A game with `SupplyDrop.mod` and a smart-target layer with `strings` as its `SmartTarget.int`.
+    fn strings_cfg(tag: &str, strings: &[u8]) -> (PlayConfig, PathBuf) {
+        let (game, overlay) = dirs(tag);
+        fs::write(game.join("Mods/SupplyDrop.mod"), "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n").unwrap();
+        let layer = game.parent().unwrap().join("layer");
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::write(layer.join("System/SmartTarget.int"), strings).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.start_mod = Some("SupplyDrop".into());
+        (cfg, overlay.join("Mods/SupplyDrop/System/SmartTarget.int"))
+    }
+
+    #[test]
+    fn the_strings_a_player_changed_in_the_overlay_stay() {
+        let (cfg, file) = strings_cfg("int-kept", b"one");
+        let strings = cfg.layers[0].join("System/SmartTarget.int");
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one");
+        fs::write(&strings, "two").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two", "ours and unchanged: brought up to date");
+        fs::write(&file, "my words").unwrap();
+        for text in ["two", "three"] {
+            fs::write(&strings, text).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"my words", "the player's");
+        }
+        fs::remove_file(&file).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"three", "gone: written again");
+    }
+
+    #[test]
+    fn strings_from_before_the_note_are_ours_only_when_we_shipped_them() {
+        let shipped = include_bytes!("../../../data/prebuilt/SmartTarget.int");
+        let crlf = String::from_utf8_lossy(shipped).replace('\n', "\r\n").into_bytes();
+        for (old, ours) in [(shipped.to_vec(), true), (crlf, true), (b"my words".to_vec(), false)] {
+            let (cfg, file) = strings_cfg("int-old", b"new");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, &old).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap() == b"new", ours, "{}", String::from_utf8_lossy(&old[..8]));
+        }
+    }
+
+    /// Opening a named pipe without a writer would wait for ever, in the layer and in the overlay.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_for_the_strings_does_not_hold_up_the_start() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for in_overlay in [false, true] {
+                let (cfg, file) = strings_cfg("int-pipe", b"new");
+                let pipe = if in_overlay { file } else { cfg.layers[0].join("System/SmartTarget.int") };
+                fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+                let _ = fs::remove_file(&pipe);
+                assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+                tx.send(seed_smart_target(&cfg).is_ok()).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the start waits for a pipe"));
+        }
     }
 
     /// A pack that has a SmartTarget package itself: off takes out what our layer put into the overlay, and leaves

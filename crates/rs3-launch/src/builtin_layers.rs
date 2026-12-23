@@ -521,6 +521,16 @@ pub(crate) fn has_ect_fix(layers: &[PathBuf]) -> bool {
     ECT_FIX.is_among(layers, false)
 }
 
+/// Whether `text` is a `SmartTarget.int` that the program or a release came with.
+pub(crate) fn is_shipped_int(text: &[u8]) -> bool {
+    let print = fingerprint(text);
+    text == SMART_TARGET_INT
+        || SMART_TARGET
+            .released
+            .iter()
+            .any(|r| r.get(1) == Some(&print))
+}
+
 /// One line for each of our layers in `layers` that is the player's own copy and differs from the
 /// built-in one, so that a kept older copy is no surprise.
 fn kept_notes(layers: &[PathBuf], data: &Path) -> Vec<String> {
