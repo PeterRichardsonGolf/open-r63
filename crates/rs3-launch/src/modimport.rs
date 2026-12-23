@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::builtin_layers::is_built_in;
 use crate::launcher::profiles::SourceRecord;
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
@@ -36,6 +37,23 @@ pub struct ImportReport {
     pub bytes_copied: u64,
     /// The saves and key binds that the new profiles got.
     pub saves: CopyReport,
+    /// See [`ImportPlan::renamed`].
+    pub renamed: Vec<Renamed>,
+}
+
+/// A mod of a pack that is named like one of our own layers, and the layer it gets instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub from: String,
+    pub to: String,
+}
+
+/// The line for the player.
+impl std::fmt::Display for Renamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { from, to } = self;
+        write!(f, "The files of the mod {from} are in the layer {to}, because {from} is the name of one of our own mods.")
+    }
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -100,12 +118,35 @@ pub struct ImportPlan {
     pub saves: Vec<PathBuf>,
     /// The layer `ect` and its profile are from a folder of their own.
     pub(crate) with_ect: bool,
+    /// The mods whose layer has another name than the mod.
+    pub renamed: Vec<Renamed>,
 }
 
 impl ImportPlan {
     /// The [`ImportPlan::saves`] for a profile of the plan. They are not the ones of ECT's own.
     pub(crate) fn saves_of(&self, p: &ModProfile) -> &[PathBuf] {
         if self.with_ect && p.layers == ["ect"] { &[] } else { &self.saves }
+    }
+
+    /// The plan of a pack, with another name (`-2`, else `-3` and so on) for each layer that is
+    /// named like one of our own ([`is_built_in`]): that folder is ours, or holds a build that the
+    /// player put in. The new name depends on the plan alone, never on what is on the disk, so a
+    /// pack gets the same names every time.
+    pub(crate) fn without_built_in_names(mut self) -> Self {
+        for i in 0..self.layers.len() {
+            let from = self.layers[i].name.clone();
+            if !is_built_in(&from) {
+                continue;
+            }
+            let taken = |n: &str| is_built_in(n) || self.layers.iter().any(|l| l.name.eq_ignore_ascii_case(n));
+            let to = (2..).map(|n| format!("{from}-{n}")).find(|n| !taken(n)).expect("a name is free");
+            self.layers[i].name.clone_from(&to);
+            for l in self.profiles.iter_mut().flat_map(|p| &mut p.layers).filter(|l| **l == from) {
+                l.clone_from(&to);
+            }
+            self.renamed.push(Renamed { from, to });
+        }
+        self
     }
 }
 
@@ -618,7 +659,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         });
     }
     let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
-    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some() })
+    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
 }
 
 /// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
@@ -846,6 +887,7 @@ pub(crate) fn import_metered(
         kept_profiles,
         bytes_copied,
         saves,
+        renamed: plan.renamed,
     })
 }
 

@@ -15,7 +15,7 @@ use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_ver
 use super::stocklist::StockList;
 use crate::launcher::profiles::{Refresh, SourceRecord, begin, is_half_refreshed, remove_layer};
 use crate::modimport::{
-    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, import_plan, layer_dir,
+    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, import_plan, layer_dir,
     pack_guard, plan_checked, plan_import_with, restore_interrupted,
 };
 use crate::modprofile::ModProfile;
@@ -65,6 +65,8 @@ pub struct SetupReport {
     /// Profiles that were not made because the player renamed or removed them after an earlier
     /// setup made them. An import brings them back.
     pub left_out: Vec<String>,
+    /// The mods of a pack whose layer has another name than the mod.
+    pub renamed: Vec<Renamed>,
 }
 
 /// Why a setup run did not get to its end. Mod profiles that were finished are kept, and the next
@@ -299,14 +301,21 @@ pub fn game_around(dir: &Path) -> Option<PathBuf> {
 
 /// The plan for importing the pack folder `pack` beside the game folder `game`: against the game
 /// folder (byte compare) when it is clean, else against the stock list (the pack is a full game
-/// folder).
-pub fn plan_pack(pack: &Path, game: &Path, game_clean: bool, stock: &StockList) -> Result<ImportPlan, String> {
+/// folder). No layer of it has the name of one of our own.
+pub fn plan_pack(
+    pack: &Path,
+    game: &Path,
+    game_clean: bool,
+    stock: &StockList,
+    ect: Option<&Path>,
+) -> Result<ImportPlan, String> {
     pack_guard(pack, game)?;
-    if game_clean {
-        plan_checked(pack, &GameFolderRef::new(game)?, None)
+    let plan = if game_clean {
+        plan_checked(pack, &GameFolderRef::new(game)?, ect)?
     } else {
-        plan_import_with(pack, &StockListRef { list: stock, folder: pack }, None)
-    }
+        plan_import_with(pack, &StockListRef { list: stock, folder: pack }, ect)?
+    };
+    Ok(plan.without_built_in_names())
 }
 
 /// `rs3 mods import`: imports the pack folder `pack` (and ECT, `ect`) into the data folder `data`
@@ -323,11 +332,7 @@ pub fn import_pack_folder(
     pack_guard(pack, game)?;
     let _lock = begin(data)?;
     let clean = classify(game, stock)?.is_clean();
-    let plan = if clean {
-        plan_checked(pack, &GameFolderRef::new(game)?, ect)?
-    } else {
-        plan_import_with(pack, &StockListRef { list: stock, folder: pack }, ect)?
-    };
+    let plan = plan_pack(pack, game, clean, stock, ect)?;
     import_plan(plan, data, &|_| true, &|_| true)
 }
 
@@ -470,7 +475,7 @@ fn run_metered(
             continue;
         }
         let r = (|| {
-            let plan = plan_pack(&pack, game, folder.is_clean(), stock)?;
+            let plan = plan_pack(&pack, game, folder.is_clean(), stock, None)?;
             // The pack's own saves and binds first, then the game folder's fill the gaps.
             let saves = child_ci(&pack, "Save").filter(|s| s.is_dir()).into_iter().chain(game_save.clone());
             install_plan(plan, &keep, &mut asker, &mut done, saves.collect(), meter)
@@ -553,6 +558,7 @@ fn run_metered(
         verify_left,
         pack_profiles_unverified,
         left_out: done.left_out,
+        renamed: done.renamed,
     })
 }
 
@@ -739,7 +745,7 @@ pub fn preview(
     let plan = match part {
         Part::Pack(pack) => {
             saves.splice(0..0, save_of(pack));
-            Some(plan_pack(pack, game, folder.is_clean(), stock).map_err(broken)?)
+            Some(plan_pack(pack, game, folder.is_clean(), stock, None).map_err(broken)?)
         }
         _ => folder_plan(game, stock, &folder).map_err(broken)?,
     };
@@ -878,6 +884,7 @@ struct Done {
     /// The mod's own layer of each profile that a setup made, earlier or now (lowercase).
     made_layers: BTreeSet<String>,
     left_out: Vec<String>,
+    renamed: Vec<Renamed>,
 }
 
 /// The `CurrentMod` of the game folder's `System/RavenShield.ini` when it is not the stock game.
@@ -933,7 +940,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
                 layer.add(&game.join(rel), Path::new(rel), &mut skipped);
             }
         }
-        ImportPlan { layers: vec![layer], profiles: Vec::new(), skipped, vanilla_dropped: 0, changed_ini: Vec::new(), saves: Vec::new(), with_ect: false }
+        ImportPlan { layers: vec![layer], profiles: Vec::new(), skipped, vanilla_dropped: 0, changed_ini: Vec::new(), saves: Vec::new(), with_ect: false, renamed: Vec::new() }
     };
     if plan.layers.first().is_none_or(|l| l.files.is_empty()) {
         return Ok(None);
@@ -1010,6 +1017,7 @@ fn install_plan(
     }
     // Only the layers a profile written now uses are copied.
     plan.layers.retain(|l| written.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name))));
+    plan.renamed.retain(|r| plan.layers.iter().any(|l| l.name == r.to));
     plan.profiles = written;
     let chains: Vec<(String, Vec<String>)> = plan.profiles.iter().map(|p| (p.name.clone(), p.layers.clone())).collect();
     let refresh = |layer: &str| {
@@ -1129,6 +1137,7 @@ fn install_plan(
     }
     done.bytes += r.bytes_copied;
     done.copies.extend(r.saves);
+    done.renamed.extend(r.renamed);
     Ok(())
 }
 
@@ -2346,6 +2355,98 @@ mod tests {
         let pack = make_pack(&g.lib, "CE");
         import_pack_folder(&pack, &g.game, &g.data, &g.stock, None).unwrap();
         assert!(!g.data.join("mods/ce-base/Maps/Peaks.rsm").exists());
+    }
+
+    /// A pack with mods of these names, each with a script package of its own.
+    fn pack_with(f: &Fix, mods: &[&str]) -> PathBuf {
+        let pack = make_pack(&f.lib, "CE");
+        mods.iter().for_each(|m| add_mod(&pack, m, m));
+        pack
+    }
+
+    fn layers_of(f: &Fix, profile: &str) -> Vec<String> {
+        ModProfile::load(&f.data, profile).unwrap().layers
+    }
+
+    #[test]
+    fn an_import_leaves_a_build_of_our_mods_that_the_player_put_in() {
+        for (name, layer) in [("Smart-Target", "smart-target"), ("ect-fix", "ect-fix")] {
+            let f = fixture();
+            let mine = f.data.join("mods").join(layer);
+            write(&mine, "system/Mine.u", b"my build");
+            write(&mine, "rs3-built-in.txt", b"installed by hand\n");
+            let before = tree(&mine, true);
+            let pack = pack_with(&f, &[name]);
+            let own = format!("{layer}-2");
+            // A clean game folder, then a modded one: the plan is made in another way.
+            for modded in [false, true] {
+                if modded {
+                    write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
+                }
+                let r = import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap();
+                assert_eq!(tree(&mine, true), before, "{layer}, modded: {modded}");
+                assert_eq!(layers_of(&f, layer), ["ce-base", own.as_str()]);
+                assert_eq!(read(f.data.join(format!("mods/{own}/Mods/{name}/System/{name}.u"))), name);
+                assert_eq!(r.renamed, [Renamed { from: layer.into(), to: own.clone() }]);
+            }
+            assert!(!f.data.join(format!("mods/{layer}-3")).exists());
+        }
+    }
+
+    #[test]
+    fn setup_gives_a_pack_mod_named_like_ours_a_layer_of_its_own_every_time() {
+        let f = fixture();
+        write(&f.data, "mods/smart-target/system/SmartTarget.u", b"ours");
+        let pack = pack_with(&f, &["Smart-Target"]);
+        let r = run(&f, &mut yes);
+        assert_eq!(r.renamed, [Renamed { from: "smart-target".into(), to: "smart-target-2".into() }]);
+        assert!(r.on_kept_layers.is_empty(), "{:?}", r.on_kept_layers);
+        let look = preview(&f.game, &f.data, &f.stock, Part::Pack(&pack)).unwrap();
+        assert!(look.profiles.iter().all(|p| p.have == Have::Same), "{:?}", look.profiles);
+        // A refresh writes the records again, with another time in them.
+        let layers = || {
+            let mut files = tree(&f.data.join("mods"), true);
+            files.retain(|(path, _)| !path.ends_with(".source.json"));
+            files
+        };
+        let after = layers();
+        run(&f, &mut yes);
+        assert_eq!(layers(), after, "no second copy");
+        assert_eq!(layers_of(&f, "smart-target"), ["ce-base", "smart-target-2"]);
+        assert_eq!(read(f.data.join("mods/smart-target/system/SmartTarget.u")), "ours");
+    }
+
+    #[test]
+    fn the_other_names_of_the_pack_are_not_taken() {
+        let f = fixture();
+        let pack = pack_with(&f, &["smart-target", "smart-target-2"]);
+        // What is on the disk has no say.
+        write(&f.data, "mods/smart-target-3/mine.txt", b"mine");
+        let plan = plan_pack(&pack, &f.game, true, &f.stock, None).unwrap();
+        let names: Vec<&str> = plan.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["ce-base", "zombies", "smart-target-2", "smart-target-3"]);
+        let chain = |name: &str| &plan.profiles.iter().find(|p| p.name == name).unwrap().layers;
+        assert_eq!(chain("smart-target")[1..], ["smart-target-3"]);
+        assert_eq!(chain("smart-target-2")[1..], ["smart-target-2"]);
+    }
+
+    #[test]
+    fn a_mod_that_builds_on_a_renamed_one_uses_the_new_name() {
+        let f = fixture();
+        let pack = pack_with(&f, &["Smart-Target"]);
+        write(&pack, "Mods/More.mod", b"m_szKeyword=More\nm_aExtraModMaps=Smart-Target\n");
+        let plan = plan_pack(&pack, &f.game, true, &f.stock, None).unwrap();
+        let more = plan.profiles.iter().find(|p| p.name == "more").unwrap();
+        assert_eq!(more.layers, ["ce-base", "smart-target-2", "more"]);
+    }
+
+    #[test]
+    fn a_mod_in_the_game_folder_keeps_its_name() {
+        let f = fixture();
+        add_mod(&f.game, "Smart-Target", "s");
+        let r = run(&f, &mut yes);
+        assert_eq!(layers_of(&f, "smart-target"), ["steam-ce-base", "steam-smart-target"]);
+        assert!(r.renamed.is_empty(), "{:?}", r.renamed);
     }
 
     #[test]

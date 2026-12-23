@@ -691,6 +691,7 @@ impl Flow {
         match result {
             Ok(report) if of_pack => {
                 self.report.profiles_made.extend(report.profiles_made);
+                self.report.renamed.extend(report.renamed);
                 self.pack_made = true;
                 self.go(Stage::Done);
             }
@@ -2636,12 +2637,22 @@ impl Flow {
             (s, true) => format!("{s}, copied for Vanilla"),
             (s, false) => format!("{s}, copied into every profile"),
         };
-        v.pairs = pairs([
+        let renamed: Vec<String> = self
+            .report
+            .renamed
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut all = vec![
             ("VANILLA", format!("Steam folder checked: {GAME}.")),
             ("MOD PROFILES", names),
             ("YOUR SAVES", saves),
             ("GAME FOLDER", "Not changed by Open-R63".into()),
-        ]);
+        ];
+        if !renamed.is_empty() {
+            all.insert(2, ("ANOTHER NAME", renamed.join("\n")));
+        }
+        v.pairs = pairs(all);
         v.help =
             "Profiles opens next, on Vanilla. Everything above is also listed under Mods.".into();
     }

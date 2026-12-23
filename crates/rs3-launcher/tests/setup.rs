@@ -1145,6 +1145,25 @@ fn a_community_edition_folder_is_offered() {
     });
 }
 
+#[test]
+fn a_mod_named_like_one_of_ours_is_named_at_the_end() {
+    both(|mut p| {
+        let pack = add_pack(&p);
+        put(&pack, "Mods/Smart-Target.mod", b"m_szKeyword=Smart\n");
+        put(&pack, "Mods/Smart/System/Smart.u", b"smart");
+        p.start();
+        p.act(Act::Activate);
+        p.act(Act::Activate);
+        assert_eq!(p.stage(), Stage::Done);
+        let line = rs3_launch::modimport::Renamed {
+            from: "smart-target".into(),
+            to: "smart-target-2".into(),
+        };
+        let shown: Vec<_> = p.view().pairs.iter().map(|p| p.value.to_string()).collect();
+        assert!(shown.contains(&line.to_string()), "{shown:?}");
+    });
+}
+
 /// Every state: all that can be pressed is reached with the arrows alone and with Tab, nothing is
 /// a trap, and B leads on.
 #[test]

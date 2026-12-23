@@ -515,6 +515,9 @@ pub fn mods_import(
     let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect)?;
     println!("layers:   {}", r.layers.join(", "));
     println!("profiles: {}", r.profiles.join(", "));
+    for renamed in &r.renamed {
+        println!("{renamed}");
+    }
     println!("vanilla overrides left out: {}", r.vanilla_dropped);
     for p in &r.changed_ini {
         println!("game ini changed by a mod, copied into ce-base: {}", p.display());

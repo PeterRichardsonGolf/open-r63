@@ -295,6 +295,7 @@ fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
             layers.join(", ")
         ));
     }
+    out.extend(r.renamed.iter().map(ToString::to_string));
     if r.layer_bytes > 0 {
         out.push(format!("Mod files copied: {}.", size_text(r.layer_bytes)));
     }
@@ -359,6 +360,7 @@ fn report_lines(game: &Path, data: &Path, r: &SetupReport) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rs3_launch::modimport::Renamed;
 
     fn ask<T>(answers: Answers, typed: &str, f: impl FnOnce(&mut Prompt) -> T) -> (T, String) {
         let mut input = typed.as_bytes();
@@ -470,6 +472,15 @@ mod tests {
         let r = SetupReport { left_out: vec!["zombies".into()], ..SetupReport::default() };
         let text = report_lines(Path::new("/g"), Path::new("/d"), &r).join("\n");
         assert!(text.contains("you renamed or removed them: zombies."), "{text}");
+    }
+
+    #[test]
+    fn the_report_says_which_mod_got_another_layer_name() {
+        let renamed = Renamed { from: "smart-target".into(), to: "smart-target-2".into() };
+        let r = SetupReport { renamed: vec![renamed.clone()], ..SetupReport::default() };
+        let lines = report_lines(Path::new("/g"), Path::new("/d"), &r);
+        assert_eq!(lines.iter().filter(|l| **l == renamed.to_string()).count(), 1, "{lines:?}");
+        assert!(renamed.to_string().contains("smart-target-2"));
     }
 
     #[test]
