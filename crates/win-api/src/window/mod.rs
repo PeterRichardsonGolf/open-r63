@@ -626,9 +626,9 @@ impl WindowSys {
         if matches!(vk, VK_F10 | VK_F12) {
             return false;
         }
-        // A release of a key the game holds is the game's, whatever is claimed now. The key code
-        // alone does not tell: the game may hold one Shift and the host the other.
-        if !down && self.input.vk[usize::from(vk)] && self.input.keys[usize::from(dik(scan))] != 0 {
+        // A release of a key the game holds is the game's, whatever is claimed now. The scan code
+        // tells, not the key code: the game may hold one Shift and the host the other, or both.
+        if !down && self.input.keys[usize::from(dik(scan))] != 0 {
             return false;
         }
         let target = numpad_vk(scan)
@@ -837,9 +837,13 @@ impl WindowSys {
             HostEvent::Key { vk, scan, down } => {
                 self.input.keys[usize::from(dik(scan))] = if down { 0x80 } else { 0 };
                 self.input.key_events.push_back((scan, down));
-                self.input.vk[usize::from(vk)] = down;
-                if vk == 0x10 {
-                    self.input.shift = down;
+                // One key code for two Shifts: it is down while either is.
+                let held = down
+                    || (vk == VK_SHIFT
+                        && [SCAN_LSHIFT, SCAN_RSHIFT].iter().any(|&s| self.input.keys[usize::from(dik(s))] != 0));
+                self.input.vk[usize::from(vk)] = held;
+                if vk == VK_SHIFT {
+                    self.input.shift = held;
                 }
                 let extended = if scan & 0x100 != 0 { 1 << 24 } else { 0 };
                 let lparam = 1
@@ -986,6 +990,7 @@ const VK_F12: u8 = 0x7B;
 const VK_F10: u8 = 0x79;
 const VK_SHIFT: u8 = 0x10;
 /// The right Shift's scan code (the left one's is 0x2A).
+const SCAN_LSHIFT: u16 = 0x2A;
 const SCAN_RSHIFT: u16 = 0x36;
 
 /// Sets the multiplier on physical pointer motion (the look or menu-cursor sensitivity); the

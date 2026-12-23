@@ -196,10 +196,20 @@ impl Pictures {
         }
     }
 
-    /// Lets the worker write what it holds, for at most [`LAST`]. A feature still waiting for its
-    /// picture gets none, and neither does one whose frame has not come.
+    /// Lets the worker write what it holds, for at most [`LAST`], with the frame asked for when it
+    /// is there. A feature still waiting for its picture gets none, and neither does one whose
+    /// frame has not come.
     pub fn finish(&mut self) {
-        self.asked = None;
+        let room = self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.held.load(Ordering::Acquire) < QUEUE);
+        if let Some((ids, frame)) = self.asked.take()
+            && room
+            && let Ok(frame) = frame.try_recv()
+        {
+            self.hand_over(ids, frame);
+        }
         let Some(worker) = self.worker.take() else {
             return;
         };
@@ -385,6 +395,20 @@ mod tests {
         p.step(t0 + EVERY * 3, read);
         p.finish();
         assert_eq!(rx.recv_timeout(LAST), Ok(vec!["b".to_owned()]));
+        assert_eq!(p.take_failure(), None);
+    }
+
+    #[test]
+    fn a_frame_that_is_there_at_the_end_is_saved() {
+        let (tx, rx) = channel();
+        let mut p = Pictures::with(move |(ids, _)| {
+            tx.send(ids).unwrap();
+            Ok(())
+        });
+        p.want("a");
+        p.step(Instant::now(), read);
+        p.finish();
+        assert_eq!(rx.iter().collect::<Vec<_>>(), [vec!["a"]]);
         assert_eq!(p.take_failure(), None);
     }
 

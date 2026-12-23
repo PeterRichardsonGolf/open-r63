@@ -558,9 +558,10 @@ fn voice_params(
     here: Option<u32>,
 ) -> VoiceParams {
     let elsewhere = block.is_some() && rooms::relation(b, here) == rooms::Relation::Other;
+    let send = block.map_or(0.0, |block| wet_gain(b, l, block));
     VoiceParams {
-        send: block.map_or(0.0, |block| wet_gain(b, l, block)),
-        elsewhere: elsewhere.then(|| other_room_gain(b, l)),
+        send,
+        elsewhere: elsewhere.then(|| other_room_gain(b, l).min(send)),
         gains: gains(b, l),
         rate: if b.freq == 0 { b.fmt.rate } else { b.freq },
         looping: b.looping,
@@ -747,7 +748,8 @@ fn wet_gain(b: &Buf, l: &Listener, block: &eax::Listener3) -> f32 {
 const OTHER_ROOM: f32 = 0.316_227_77;
 
 /// The gain into the reverb of a buffer in another room than the listener: its dry level without
-/// pan and direction (so it falls with distance) and its EAX `Room`, 10 dB down.
+/// pan and direction (so it falls with distance) and its EAX `Room`, 10 dB down. The caller keeps
+/// it at or below [`wet_gain`], which a room rolloff or a short decay can take lower.
 fn other_room_gain(b: &Buf, l: &Listener) -> f32 {
     let (_, _, dc, min) = geometry(b, l);
     mixer::gain_db(b.volume) * b.send() * (min / (min + l.rolloff * (dc - min))) * OTHER_ROOM

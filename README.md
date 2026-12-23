@@ -61,7 +61,7 @@ target/release/rs3 play
 
 `rs3 setup` finds the game in your Steam libraries (or asks for its folder, the one that holds `System/` and `Maps/`; `--game <folder>` names it). It checks that the folder holds version 1.60, makes a mod profile for each mod it finds there, offers to import a Community Edition pack found next to the game, and remembers the folder, so `rs3 play` needs no `--game`. Add-on DLLs in the game folder (such as a `d3d8.dll` or an `.asi` plugin) are turned off for Open-R63, since they would replace parts of it. If stock files were changed, vanilla starts only after Steam's "Verify integrity of game files" and another `rs3 setup`. `--yes` answers every question yes, except copying a mod profile's files again, which needs an answer typed in. Run `rs3 setup` again after adding mods or a Steam update; `rs3 play` says when the folder changed. Each run also fills in save files missing from the profiles setup made, so a save deleted in Open-R63 can come back after `rs3 setup`.
 
-`rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
+`rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `%APPDATA%\rs3` on Windows and `~/.local/share/rs3` on Linux (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
 
 **Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 
@@ -79,7 +79,7 @@ To play without them, put this line in `settings.toml` in the player folder, or 
 squad_orders = off
 ```
 
-Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back.
+Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: to get ours back, move its folder out of `mods` (don't delete it: your `ECTFix.ini` and any other files of yours are in its `system` folder, and you can copy them back afterwards).
 
 **Steam Controller** (optional, needs SDL3):
 
@@ -111,7 +111,8 @@ target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoo
 ### Squad command
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile (see "Our own script mods" above).
 - **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
-- **No keypad?** With the game closed, open `~/.local/share/rs3/overlays/<profile>/Save/Profiles/user.ini`. Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
+- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder (`~/.local/share/rs3` on Linux and `%APPDATA%\rs3` on Windows, see "Build and run" above for how it is chosen). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
+- **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. To move them, make the same change in that file: empty `F7=SmartTeamRose` and `F8=SmartGunRose`, and write the two names after the `=` of other keys, such as `SingleQuote` and `GreyStar`.
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.

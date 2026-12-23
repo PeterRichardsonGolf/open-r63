@@ -1085,6 +1085,25 @@ fn one_shift_of_the_game_and_one_of_the_host_do_not_mix() {
     assert!(!held(&mut m) && win_api::window::take_claimed(&mut m).is_empty());
 }
 
+/// Both held in the game, one released, then the host captures the text: the other's release is still the game's.
+#[test]
+fn the_second_shift_of_the_game_is_released_in_the_game() {
+    for (first, second) in [(LSHIFT, RSHIFT), (RSHIFT, LSHIFT)] {
+        let (_d, mut m, class) = setup();
+        create(&mut m, class);
+        let held = |m: &mut Machine| u32c(m, "GetAsyncKeyState", &[0x10]) & 0x8000 != 0;
+        for (scan, down) in [(LSHIFT, true), (RSHIFT, true), (first, false)] {
+            win_api::window::push_event(&mut m, key(0x10, scan, down));
+        }
+        assert!(held(&mut m), "one of them is still down");
+        guest_keys(&mut m);
+        win_api::window::set_text_capture(&mut m, true);
+        win_api::window::push_event(&mut m, key(0x10, second, false));
+        assert_eq!(guest_keys(&mut m), [(0x101, 0x10)]);
+        assert!(!held(&mut m) && win_api::window::take_claimed(&mut m).is_empty());
+    }
+}
+
 /// Both Shifts taken by the host and one released: the other still makes a Shift+F10 in the record.
 #[test]
 fn a_recorded_shift_f10_replays_as_one_with_two_shifts_taken() {

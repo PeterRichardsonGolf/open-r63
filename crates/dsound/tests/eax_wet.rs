@@ -613,6 +613,27 @@ fn another_room_sends_10_db_below_the_dry_level() {
 }
 
 #[test]
+fn another_room_is_never_louder_than_the_same_room() {
+    // A room rolloff and a short decay take a far source's ordinary send below its dry level less 10 dB.
+    let wet = |source: u32, rolloff: f32, decay: f32, x: f32| {
+        let mut s = Scene::new(Src::ahead(x));
+        with_rooms(&mut s, 3, source, 1.0);
+        s.block(block(rolloff, decay));
+        dsound::end_frame(&mut s.m);
+        dry_wet_db(&s.click()).1
+    };
+    for rolloff in [0.0, 1.0] {
+        for decay in [0.1, 1.49] {
+            for x in [1.0, 10.0, 20.0] {
+                let (same, other) = (wet(3, rolloff, decay, x), wet(4, rolloff, decay, x));
+                eprintln!("room rolloff {rolloff}, decay {decay} s, {x}x: same {same:.2} dB, other {other:.2} dB");
+                assert!(other <= same + 0.05, "rolloff {rolloff}, decay {decay} s, {x}x");
+            }
+        }
+    }
+}
+
+#[test]
 fn another_room_keeps_the_buffers_own_room() {
     let wet = |room_mb: i32| {
         let mut s = Scene::new(Src::ahead(5.0));
