@@ -3,16 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs3_launch::launcher::log;
 use rs3_launch::launcher::profiles::{self, Answer, Newer, PackLook};
-use rs3_launch::modimport::ImportPlan;
+use rs3_launch::modimport::{ImportPlan, ImportReport};
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::free_space;
 use rs3_launch::setup::releases::{LastCheck, Look};
-use rs3_launch::setup::run::{guard_data, plan_pack};
+use rs3_launch::setup::run::{SetupError, guard_data, plan_pack};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
 
@@ -61,18 +61,24 @@ impl Worker {
     }
 
     /// The plan is made against the game folder when that is as Steam ships it, else against the
-    /// list of the stock files.
+    /// list of the stock files. An error when `stop` is set meanwhile.
     fn plan(&self, pack: &Path) -> Result<ImportPlan, String> {
         let game = SetupState::load(&self.data)
             .ok_or("Setup is not finished, so the game folder is not known.")?
             .game_dir;
         guard_data(&self.data, &game, &[pack.to_path_buf()])?;
         let clean = classify(&game, &self.stock)?.is_clean();
-        plan_pack(pack, &game, clean, &self.stock, None)
+        let go_on = || !self.stop.load(Relaxed);
+        plan_pack(pack, &game, clean, &self.stock, None, &go_on)
     }
 
     fn look(&self, pack: &Path) -> Result<(PackLook, Option<u64>), String> {
-        let look = profiles::look_at_pack(&self.data, &self.plan(pack)?)?;
+        // The mark is of an import, perhaps of one before.
+        let looks = Self {
+            stop: Arc::default(),
+            ..self.clone()
+        };
+        let look = profiles::look_at_pack(&self.data, &looks.plan(pack)?)?;
         Ok((look, free_space(&self.data)))
     }
 
@@ -81,8 +87,12 @@ impl Worker {
         pack: &Path,
         answers: &[(String, Answer)],
         tell: &mut dyn FnMut(Did),
-    ) -> Result<rs3_launch::modimport::ImportReport, rs3_launch::setup::run::SetupError> {
-        let plan = self.plan(pack)?;
+    ) -> Result<ImportReport, SetupError> {
+        let plan = self.plan(pack).map_err(|text| SetupError {
+            text,
+            stopped: self.stop.load(Relaxed),
+            ..SetupError::default()
+        })?;
         // One that the player was not asked about stays as it is.
         let answer = |name: &str| {
             let mut all = answers.iter();
@@ -221,7 +231,16 @@ mod tests {
                 keep_plans: false,
             },
         );
-        w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        w.stop.store(true, Relaxed);
+        assert!(
+            w.plan(&pack).is_err(),
+            "a stop is heard while files are compared"
+        );
+        let looked = done(&w, Job::Look(pack.clone()));
+        assert!(
+            matches!(looked, Did::Looked(Ok(_))),
+            "that is no import: {looked:?}"
+        );
         let answers = Vec::new();
         let stopped = done(&w, Job::Import { pack, answers });
         assert!(matches!(stopped, Did::Imported(Err(e)) if e.stopped));

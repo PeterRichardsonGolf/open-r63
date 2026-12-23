@@ -305,7 +305,8 @@ enum ModsCommand {
         #[arg(long)]
         game: Option<PathBuf>,
         /// Put the pack's copy of a mod in the place of yours when the files differ. Yours is kept
-        /// under Removed profiles for 30 days, and its plans and key binds go into the new one.
+        /// under Removed profiles for 30 days, and its plans and key binds go into the new one. Its
+        /// campaign saves stay with the removed copy and are deleted with it.
         #[arg(long)]
         replace: bool,
     },
@@ -354,6 +355,13 @@ fn main() -> ExitCode {
     );
     if in_data_dir && let Some(absent) = rs3_launch::devenv::absent_data_dir() {
         eprintln!("rs3: {absent}");
+        return ExitCode::FAILURE;
+    }
+    // The lock and the run's files go there before anything else is known.
+    if in_data_dir
+        && let Err(e) = rs3_launch::setup::run::guard_data_place(&rs3_launch::devenv::data_dir())
+    {
+        eprintln!("rs3: {e}");
         return ExitCode::FAILURE;
     }
     let result = match command {

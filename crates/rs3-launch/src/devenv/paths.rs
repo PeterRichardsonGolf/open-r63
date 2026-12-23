@@ -29,7 +29,17 @@ pub fn chosen_data_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
         return usual;
     }
     let chosen = choice_file(&env).and_then(|f| std::fs::read_to_string(f).ok());
-    chosen.map(|t| PathBuf::from(t.trim())).filter(|p| p.is_absolute()).unwrap_or(usual)
+    // Only the end of the line, which an editor adds: a folder's name can end in a space.
+    let line = |t: String| {
+        PathBuf::from(
+            t.strip_suffix('\n')
+                .map_or(&*t, |t| t.strip_suffix('\r').unwrap_or(t)),
+        )
+    };
+    chosen
+        .map(line)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(usual)
 }
 
 /// The player's chosen data folder is not there.
@@ -169,6 +179,22 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder's name can end in a space. The line may have an end, from an editor.
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_folder_is_read_back_as_it_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let env = |k: &str| (k == "HOME").then(|| d.path().as_os_str().to_owned());
+        let dir = d.path().join(" my games ");
+        choose_data_dir_from(&dir, env).unwrap();
+        assert_eq!(chosen_data_dir(env), dir);
+        for end in ["\n", "\r\n"] {
+            let file = d.path().join(".config/rs3/data-folder.txt");
+            std::fs::write(file, format!("{}{end}", dir.display())).unwrap();
+            assert_eq!(chosen_data_dir(env), dir, "{end:?}");
+        }
+    }
 
     #[test]
     fn the_player_can_choose_another_data_folder() {

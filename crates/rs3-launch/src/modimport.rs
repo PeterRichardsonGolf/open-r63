@@ -10,11 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::builtin_layers::is_built_in;
-use crate::launcher::profiles::{IMPORTING, SourceRecord};
-use crate::modprofile::{ModProfile, valid_name};
+use crate::launcher::profiles::{IMPORTING, SourceRecord, check_name, is_somebodys};
+use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
-    CopyReport, Meter, check_copy, child_ci, copy_missing, sync_files, sync_names, write_whole,
+    CopyReport, Meter, check_copy, child_ci, copy_missing_while, same_bytes, stopped, sync_files,
+    sync_names, write_whole,
 };
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
@@ -160,7 +161,7 @@ pub(crate) fn copy_save(
     meter: &mut Meter<'_>,
 ) -> Result<CopyReport, String> {
     let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
-    copy_missing(from, &to, data)
+    copy_missing_while(from, &to, data, &mut || meter.tell())
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
@@ -179,22 +180,21 @@ const DARE_CHAIN: [&str; 3] = ["snddsound3ddll_ret", "r6menusong_dare", "r6death
 const PACKAGE_EXTS: [&str; 5] = ["u", "utx", "uax", "usx", "ukx"];
 const NEVER_COPIED: [&str; 4] = ["asi", "exe", "bak", "log"];
 
-/// Both files have the same contents (an unreadable one counts as different).
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    match (len(a), len(b)) {
-        (Some(x), Some(y)) if x == y => {}
-        _ => return false,
-    }
-    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn lower_ext(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
 fn lower_stem(p: &Path) -> String {
     p.file_stem().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The name that a mod gets from its `.mod` file, for its layer and its profile. A dot in front is
+/// for the folders that an import works in, and Windows drops dots and spaces at the end.
+fn mod_name(stem: &str) -> String {
+    stem.to_ascii_lowercase()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_string()
 }
 
 fn lower_components(rel: &Path) -> Vec<String> {
@@ -307,8 +307,9 @@ fn parse_mod(path: &Path) -> Result<ModInfo, String> {
 pub trait StockRef {
     /// A stock file exists at this path.
     fn has(&self, rel_key: &str) -> bool;
-    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one.
-    fn same(&self, rel_key: &str, rel: &Path, abs: &Path) -> bool;
+    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one. Once `go_on`
+    /// says no, the answer means nothing.
+    fn same(&self, rel_key: &str, rel: &Path, abs: &Path, go_on: &dyn Fn() -> bool) -> bool;
     /// The lowercase stems of the stock `system/*.u` script packages.
     fn system_packages(&self) -> Vec<String>;
     /// Whether `pack` can be imported against this reference.
@@ -356,8 +357,11 @@ impl StockRef for GameFolderRef {
     fn has(&self, rel_key: &str) -> bool {
         self.files.contains_key(rel_key)
     }
-    fn same(&self, rel_key: &str, _rel: &Path, abs: &Path) -> bool {
-        self.files.get(rel_key).is_some_and(|orig| same_bytes(abs, orig))
+    fn same(&self, rel_key: &str, _rel: &Path, abs: &Path, go_on: &dyn Fn() -> bool) -> bool {
+        let mut go_on = || if go_on() { Ok(()) } else { Err(stopped()) };
+        self.files
+            .get(rel_key)
+            .is_some_and(|orig| same_bytes(abs, orig, &mut go_on).unwrap_or(false))
     }
     fn system_packages(&self) -> Vec<String> {
         self.files.keys().filter_map(|k| system_package(k)).collect()
@@ -382,7 +386,7 @@ impl StockRef for StockListRef<'_> {
     fn has(&self, rel_key: &str) -> bool {
         self.list.get(rel_key).is_some() || is_player_written_path(rel_key) || rel_key.ends_with(".log")
     }
-    fn same(&self, _rel_key: &str, rel: &Path, _abs: &Path) -> bool {
+    fn same(&self, _rel_key: &str, rel: &Path, _abs: &Path, _: &dyn Fn() -> bool) -> bool {
         let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         proven_stock_or_player(self.folder, &rel.join("/"), self.list)
     }
@@ -410,7 +414,7 @@ impl StockRef for StockListRef<'_> {
 /// (and, for files at a stock path, their bytes) only.
 pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<ImportPlan, String> {
     pack_guard(pack, game)?;
-    plan_checked(pack, &GameFolderRef::new(game)?, ect)
+    plan_checked(pack, &GameFolderRef::new(game)?, ect, &|| true)
 }
 
 /// [`plan_import`] against any stock reference.
@@ -420,11 +424,17 @@ pub fn plan_import_with(
     ect: Option<&Path>,
 ) -> Result<ImportPlan, String> {
     stock.check_pack(pack)?;
-    plan_checked(pack, stock, ect)
+    plan_checked(pack, stock, ect, &|| true)
 }
 
-/// [`plan_import_with`] once the pack is known to suit the reference.
-pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>) -> Result<ImportPlan, String> {
+/// [`plan_import_with`] once the pack is known to suit the reference. It ends with an error when
+/// `go_on` says no: comparing a large pack with the game takes long.
+pub(crate) fn plan_checked(
+    pack: &Path,
+    stock: &dyn StockRef,
+    ect: Option<&Path>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<ImportPlan, String> {
     let in_place = stock.in_place();
     let mut vanilla_dropped = 0;
     let mut changed_ini = Vec::new();
@@ -456,7 +466,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                     changed_ini: &mut Vec<PathBuf>| {
         let key = rel_key(rel);
         // A file equal to stock is left out (counted), whatever its type.
-        if stock.has(&key) && stock.same(&key, rel, abs) {
+        if stock.has(&key) && stock.same(&key, rel, abs, go_on) {
             *dropped += 1;
             return;
         }
@@ -494,6 +504,9 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
     };
 
     for (rel, abs) in &files {
+        if !go_on() {
+            return Err(stopped().to_string());
+        }
         let top = rel.components().next().unwrap().as_os_str().to_string_lossy().to_ascii_lowercase();
         let depth = rel.components().count();
         match top.as_str() {
@@ -520,7 +533,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                     // longer ships.
                     if name == "ravenshield.mod" {
                         let key = rel_key(rel);
-                        if stock.has(&key) && stock.same(&key, rel, abs) {
+                        if stock.has(&key) && stock.same(&key, rel, abs, go_on) {
                             vanilla_dropped += 1;
                         } else {
                             skipped.push(abs.clone());
@@ -528,7 +541,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                         continue;
                     }
                     let info = parse_mod(abs)?;
-                    let stem = lower_stem(rel);
+                    let stem = mod_name(&lower_stem(rel));
                     if stem.is_empty() || stem == "vanilla" {
                         if stem == "vanilla" {
                             return Err(format!("{} would shadow the vanilla profile", abs.display()));
@@ -548,12 +561,21 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         }
     }
 
+    // Also in the last file.
+    if !go_on() {
+        return Err(stopped().to_string());
+    }
     let mut layers = vec![base];
     let mut profiles = Vec::new();
     let mut claimed: HashSet<String> = HashSet::new();
     for (stem, mod_abs, mod_rel, info) in &mods {
         let kw = &info.keyword;
-        valid_name(stem)?;
+        check_name(stem).map_err(|e| {
+            format!(
+                "{} cannot be imported under this name. {e}",
+                mod_abs.display()
+            )
+        })?;
         if layers.iter().any(|l| &l.name == stem) {
             return Err(format!("two mods map to layer {stem}"));
         }
@@ -600,7 +622,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         layers.push(layer);
         let mut chain = vec!["ce-base".to_string()];
         for want in &info.extra_mod_maps {
-            let w = want.to_ascii_lowercase();
+            let w = mod_name(want);
             let hit = mods.iter().find(|(st, _, _, i)| *st == w && i.keyword.eq_ignore_ascii_case(want));
             match hit {
                 Some((st, ..)) if st != stem => chain.push(st.clone()),
@@ -685,8 +707,10 @@ pub(crate) fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
 /// Puts back a layer whose swap was cut short: its backup `.<name>.old` is there and the layer
 /// itself is not.
 pub(crate) fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
-    let old = mods_dir.join(format!(".{name}.old"));
-    if old.is_dir() && layer_dir(mods_dir, name).is_none() {
+    let backup = format!(".{name}.old");
+    let old = mods_dir.join(&backup);
+    let is_backup = || is_somebodys(mods_dir, &backup) != Some(true);
+    if old.is_dir() && layer_dir(mods_dir, name).is_none() && is_backup() {
         let dest = mods_dir.join(name);
         std::fs::rename(&old, &dest).map_err(|e| format!("restoring {}: {e}", dest.display()))?;
     }
@@ -707,9 +731,16 @@ fn copy_layer_with<'a>(
     meter: &mut Meter<'a>,
     copy: &mut dyn FnMut(&mut Meter<'a>, &Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let record = SourceRecord::of(layer)?;
+    let record = SourceRecord::of(layer, meter)?;
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let tmp = mods_dir.join(format!(".{}{IMPORTING}", layer.name));
+    let gone_or_ours = |name: &String| {
+        !mods_dir.join(name).exists() || is_somebodys(mods_dir, name) == Some(false)
+    };
+    let tmp = std::iter::once(format!(".{}{IMPORTING}", layer.name))
+        .chain((2..).map(|n| format!(".{} {n}{IMPORTING}", layer.name)))
+        .find(gone_or_ours)
+        .expect("the numbers do not run out");
+    let tmp = mods_dir.join(tmp);
     let _ = std::fs::remove_dir_all(&tmp);
     let filled = (|| {
         make_dir(&tmp, meter)?;
@@ -733,6 +764,16 @@ fn copy_layer_with<'a>(
     let dest = layer_dir(mods_dir, &layer.name).unwrap_or_else(|| mods_dir.join(&layer.name));
     let old = mods_dir.join(format!(".{}.old", layer.name));
     let had_old = dest.exists();
+    if had_old
+        && old.exists()
+        && is_somebodys(mods_dir, &format!(".{}.old", layer.name)) != Some(false)
+    {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!(
+            "{}: a mod profile uses this folder, so the layer is not replaced",
+            old.display()
+        ));
+    }
     if had_old {
         // A backup left beside a layer that is in place belongs to a finished swap.
         let _ = std::fs::remove_dir_all(&old);
@@ -841,13 +882,17 @@ pub(crate) fn import_metered(
                 saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
             }
         }
+        if there && !replace_profile(&p.name) {
+            kept_profiles.push(p.name.clone());
+            return Ok(());
+        }
+        // The last time that a stop is heard before the profile is there.
+        meter.tell().map_err(|e| e.to_string())?;
         let mut failed = |e: std::io::Error| {
             meter.write_failed(&e);
             format!("profile {}: {e}", p.name)
         };
-        if there && !replace_profile(&p.name) {
-            kept_profiles.push(p.name.clone());
-        } else if there {
+        if there {
             p.save(data).map_err(failed)?;
         } else if p.save_new(data).map_err(&mut failed)? {
             made(p).map_err(failed)?;
@@ -948,6 +993,73 @@ mod tests {
         assert_eq!(fs::read_to_string(base.join("system/vanilla.INI")).unwrap(), "override");
         assert!(!base.join("sounds").exists(), "an identical copy of a vanilla file is left out");
         assert!(!base.join("Save/Profiles").exists() && !base.join("Song-Tool").exists());
+    }
+
+    /// Planning compares a pack with the game, which can take long.
+    #[test]
+    fn planning_can_be_stopped_also_inside_a_large_file() {
+        let (pack, game) = (tmp("st-pack"), game_dir("st-game"));
+        for root in [&pack, &game] {
+            put(root, "Textures/Long.utx", &"x".repeat(9 << 20));
+        }
+        let stock = GameFolderRef::new(&game).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let count = || {
+            calls.set(calls.get() + 1);
+            true
+        };
+        assert_eq!(
+            plan_checked(&pack, &stock, None, &count)
+                .unwrap()
+                .vanilla_dropped,
+            1
+        );
+        let all = calls.get();
+        assert!(all > 3, "{all}");
+        for n in 0..all {
+            calls.set(0);
+            let go_on = || {
+                calls.set(calls.get() + 1);
+                calls.get() <= n
+            };
+            assert!(
+                plan_checked(&pack, &stock, None, &go_on).is_err(),
+                "{n} of {all}"
+            );
+        }
+    }
+
+    /// The name of the `.mod` file becomes the name of a layer and of a profile.
+    #[test]
+    fn layers_get_names_that_every_system_can_hold() {
+        let (pack, game) = (tmp("n-pack"), game_dir("n-game"));
+        put(&pack, "System/Core.u", "core");
+        put(
+            &pack,
+            "Mods/ Zombies. .mod",
+            "m_szKeyword=Zombies\nm_aExtraModMaps=.Refreshing\n",
+        );
+        put(&pack, "Mods/..mod", "m_szKeyword=Nothing\n");
+        // A map list names another mod by its file and its keyword.
+        put(&pack, "Mods/.Refreshing.mod", "m_szKeyword=.Refreshing\n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let mut names: Vec<_> = plan.profiles.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, [" zombies", "refreshing"]);
+        assert_eq!(
+            plan.profiles
+                .iter()
+                .find(|p| p.name == " zombies")
+                .unwrap()
+                .layers,
+            ["ce-base", "refreshing", " zombies"]
+        );
+        put(&pack, "Mods/Con.mod", "m_szKeyword=Con\n");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(
+            e.contains("Con.mod") && e.contains("Windows keeps this name"),
+            "{e}"
+        );
     }
 
     #[test]

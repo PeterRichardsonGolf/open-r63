@@ -140,6 +140,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         },
         )?
     };
+    rs3_launch::setup::run::guard_overlay(&overlay, &game.game_dir)?;
     eprintln!(
         "launch: game={} hidden={} profile={} layers=[{}] start_mod={} overlay={}",
         game.game_dir.display(),
@@ -527,7 +528,30 @@ pub fn mods_import(
             Newer::KeepBoth
         }
     };
-    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect, &choose)?;
+    let replaced = |made: &[String]| {
+        for name in others
+            .borrow()
+            .iter()
+            .filter(|n| replace && made.contains(n))
+        {
+            println!(
+                "{name} was replaced. The old one is under Removed profiles in the launcher for 30 days, \
+                 with its campaign saves."
+            );
+        }
+    };
+    let r =
+        match rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect, &choose) {
+            Ok(r) => r,
+            Err(e) => {
+                // The error is not about these.
+                if !e.made.is_empty() {
+                    println!("finished before the error: {}", e.made.join(", "));
+                }
+                replaced(&e.made);
+                return Err(e.text);
+            }
+        };
     let list = |names: &[String]| {
         if names.is_empty() {
             "none".to_string()
@@ -543,21 +567,12 @@ pub fn mods_import(
             r.kept_profiles.join(", ")
         );
     }
-    for name in others
-        .borrow()
-        .iter()
-        .filter(|n| !r.not_made.iter().any(|(m, _)| m == *n))
-    {
-        if replace {
-            println!(
-                "{name} was replaced. The old one is under Removed profiles in the launcher for 30 days."
-            );
-        } else {
-            println!(
-                "Your {name} has other files than the pack's, so the pack's is a second profile beside it and \
-                 yours was not changed. `--replace` puts the pack's in its place."
-            );
-        }
+    replaced(&r.profiles);
+    for name in others.borrow().iter().filter(|_| !replace) {
+        println!(
+            "Your {name} has other files than the pack's, so the pack's is a second profile beside it and \
+             yours was not changed. `--replace` puts the pack's in its place."
+        );
     }
     for (name, why) in &r.not_made {
         println!("{name} was not imported: {why}");
@@ -591,6 +606,15 @@ pub fn reseed_ini(
     let game = game.as_path();
     let p = ModProfile::load(&data, profile)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
+    let _lock = if apply {
+        rs3_launch::setup::run::guard_overlay(&overlay, game)?;
+        let lock = GameLock::take(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+        Some(lock.ok_or(
+            "The game is running, or its files are being changed. Try again when that is done.",
+        )?)
+    } else {
+        None
+    };
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     for line in reseed_profile_ini(&p, &data, squad_orders(&data), game, &overlay, apply)? {
