@@ -26,6 +26,8 @@ mkdir -p "$work/ce/SmartTarget/Classes" "$work/ov"
 cp "$here/Classes/"*.uc "$work/ce/SmartTarget/Classes/"
 # The command wheel's art (tools/gen-wheel-art.py), imported by SmartTargetWheelArt.uc's #exec lines.
 [ -d "$here/Textures" ] && cp -r "$here/Textures" "$work/ce/SmartTarget/"
+# The side rail of the backup irons (tools/gen-side-rail.py), imported by SmartTargetSideRail.uc's #exec lines.
+[ -d "$here/StaticMeshes" ] && cp -r "$here/StaticMeshes" "$work/ce/SmartTarget/"
 
 if [ "${RS3_UCC:-rs3}" = wine ]; then
     # Under Wine, UCC writes the package next to itself.

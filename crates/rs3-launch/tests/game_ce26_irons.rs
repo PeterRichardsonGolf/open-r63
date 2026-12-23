@@ -45,6 +45,8 @@ struct Gun {
     front: Vec<(Vec3, bool)>,
     rear: Vec<(Vec3, bool)>,
     rail: Vec<(Vec3, bool)>,
+    /// Our rail's mesh, one per gun.
+    rail_mesh: String,
 }
 
 /// Both guns at the frames of a mission.
@@ -146,14 +148,12 @@ impl Eyes<'_> {
                 .map(|e| [e[0], e[1], e[2]].map(f32::from_bits))
                 .collect()
         };
-        // A sight riser under a small red dot is not our rail.
-        let riser = self
-            .object(g, "PrimaryRiser", 0)
-            .map(|r| self.vector(r, "RelativeLocation"));
-        let mut rail = self.pieces(g, "OpticsRiserModel", None);
-        if let Some(i) = riser.and_then(|at| rail.iter().position(|(r, _)| *r == at)) {
-            rail.remove(i);
-        }
+        let rail = self.pieces(g, "SmartTargetSideRail", None);
+        let rail_mesh = self
+            .live("SmartTargetSideRail")
+            .into_iter()
+            .find(|&a| self.object(a, "Owner", 0) == Some(g))
+            .and_then(|a| self.object(a, "StaticMesh", 0));
         let sight = self.int(g, "iCurrentSight");
         Some(Gun {
             class: self.r.class_name(self.m, w)?,
@@ -188,6 +188,7 @@ impl Eyes<'_> {
             front: self.pieces(g, "GadgetModel1st", Some("iron_1st_front_sm")),
             rear: self.pieces(g, "GadgetModel1st", Some("iron_1st_rear_sm")),
             rail,
+            rail_mesh: self.name(rail_mesh),
         })
     }
 
@@ -492,7 +493,7 @@ fn check_irons(m: &Frames, class: &str) -> Gun {
     hip
 }
 
-fn check_side_rail(gun: &Gun, front: Vec3, rear: Vec3, eye: Vec3) {
+fn check_side_rail(gun: &Gun, front: Vec3, rear: Vec3, eye: Vec3, mesh: &str) {
     assert!(
         near(gun.front[0].0, front),
         "{}: front {:?}",
@@ -506,7 +507,15 @@ fn check_side_rail(gun: &Gun, front: Vec3, rear: Vec3, eye: Vec3) {
         gun.rear
     );
     assert!(near(gun.eyes[1], eye), "{}: eyes {:?}", gun.class, gun.eyes);
+    // The rail's axes start where the rear sight is.
     assert_eq!(gun.rail.len(), 1, "{}: rail", gun.class);
+    assert!(
+        near(gun.rail[0].0, rear),
+        "{}: rail {:?}",
+        gun.class,
+        gun.rail
+    );
+    assert_eq!(gun.rail_mesh, mesh, "{}: the rail's mesh", gun.class);
 }
 
 /// A pistol with irons chosen: nothing on it but for the frame in which the pack puts them on, one sight, and it
@@ -572,6 +581,7 @@ fn akm_and_saiga_have_a_side_rail_and_their_sidearms_no_irons() {
         [10.0, 0.07, -0.22],
         [0.8, 0.01, -0.15],
         [5.4, -7.88, -4.02],
+        "siderailakm",
     );
     let gun = check_irons(&two, "AKSUSilenced");
     check_side_rail(
@@ -579,6 +589,7 @@ fn akm_and_saiga_have_a_side_rail_and_their_sidearms_no_irons() {
         [8.5, 0.035, 3.2],
         [2.2, -0.06, 3.3],
         [-4.8, -13.1, -5.04],
+        "siderailsaiga",
     );
 }
 
@@ -599,6 +610,7 @@ fn a_magnified_akm_has_the_side_rail_and_another_rifle_keeps_the_packs_places() 
         [10.0, 0.07, -0.22],
         [0.8, 0.01, -0.15],
         [5.4, -7.88, -4.02],
+        "siderailakm",
     );
     // The pack hides the gun behind none of this rifle's optics; the pieces show whenever the gun does.
     for (f, guns) in one.range(HIP..) {

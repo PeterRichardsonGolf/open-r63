@@ -1495,6 +1495,8 @@ found on a gun; `True` for the guns of its table, the AKM and the Saiga 9 mm; th
 data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes its pictures 1920x1080.
 Limit: on the Saiga 9 mm the eye point of the side rail is fixed; an offset the player stored for this sight with the
 pack's alignment tool (`R6WeaponAlignment`) is not applied to it.
+The rail is a part of ours (`SmartTargetSideRail`), one mesh per gun and one texture, made by `tools/gen-side-rail.py`
+from the places in `SmartTargetIrons.uc`: run it after a change there (`--check` tells a stale mesh), then `build.sh`.
 
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the

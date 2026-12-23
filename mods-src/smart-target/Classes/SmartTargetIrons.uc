@@ -18,10 +18,9 @@ struct Fit
 {
     var string Gun;                   // start of the weapon's class path, "R6AKM."
     var vector Front, Rear, Eye;      // from the sight bone; the eye point of the canted aim
-    var vector RailAt, RailScale;
+    var StaticMesh Rail;
 };
 var Fit Fits[2];
-var rotator RailTurn;
 
 // One per weapon slot. Optic: the one whose irons are done, whatever was done with them.
 // Front and Rail: only on a listed gun.
@@ -173,7 +172,6 @@ function TakeOff(R6Weapons W, Actor G)
 
 function TakeOver(int i, R6Weapons W, Actor G, int f)
 {
-    local class<Actor> RailClass;
     local Actor Front, Rear, Rail;
 
     Front = Named(G, "SightFront");
@@ -185,16 +183,12 @@ function TakeOver(int i, R6Weapons W, Actor G, int f)
     Slots[i].Front = Front;
     Front.SetRelativeLocation(Fits[f].Front);
     Rear.SetRelativeLocation(Fits[f].Rear);
-    RailClass = class<Actor>(DynamicLoadObject("optics20_d.OpticsRiserModel", class'Class', true));
-    if (RailClass != None)
-        Rail = Spawn(RailClass, G);
+    Rail = Spawn(class'SmartTargetSideRail', G);
     if (Rail == None)
         return;
-    Rail.RemoteRole = ROLE_None;
-    Rail.SetDrawScale3D(Fits[f].RailScale);
+    Rail.SetStaticMesh(Fits[f].Rail);
     W.m_FPWeapon.AttachToBone(Rail, Rear.AttachmentBone);
-    Rail.SetRelativeLocation(Fits[f].RailAt);
-    Rail.SetRelativeRotation(RailTurn);
+    Rail.SetRelativeLocation(Fits[f].Rear);
     Slots[i].Rail = Rail;
 }
 
@@ -435,7 +429,6 @@ defaultproperties
     bHidden=True
     RemoteRole=ROLE_None
     bAlwaysTick=True
-    Fits(0)=(Gun="R6AKM.",Front=(X=10.0,Y=0.07,Z=-0.22),Rear=(X=0.8,Y=0.01,Z=-0.15),Eye=(X=5.4,Y=-7.88,Z=-4.02),RailAt=(X=0.3,Y=2.19,Z=-3.75),RailScale=(X=4.2,Y=0.3,Z=0.45))
-    Fits(1)=(Gun="R6AKSU.",Front=(X=8.5,Y=0.035,Z=3.2),Rear=(X=2.2,Y=-0.06,Z=3.3),Eye=(X=-4.8,Y=-13.1,Z=-5.04),RailAt=(X=1.1,Y=2.19,Z=-0.38),RailScale=(X=4.0,Y=0.3,Z=0.45))
-    RailTurn=(Pitch=0,Yaw=0,Roll=8192)
+    Fits(0)=(Gun="R6AKM.",Front=(X=10.0,Y=0.07,Z=-0.22),Rear=(X=0.8,Y=0.01,Z=-0.15),Eye=(X=5.4,Y=-7.88,Z=-4.02),Rail=StaticMesh'SideRailAKM')
+    Fits(1)=(Gun="R6AKSU.",Front=(X=8.5,Y=0.035,Z=3.2),Rear=(X=2.2,Y=-0.06,Z=3.3),Eye=(X=-4.8,Y=-13.1,Z=-5.04),Rail=StaticMesh'SideRailSaiga')
 }
