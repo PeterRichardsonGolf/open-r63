@@ -45,6 +45,7 @@ pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
+pub mod staticbatch;
 pub mod setup;
 
 pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
@@ -1696,6 +1697,10 @@ fn live_now(
     v["input"] = ers3::input_json(m);
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
+    // Actors whose stale render batches were emptied (staticbatch.rs).
+    if let Some(b) = staticbatch::stats(m) {
+        v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials });
+    }
     v["hit_test"] = hitbatch::json(m);
     let host = win_api::window::host_size(m);
     let ns = nativesize::stats(m);
@@ -2342,6 +2347,7 @@ fn run(
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
     let mut sparks_tried = false;
+    let mut static_batch_tried = false;
     // Pawn shadow size (`shadow_resolution`; nothing at the stock 128).
     let mut shadow_res_tried = cfg.settings.shadow_resolution <= 128;
     // A TEST RUN (`rs3 testrun`): the runner, its card and its keys. None of it exists otherwise.
@@ -2804,6 +2810,17 @@ fn run(
                     native_resized = true;
                     eprintln!("[display] native resize failed: {e}");
                 }
+            }
+        }
+        // A static mesh actor whose mesh a script swaps is drawn from its own mesh.
+        if !static_batch_tried
+            && let (Some(engine), Some(core)) = (m.module_handle(Some("engine.dll")), m.module_handle(Some("core.dll")))
+        {
+            static_batch_tried = true;
+            match staticbatch::install(m, engine, core) {
+                Ok(true) => eprintln!("[static-batch] an actor given another static mesh is drawn from it, and no batch keeps a freed material"),
+                Ok(false) => eprintln!("[static-batch] off, or Engine.dll or Core.dll is not 1.60 build 412: fix skipped"),
+                Err(e) => eprintln!("[static-batch] fix failed: {e}"),
             }
         }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {

@@ -1690,6 +1690,15 @@ that read crashed the game (2026-11-29, Safe House). The call goes through the h
 counts as not alive. `live.json` `visible_terrorist_skipped` counts the pawnless AIs skipped;
 `RS3_VISIBLE_TERRORIST_FIX=0` keeps 1.60's behaviour; the launch prints `[visible-terrorist]`.
 
+### Stale static mesh batches (`staticbatch.rs`)
+
+1.60 draws a static mesh actor from copies made when the level loads, and a script that gives the actor
+another mesh leaves them as they are: the old mesh is drawn, and after a garbage collection the game can
+crash. The launcher empties the actor's list of copies then, so it is drawn from its own mesh. `live.json`
+`static_batch` counts the actors: `mesh_swaps` (another mesh) and `lost_materials` (at a collection, a copy
+with a material the actor no longer refers to); `RS3_STATIC_BATCH_FIX=0` keeps 1.60's behaviour; the launch
+prints `[static-batch]`. See `docs/re/static-mesh-batches.md`.
+
 ### Guest access faults (`live.json` `jit.faults`)
 
 Counts of access faults in translated code since start: `access` (all), `to_seh` (given to a
