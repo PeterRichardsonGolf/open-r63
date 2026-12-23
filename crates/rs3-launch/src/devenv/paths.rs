@@ -32,6 +32,50 @@ pub fn chosen_data_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     chosen.map(|t| PathBuf::from(t.trim())).filter(|p| p.is_absolute()).unwrap_or(usual)
 }
 
+/// The player's chosen data folder is not there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Absent {
+    pub folder: PathBuf,
+    /// The file that names it.
+    pub choice: PathBuf,
+}
+
+/// The message for the player.
+impl std::fmt::Display for Absent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Your Open-R63 folder is not there, or it is empty:\n{}\n\nIts drive may not be connected. \
+             Nothing was made or changed. Connect the drive and start again. To begin anew with the usual \
+             folder, delete this file:\n{}",
+            self.folder.display(),
+            self.choice.display()
+        )
+    }
+}
+
+/// The data folder that the player chose, when it is not there or has nothing in it (an empty folder
+/// can be the place of a drive). A new one in its place would look as if all saves were gone, so
+/// ask this before anything is written.
+pub fn absent_data_dir() -> Option<Absent> {
+    absent_data_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`absent_data_dir`] of an environment.
+pub fn absent_data_dir_from(env: impl Fn(&str) -> Option<OsString>) -> Option<Absent> {
+    let folder = chosen_data_dir(&env);
+    if is_set_by_hand(&env) || folder == data_dir_from(&env) {
+        return None;
+    }
+    let there = match std::fs::read_dir(&folder) {
+        Ok(mut files) => files.next().is_some(),
+        // Another message is for that.
+        Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+    };
+    let choice = choice_file(&env)?;
+    (!there).then_some(Absent { folder, choice })
+}
+
 fn is_set_by_hand(env: impl Fn(&str) -> Option<OsString>) -> bool {
     env("RS3_DATA_DIR").is_some_and(|v| !v.is_empty())
 }
@@ -148,15 +192,35 @@ mod tests {
             assert_eq!(chosen_data_dir(env), usual);
             choose_data_dir_from(&other, env).unwrap();
             assert_eq!(chosen_data_dir(env), other, "also when its drive is not there");
+            let _ = std::fs::remove_dir_all(&other);
+            let absent = absent_data_dir_from(env).expect("the folder is not there");
+            assert_eq!(
+                absent,
+                Absent {
+                    folder: other.clone(),
+                    choice: home.join(config).join("rs3/data-folder.txt")
+                }
+            );
+            std::fs::create_dir_all(&other).unwrap();
+            assert!(absent_data_dir_from(env).is_some(), "the place of a drive");
+            std::fs::write(other.join("launcher.lock"), "").unwrap();
+            assert_eq!(absent_data_dir_from(env), None);
+            std::fs::remove_dir_all(&other).unwrap();
             assert!(choose_data_dir_from(Path::new("not/absolute"), env).is_err());
             assert_eq!(chosen_data_dir(env), other);
             // RS3_DATA_DIR has the last word.
             let by_hand = |k: &str| if k == "RS3_DATA_DIR" { Some("/by/hand".into()) } else { env(k) };
             assert_eq!(chosen_data_dir(by_hand), Path::new("/by/hand"));
+            assert_eq!(absent_data_dir_from(by_hand), None);
             assert!(choose_data_dir_from(&other, by_hand).is_err());
             // A file that says nothing useful is no choice.
             std::fs::write(home.join(config).join("rs3/data-folder.txt"), "\n").unwrap();
             assert_eq!(chosen_data_dir(env), usual);
+            assert_eq!(
+                absent_data_dir_from(env),
+                None,
+                "the usual one is made when it is not there"
+            );
         }
         assert!(choose_data_dir_from(&home, |_| None).is_err());
     }

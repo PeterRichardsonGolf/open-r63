@@ -76,6 +76,11 @@ impl Log {
     }
 }
 
+/// The text of another file that players send in, without the home folder and the user's name.
+pub fn without_names(text: &str) -> String {
+    Private::of(|k| std::env::var(k).ok()).hide(text)
+}
+
 /// What must not be in the log.
 #[derive(Default)]
 struct Private {

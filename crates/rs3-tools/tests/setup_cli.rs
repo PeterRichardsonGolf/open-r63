@@ -108,3 +108,30 @@ fn mods_import_replaces_only_when_told_to() {
         "{out}"
     );
 }
+
+/// The player's folder is on a drive that is not connected.
+#[test]
+fn nothing_is_made_in_the_place_of_a_data_folder_that_is_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config/rs3");
+    std::fs::create_dir_all(&config).unwrap();
+    let data = dir.path().join("drive/Open-R63");
+    std::fs::write(config.join("data-folder.txt"), data.to_str().unwrap()).unwrap();
+    for command in [
+        &["play", "--headless", "--frames", "0"][..],
+        &["mods", "list"],
+        &["setup", "--yes"],
+    ] {
+        let mut c = Command::cargo_bin("rs3").unwrap();
+        c.env_remove("RS3_DATA_DIR")
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .current_dir(dir.path());
+        let out = c.args(command).assert().failure().get_output().clone();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("Your Open-R63 folder is not there"),
+            "{command:?}: {err}"
+        );
+        assert!(!dir.path().join("drive").exists(), "{command:?}");
+    }
+}

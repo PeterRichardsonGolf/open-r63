@@ -343,6 +343,19 @@ fn main() -> ExitCode {
     let Some(command) = Cli::parse().command else {
         return start_launcher();
     };
+    let in_data_dir = matches!(
+        command,
+        Command::Play { .. }
+            | Command::Testrun { .. }
+            | Command::Features { .. }
+            | Command::Mods { .. }
+            | Command::Overlay { .. }
+            | Command::Setup { command: None, .. }
+    );
+    if in_data_dir && let Some(absent) = rs3_launch::devenv::absent_data_dir() {
+        eprintln!("rs3: {absent}");
+        return ExitCode::FAILURE;
+    }
     let result = match command {
         Command::Plan { command } => return plan_cmd::run(command),
         Command::Inspect {

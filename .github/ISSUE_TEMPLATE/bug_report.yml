@@ -60,7 +60,7 @@ body:
     attributes:
       label: Session log and crash report
       description: |
-        Each run writes a folder under `~/.local/share/rs3/sessions/<id>/` (the newest is linked as `current`). Attach its `game-log.txt` and, after a crash, `crash.txt` and `crash.png`.
+        The player folder is `~/.local/share/rs3` on Linux and `%APPDATA%\rs3` on Windows, or the one you chose in Setup. Each run writes a folder `sessions/<id>/` in it (the newest is linked as `current` on Linux). Attach its `game-log.txt` and, after a crash, `crash.txt` and `crash.png`. For a problem with the launcher, attach `launcher.log` from the player folder.
 
         **Before you attach anything, remove personal paths and names** (your home folder, your user name). Logs can contain them.
       placeholder: Drag the files here, or paste the relevant lines.

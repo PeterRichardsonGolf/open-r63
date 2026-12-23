@@ -10,6 +10,11 @@ use rs3_launch::setup::state::SetupState;
 use rs3_launcher::{app, fallback, news, single, system};
 
 fn main() -> ExitCode {
+    // Before anything is written: the log and the lock would make the folder anew.
+    if let Some(absent) = rs3_launch::devenv::absent_data_dir() {
+        system::message("Open-R63", &absent.to_string());
+        return ExitCode::FAILURE;
+    }
     let data = rs3_launch::devenv::data_dir();
     log::open(&data);
     log_panics();

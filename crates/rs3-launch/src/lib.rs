@@ -1929,7 +1929,8 @@ fn write_crash(
             unresolved.join("\n")
         ));
     }
-    s.write_anyway("crash.txt", text.as_bytes());
+    // Players send it in.
+    s.write_anyway("crash.txt", launcher::log::without_names(&text).as_bytes());
     // Input delivered since the loop's last flush (the frame that crashed).
     let mut rec = devenv::InputRecorder::new(Some(s));
     for e in win_api::window::take_input_log(m) {
@@ -3817,9 +3818,19 @@ mod session_file_tests {
         assert!(session.is_off());
         let mut m = Machine::new(guest_mem::GuestMemory::new().unwrap()).unwrap();
         let cfg = PlayConfig::new(d.path(), d.path().join("overlay"));
-        let crash = write_crash(&mut m, &cfg, &session, "guest fault", &[], 7);
+        // Players send it in: it does not name them.
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok())
+            .expect("a home folder");
+        let error = format!("guest fault in {home}/Games/Maps/Peaks.rsm");
+        let crash = write_crash(&mut m, &cfg, &session, &error, &[], 7);
         let text = std::fs::read_to_string(crash).expect("crash.txt");
         assert!(text.contains("guest fault"), "{text}");
+        assert!(
+            !text.contains(&home) && text.contains("<home>/Games/Maps/Peaks.rsm"),
+            "{text}"
+        );
     }
 }
 

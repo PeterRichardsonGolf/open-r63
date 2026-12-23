@@ -65,7 +65,9 @@ SmartTarget out of the "smart" profile above too:
 
 Saves and settings
 ------------------
-Everything Open-R63 writes goes to %APPDATA%\rs3 (paste that into the Explorer address bar):
+Everything Open-R63 writes goes to one folder: the one you chose in Setup, else %APPDATA%\rs3 (paste
+that into the Explorer address bar). A folder you chose is written down in
+%LOCALAPPDATA%\rs3\data-folder.txt. In it:
 
     overlay\Save                     saves of the plain game
     overlays\<profile>\Save          saves of a mod profile
@@ -73,7 +75,7 @@ Everything Open-R63 writes goes to %APPDATA%\rs3 (paste that into the Explorer a
     launcher.log                     what the launcher did, for a bug report
 
 Keep that folder when you change to a newer Open-R63. To remove Open-R63, delete the unpacked
-folder, and that folder too if you do not want the saves.
+folder. If you do not want the saves, delete that folder and data-folder.txt too.
 
 Controllers
 -----------

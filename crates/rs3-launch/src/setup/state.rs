@@ -50,6 +50,9 @@ pub struct SetupState {
     /// The profile the player last played from the launcher.
     #[serde(default)]
     pub last_profile: Option<String>,
+    /// What a later release wrote there. It is kept, so that going back one release loses nothing.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 fn yes() -> bool {
@@ -78,6 +81,7 @@ impl SetupState {
             made_layers: Default::default(),
             unfinished: false,
             last_profile: None,
+            other: Default::default(),
         }
     }
 
@@ -214,6 +218,15 @@ mod tests {
         assert_eq!(s.game_dir, PathBuf::from("/g"));
         assert!(s.update_check && !s.vanilla_ready && !s.verify_confirmed);
         assert_eq!(s.last_profile, None);
+        // What a later release wrote there stays, also when this one writes the file.
+        SetupState::update(dir.path(), |s| s.last_profile = Some("zombies".into())).unwrap();
+        let text = fs::read_to_string(SetupState::path(dir.path())).unwrap();
+        let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (&now["a_later_field"], &now["last_profile"]),
+            (&3.into(), &"zombies".into()),
+            "{text}"
+        );
         fs::write(SetupState::path(dir.path()), "not json").unwrap();
         assert_eq!(SetupState::load(dir.path()), None);
     }

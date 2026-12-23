@@ -32,7 +32,7 @@ mod paths;
 mod session;
 
 pub use paths::{
-    NotChosen, can_choose_data_dir, choose_data_dir, choose_data_dir_from, chosen_data_dir, data_dir, data_dir_from,
+    Absent, NotChosen, absent_data_dir, absent_data_dir_from, can_choose_data_dir, choose_data_dir, choose_data_dir_from, chosen_data_dir, data_dir, data_dir_from,
     migrate_legacy,
 };
 pub use session::{InputRecorder, Session, local_date, local_time, stamp};

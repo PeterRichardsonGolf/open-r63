@@ -432,6 +432,7 @@ fn run_metered(
                 setup_layers: std::mem::take(&mut state.setup_layers),
                 made_layers: std::mem::take(&mut state.made_layers),
                 last_profile: state.last_profile.take(),
+                other: std::mem::take(&mut state.other),
                 ..SetupState::new(game_dir.clone())
             };
         }

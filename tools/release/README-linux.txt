@@ -66,8 +66,9 @@ SmartTarget out of the "smart" profile above too:
 
 Saves and settings
 ------------------
-Everything Open-R63 writes goes to ~/.local/share/rs3 (or $XDG_DATA_HOME/rs3, or the folder named
-in $RS3_DATA_DIR):
+Everything Open-R63 writes goes to one folder: the one you chose in Setup, else ~/.local/share/rs3
+(or $XDG_DATA_HOME/rs3). $RS3_DATA_DIR names another one for a single start. A folder you chose is
+written down in $HOME/.config/rs3/data-folder.txt (or $XDG_CONFIG_HOME/rs3/data-folder.txt). In it:
 
     overlay/Save                     saves of the plain game
     overlays/<profile>/Save          saves of a mod profile
@@ -75,7 +76,7 @@ in $RS3_DATA_DIR):
     launcher.log                     what the launcher did, for a bug report
 
 Keep that folder when you change to a newer Open-R63. To remove Open-R63, delete the unpacked
-folder, and that folder too if you do not want the saves.
+folder. If you do not want the saves, delete that folder and data-folder.txt too.
 
 Steam Controller
 ----------------
