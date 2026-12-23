@@ -1429,7 +1429,8 @@ impl Mods {
             said: match self.under_way() {
                 Some(what) => what.into(),
                 None => {
-                    let note = self.note.clone().or_else(|| self.unused(f, true));
+                    let left = || self.blocked(f).or_else(|| self.unused(f, true));
+                    let note = self.note.clone().or_else(left);
                     note.unwrap_or_default().into()
                 }
             },
@@ -1441,12 +1442,26 @@ impl Mods {
         self.waits_for().filter(|_| !self.is_copying())
     }
 
+    /// Nothing on the page has the focus that needs the help text.
+    fn on_the_list(&self) -> bool {
+        !self.import && matches!(self.spot, Spot::Row | Spot::Import | Spot::Return)
+    }
+
+    /// The file that keeps an old removed profile from being deleted.
+    fn blocked(&self, f: &Facts) -> Option<String> {
+        let file = f.blocked.as_ref().filter(|_| self.on_the_list())?;
+        Some(format!(
+            "A profile removed over 30 days ago stays, because {} cannot be read. Repair or delete \
+             that file.",
+            file.strip_prefix(&f.data).unwrap_or(file).display()
+        ))
+    }
+
     /// The mod files that no profile uses, while the list has the focus. They may be the player's own,
     /// so nothing here deletes them.
     fn unused(&self, f: &Facts, short: bool) -> Option<String> {
         let (layers, bytes) = f.unused;
-        let here = !self.import && matches!(self.spot, Spot::Row | Spot::Import | Spot::Return);
-        (layers > 0 && here).then(|| {
+        (layers > 0 && self.on_the_list()).then(|| {
             let (place, ways) = if short {
                 ("", "An import or Setup may use them.")
             } else {
@@ -1470,8 +1485,8 @@ impl Mods {
         if let Some(note) = &self.note {
             return note.clone();
         }
-        if let Some(unused) = self.unused(f, false) {
-            return unused;
+        if let Some(left) = self.blocked(f).or_else(|| self.unused(f, false)) {
+            return left;
         }
         if self.import {
             return match &self.stage {

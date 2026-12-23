@@ -10,12 +10,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::builtin_layers::is_built_in;
-use crate::launcher::profiles::{IMPORTING, SourceRecord, check_name, is_somebodys};
+use crate::launcher::profiles::{SourceRecord, check_name, same_name};
+use crate::launcher::staging::{Staging, take_back};
 use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
-    CopyReport, Meter, check_copy, child_ci, copy_missing_while, same_bytes, stopped, sync_files,
-    sync_names, write_whole,
+    CopyReport, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, stopped,
+    sync_files, sync_names, write_whole,
 };
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
@@ -30,9 +31,9 @@ pub struct ImportReport {
     /// The game's ini files whose mod keys (package paths, mods) differ from the stock ones: a
     /// mod changed them, so they went into `ce-base`.
     pub changed_ini: Vec<PathBuf>,
-    /// Layers already in `<data>/mods/` that were left as they were (`replace_existing: false`).
+    /// Layers already in `<data>/mods/` that were left as they were.
     pub kept: Vec<String>,
-    /// Profiles that already existed and were left as they were (`replace_existing: false`).
+    /// Profiles that already existed and were left as they were.
     pub kept_profiles: Vec<String>,
     /// The mods of which no profile was made, and why.
     pub not_made: Vec<(String, String)>,
@@ -188,8 +189,8 @@ fn lower_stem(p: &Path) -> String {
     p.file_stem().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
-/// The name that a mod gets from its `.mod` file, for its layer and its profile. A dot in front is
-/// for the folders that an import works in, and Windows drops dots and spaces at the end.
+/// The name that a mod gets from its `.mod` file, for its layer and its profile. A dot in front
+/// would hide its folder, and Windows drops dots and spaces at the end.
 fn mod_name(stem: &str) -> String {
     stem.to_ascii_lowercase()
         .trim_start_matches('.')
@@ -307,9 +308,15 @@ fn parse_mod(path: &Path) -> Result<ModInfo, String> {
 pub trait StockRef {
     /// A stock file exists at this path.
     fn has(&self, rel_key: &str) -> bool;
-    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one. Once `go_on`
-    /// says no, the answer means nothing.
-    fn same(&self, rel_key: &str, rel: &Path, abs: &Path, go_on: &dyn Fn() -> bool) -> bool;
+    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one. An error when
+    /// the stock one cannot be read, or once `go_on` says no.
+    fn same(
+        &self,
+        rel_key: &str,
+        rel: &Path,
+        abs: &Path,
+        go_on: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool>;
     /// The lowercase stems of the stock `system/*.u` script packages.
     fn system_packages(&self) -> Vec<String>;
     /// Whether `pack` can be imported against this reference.
@@ -357,11 +364,25 @@ impl StockRef for GameFolderRef {
     fn has(&self, rel_key: &str) -> bool {
         self.files.contains_key(rel_key)
     }
-    fn same(&self, rel_key: &str, _rel: &Path, abs: &Path, go_on: &dyn Fn() -> bool) -> bool {
-        let mut go_on = || if go_on() { Ok(()) } else { Err(stopped()) };
-        self.files
-            .get(rel_key)
-            .is_some_and(|orig| same_bytes(abs, orig, &mut go_on).unwrap_or(false))
+    fn same(
+        &self,
+        rel_key: &str,
+        _rel: &Path,
+        abs: &Path,
+        go_on: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool> {
+        let Some(orig) = self.files.get(rel_key) else {
+            return Ok(false);
+        };
+        let mut on = || if go_on() { Ok(()) } else { Err(stopped()) };
+        same_bytes(abs, orig, &mut on).or_else(|e| {
+            // A file of the pack that cannot be read is planned: the copy then names all of them.
+            if go_on() && !readable(abs) {
+                Ok(false)
+            } else {
+                Err(e)
+            }
+        })
     }
     fn system_packages(&self) -> Vec<String> {
         self.files.keys().filter_map(|k| system_package(k)).collect()
@@ -386,9 +407,22 @@ impl StockRef for StockListRef<'_> {
     fn has(&self, rel_key: &str) -> bool {
         self.list.get(rel_key).is_some() || is_player_written_path(rel_key) || rel_key.ends_with(".log")
     }
-    fn same(&self, _rel_key: &str, rel: &Path, _abs: &Path, _: &dyn Fn() -> bool) -> bool {
-        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        proven_stock_or_player(self.folder, &rel.join("/"), self.list)
+    fn same(
+        &self,
+        _rel_key: &str,
+        rel: &Path,
+        _abs: &Path,
+        _: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool> {
+        let rel: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        Ok(proven_stock_or_player(
+            self.folder,
+            &rel.join("/"),
+            self.list,
+        ))
     }
     /// The stock list's `system/*.u` (the folder's own are the pack's, which the planner adds).
     fn system_packages(&self) -> Vec<String> {
@@ -463,16 +497,21 @@ pub(crate) fn plan_checked(
                     base: &mut PlannedLayer,
                     skipped: &mut Vec<PathBuf>,
                     dropped: &mut usize,
-                    changed_ini: &mut Vec<PathBuf>| {
+                    changed_ini: &mut Vec<PathBuf>|
+     -> Result<(), String> {
         let key = rel_key(rel);
         // A file equal to stock is left out (counted), whatever its type.
-        if stock.has(&key) && stock.same(&key, rel, abs, go_on) {
+        if stock.has(&key)
+            && stock
+                .same(&key, rel, abs, go_on)
+                .map_err(|e| e.to_string())?
+        {
             *dropped += 1;
-            return;
+            return Ok(());
         }
         if ext_skipped(rel) {
             skipped.push(abs.clone());
-            return;
+            return Ok(());
         }
         // A changed file at a vanilla path is the pack's own version (textures, sounds,
         // scripts, R6ClassDefines.ini) and goes in, except a changed DLL, which is listed
@@ -483,7 +522,7 @@ pub(crate) fn plan_checked(
             && DARE_CHAIN.contains(&lower_stem(rel).as_str());
         if dare {
             base.add(abs, rel, skipped);
-            return;
+            return Ok(());
         }
         if stock.has(&key) {
             if lower_ext(rel) == "dll" {
@@ -494,13 +533,14 @@ pub(crate) fn plan_checked(
                 }
                 base.add(abs, rel, skipped);
             }
-            return;
+            return Ok(());
         }
         if lower_ext(rel) == "dll" && !paired.contains(&lower_stem(rel)) {
             skipped.push(abs.clone());
-            return;
+            return Ok(());
         }
         base.add(abs, rel, skipped);
+        Ok(())
     };
 
     for (rel, abs) in &files {
@@ -513,13 +553,27 @@ pub(crate) fn plan_checked(
             // A separate pack's plans are content; its profiles (user.ini) would replace the
             // player's. In the game folder itself, all of `Save/` is the player's.
             "save" if !in_place && depth > 2 && lower_components(rel)[1] == "plan" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
+                add_base(
+                    rel,
+                    abs,
+                    &mut base,
+                    &mut skipped,
+                    &mut vanilla_dropped,
+                    &mut changed_ini,
+                )?;
             }
             "save" | "song-tool" => {}
             "mods" if depth == 1 => skipped.push(abs.clone()),
             // Custom operatives: base files, new to vanilla only (like any other base path).
             "mods" if depth > 2 && lower_components(rel)[1] == "newoperative" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
+                add_base(
+                    rel,
+                    abs,
+                    &mut base,
+                    &mut skipped,
+                    &mut vanilla_dropped,
+                    &mut changed_ini,
+                )?;
             }
             "mods" if depth == 2 => {
                 let name = rel.file_name().unwrap().to_string_lossy().to_ascii_lowercase();
@@ -533,7 +587,11 @@ pub(crate) fn plan_checked(
                     // longer ships.
                     if name == "ravenshield.mod" {
                         let key = rel_key(rel);
-                        if stock.has(&key) && stock.same(&key, rel, abs, go_on) {
+                        if stock.has(&key)
+                            && stock
+                                .same(&key, rel, abs, go_on)
+                                .map_err(|e| e.to_string())?
+                        {
                             vanilla_dropped += 1;
                         } else {
                             skipped.push(abs.clone());
@@ -557,7 +615,14 @@ pub(crate) fn plan_checked(
                 }
             }
             "mods" => mod_dir_files.push((rel.clone(), abs.clone())),
-            _ => add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini),
+            _ => add_base(
+                rel,
+                abs,
+                &mut base,
+                &mut skipped,
+                &mut vanilla_dropped,
+                &mut changed_ini,
+            )?,
         }
     }
 
@@ -704,20 +769,8 @@ pub(crate) fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
     hits.into_iter().next()
 }
 
-/// Puts back a layer whose swap was cut short: its backup `.<name>.old` is there and the layer
-/// itself is not.
-pub(crate) fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
-    let backup = format!(".{name}.old");
-    let old = mods_dir.join(&backup);
-    let is_backup = || is_somebodys(mods_dir, &backup) != Some(true);
-    if old.is_dir() && layer_dir(mods_dir, name).is_none() && is_backup() {
-        let dest = mods_dir.join(name);
-        std::fs::rename(&old, &dest).map_err(|e| format!("restoring {}: {e}", dest.display()))?;
-    }
-    Ok(())
-}
-
-/// Copies the layer into `mods_dir` with its source record. Every copied file is read back.
+/// Copies the layer into `mods_dir`, where it is not there yet, with its source record. Every copied
+/// file is read back.
 pub(crate) fn copy_layer(layer: &PlannedLayer, mods_dir: &Path, meter: &mut Meter<'_>) -> Result<(), String> {
     meter.layer(&layer.name);
     copy_layer_with(layer, mods_dir, meter, &mut |meter, src, dst| meter.copy(src, dst))
@@ -733,77 +786,41 @@ fn copy_layer_with<'a>(
 ) -> Result<(), String> {
     let record = SourceRecord::of(layer, meter)?;
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let gone_or_ours = |name: &String| {
-        !mods_dir.join(name).exists() || is_somebodys(mods_dir, name) == Some(false)
-    };
-    let tmp = std::iter::once(format!(".{}{IMPORTING}", layer.name))
-        .chain((2..).map(|n| format!(".{} {n}{IMPORTING}", layer.name)))
-        .find(gone_or_ours)
-        .expect("the numbers do not run out");
-    let tmp = mods_dir.join(tmp);
-    let _ = std::fs::remove_dir_all(&tmp);
-    let filled = (|| {
-        make_dir(&tmp, meter)?;
-        for (f, id) in layer.files.iter().zip(record.ids()) {
-            let dst = tmp.join(&f.rel);
-            if let Some(d) = dst.parent() {
-                make_dir(d, meter)?;
-            }
-            copy(meter, &f.src, &dst).map_err(|e| io(&f.src, e))?;
-            check_copy(&dst, id).map_err(|e| io(&f.src, e))?;
+    let tmp = Staging::make(mods_dir, &format!(".{}.importing", layer.name))
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| io(mods_dir, e))?;
+    for (f, id) in layer.files.iter().zip(record.ids()) {
+        let dst = tmp.path().join(&f.rel);
+        if let Some(d) = dst.parent() {
+            make_dir(d, meter)?;
         }
-        sync_files(&tmp, layer.files.iter().map(|f| tmp.join(&f.rel)))
-            .inspect_err(|e| meter.write_failed(e))
-            .map_err(|e| io(&tmp, e))
-    })();
-    if let Err(e) = filled {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(e);
+        copy(meter, &f.src, &dst).map_err(|e| io(&f.src, e))?;
+        check_copy(&dst, id).map_err(|e| io(&f.src, e))?;
     }
-    // The layer as it is spelled on disk; the backup stays until the new copy is in place.
-    let dest = layer_dir(mods_dir, &layer.name).unwrap_or_else(|| mods_dir.join(&layer.name));
-    let old = mods_dir.join(format!(".{}.old", layer.name));
-    let had_old = dest.exists();
-    if had_old
-        && old.exists()
-        && is_somebodys(mods_dir, &format!(".{}.old", layer.name)) != Some(false)
-    {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(format!(
-            "{}: a mod profile uses this folder, so the layer is not replaced",
-            old.display()
-        ));
-    }
-    if had_old {
-        // A backup left beside a layer that is in place belongs to a finished swap.
-        let _ = std::fs::remove_dir_all(&old);
-    } else if old.exists() {
-        return Err(format!("{}: a backup of the layer is there but not the layer", old.display()));
-    }
-    if had_old {
-        std::fs::rename(&dest, &old).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&tmp);
-            io(&dest, e)
-        })?;
-    }
-    // No record is better than the old layer's beside the new layer, should this stop here.
+    sync_files(
+        tmp.path(),
+        layer.files.iter().map(|f| tmp.path().join(&f.rel)),
+    )
+    .inspect_err(|e| meter.write_failed(e))
+    .map_err(|e| io(tmp.path(), e))?;
+    // A record without its layer may be there. None is better than that one beside the new layer,
+    // should this stop here.
+    let dest = mods_dir.join(&layer.name);
     let record_file = SourceRecord::path(mods_dir, &layer.name);
     let old_record = std::fs::read(&record_file).ok();
     let _ = std::fs::remove_file(&record_file);
-    if let Err(e) = std::fs::rename(&tmp, &dest) {
-        if had_old {
-            let _ = std::fs::rename(&old, &dest);
-        }
+    if let Err(e) = tmp.publish(&dest) {
         if let Some(bytes) = old_record {
             let _ = write_whole(&record_file, &bytes);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
         return Err(io(&dest, e));
     }
-    let _ = std::fs::remove_dir_all(&old);
     record
         .write(mods_dir, &layer.name)
-        .inspect_err(|e| meter.write_failed(e))
+        .inspect_err(|e| {
+            meter.write_failed(e);
+            take_back(&dest);
+        })
         .map_err(|e| io(&record_file, e))?;
     sync_names(mods_dir);
     Ok(())
@@ -817,44 +834,32 @@ fn make_dir(dir: &Path, meter: &mut Meter<'_>) -> Result<(), String> {
 }
 
 /// Copies the planned layers into `<data>/mods/` and writes the profiles, against a clean
-/// game folder. An existing layer is replaced only after its new copy is complete.
+/// game folder.
 pub fn import_pack(
     pack: &Path,
     game: &Path,
     data: &Path,
     ect: Option<&Path>,
 ) -> Result<ImportReport, String> {
-    import_plan(plan_import(pack, game, ect)?, data, &|_| true, &|_| true)
+    import_plan(plan_import(pack, game, ect)?, data)
 }
 
-/// [`import_pack`] against any stock reference. With `replace_existing: false` a layer that is
-/// already in `<data>/mods/` and a profile that already exists are left as they are and listed
-/// in [`ImportReport::kept`] and [`ImportReport::kept_profiles`]; with `true` a layer is replaced
-/// once its new copy is complete and a profile is written again.
+/// [`import_pack`] against any stock reference.
 pub fn import_with(
     pack: &Path,
     stock: &dyn StockRef,
     data: &Path,
     ect: Option<&Path>,
-    replace_existing: bool,
 ) -> Result<ImportReport, String> {
-    let plan = plan_import_with(pack, stock, ect)?;
-    import_plan(plan, data, &|_| replace_existing, &|_| replace_existing)
+    import_plan(plan_import_with(pack, stock, ect)?, data)
 }
 
-/// Executes a plan: a layer that is not yet in `<data>/mods/` is copied, one that is there is
-/// replaced only when `replace_layer(name)` says so; a profile that does not exist is written,
-/// one that does is written again only when `replace_profile(name)` says so. What is left as it
-/// was is listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
-pub fn import_plan(
-    plan: ImportPlan,
-    data: &Path,
-    replace_layer: &dyn Fn(&str) -> bool,
-    replace_profile: &dyn Fn(&str) -> bool,
-) -> Result<ImportReport, String> {
+/// Executes a plan. A layer that is in `<data>/mods/` already and a profile that exists are left as
+/// they are, and are listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
+pub fn import_plan(plan: ImportPlan, data: &Path) -> Result<ImportReport, String> {
     let mut always = |_: crate::setup::copy::Progress<'_>| true;
     let mut meter = Meter::new(&mut always);
-    import_metered(plan, data, replace_layer, replace_profile, &mut meter, &mut |_| Ok(()))
+    import_metered(plan, data, &mut meter, &mut |_| Ok(()))
 }
 
 /// [`import_plan`], copying with `meter`, which can stop it. A profile is written as soon as its
@@ -864,8 +869,6 @@ pub fn import_plan(
 pub(crate) fn import_metered(
     plan: ImportPlan,
     data: &Path,
-    replace_layer: &dyn Fn(&str) -> bool,
-    replace_profile: &dyn Fn(&str) -> bool,
     meter: &mut Meter<'_>,
     made: &mut dyn FnMut(&ModProfile) -> std::io::Result<()>,
 ) -> Result<ImportReport, String> {
@@ -875,16 +878,13 @@ pub(crate) fn import_metered(
     let mut kept_profiles = Vec::new();
     let mut saves = CopyReport::default();
     let mut write = |p: &ModProfile, meter: &mut Meter<'_>| -> Result<(), String> {
-        // Names in any case: Windows and macOS file systems ignore it.
-        let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
-        if !there {
-            for from in plan.saves_of(p) {
-                saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
-            }
-        }
-        if there && !replace_profile(&p.name) {
+        // Windows and macOS file systems take some names for one.
+        if existing.iter().any(|n| same_name(n, &p.name)) {
             kept_profiles.push(p.name.clone());
             return Ok(());
+        }
+        for from in plan.saves_of(p) {
+            saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
         }
         // The last time that a stop is heard before the profile is there.
         meter.tell().map_err(|e| e.to_string())?;
@@ -892,9 +892,7 @@ pub(crate) fn import_metered(
             meter.write_failed(&e);
             format!("profile {}: {e}", p.name)
         };
-        if there {
-            p.save(data).map_err(failed)?;
-        } else if p.save_new(data).map_err(&mut failed)? {
+        if p.save_new(data).map_err(&mut failed)? {
             made(p).map_err(failed)?;
         } else {
             // Made by someone else since the list was read: theirs.
@@ -914,8 +912,7 @@ pub(crate) fn import_metered(
     let mut kept = Vec::new();
     let mut bytes_copied = 0;
     for (i, l) in plan.layers.iter().enumerate() {
-        restore_interrupted(&mods_dir, &l.name)?;
-        if layer_dir(&mods_dir, &l.name).is_some() && !replace_layer(&l.name) {
+        if layer_dir(&mods_dir, &l.name).is_some() {
             kept.push(l.name.clone());
         } else {
             copy_layer(l, &mods_dir, meter)?;
@@ -1367,16 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn reimport_replaces_a_layer() {
-        let (pack, game, data) = (tmp("r-pack"), game_dir("r-game"), tmp("r-data"));
-        put(&pack, "system/New.u", "n");
-        put(&data, "mods/ce-base/stale.txt", "old");
-        import_pack(&pack, &game, &data, None).unwrap();
-        assert!(!data.join("mods/ce-base/stale.txt").exists());
-        assert!(data.join("mods/ce-base/system/New.u").is_file());
-    }
-
-    #[test]
     fn extra_paths_and_description_packages_pull_in_other_mod_folders() {
         let (pack, game) = (tmp("x-pack"), game_dir("x-game"));
         put(
@@ -1409,7 +1396,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_copy_leaves_the_old_layer_and_no_temp_dir() {
+    fn a_failed_copy_leaves_no_layer_and_no_temp_dir() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
             return;
@@ -1417,14 +1404,11 @@ mod tests {
         let (pack, game, data) = (tmp("f-pack"), game_dir("f-game"), tmp("f-data"));
         put(&pack, "system/A.u", "a");
         put(&pack, "system/B.u", "b");
-        put(&data, "mods/ce-base/old.txt", "old");
         fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o000)).unwrap();
         let e = import_pack(&pack, &game, &data, None);
         fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o644)).unwrap();
         assert!(e.is_err());
-        assert!(data.join("mods/ce-base/old.txt").is_file());
-        assert!(!data.join("mods/.ce-base.importing").exists());
-        assert!(!data.join("mods/.ce-base.old").exists());
+        assert_eq!(fs::read_dir(data.join("mods")).unwrap().count(), 0);
     }
 
     #[test]
@@ -1575,7 +1559,16 @@ mod tests {
         for (p, b) in mods {
             put(&dir, p, b);
         }
-        let r = import_with(&dir, &StockListRef { list: &list, folder: &dir }, &data, None, true).unwrap();
+        let r = import_with(
+            &dir,
+            &StockListRef {
+                list: &list,
+                folder: &dir,
+            },
+            &data,
+            None,
+        )
+        .unwrap();
         assert_eq!(r.profiles, ["overhaul", "zombies"]);
         assert_eq!(r.vanilla_dropped, STEAM_FILES);
         assert!(!data.join("mods/ce-base/System").exists(), "no stock file is copied");
@@ -1679,7 +1672,7 @@ mod tests {
         let theirs = r#"{"name": "Zombies", "mod_keyword": "Zombies", "layers": ["Zombies"]}"#;
         put(&data, "mod-profiles/Zombies.json", theirs);
         put(&data, "mods/Zombies/mine.txt", "mine");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None).unwrap();
         assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
         assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
         assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
@@ -1698,33 +1691,13 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_layer_swap_is_put_back_first() {
-        let (pack, game, data) = (tmp("sw-pack"), game_dir("sw-game"), tmp("sw-data"));
-        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
-        put(&pack, "Mods/X/System/a.u", "new");
-        // As if a refresh stopped after moving the layer aside.
-        put(&data, "mods/.x.old/Mods/X/System/a.u", "old");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
-        assert!(r.kept.contains(&"x".to_string()), "the restored layer counts as there: {:?}", r.kept);
-        assert_eq!(fs::read_to_string(data.join("mods/x/Mods/X/System/a.u")).unwrap(), "old");
-        assert!(!data.join("mods/.x.old").exists());
-        // A replacement that fails keeps the old layer in place.
-        put(&data, "mods/.x.old/stale.txt", "s");
-        fs::remove_dir_all(data.join("mods/x")).unwrap();
-        let plan = plan_import_with(&pack, &GameFolderRef::new(&game).unwrap(), None).unwrap();
-        fs::remove_file(pack.join("Mods/X/System/a.u")).unwrap();
-        assert!(import_plan(plan, &data, &|_| true, &|_| true).is_err());
-        assert!(data.join("mods/x/stale.txt").is_file(), "the backup became the layer again");
-    }
-
-    #[test]
-    fn without_replace_an_existing_layer_is_kept_and_reported() {
+    fn an_existing_layer_is_kept_and_reported() {
         let (pack, game, data) = (tmp("k2-pack"), game_dir("k2-game"), tmp("k2-data"));
         put(&pack, "system/New.u", "n");
         put(&data, "mods/ce-base/stale.txt", "old");
         put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
         put(&data, "mod-profiles/x.json", "the player's edit");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None).unwrap();
         assert_eq!(r.kept, ["ce-base"]);
         assert!(data.join("mods/ce-base/stale.txt").is_file());
         assert!(!data.join("mods/ce-base/system/New.u").exists());

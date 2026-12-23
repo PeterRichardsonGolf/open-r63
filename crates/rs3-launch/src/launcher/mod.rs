@@ -8,6 +8,7 @@ pub mod log;
 pub mod profiles;
 pub mod run;
 pub mod settings_edit;
+pub(crate) mod staging;
 
 pub use lock::GameLock;
 pub use run::{ALREADY_RUNNING_EXIT, Ended, LastRun, PlayRequest, last_played, note_played, play};

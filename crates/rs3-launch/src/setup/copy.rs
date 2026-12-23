@@ -63,7 +63,7 @@ pub(crate) fn stopped() -> io::Error {
 }
 
 /// Asked before each file and each [`PIECE`] of one; an error ends the work.
-type GoOn<'a> = dyn FnMut() -> io::Result<()> + 'a;
+pub(crate) type GoOn<'a> = dyn FnMut() -> io::Result<()> + 'a;
 
 /// Copies mod files piece by piece, tells how far it is, and stops when it is told to. It also
 /// remembers what went wrong, for a caller that has more to say about it than the error's text.
@@ -192,7 +192,7 @@ impl<'a> Meter<'a> {
 }
 
 /// The whole file can be read.
-fn readable(p: &Path) -> bool {
+pub(crate) fn readable(p: &Path) -> bool {
     std::fs::File::open(p).and_then(|mut f| io::copy(&mut f, &mut io::sink())).is_ok()
 }
 
@@ -444,19 +444,18 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
-/// Both files hold the same bytes (an unreadable one counts as different). It reads them piece by
-/// piece; an error only when `go_on` says so.
+/// Both files hold the same bytes. It reads them piece by piece. An error, with the path, when one
+/// cannot be read: that says nothing about its bytes. Also one when `go_on` says so.
 pub(crate) fn same_bytes(a: &Path, b: &Path, go_on: &mut GoOn<'_>) -> io::Result<bool> {
     use std::io::Read;
     go_on()?;
     let open = |p: &Path| {
-        let file = std::fs::File::open(p).ok()?;
-        let size = file.metadata().ok()?.len();
-        Some((file, size))
+        let file = std::fs::File::open(p)?;
+        let size = file.metadata()?.len();
+        Ok((file, size))
     };
-    let (Some((a, size)), Some((b, other))) = (open(a), open(b)) else {
-        return Ok(false);
-    };
+    let (file_a, size) = open(a).map_err(|e| in_file(a, e))?;
+    let (file_b, other) = open(b).map_err(|e| in_file(b, e))?;
     if size != other {
         return Ok(false);
     }
@@ -464,11 +463,15 @@ pub(crate) fn same_bytes(a: &Path, b: &Path, go_on: &mut GoOn<'_>) -> io::Result
     loop {
         x.clear();
         y.clear();
-        let read = (&a)
+        (&file_a)
             .take(PIECE)
             .read_to_end(&mut x)
-            .and_then(|_| (&b).take(PIECE).read_to_end(&mut y));
-        if read.is_err() || x != y {
+            .map_err(|e| in_file(a, e))?;
+        (&file_b)
+            .take(PIECE)
+            .read_to_end(&mut y)
+            .map_err(|e| in_file(b, e))?;
+        if x != y {
             return Ok(false);
         }
         if x.is_empty() {
@@ -476,6 +479,11 @@ pub(crate) fn same_bytes(a: &Path, b: &Path, go_on: &mut GoOn<'_>) -> io::Result
         }
         go_on()?;
     }
+}
+
+/// The error with the file that it is about.
+pub(crate) fn in_file(p: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
@@ -573,6 +581,26 @@ mod tests {
         let mut on = |_: Progress<'_>| true;
         Meter::new(&mut on).copy(&src, &dst).unwrap();
         assert!(same_bytes(&src, &dst, &mut || Ok(())).unwrap());
+    }
+
+    /// A folder opens like a file with a bad block: the size is known, and reading ends with an error.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_error_is_not_a_difference() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("bad");
+        std::fs::create_dir(&bad).unwrap();
+        let good = d.path().join("good");
+        let size = std::fs::metadata(&bad).unwrap().len();
+        std::fs::write(&good, vec![7; size as usize]).unwrap();
+        for (a, b, which) in [
+            (&good, &bad, &bad),
+            (&bad, &good, &bad),
+            (&d.path().join("none"), &good, &d.path().join("none")),
+        ] {
+            let e = same_bytes(a, b, &mut || Ok(())).unwrap_err();
+            assert!(e.to_string().contains(&*which.to_string_lossy()), "{e}");
+        }
     }
 
     #[test]

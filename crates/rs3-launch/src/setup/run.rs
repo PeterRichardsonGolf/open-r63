@@ -13,12 +13,13 @@ use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
 use super::copy::{CopyReport, Meter, child_ci, free_space};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
+use crate::devenv::how_to_use_a_copy;
 use crate::launcher::profiles::{
-    Newer, Refresh, SourceRecord, begin, import_watched, is_half_refreshed, remove_layer,
+    Newer, Refresh, SourceRecord, begin, import_watched, is_half_refreshed, remove_layer, same_name,
 };
 use crate::modimport::{
-    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, layer_dir,
-    pack_guard, plan_checked, plan_import_with, restore_interrupted,
+    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer,
+    copy_save, ext_skipped, import_metered, layer_dir, pack_guard, plan_checked, plan_import_with,
 };
 use crate::modprofile::ModProfile;
 
@@ -123,7 +124,7 @@ pub fn check_error_text(e: &CheckError) -> String {
             format!("This is not version 1.60 (build 412), which Open-R63 needs: {found}.")
         }
         CheckError::Missing(files) => format!("These files are missing: {}.", files.join(", ")),
-        CheckError::Unreadable(why) => format!("The game folder cannot be read: {why}."),
+        CheckError::Unreadable(why) => format!("Something cannot be read: {why}."),
     }
 }
 
@@ -290,54 +291,68 @@ fn canonical_lenient(p: &Path) -> PathBuf {
     }
 }
 
-/// Refuses a data folder that is the game folder or a pack folder, or inside one: setup never
-/// writes into a folder it copies from. The same for its `mods` folder, which may be a link to
-/// another drive.
-pub fn guard_data(data: &Path, game: &Path, packs: &[PathBuf]) -> Result<(), String> {
-    for (at, is_mods) in [(data.to_path_buf(), false), (data.join("mods"), true)] {
-        let real = canonical_lenient(&at);
+/// The folders in the data folder that may be links to another drive, and that a launcher writes in.
+const LINKED: [&str; 2] = ["mods", "overlays"];
+
+/// Refuses a data folder that is the game folder or one of `others` (packs, ECT), or inside one:
+/// setup never writes into a folder it copies from. The same for its [`LINKED`] folders.
+pub fn guard_data(data: &Path, game: &Path, others: &[PathBuf]) -> Result<(), String> {
+    for part in std::iter::once(None).chain(LINKED.map(Some)) {
+        let real = canonical_lenient(&part.map_or_else(|| data.to_path_buf(), |p| data.join(p)));
         if real.starts_with(canonical_lenient(game)) {
-            return Err(refuse_place(&at, is_mods, "game folder", game));
+            return Err(refuse_place(data, part, "game folder", game));
         }
-        for pack in packs {
-            if real.starts_with(canonical_lenient(pack)) {
-                return Err(refuse_place(&at, is_mods, "pack folder", pack));
+        for other in others {
+            if real.starts_with(canonical_lenient(other)) {
+                return Err(refuse_place(data, part, "pack folder", other));
             }
         }
     }
     guard_place(data)
 }
 
-/// Refuses a data folder that is in any game folder, known or not, or whose `mods` folder leads
-/// into one. Ask this before anything is written there.
+/// Refuses a data folder that is in any game folder, known or not, or with a [`LINKED`] folder that
+/// leads into one. Ask this before anything is written or deleted there.
 pub fn guard_place(data: &Path) -> Result<(), String> {
     guard_data_place(data)?;
-    let mods = data.join("mods");
-    match game_around(&mods) {
-        Some(game) => Err(refuse_place(&mods, true, "game folder", &game)),
-        None => Ok(()),
-    }
+    LINKED
+        .iter()
+        .try_for_each(|part| match game_around(&data.join(part)) {
+            Some(game) => Err(refuse_place(data, Some(part), "game folder", &game)),
+            None => Ok(()),
+        })
 }
 
-/// The data folder part of [`guard_place`]: enough for a start, which writes nothing in `mods`.
+/// The data folder part of [`guard_place`]: enough for a start, which writes nothing in the others.
 pub fn guard_data_place(data: &Path) -> Result<(), String> {
     match game_around(data) {
-        Some(game) => Err(refuse_place(data, false, "game folder", &game)),
+        Some(game) => Err(refuse_place(data, None, "game folder", &game)),
         None => Ok(()),
     }
 }
 
-fn refuse_place(at: &Path, is_mods: bool, what: &str, folder: &Path) -> String {
-    let (name, to_do) = if is_mods {
-        ("mods folder", "make it a link to a folder outside it")
-    } else {
-        ("data folder", "set RS3_DATA_DIR to a folder outside it")
+/// `part` is one of the [`LINKED`] folders; `None` is the data folder itself.
+fn refuse_place(data: &Path, part: Option<&str>, what: &str, folder: &Path) -> String {
+    let refuse = |name: &str, at: &Path| {
+        format!(
+            "The {name} folder {} is inside the {what} {}, and Open-R63 never writes there.",
+            at.display(),
+            folder.display()
+        )
     };
-    format!(
-        "The {name} {} is inside the {what} {}, and Open-R63 never writes there: {to_do}.",
-        at.display(),
-        folder.display()
-    )
+    match part {
+        Some(name) => format!(
+            "{} Make it a link to a folder outside it.",
+            refuse(name, &data.join(name))
+        ),
+        // No launcher opens now, so the message has the whole way.
+        None => format!(
+            "{} To keep the saves and mod profiles in it, first copy the whole folder to a place \
+             outside the game. Then {}, and start again.",
+            refuse("data", data),
+            how_to_use_a_copy()
+        ),
+    }
 }
 
 /// Refuses an overlay that is the game folder, or in one: its files would be written there.
@@ -403,7 +418,12 @@ pub fn import_pack_folder(
     ect: Option<&Path>,
     choose: &dyn Fn(&str) -> Newer,
 ) -> Result<ImportReport, SetupError> {
-    guard_data(data, game, &[pack.to_path_buf()])?;
+    let sources: Vec<PathBuf> = [Some(pack), ect]
+        .into_iter()
+        .flatten()
+        .map(Path::to_path_buf)
+        .collect();
+    guard_data(data, game, &sources)?;
     pack_guard(pack, game)?;
     let clean = classify(game, stock)?.is_clean();
     let plan = plan_pack(pack, game, clean, stock, ect, &|| true)?;
@@ -854,11 +874,18 @@ pub fn preview(
         .collect();
     let mut always = |_: Progress<'_>| true;
     let meter = std::cell::RefCell::new(Meter::new(&mut always));
+    // A mod file that cannot be read is no older one, and no newer one either.
+    let unread = std::cell::RefCell::new(None);
     let has_files = |name: &String| {
         let Some((l, amount)) = layers.get(name.as_str()) else { return true };
         amount.files == 0
             || layer_dir(&mods, name).is_some_and(|dir| {
-                SourceRecord::of(l, &mut meter.borrow_mut()).is_ok_and(|r| r.holds(&dir))
+                let record = SourceRecord::of(l, &mut meter.borrow_mut());
+                let holds = record.and_then(|r| r.holds(&dir).map_err(|e| e.to_string()));
+                holds.unwrap_or_else(|e| {
+                    unread.borrow_mut().get_or_insert(e);
+                    true
+                })
             })
     };
     let (mut wanted, mut again) = (BTreeSet::new(), BTreeSet::new());
@@ -867,6 +894,8 @@ pub fn preview(
             Some(Ok(old)) if old.made_by_setup && p.layers.iter().all(has_files) => Have::Same,
             Some(Ok(old)) if old.made_by_setup => Have::Other,
             Some(_) => Have::Theirs,
+            // On some systems it is the same name.
+            None if there.iter().any(|n| same_name(n, &p.name)) => Have::Theirs,
             None if own_layer(p).is_some_and(|l| made_layers.contains(&l)) => Have::LeftOut,
             None => Have::Nothing,
         };
@@ -894,6 +923,9 @@ pub fn preview(
         let mut amount = Amount::default();
         own.iter().filter_map(|l| layers.get(l.as_str())).for_each(|(_, a)| amount += *a);
         out.profiles.push(PlannedProfile { name: p.name.clone(), have, layers: own, amount });
+    }
+    if let Some(why) = unread.take() {
+        return Err(broken(why));
     }
     for (name, (_, amount)) in &layers {
         if !out.profiles.iter().any(|p| p.layers.iter().any(|l| l == name)) {
@@ -1086,6 +1118,8 @@ fn install_plan(
             continue;
         }
         match existing.get(&p.name.to_ascii_lowercase()) {
+            // Another name that some systems take for this one: the player's.
+            None if existing.values().any(|(n, _)| same_name(n, &p.name)) => {}
             None if own_layer(&p).is_some_and(|l| done.made_layers.contains(&l)) => done.left_out.push(p.name),
             None => written.push(p),
             Some((on_disk, Ok(old))) if old.made_by_setup && asker.ask(Ask::RefreshMod(p.name.clone())) => {
@@ -1148,7 +1182,6 @@ fn install_plan(
     let mut refreshed = Vec::new();
     let mut to_refresh = Vec::new();
     for l in &plan.layers {
-        restore_interrupted(&mods, &l.name)?;
         if refresh(&l.name) || left_over(&l.name) {
             to_refresh.push(l.name.clone());
         }
@@ -1175,12 +1208,12 @@ fn install_plan(
                 for l in &plan.layers {
                     let used = again.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name)));
                     if used && layer_dir(&mods, &l.name).is_none() {
-                        added.push(l.name.clone());
                         copy_layer(l, &mods, meter)?;
+                        added.push(l.name.clone());
                         bytes += l.bytes();
                     }
                 }
-                let mut all = Refresh::new(data)?;
+                let mut all = Refresh::new(data, meter)?;
                 for l in plan.layers.iter().filter(|l| to_refresh.contains(&l.name)) {
                     all.layer(l, meter)?;
                 }
@@ -1194,7 +1227,7 @@ fn install_plan(
             r?;
             refreshed.extend(added.into_iter().chain(to_refresh));
         }
-        import_metered(plan, data, &|_| false, &|_| false, meter, &mut |p| {
+        import_metered(plan, data, meter, &mut |p| {
             // From here on the profile is the player's to rename or remove.
             done.made_layers.extend(own_layer(p));
             done.made.push((p.name.clone(), saves.clone()));
@@ -1946,6 +1979,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stop_after_the_last_copy_of_a_refresh_changes_nothing() {
+        let f = to_refresh();
+        let before = mod_files(&f.data);
+        // The profile files are the last thing that it writes before it begins.
+        let last = f
+            .data
+            .join("mods/.refreshing/new/mod-profiles/zombies.json");
+        let e = part(&f, Part::Folder, &mut |_| last.exists()).unwrap_err();
+        assert!(e.stopped, "{e}");
+        assert_eq!(mod_files(&f.data), before);
+    }
+
+    /// Windows reads `campaign.` and `campaign` as one name, and earlier versions made the first.
+    #[test]
+    fn setup_makes_no_second_name_for_a_profile() {
+        let f = fixture();
+        let old = ModProfile {
+            name: "campaign.".into(),
+            layers: Vec::new(),
+            ..ModProfile::vanilla()
+        };
+        for made_by_setup in [false, true] {
+            ModProfile {
+                made_by_setup,
+                ..old.clone()
+            }
+            .save(&f.data)
+            .unwrap();
+            add_mod(&f.game, "campaign.", "c");
+            let look = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+            assert_eq!(look.profiles[0].have, Have::Theirs);
+            let r = run(&f, &mut yes);
+            assert!(
+                r.profiles_made.is_empty() && r.profiles_refreshed.is_empty(),
+                "{r:?}"
+            );
+            assert_eq!(ModProfile::list(&f.data), ["vanilla", "campaign."]);
+            assert!(
+                ModProfile::load(&f.data, "campaign.")
+                    .unwrap()
+                    .layers
+                    .is_empty()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_preview_does_not_take_a_file_that_cannot_be_read_for_an_older_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        let file = f
+            .data
+            .join("mods/steam-zombies/Mods/Zombies/System/Zombies.u");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&file).is_err() {
+            let e = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap_err();
+            assert!(
+                check_error_text(&e).contains(&*file.to_string_lossy()),
+                "{e:?}"
+            );
+        }
+    }
+
     /// The stock files under `lib/name`, with these files besides.
     fn folder_with(lib: &Path, name: &str, more: &[&str]) -> PathBuf {
         let dir = lib.join(name);
@@ -2677,6 +2777,41 @@ mod tests {
         assert!(!other.join("a").exists());
     }
 
+    /// Whoever has such a folder reads how to keep what is in it.
+    #[test]
+    fn the_refusal_of_a_data_folder_says_how_to_keep_the_saves() {
+        let f = fixture();
+        let data = f.game.join("Open-R63");
+        let e = guard_data_place(&data).unwrap_err();
+        assert!(e.contains("copy") && e.contains("saves"), "{e}");
+        assert!(
+            e.contains("RS3_DATA_DIR") || e.contains("data-folder.txt"),
+            "{e}"
+        );
+        assert_eq!(guard_place(&data), Err(e));
+    }
+
+    /// ECT's folder is no game folder, but it is read and not written.
+    #[cfg(unix)]
+    #[test]
+    fn a_mods_folder_that_leads_into_the_ect_folder_is_refused() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        let ect = f.lib.join("ECT");
+        write(
+            &ect,
+            "StandaloneFiles/VanillaVersion/System/ECT_Main.u",
+            b"ect",
+        );
+        fs::create_dir_all(&f.data).unwrap();
+        std::os::unix::fs::symlink(&ect, f.data.join("mods")).unwrap();
+        let before = tree(&ect, true);
+        let e = import_pack_folder(&pack, &f.game, &f.data, &f.stock, Some(&ect), BOTH);
+        let e = e.expect_err("refused").text;
+        assert!(e.contains(&*ect.to_string_lossy()), "{e}");
+        assert_eq!(tree(&ect, true), before);
+    }
+
     /// The mods may be on another drive, through a link. Not in a game folder or in the pack.
     #[cfg(unix)]
     #[test]
@@ -2705,11 +2840,13 @@ mod tests {
         symlink(f.game.join("Shared"), &link).unwrap();
         assert!(crate::launcher::profiles::repair(&f.data, "vanilla").is_err());
         assert!(crate::launcher::profiles::rename(&f.data, "a", "b").is_err());
-        let theirs = f.game.join("Shared/.theirs.importing");
-        fs::create_dir(&theirs).unwrap();
+        // Not even a folder that the launcher made.
+        let mut ours =
+            crate::launcher::staging::Staging::make(&f.game.join("Shared"), ".x").unwrap();
+        ours.keep();
         crate::launcher::profiles::purge_old(&f.data, std::time::SystemTime::now());
-        assert!(theirs.is_dir(), "nothing is deleted there either");
-        fs::remove_dir(&theirs).unwrap();
+        assert!(ours.path().is_dir(), "nothing is deleted there either");
+        ours.delete().unwrap();
         assert!(!f.data.join("game.lock").exists());
         fs::remove_file(&link).unwrap();
         for d in [&f.game, &pack] {

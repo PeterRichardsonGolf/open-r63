@@ -176,6 +176,21 @@ fn mod_files_that_no_profile_uses_are_named() {
     );
 }
 
+#[test]
+fn a_file_that_blocks_the_clean_up_is_named() {
+    let mut f = facts();
+    f.unused = (3, 9_800_000_000);
+    f.data = "/data".into();
+    f.blocked = Some("/data/mod-profiles/broken.json".into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    let v = mods(&d);
+    for text in [&v.help, &v.said] {
+        assert!(text.contains("mod-profiles/broken.json"), "{text}");
+        assert!(text.contains("cannot be read"), "{text}");
+    }
+}
+
 /// The input table's rows for Mods, with the pad's and the keys' way to each.
 #[test]
 fn the_ways_through_the_mods_page() {

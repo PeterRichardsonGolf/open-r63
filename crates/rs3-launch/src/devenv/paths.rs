@@ -110,6 +110,24 @@ pub fn can_choose_data_dir() -> bool {
     !is_set_by_hand(env) && choice_file(env).is_some()
 }
 
+/// How the player goes on with a copy of the data folder in another place, when no launcher can be
+/// opened to choose it: what to change, as the end of a sentence.
+pub fn how_to_use_a_copy() -> String {
+    how_to_use_a_copy_from(|k| std::env::var_os(k))
+}
+
+/// [`how_to_use_a_copy`] of an environment.
+fn how_to_use_a_copy_from(env: impl Fn(&str) -> Option<OsString>) -> String {
+    match choice_file(&env).filter(|_| !is_set_by_hand(&env)) {
+        Some(file) => format!(
+            "write the full path of the copy, and nothing else, into the file {} (make the file if \
+             it is not there)",
+            file.display()
+        ),
+        None => "set RS3_DATA_DIR to the full path of the copy".into(),
+    }
+}
+
 /// [`choose_data_dir`] of an environment.
 pub fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) -> Result<(), NotChosen> {
     let no = |why: &str| NotChosen { settings: None, error: io::Error::other(why) };
@@ -194,6 +212,33 @@ mod tests {
             std::fs::write(file, format!("{}{end}", dir.display())).unwrap();
             assert_eq!(chosen_data_dir(env), dir, "{end:?}");
         }
+    }
+
+    #[test]
+    fn the_way_to_a_copy_names_what_decides() {
+        let env = |by_hand: bool| {
+            move |k: &str| match k {
+                "XDG_CONFIG_HOME" => std::env::temp_dir().join("conf").into_os_string().into(),
+                "RS3_DATA_DIR" if by_hand => Some("/by/hand".into()),
+                _ => None,
+            }
+        };
+        let file = std::env::temp_dir().join("conf/rs3/data-folder.txt");
+        let how = how_to_use_a_copy_from(env(false));
+        assert!(how.contains(&*file.to_string_lossy()), "{how}");
+        assert!(!how.contains("RS3_DATA_DIR"), "{how}");
+        for how in [
+            how_to_use_a_copy_from(env(true)),
+            how_to_use_a_copy_from(|_| None),
+        ] {
+            assert!(how.starts_with("set RS3_DATA_DIR"), "{how}");
+        }
+        // Doing what it says works.
+        let d = tempfile::tempdir().unwrap();
+        let env = |k: &str| (k == "XDG_CONFIG_HOME").then(|| d.path().as_os_str().to_owned());
+        std::fs::create_dir(d.path().join("rs3")).unwrap();
+        std::fs::write(choice_file(env).unwrap(), "/a/copy").unwrap();
+        assert_eq!(chosen_data_dir(env), Path::new("/a/copy"));
     }
 
     #[test]

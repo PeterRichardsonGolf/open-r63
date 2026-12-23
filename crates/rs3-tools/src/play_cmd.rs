@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rs3_launch::launcher::profiles::finish_interrupted;
 use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
+use rs3_launch::setup::run::{guard_overlay, guard_place};
 use rs3_launch::{Backend, PadMode, PlayConfig, RendererKind};
 
 pub struct Options {
@@ -93,7 +95,9 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     // Only mod files can be half changed, so Vanilla runs all the same.
     let mods = o.profile.as_deref().is_some_and(|p| p != "vanilla");
     let settled = match lock {
-        Some(_) => rs3_launch::launcher::profiles::finish_interrupted(&data).or_else(|e| if mods { Err(e) } else { Ok(()) }),
+        Some(_) => guard_place(&data)
+            .and_then(|()| finish_interrupted(&data))
+            .or_else(|e| if mods { Err(e) } else { Ok(()) }),
         None => Ok(()),
     };
     let result = settled.and_then(|()| play_game(o, &mut last));
@@ -123,24 +127,27 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
         resolve_overlay(
-        o.profile.as_deref(),
-        o.overlay,
-        &rs3_launch::devenv::data_dir(),
-        squad_orders(&rs3_launch::devenv::data_dir()),
-        o.headless.then(|| std::path::Path::new(".run")),
-        || {
-            std::env::var_os("RS3_OVERLAY_DIR").map(PathBuf::from).unwrap_or_else(|| {
-                if o.headless {
-                    // Diagnostic runs never touch the player's saves.
-                    PathBuf::from(".run/overlay")
-                } else {
-                    default_overlay()
-                }
-            })
-        },
+            o.profile.as_deref(),
+            o.overlay,
+            &rs3_launch::devenv::data_dir(),
+            &game.game_dir,
+            squad_orders(&rs3_launch::devenv::data_dir()),
+            o.headless.then(|| std::path::Path::new(".run")),
+            || {
+                std::env::var_os("RS3_OVERLAY_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        if o.headless {
+                            // Diagnostic runs never touch the player's saves.
+                            PathBuf::from(".run/overlay")
+                        } else {
+                            default_overlay(&game.game_dir)
+                        }
+                    })
+            },
         )?
     };
-    rs3_launch::setup::run::guard_overlay(&overlay, &game.game_dir)?;
+    guard_overlay(&overlay, &game.game_dir)?;
     eprintln!(
         "launch: game={} hidden={} profile={} layers=[{}] start_mod={} overlay={}",
         game.game_dir.display(),
@@ -420,9 +427,13 @@ fn squad_orders(data: &std::path::Path) -> bool {
     rs3_launch::settings::load(data, |k| std::env::var(k).ok()).settings.squad_orders
 }
 
-/// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there.
-fn default_overlay() -> PathBuf {
+/// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there, unless
+/// it leads into the game folder, which the caller refuses.
+fn default_overlay(game: &std::path::Path) -> PathBuf {
     let overlay = rs3_launch::devenv::data_dir().join("overlay");
+    if guard_overlay(&overlay, game).is_err() {
+        return overlay;
+    }
     match rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay) {
         Ok(true) => eprintln!("moved saves from .run/overlay to {}", overlay.display()),
         Ok(false) => {}
@@ -442,11 +453,13 @@ fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), Strin
 
 /// The overlay, layers and start mod for a run. `--profile` and `--overlay` are exclusive. A
 /// profile resolves under `data` (its layers, with our squad orders in or out as `squad_orders` says,
-/// its own overlay, its mod keyword); without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
+/// its own overlay, its mod keyword), and is refused before anything is written when a folder of it
+/// leads into a game folder; without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
 fn resolve_overlay(
     profile: Option<&str>,
     overlay: Option<PathBuf>,
     data: &std::path::Path,
+    game: &std::path::Path,
     squad_orders: bool,
     headless_run_dir: Option<&std::path::Path>,
     fallback: impl FnOnce() -> PathBuf,
@@ -455,6 +468,9 @@ fn resolve_overlay(
         (Some(_), Some(_)) => Err("--profile and --overlay are exclusive".into()),
         (Some(name), None) => {
             let p = ModProfile::load(data, name)?;
+            if name != "vanilla" {
+                guard_place(data)?;
+            }
             let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
             if let Some(run) = headless_run_dir {
                 // Diagnostic runs keep the profile's layers but never the player's overlay.
@@ -462,6 +478,7 @@ fn resolve_overlay(
                     if name == "vanilla" { fallback() } else { run.join("overlays").join(name) };
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
+            guard_overlay(&p.overlay_dir(data), game)?;
             let r = p.resolve_with(data, layers)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
@@ -607,7 +624,10 @@ pub fn reseed_ini(
     let p = ModProfile::load(&data, profile)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
     let _lock = if apply {
-        rs3_launch::setup::run::guard_overlay(&overlay, game)?;
+        guard_overlay(&overlay, game)?;
+        if profile != "vanilla" {
+            guard_place(&data)?;
+        }
         let lock = GameLock::take(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         Some(lock.ok_or(
             "The game is running, or its files are being changed. Try again when that is done.",
@@ -801,22 +821,91 @@ mod tests {
         assert_eq!(e, "--aim-assist 4 (0 to 3)");
     }
 
+    /// A game folder that is not there.
+    const GAME: &str = "/no/game";
+
+    /// Refused before our own layers and the key binds are written.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_link_into_the_game() {
+        use std::os::unix::fs::symlink;
+        for (link, to) in [
+            ("mods", "Mods"),
+            ("overlays", "Mods"),
+            ("overlays/sd", "Save"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (game, data) = (d.path().join("game"), d.path().join("data"));
+            for dir in ["System", "Mods/base", "Save"] {
+                std::fs::create_dir_all(game.join(dir)).unwrap();
+            }
+            std::fs::write(game.join("System/Core.u"), "").unwrap();
+            for dir in ["overlay/Save/Profiles", "mod-profiles"] {
+                std::fs::create_dir_all(data.join(dir)).unwrap();
+            }
+            std::fs::write(data.join("overlay/Save/Profiles/user.ini"), "binds").unwrap();
+            if link != "mods" {
+                std::fs::create_dir_all(data.join("mods/base")).unwrap();
+            }
+            std::fs::create_dir_all(data.join(link).parent().unwrap()).unwrap();
+            symlink(game.join(to), data.join(link)).unwrap();
+            ModProfile {
+                name: "sd".into(),
+                layers: vec!["base".into()],
+                ..ModProfile::vanilla()
+            }
+            .save(&data)
+            .unwrap();
+            let e = resolve_overlay(Some("sd"), None, &data, &game, true, None, || "dflt".into());
+            assert!(
+                e.as_ref().is_err_and(|e| e.contains("never writes there")),
+                "{link}: {e:?}"
+            );
+            let left = |dir: &str| std::fs::read_dir(game.join(dir)).unwrap().count();
+            assert_eq!(
+                (left("Mods"), left("Mods/base"), left("Save")),
+                (1, 0, 0),
+                "{link}"
+            );
+        }
+    }
+
     #[test]
     fn profile_and_overlay_together_is_an_error() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("x"), Some("o".into()), d.path(), false, None, || "dflt".into())
-            .unwrap_err();
+        let e = resolve_overlay(
+            Some("x"),
+            Some("o".into()),
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap_err();
         assert_eq!(e, "--profile and --overlay are exclusive");
     }
 
     #[test]
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
-        let (o, l, m) = resolve_overlay(None, None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, None, d.path(), GAME.as_ref(), false, None, || {
+            "dflt".into()
+        })
+        .unwrap();
         assert_eq!(o, PathBuf::from("dflt"));
         assert!(l.is_empty());
         assert_eq!(m, None);
-        let (o, ..) = resolve_overlay(None, Some("mine".into()), d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, ..) = resolve_overlay(
+            None,
+            Some("mine".into()),
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, PathBuf::from("mine"));
     }
 
@@ -835,11 +924,29 @@ mod tests {
         }
         .save(d.path())
         .unwrap();
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("sd"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, d.path().join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base"), d.path().join("mods/pack")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
-        let (o, l, m) = resolve_overlay(Some("vanilla"), None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("vanilla"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
@@ -923,12 +1030,33 @@ mod tests {
             .save(d.path())
             .unwrap();
         let run = std::path::Path::new(".run");
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("sd"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            Some(run),
+            || ".run/overlay".into(),
+        )
+        .unwrap();
         assert_eq!(o, run.join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
-        assert!(!d.path().join("overlays").exists(), "player's data folder was touched");
-        let (o, ..) = resolve_overlay(Some("vanilla"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
+        assert!(
+            !d.path().join("overlays").exists(),
+            "player's data folder was touched"
+        );
+        let (o, ..) = resolve_overlay(
+            Some("vanilla"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            Some(run),
+            || ".run/overlay".into(),
+        )
+        .unwrap();
         assert_eq!(o, PathBuf::from(".run/overlay"));
     }
 
@@ -941,8 +1069,20 @@ mod tests {
             .save(d.path())
             .unwrap();
         for run in [None, Some(std::path::Path::new(".run"))] {
-            let layers = |on| resolve_overlay(Some("sd"), None, d.path(), on, run, || "dflt".into()).unwrap().1;
-            assert_eq!(layers(true), [d.path().join("mods/base"), d.path().join("mods/smart-target")]);
+            let layers = |on| {
+                resolve_overlay(Some("sd"), None, d.path(), GAME.as_ref(), on, run, || {
+                    "dflt".into()
+                })
+                .unwrap()
+                .1
+            };
+            assert_eq!(
+                layers(true),
+                [
+                    d.path().join("mods/base"),
+                    d.path().join("mods/smart-target")
+                ]
+            );
             assert_eq!(layers(false), [d.path().join("mods/base")]);
         }
         assert!(squad_orders(d.path()), "on by default");
@@ -973,7 +1113,16 @@ mod tests {
     #[test]
     fn an_unknown_profile_is_an_error_naming_it() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("nope"), None, d.path(), false, None, || "dflt".into()).unwrap_err();
+        let e = resolve_overlay(
+            Some("nope"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap_err();
         assert!(e.contains("nope"), "{e}");
     }
 }

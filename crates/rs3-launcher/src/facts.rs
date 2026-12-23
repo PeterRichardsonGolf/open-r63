@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use rs3_launch::builtin_layers::{is_built_in, own_build};
 use rs3_launch::devenv::{can_choose_data_dir, local_date};
 use rs3_launch::launcher::profiles::Removed;
-use rs3_launch::launcher::{LastRun, last_played, profiles, settings_edit};
+use rs3_launch::launcher::{LastRun, last_played, log, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::{child_ci, free_space};
@@ -135,6 +135,8 @@ pub struct Facts {
     pub removed: Vec<Removed>,
     /// Finished layers in the mods folder that no profile uses, and their size.
     pub unused: (usize, u64),
+    /// The file that cannot be read, when a removed profile stays after its 30 days because of it.
+    pub blocked: Option<PathBuf>,
     /// The player put in a build of the squad orders of their own.
     pub own_build: bool,
     /// The size of the player's data folder, and the free space on its drive.
@@ -167,6 +169,7 @@ impl Default for Facts {
             release: None,
             removed: Vec::new(),
             unused: (0, 0),
+            blocked: None,
             own_build: false,
             used: 0,
             free: None,
@@ -228,6 +231,7 @@ impl Facts {
         f.removed = profiles::removed(data);
         let unused = profiles::unused_layers(data);
         f.unused = (unused.len(), unused.iter().map(|l| l.1.bytes).sum());
+        f.blocked = profiles::blocked_by(data, SystemTime::now());
         f.own_build = own_build(data);
         f.used = profiles::amount_in(data).bytes;
         f.free = free_space(data);
@@ -276,12 +280,19 @@ fn last_trouble(data: &Path) -> Option<(String, Trouble)> {
 
 /// What is known about a run of the profile that ended before the main menu.
 pub fn trouble(data: &Path, name: &str, report: Option<PathBuf>) -> Trouble {
+    let (damaged, looked) = match profiles::damaged(data, name) {
+        Ok(damaged) => (damaged, Looked::Yes),
+        Err(e) => {
+            log::note(format_args!("[launcher] a mod file cannot be read: {e}"));
+            (Vec::new(), Looked::Failed)
+        }
+    };
     Trouble {
         why: None,
-        damaged: profiles::damaged(data, name),
+        damaged,
         report: report.filter(|r| r.is_file()),
         source_gone: false,
-        looked: Looked::Yes,
+        looked,
     }
 }
 
