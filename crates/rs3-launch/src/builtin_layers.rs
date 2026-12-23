@@ -27,7 +27,7 @@ pub const STAMP_FILE: &str = "rs3-built-in.txt";
 const BY_HAND: &str = "installed by hand\n";
 /// The version of the built-in packages. Raise it whenever a file in `data/prebuilt/` changes, or
 /// players who have the older layer keep it (a test pins it to the files' bytes). 1 stands for the
-/// releases without stamps, 0 in a stamp for a write that was cut short.
+/// releases without stamps, 0 in a stamp for a write that was cut short (see [`BuiltIn::ensure`]).
 const VERSION: u32 = 5;
 
 const SMART_TARGET_U: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.u");
@@ -135,7 +135,13 @@ fn find_file(folder: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Option<
     Ok(None)
 }
 
-/// A file of a layer against its fingerprint in the stamp.
+/// What a stamp says: the version, and for each of the layer's files the fingerprints that are ours.
+struct Stamp {
+    version: u32,
+    prints: Vec<Vec<u64>>,
+}
+
+/// A file of a layer against its fingerprints in the stamp.
 #[derive(Clone, Copy, PartialEq)]
 enum OnDisk {
     Same,
@@ -159,9 +165,25 @@ impl BuiltIn {
     }
 
     fn stamp(&self) -> String {
-        let mut s = format!("version {VERSION}\n");
-        for (name, bytes) in self.files {
-            s.push_str(&format!("{name} {:016x}\n", fingerprint(bytes)));
+        self.stamp_text(&Stamp {
+            version: VERSION,
+            prints: self.built_in_prints(),
+        })
+    }
+
+    fn built_in_prints(&self) -> Vec<Vec<u64>> {
+        self.files
+            .iter()
+            .map(|(_, bytes)| vec![fingerprint(bytes)])
+            .collect()
+    }
+
+    fn stamp_text(&self, stamp: &Stamp) -> String {
+        let mut s = format!("version {}\n", stamp.version);
+        for ((name, _), prints) in self.files.iter().zip(&stamp.prints) {
+            for print in prints {
+                s.push_str(&format!("{name} {print:016x}\n"));
+            }
         }
         s
     }
@@ -195,21 +217,22 @@ impl BuiltIn {
     }
 
     /// Each file on disk against the stamp's fingerprints, in the order of `files`. A link to nothing is a file
-    /// that is there.
-    fn on_disk(&self, dir: &Path, written: &[Option<u64>]) -> Vec<OnDisk> {
-        let state = |(name, print): (&str, &Option<u64>)| {
+    /// that is there. A write cut short by a program that noted no fingerprints left files of ours.
+    fn on_disk(&self, dir: &Path, stamp: &Stamp) -> Vec<OnDisk> {
+        let state = |(name, prints): (&str, &Vec<u64>)| {
             let Some(file) = self.on_disk_as(dir, name) else {
                 return OnDisk::Missing;
             };
             match std::fs::read(&file) {
-                Ok(b) if Some(fingerprint(&b)) == *print => OnDisk::Same,
+                _ if stamp.version == 0 && prints.is_empty() => OnDisk::Same,
+                Ok(b) if prints.contains(&fingerprint(&b)) => OnDisk::Same,
                 _ => OnDisk::Changed,
             }
         };
         self.files
             .iter()
             .map(|(name, _)| *name)
-            .zip(written)
+            .zip(&stamp.prints)
             .map(state)
             .collect()
     }
@@ -229,20 +252,17 @@ impl BuiltIn {
             }
             Err(e) => return Err(e),
         };
-        let Some((version, written)) = self.read_stamp(&text) else {
+        let Some(stamp) = self.read_stamp(&text) else {
             return Ok(Due::Nothing);
         };
-        if version == 0 {
-            return Ok(Due::All);
-        }
-        let files = self.on_disk(dir, &written);
+        let files = self.on_disk(dir, &stamp);
         // A newer program's layer, or the player's own build of the package.
-        if version > VERSION || files[0] == OnDisk::Changed {
+        if stamp.version > VERSION || files[0] == OnDisk::Changed {
             return Ok(Due::Nothing);
         }
         let incomplete = files.contains(&OnDisk::Missing) || is_gone(&dir.join(self.marker));
         Ok(match files.contains(&OnDisk::Changed) {
-            false if incomplete || version < VERSION => Due::All,
+            false if incomplete || stamp.version < VERSION => Due::All,
             true if incomplete => Due::Missing,
             _ => Due::Nothing,
         })
@@ -252,9 +272,9 @@ impl BuiltIn {
     /// files that are not a release's.
     fn is_the_players(&self, dir: &Path) -> bool {
         match std::fs::read_to_string(dir.join(STAMP_FILE)) {
-            Ok(text) => self.read_stamp(&text).is_none_or(|(version, written)| {
-                version != 0 && self.on_disk(dir, &written).contains(&OnDisk::Changed)
-            }),
+            Ok(text) => self
+                .read_stamp(&text)
+                .is_none_or(|stamp| self.on_disk(dir, &stamp).contains(&OnDisk::Changed)),
             Err(e) => {
                 e.kind() == io::ErrorKind::NotFound
                     && self.due(dir).is_ok_and(|d| d == Due::Nothing)
@@ -262,8 +282,8 @@ impl BuiltIn {
         }
     }
 
-    /// The version and the fingerprints, in the order of `files`. `None`: not a stamp of ours.
-    fn read_stamp(&self, text: &str) -> Option<(u32, Vec<Option<u64>>)> {
+    /// What `text` says. `None`: not a stamp of ours.
+    fn read_stamp(&self, text: &str) -> Option<Stamp> {
         let mut lines = text.lines();
         let version = lines
             .next()?
@@ -271,32 +291,53 @@ impl BuiltIn {
             .trim()
             .parse()
             .ok()?;
-        let prints: Vec<(&str, u64)> = lines
+        let noted: Vec<(&str, u64)> = lines
             .filter_map(|l| {
                 let (name, print) = l.split_once(' ')?;
                 Some((name, u64::from_str_radix(print.trim(), 16).ok()?))
             })
             .collect();
-        let of = |name: &str| prints.iter().find(|(n, _)| *n == name).map(|(_, p)| *p);
-        Some((
+        let of = |name: &str| {
+            let prints = noted.iter().filter(|(n, _)| *n == name);
+            prints.map(|(_, print)| *print).collect()
+        };
+        Some(Stamp {
             version,
-            self.files.iter().map(|(name, _)| of(name)).collect(),
-        ))
+            prints: self.files.iter().map(|(name, _)| of(name)).collect(),
+        })
     }
 
+    /// Writes what is due. The stamp comes first and never forgets which files are ours, so a write that fails or is
+    /// cut short leaves the rest to the next start, and what the player puts there until then is his.
     fn ensure(&self, data: &Path) -> io::Result<()> {
         let dir = self.dir(data);
         match self.due(&dir)? {
             Due::Nothing => Ok(()),
             Due::All => {
                 std::fs::create_dir_all(&dir)?;
-                replace_file(&dir.join(STAMP_FILE), b"version 0\n")?;
+                // All that is there now is ours, as is what comes.
+                let mut prints = self.built_in_prints();
+                for ((name, _), prints) in self.files.iter().zip(&mut prints) {
+                    if let Some(old) = self.on_disk_as(&dir, name) {
+                        prints.push(fingerprint(&std::fs::read(old)?));
+                    }
+                }
+                let half = Stamp { version: 0, prints };
+                replace_file(&dir.join(STAMP_FILE), self.stamp_text(&half).as_bytes())?;
                 (self.write)(data)?;
                 replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())
             }
             Due::Missing => {
-                // The stamp first: a file still missing after it is written at the next start.
-                replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())?;
+                // Not up to date: the changed file stays, so the stamp keeps its version and the fingerprints
+                // of what is not written.
+                let text = std::fs::read_to_string(dir.join(STAMP_FILE))?;
+                let mut stamp = self.read_stamp(&text).ok_or(io::ErrorKind::InvalidData)?;
+                for ((name, bytes), prints) in self.files.iter().zip(&mut stamp.prints) {
+                    if self.on_disk_as(&dir, name).is_none() {
+                        *prints = vec![fingerprint(bytes)];
+                    }
+                }
+                replace_file(&dir.join(STAMP_FILE), self.stamp_text(&stamp).as_bytes())?;
                 std::fs::create_dir_all(dir.join("system"))?;
                 for (name, bytes) in self.files {
                     if self.on_disk_as(&dir, name).is_none() {
@@ -1062,6 +1103,90 @@ mod tests {
             let notes = kept_notes(std::slice::from_ref(&dir), d.path());
             assert_eq!(notes.len(), 1, "{notes:?}");
         }
+    }
+
+    /// A changed `.int` keeps an older layer old. What else is written again there must not make the old package
+    /// look like the player's: with the `.int` back, the layer is updated.
+    #[test]
+    fn an_older_layer_with_a_changed_file_is_still_ours_when_the_file_is_put_back() {
+        for gone in [SMART_TARGET.marker, "system/SmartTarget.u"] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = older(&SMART_TARGET, d.path());
+            let int = dir.join("system/SmartTarget.int");
+            let theirs = fs::read(&int).unwrap();
+            fs::write(&int, "my words").unwrap();
+            fs::remove_file(dir.join(gone)).unwrap();
+            for _ in 0..2 {
+                ensure_layers(d.path()).unwrap();
+                assert!(SMART_TARGET.is_usable(&dir, false), "{gone}");
+                assert_eq!(fs::read_to_string(&int).unwrap(), "my words", "{gone}");
+            }
+            fs::write(&int, theirs).unwrap();
+            ensure_layers(d.path()).unwrap();
+            assert!(SMART_TARGET.is_current(&dir), "{gone}: not updated");
+        }
+    }
+
+    /// A write that failed half way: what the player puts there afterwards is his, what is ours is finished.
+    #[test]
+    fn a_failed_write_does_not_forget_which_files_are_ours() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            for healing in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let dir = older(b, d.path());
+                if healing {
+                    fs::remove_file(dir.join(b.marker)).unwrap();
+                }
+                // The package cannot be written: a folder is in the way of its temporary file.
+                let package = dir.join("system").join(b.package);
+                let tmp = format!("{}.{}.new", b.package, std::process::id());
+                let tmp = dir.join("system").join(tmp);
+                fs::create_dir_all(&tmp).unwrap();
+                assert!(ensure_layers(d.path()).is_err());
+                fs::remove_dir(&tmp).unwrap();
+
+                let old = fs::read(&package).unwrap();
+                fs::write(&package, "my build").unwrap();
+                ensure_layers(d.path()).unwrap();
+                assert!(fs::read(&package).unwrap() == b"my build", "{}", b.layer);
+                assert!(b.is_the_players(&dir), "{}", b.layer);
+
+                fs::write(&package, old).unwrap();
+                ensure_layers(d.path()).unwrap();
+                assert!(b.is_current(&dir), "{}: not finished", b.layer);
+                assert_eq!(fs::read_to_string(dir.join(STAMP_FILE)).unwrap(), b.stamp());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_for_the_settings_file_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = older(&ECT_FIX, d.path());
+        let ini = dir.join("system").join(ectfix::INI_FILE);
+        fs::remove_file(&ini).unwrap();
+        std::os::unix::fs::symlink("/nowhere/my.ini", &ini).unwrap();
+        ensure_layers(d.path()).unwrap();
+        assert!(ECT_FIX.is_current(&dir));
+        assert!(fs::symlink_metadata(&ini).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn a_settings_file_in_another_letter_case_is_the_settings_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = older(&ECT_FIX, d.path());
+        let system = dir.join("system");
+        fs::remove_file(system.join(ectfix::INI_FILE)).unwrap();
+        fs::write(system.join("ectfix.ini"), "my settings").unwrap();
+        ensure_layers(d.path()).unwrap();
+        assert!(ECT_FIX.is_current(&dir));
+        let inis = contents(&system)
+            .into_iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "ini"))
+            .map(|(_, text)| String::from_utf8(text).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(inis, ["my settings"], "one settings file, his");
     }
 
     #[test]

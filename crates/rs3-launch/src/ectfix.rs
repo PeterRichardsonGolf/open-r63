@@ -127,9 +127,9 @@ pub(crate) fn write_layer(data: &Path, package: &[u8]) -> std::io::Result<()> {
     let system = layer.join("system");
     std::fs::create_dir_all(&system)?;
     replace_file(&system.join("ECTFix.u"), package)?;
-    let ini = system.join(INI_FILE);
-    if !ini.exists() {
-        replace_file(&ini, INI_DEFAULT.as_bytes())?;
+    // In any letter case, and a link to nothing too: the settings file is the player's.
+    if crate::ini_seed::find_ci(&system, &[INI_FILE]).is_none() {
+        replace_file(&system.join(INI_FILE), INI_DEFAULT.as_bytes())?;
     }
     replace_file(&layer.join(MARKER_FILE), MARKER_TEXT)
 }
