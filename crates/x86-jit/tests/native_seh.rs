@@ -167,6 +167,31 @@ fn divide_by_zero_reaches_guest_handler() {
     );
 }
 
+#[test]
+fn illegal_instruction_reaches_guest_handler() {
+    let _g = lock();
+    let mut m = machine();
+    place(&mut m, HANDLER, |a| {
+        a.mov(edx, dword_ptr(esp + 4))?;
+        a.mov(ecx, dword_ptr(edx + 0xC))?;
+        a.mov(dword_ptr(SEEN_ADDR), ecx)?;
+        skipping_handler(a)
+    });
+    let fault = place(&mut m, CODE, |a| {
+        let mut fault = a.create_label();
+        push_frame(a, HANDLER)?;
+        a.set_label(&mut fault)?;
+        a.ud2()?;
+        pop_frame(a)?;
+        a.mov(eax, 77)?;
+        a.ret()?;
+        Ok(vec![fault])
+    })[0];
+    assert_eq!(m.call(CODE, &[]), Ok(77));
+    let r = |a| m.mem().read_u32(a).unwrap();
+    assert_eq!((r(SEEN_CODE), r(SEEN_ADDR)), (seh::EXCEPTION_ILLEGAL_INSTRUCTION, fault));
+}
+
 /// H(x): calls INNER, which faults under its own frame.
 fn calls_inner(m: &mut Machine) -> Result<HostRet, ExecError> {
     let r = m.call(INNER, &[])?;

@@ -718,8 +718,18 @@ mod guest_walk_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The process has one sampler: these tests take turns.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock() -> MutexGuard<'static, ()> {
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_busy_thread_collects_samples_at_its_cpu_rate() {
+        let _g = lock();
         assert!(super::start(1000));
         let t = std::time::Instant::now();
         let mut x = 0u64;
@@ -731,5 +741,42 @@ mod tests {
         assert!(n >= 100, "{n} samples in 300 ms of CPU at 1 kHz");
         assert!(!super::active());
         assert!(super::format(&s).lines().count() == s.len());
+    }
+
+    /// CPU time the calling thread has used.
+    fn thread_cpu() -> std::time::Duration {
+        // SAFETY: an all-zero timespec is a valid value, and clock_gettime only writes it.
+        let t = unsafe {
+            let mut t: libc::timespec = std::mem::zeroed();
+            assert_eq!(libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t), 0);
+            t
+        };
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    #[test]
+    fn a_native_guest_is_sampled_in_its_own_code() {
+        const CODE: u32 = 0x0040_0000;
+        let _g = lock();
+        if let Err(e) = x86_jit::native::probe() {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        let mut mem = guest_mem::GuestMemory::new_identity().unwrap();
+        mem.map(CODE, 0x1000, guest_mem::Prot::RX).unwrap();
+        // mov ecx, 20000000; top: dec ecx; jnz top; ret
+        mem.write_bytes(CODE, &[0xB9, 0x00, 0x2D, 0x31, 0x01, 0x49, 0x75, 0xFD, 0xC3]).unwrap();
+        let guest_loop = CODE as usize + 5..CODE as usize + 8;
+        let mut m = x86_jit::Machine::new_native(mem).unwrap();
+        assert!(super::start(1000));
+        let t = thread_cpu();
+        while thread_cpu() - t < std::time::Duration::from_millis(300) {
+            m.call(CODE, &[]).unwrap();
+        }
+        let s = super::stop();
+        let all: u64 = s.iter().map(|p| p.2).sum();
+        let inside: u64 = s.iter().filter(|p| guest_loop.contains(&p.0)).map(|p| p.2).sum();
+        assert!(all >= 100, "{all} samples in 300 ms of CPU at 1 kHz");
+        assert!(inside * 10 >= all * 9, "{inside} of {all} samples inside the guest's loop");
     }
 }

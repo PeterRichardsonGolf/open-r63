@@ -237,3 +237,44 @@ pub(crate) fn page(page: u32, ctx: u32) -> (Vec<u8>, Stubs) {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::run::{CTX_PAGE, STUB_PAGE};
+    use super::*;
+
+    /// 64-bit FNV-1a.
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3)
+        })
+    }
+
+    /// The bytes that run on Linux, as recorded before the stubs learned about another system.
+    #[test]
+    fn the_linux_stub_page_keeps_its_bytes() {
+        let (bytes, stubs) = page(STUB_PAGE, CTX_PAGE);
+        assert_eq!(bytes.len(), 0x1000);
+        assert_eq!(
+            (stubs.common_exit, stubs.landing, stubs.enter),
+            (STUB_PAGE, STUB_PAGE + 0x200, STUB_PAGE + 0x400)
+        );
+        // common_exit, landing, enter, resume: each ends where the page's 0xCC filling starts.
+        let lens = [0x000, 0x200, 0x400, 0x600].map(|at| {
+            let part: &[u8] = &bytes[at..at + 0x200];
+            part.iter()
+                .rposition(|&b| b != 0xCC)
+                .map_or(0, |last| last + 1)
+        });
+        let slot = slot(crate::THUNK_BASE, CTX_PAGE, stubs.common_exit);
+        assert_eq!(
+            (lens, fnv(&bytes), slot.len(), fnv(&slot)),
+            (
+                [94, 39, 53, 110],
+                0x75D6_BBFA_7C0B_9011,
+                15,
+                0x6B73_3379_8716_4458
+            )
+        );
+    }
+}

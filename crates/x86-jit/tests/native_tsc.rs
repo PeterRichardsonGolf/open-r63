@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
-use x86_jit::native::NativeOptions;
+use x86_jit::native::{CpuidMode, NativeOptions};
 use x86_jit::{ExecError, HostRet, Machine};
 
 const CODE: u32 = 0x0040_0000;
@@ -70,6 +70,51 @@ fn virtual_tsc_is_on_before_the_first_resume() {
     let (a, b) = two_reads(&mut m);
     let after = x86_jit::guest_ns_peek();
     assert!(before <= a && a <= b && b <= after, "{before} <= {a} <= {b} <= {after}");
+}
+
+/// The calling thread's TSC access (`PR_TSC_ENABLE` or `PR_TSC_SIGSEGV`).
+fn tsc_access() -> libc::c_int {
+    let mut mode: libc::c_int = 0;
+    // SAFETY: prctl(PR_GET_TSC) writes this thread's flag into `mode`.
+    assert_eq!(unsafe { libc::prctl(libc::PR_GET_TSC, &raw mut mode, 0, 0, 0) }, 0);
+    mode
+}
+
+/// Whether a `cpuid` on the calling thread traps.
+fn cpuid_traps() -> bool {
+    const ARCH_GET_CPUID: libc::c_int = 0x1011;
+    // SAFETY: arch_prctl(ARCH_GET_CPUID) only reads this thread's flag (1: cpuid enabled).
+    unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_CPUID, 0) == 0 }
+}
+
+/// Dropping a machine gives the thread its own TSC and `cpuid` back, and the next machine there
+/// does not inherit the first one's virtual clock.
+#[test]
+fn a_second_machine_after_the_first_starts_clean() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let vendor = std::arch::x86_64::__cpuid(0).ebx;
+    let mut m = machine(true);
+    assert_eq!(tsc_access(), libc::PR_TSC_SIGSEGV, "trapped while the machine lives");
+    assert_eq!(cpuid_traps(), m.native_cpuid_mode() == Some(CpuidMode::Faulting));
+    x86_jit::set_virtual_clock(Some(5_000_000));
+    let got = two_reads(&mut m);
+    x86_jit::set_virtual_clock(None);
+    assert_eq!(got, (5_000_000, 5_000_001));
+    drop(m);
+    assert_eq!(tsc_access(), libc::PR_TSC_ENABLE);
+    assert!(!cpuid_traps());
+    assert_eq!(std::arch::x86_64::__cpuid(0).ebx, vendor, "a host cpuid answers");
+
+    let mut m = machine(false);
+    assert_eq!(tsc_access(), libc::PR_TSC_ENABLE);
+    let trapped = x86_jit::native::virtual_tsc_reads();
+    // SAFETY: rdtsc has no preconditions.
+    let before = unsafe { std::arch::x86_64::_rdtsc() };
+    let (a, b) = two_reads(&mut m);
+    // SAFETY: as above.
+    let after = unsafe { std::arch::x86_64::_rdtsc() };
+    assert!(before < a && a < b && b < after, "the CPU's counter: {before} < {a} < {b} < {after}");
+    assert_eq!(x86_jit::native::virtual_tsc_reads(), trapped, "no read trapped");
 }
 
 fn host_clocks(m: &mut Machine) -> Result<HostRet, ExecError> {
