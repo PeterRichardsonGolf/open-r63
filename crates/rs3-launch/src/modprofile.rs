@@ -14,6 +14,10 @@ pub struct ModProfile {
     /// `crate::gadget_hide`), with or without their package: `LegacyDescHolo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_gadgets: Vec<String>,
+    /// The feature list the session's feature log follows (see `crate::devenv::features`):
+    /// `ce-2.6`. None: no feature log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<String>,
     /// First-start setup made this profile, so a later setup run may refresh its layers (after
     /// the player agrees). Setup never changes a profile without it.
     #[serde(default)]
@@ -25,6 +29,7 @@ pub struct Resolved {
     pub overlay: PathBuf,
     pub mod_keyword: String,
     pub hidden_gadgets: Vec<String>,
+    pub features: Option<String>,
 }
 
 /// Accepts a name that is exactly one normal path component: no separators, no `.` or `..`,
@@ -50,6 +55,7 @@ impl ModProfile {
             mod_keyword: "RavenShield".into(),
             layers: Vec::new(),
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         }
     }
@@ -78,6 +84,7 @@ impl ModProfile {
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         valid_name(&self.name)
             .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
+            .and_then(|()| self.features.iter().try_for_each(|f| valid_name(f)))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         let path = profile_path(data, &self.name);
         if let Some(dir) = path.parent() {
@@ -145,8 +152,16 @@ impl ModProfile {
     }
 
     pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
+        self.resolve_with(data, self.resolve_layers(data)?)
+    }
+
+    /// [`ModProfile::resolve`] with the layers the caller worked out (see
+    /// [`crate::builtin_layers::play_layers`]).
+    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>) -> Result<Resolved, String> {
         valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
-        let layers = self.resolve_layers(data)?;
+        if let Some(f) = &self.features {
+            valid_name(f).map_err(|e| format!("profile {}: features {e}", self.name))?;
+        }
         let vanilla_overlay = data.join("overlay");
         let overlay = if self.name == "vanilla" {
             vanilla_overlay
@@ -161,7 +176,7 @@ impl ModProfile {
             }
             own
         };
-        Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone() })
+        Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone(), features: self.features.clone() })
     }
 }
 
@@ -194,6 +209,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["ce-base".into(), "supplydrop".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         };
         p.save(&d).unwrap();
@@ -222,6 +238,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: vec!["ce-base".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         };
         let e = p.resolve(&d).err().unwrap();
@@ -240,6 +257,7 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec![],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         };
         let r = p.resolve(&d).unwrap();
@@ -258,6 +276,7 @@ mod tests {
             mod_keyword: "X".into(),
             layers: layers.iter().map(|l| l.to_string()).collect(),
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
         }
     }
@@ -301,5 +320,22 @@ mod tests {
         fs::write(d.join("mod-profiles/p.json"), other).unwrap();
         let e = ModProfile::load(&d, "p").err().unwrap();
         assert!(e.contains("other"), "{e}");
+    }
+
+    #[test]
+    fn an_old_profile_without_features_loads() {
+        let d = tmp("features");
+        fs::create_dir_all(d.join("mod-profiles")).unwrap();
+        let old = r#"{"name": "old", "mod_keyword": "X", "layers": []}"#;
+        fs::write(d.join("mod-profiles/old.json"), old).unwrap();
+        assert_eq!(ModProfile::load(&d, "old").unwrap().features, None);
+
+        let mut p = prof("pack", &[]);
+        p.features = Some("ce-2.6".into());
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+        assert_eq!(p.resolve(&d).unwrap().features, p.features);
+        p.features = Some("../x".into());
+        assert!(p.save(&d).is_err() && p.resolve(&d).is_err());
     }
 }

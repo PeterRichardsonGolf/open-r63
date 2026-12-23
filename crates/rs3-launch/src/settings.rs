@@ -9,7 +9,8 @@
 //! The principle: faithful by default. Visual-only options (anisotropic filtering) default on;
 //! anything that changes the game's behaviour or look defaults off or neutral. The exception is
 //! `hud_fit_weapon_name`, on by default by our choice (2026-11-27): it only changes a
-//! weapon name the original would wrap onto the ammo count. A profile's pack can also set a
+//! weapon name the original would wrap onto the ammo count. `squad_orders` is on by default too, in
+//! mod profiles only. A profile's pack can also set a
 //! default (`pack_grade`, `pack_smaa`, `pack_widescreen_reticle`): what the pack's own install runs.
 
 use std::path::Path;
@@ -152,6 +153,10 @@ pub struct Settings {
     /// `aim_assist`: the game's own auto-aim level with a pad, 0 (off) to 3.
     /// `rs3 play --aim-assist` wins.
     pub aim_assist: u8,
+    /// Our squad orders (the SmartTarget script mod, and ECTFix where the profile runs Elite
+    /// Counter-Terror's squad AI) in every mod profile; see [`crate::builtin_layers`]. Off wins
+    /// over a profile that lists the layers. Vanilla never has them.
+    pub squad_orders: bool,
 }
 
 impl Default for Settings {
@@ -194,6 +199,7 @@ impl Default for Settings {
             pad: PadMode::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
+            squad_orders: true,
         }
     }
 }
@@ -209,7 +215,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 34] = [
+const KEYS: [&str; 35] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -244,6 +250,7 @@ const KEYS: [&str; 34] = [
     "pad",
     "gyro",
     "aim_assist",
+    "squad_orders",
 ];
 
 /// The largest `shadow_resolution` taken for now.
@@ -326,7 +333,7 @@ impl Settings {
                 Ok(w)
             }
             "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
-            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" => {
+            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
@@ -339,6 +346,7 @@ impl Settings {
                     "own_shadow" => self.own_shadow = on,
                     "shadow_detail" => self.shadow_detail = on,
                     "eax" => self.eax = on,
+                    "squad_orders" => self.squad_orders = on,
                     _ => self.hud_fit_weapon_name = on,
                 }
                 Ok(None)
@@ -563,13 +571,14 @@ impl Settings {
             "pad": self.pad.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
+            "squad_orders": self.squad_orders,
         })
     }
 
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} squad_orders={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -602,7 +611,8 @@ impl Settings {
             self.fps_limit_auto,
             self.pad.name(),
             self.gyro.name(),
-            self.aim_assist
+            self.aim_assist,
+            self.squad_orders
         )
     }
 }
@@ -859,4 +869,31 @@ fn find_ci(root: &Path, parts: &[&str]) -> Option<std::path::PathBuf> {
         })?;
     }
     Some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_is_read_printed_and_documented_once() {
+        // The first cell of each row of the settings table (some rows have more than one key).
+        let doc = include_str!("../../../docs/devenv.md");
+        let table = &doc[doc.find("| `anisotropy` |").unwrap()..];
+        let rows: Vec<&str> = table.lines().map_while(|l| l.strip_prefix("| ")?.split(" | ").next()).collect();
+        let s = Settings::default();
+        let line = format!(" {}", s.summary());
+        let json = s.to_json();
+        for k in KEYS {
+            let read = Settings::default().set(k, "?");
+            assert!(!read.is_err_and(|e| e.contains("unknown")), "{k} is not read");
+            assert_eq!(rows.iter().filter(|r| r.contains(&format!("`{k}`"))).count(), 1, "{k} in the table");
+            // The three levels are printed together.
+            let shown = if k.starts_with("tango_suicide_") { "tango_suicide" } else { k };
+            assert_eq!(line.matches(&format!(" {shown}=")).count(), 1, "{shown} in the log line");
+            assert!(json.get(shown).is_some(), "{shown} in the session's settings");
+        }
+        // `fps_limit_auto` is worked out from `fps_limit`; two keys more than `tango_suicide`.
+        assert_eq!(json.as_object().unwrap().len(), KEYS.len() + 1 - 2);
+    }
 }

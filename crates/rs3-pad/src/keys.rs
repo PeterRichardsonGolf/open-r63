@@ -41,6 +41,7 @@ pub enum Key {
     P,
     Period,
     Semicolon,
+    SingleQuote,
     Backslash,
     F5,
     F6,
@@ -70,6 +71,8 @@ pub enum Key {
     NumPad2,
     NumPad3,
     NumPad4,
+    /// The keypad's `*`.
+    GreyStar,
     /// Bound by the launcher only: Dynamic Ops' Compliance key and ECT's radio silence (no pad
     /// output sends them).
     V,
@@ -84,7 +87,7 @@ pub enum Key {
 
 impl Key {
     /// Every key the layout can use.
-    pub const ALL: [Key; 74] = [
+    pub const ALL: [Key; 76] = [
         Key::W,
         Key::A,
         Key::S,
@@ -123,6 +126,7 @@ impl Key {
         Key::P,
         Key::Period,
         Key::Semicolon,
+        Key::SingleQuote,
         Key::Backslash,
         Key::F5,
         Key::F6,
@@ -152,6 +156,7 @@ impl Key {
         Key::NumPad2,
         Key::NumPad3,
         Key::NumPad4,
+        Key::GreyStar,
         Key::V,
         Key::NumPad8,
         Key::Enter,
@@ -221,6 +226,7 @@ impl Key {
             P => (b'P', 0x19),
             Period => (0xBE, 0x34),
             Semicolon => (0xBA, 0x27),
+            SingleQuote => (0xDE, 0x28),
             Backslash => (0xDC, 0x2B),
             F5 => (0x74, 0x3F),
             F6 => (0x75, 0x40),
@@ -250,6 +256,7 @@ impl Key {
             NumPad2 => (0x62, 0x50),
             NumPad3 => (0x63, 0x51),
             NumPad4 => (0x64, 0x4B),
+            GreyStar => (0x6A, 0x37),
             V => (b'V', 0x2F),
             NumPad8 => (0x68, 0x48),
             Enter => (0x0D, 0x1C),
@@ -302,6 +309,7 @@ impl Key {
             P => "P",
             Period => "Period",
             Semicolon => "Semicolon",
+            SingleQuote => "SingleQuote",
             Backslash => "Backslash",
             F5 => "F5",
             F6 => "F6",
@@ -331,6 +339,7 @@ impl Key {
             NumPad2 => "NumPad2",
             NumPad3 => "NumPad3",
             NumPad4 => "NumPad4",
+            GreyStar => "GreyStar",
             V => "V",
             NumPad8 => "NumPad8",
             Enter => "Enter",
@@ -374,7 +383,7 @@ mod tests {
         assert_eq!(Key::Down.codes(), (0x28, 0x150));
         assert_eq!(Key::Left.codes(), (0x25, 0x14B));
         assert_eq!(Key::Right.codes(), (0x27, 0x14D));
-        assert_eq!(Key::ALL.len(), 74);
+        assert_eq!(Key::ALL.len(), 76);
         assert_eq!(Key::from_ini_name("Enter"), Some(Key::Enter));
         assert_eq!(Key::from_ini_name("up"), Some(Key::Up));
     }

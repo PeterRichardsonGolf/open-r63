@@ -240,8 +240,10 @@ impl GuestMemory {
         None
     }
 
+    /// Whether `[addr, addr+len)` can be read and written, as the error an access would give: for a
+    /// caller that makes a host buffer of a length the guest chose.
     #[inline]
-    fn check(&self, addr: u32, len: usize) -> Result<(), MemError> {
+    pub fn check(&self, addr: u32, len: usize) -> Result<(), MemError> {
         // The common case: a small access inside one page (one bit to test).
         let page = (addr / GUEST_PAGE) as usize;
         if len != 0

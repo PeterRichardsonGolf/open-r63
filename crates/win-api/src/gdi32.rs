@@ -1,6 +1,7 @@
 //! gdi32.dll for a renderer that draws through Direct3D: GDI objects are handles with no
 //! pixels, device contexts report a 1920x1080 32-bit 96-dpi display, and text measures as a
-//! fixed 8x16 cell. Drawing calls succeed and draw nothing.
+//! fixed 8x16 cell. Drawing calls succeed and draw nothing. A program that rasterises its own
+//! text with `GetGlyphOutline` gets the letters of that cell.
 
 use x86_jit::{ExecError, HostRet, Machine};
 
@@ -59,6 +60,8 @@ pub(crate) const FUNCTIONS: &[Entry] = &[
     (G, "SetPixel", set_pixel),
     (G, "GetPixel", get_pixel),
     (G, "GetDIBits", get_di_bits),
+    (G, "GetTextFaceW", get_text_face_w),
+    (G, "GetGlyphOutlineW", get_glyph_outline_w),
 ];
 
 fn ret(m: &mut Machine, v: u32, args: u32) -> Result<HostRet, ExecError> {
@@ -229,4 +232,121 @@ fn get_pixel(m: &mut Machine) -> Result<HostRet, ExecError> {
 fn get_di_bits(m: &mut Machine) -> Result<HostRet, ExecError> {
     let bits = m.arg(4)?;
     ret(m, u32::from(bits == 0), 7)
+}
+
+/// The one face there is: whatever font a program creates and selects, this is what it gets.
+const FACE: &str = "System";
+
+/// `int GetTextFaceW(HDC, int count, LPWSTR)`: the face really selected, so a program that asked for
+/// another font can tell. Returns the characters copied, the terminator included.
+fn get_text_face_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (count, out) = (m.arg(1)?, m.arg(2)?);
+    let mut name: Vec<u16> = FACE.encode_utf16().chain([0]).collect();
+    if out != 0 {
+        if count == 0 {
+            return ret(m, 0, 3);
+        }
+        name.truncate(count as usize);
+        *name.last_mut().expect("not empty") = 0;
+        let b: Vec<u8> = name.iter().flat_map(|u| u.to_le_bytes()).collect();
+        m.mem_mut().write_bytes(out, &b)?;
+    }
+    ret(m, name.len() as u32, 3)
+}
+
+/// The cell's rows for a character, the leftmost pixel in bit 0: an 8x8 letter at twice its height.
+/// Characters without a letter are drawn as `?`.
+fn cell_rows(c: u16) -> [u8; CELL.1 as usize] {
+    use font8x8::{BASIC_FONTS, LATIN_FONTS, UnicodeFonts};
+    let c = char::from_u32(u32::from(c)).unwrap_or('?');
+    let rows = BASIC_FONTS
+        .get(c)
+        .or_else(|| LATIN_FONTS.get(c))
+        .or_else(|| BASIC_FONTS.get('?'))
+        .unwrap_or_default();
+    std::array::from_fn(|y| rows[y / 2])
+}
+
+/// `DWORD GetGlyphOutlineW(HDC, UINT char, UINT format, LPGLYPHMETRICS, DWORD size, LPVOID buffer,
+/// const MAT2*)`: metrics, 1-bit and 65-level grey bitmaps of the fixed cell, untransformed. With
+/// size 0 or no buffer it returns the size one needs. Outlines, glyph indices and transforms fail.
+fn get_glyph_outline_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    const GDI_ERROR: u32 = u32::MAX;
+    const GGO_METRICS: u32 = 0;
+    const GGO_BITMAP: u32 = 1;
+    const GGO_GRAY8_BITMAP: u32 = 6;
+    const GGO_UNHINTED: u32 = 0x100;
+    const ASCENT: u32 = 13;
+    let (c, format, gm) = (m.arg(1)? as u16, m.arg(2)? & !GGO_UNHINTED, m.arg(3)?);
+    let (size, buf, mat) = (m.arg(4)?, m.arg(5)?, m.arg(6)?);
+    let mut matrix = [0u8; 16];
+    m.mem().read_bytes(mat, &mut matrix)?;
+    let identity = [0x1_0000u32, 0, 0, 0x1_0000];
+    let plain = matrix
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(identity)
+        .all(|(b, w)| *b == w.to_le_bytes());
+    if !plain || !matches!(format, GGO_METRICS | GGO_BITMAP | GGO_GRAY8_BITMAP) {
+        return ret(m, GDI_ERROR, 7);
+    }
+
+    // The black box: the smallest box around the pixels; 1x1 for a blank character.
+    let rows = cell_rows(c);
+    let used = rows.iter().fold(0, |a, r| a | r);
+    let blank = used == 0;
+    let top = rows.iter().position(|&r| r != 0).unwrap_or(0) as u32;
+    let bottom = rows.iter().rposition(|&r| r != 0).unwrap_or(0) as u32;
+    let (left, width) = if blank {
+        (0, 1)
+    } else {
+        (
+            used.trailing_zeros(),
+            8 - used.leading_zeros() - used.trailing_zeros(),
+        )
+    };
+    let height = bottom - top + 1;
+    // GLYPHMETRICS: gmBlackBoxX/Y, gmptGlyphOrigin, gmCellIncX/Y (shorts).
+    for (i, v) in [width, height, left, ASCENT.wrapping_sub(top), CELL.0]
+        .into_iter()
+        .enumerate()
+    {
+        m.mem_mut().write_u32(gm + 4 * i as u32, v)?;
+    }
+    if format == GGO_METRICS || blank {
+        return ret(m, 0, 7);
+    }
+
+    let pixels = rows[top as usize..=bottom as usize]
+        .iter()
+        .map(|r| (0..width).map(move |x| r >> (left + x) & 1 != 0));
+    // Rows are padded to whole dwords.
+    let out: Vec<u8> = if format == GGO_GRAY8_BITMAP {
+        let stride = width.next_multiple_of(4) as usize;
+        pixels
+            .flat_map(|row| {
+                let mut b: Vec<u8> = row.map(|on| if on { 64 } else { 0 }).collect();
+                b.resize(stride, 0);
+                b
+            })
+            .collect()
+    } else {
+        // The cell is 8 pixels wide: one byte, the leftmost pixel in its top bit.
+        pixels
+            .flat_map(|row| {
+                let b = row
+                    .enumerate()
+                    .fold(0u8, |b, (x, on)| b | u8::from(on) << (7 - x));
+                [b, 0, 0, 0]
+            })
+            .collect()
+    };
+    if buf != 0 && size != 0 {
+        if (size as usize) < out.len() {
+            return ret(m, GDI_ERROR, 7);
+        }
+        m.mem_mut().write_bytes(buf, &out)?;
+    }
+    ret(m, out.len() as u32, 7)
 }

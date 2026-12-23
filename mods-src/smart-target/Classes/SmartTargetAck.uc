@@ -23,7 +23,7 @@ static function bool OpensRoom(string S)
 
 static function string KindOf(string S)
 {
-    if (Left(S, 3) == "No " || Left(S, 4) == "Not ")
+    if (Left(S, 3) == "No " || Left(S, 4) == "Not " || Left(S, 9) == "Civilian:")
         return "refused";
     if (OpensRoom(S))
         return "breach";
@@ -74,6 +74,7 @@ static function SelfTest()
     log("[SmartTarget] ack-test Stack & Check:" @ KindOf("Stack & Check") @ SignalOf("Stack & Check"));
     log("[SmartTarget] ack-test Not Breach Charge & Clear:" @ KindOf("Not Breach Charge & Clear") @ SignalOf("Not Breach Charge & Clear"));
     log("[SmartTarget] ack-test Clear selection:" @ KindOf("Clear selection") @ SignalOf("Clear selection"));
+    log("[SmartTarget] ack-test Civilian:" @ KindOf(class'SmartTargetCascadeRows'.static.WontFollow()) @ SignalOf(class'SmartTargetCascadeRows'.static.WontFollow()));
 }
 
 static function string SignalName(int iSignal)

@@ -24,6 +24,22 @@ fn missing_keys_take_defaults() {
 }
 
 #[test]
+fn squad_orders_default_on_and_parse_off() {
+    assert!(Settings::default().squad_orders && parse("").0.squad_orders);
+    for (text, on) in [("off", false), ("false", false), ("on", true)] {
+        let (s, w) = parse(&format!("squad_orders = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.squad_orders, on, "{text}");
+        assert_eq!(s.to_json()["squad_orders"], on);
+        assert!(s.summary().contains(&format!("squad_orders={on}")));
+    }
+    let (s, w) = parse("squad_orders = maybe\n");
+    assert!(s.squad_orders && w.len() == 1, "{w:?}");
+    let dir = std::env::temp_dir().join("rs3-settings-none");
+    assert!(!load(&dir, env(&[("RS3_SQUAD_ORDERS", "off")])).settings.squad_orders);
+}
+
+#[test]
 fn keys_parse_with_comments_and_blank_lines() {
     let (s, w) = parse(
         "# my settings\n\nanisotropy = 4\nfps_limit = 60  # cap\nskip_intros = true\nbrightness = 110\n",

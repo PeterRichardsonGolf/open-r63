@@ -231,13 +231,19 @@ impl Session {
 
     /// Writes `name` whole (a temporary file, then a rename): readers never see half a file.
     pub fn write_atomic(&self, name: &str, bytes: &[u8]) {
-        if self.is_off() {
-            return;
+        if !self.is_off() {
+            self.write_anyway(name, bytes);
         }
+    }
+
+    /// [`Session::write_atomic`], tried whatever failed before: for the crash report, which must
+    /// not be lost to an earlier failure of something smaller.
+    pub fn write_anyway(&self, name: &str, bytes: &[u8]) {
         let path = self.path(name);
         let tmp = self.path(&format!(".{name}.tmp"));
         let r = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
         if let Err(e) = r {
+            let _ = std::fs::remove_file(&tmp);
             self.fail(&format!("{name}: {e}"));
         }
     }

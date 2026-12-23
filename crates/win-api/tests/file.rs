@@ -68,6 +68,58 @@ fn open_existing_and_close() {
 }
 
 #[test]
+fn only_listed_opens_are_kept() {
+    let d = common::dirs();
+    let layer = d.root.join("mods/ce-base");
+    std::fs::create_dir_all(layer.join("Animations")).unwrap();
+    std::fs::write(layer.join("Animations/Hands_UKX.ukx"), b"0123456789").unwrap();
+    let mut m = common::machine_with_layers(&d, vec![layer.clone()]);
+    let open = |m: &mut x86_jit::Machine, path: &str| {
+        let p = guest_wstr(m, path);
+        let args = [p, GENERIC_READ, 1, 0, OPEN_EXISTING, 0x80, 0];
+        stdcall(m, "kernel32.dll", "CreateFileW", &args).unwrap()
+    };
+    let hands = r"..\Animations\HANDS_ukx.UKX";
+    open(&mut m, hands);
+    assert!(win_api::take_opens(&mut m).is_empty(), "nothing is watched yet");
+
+    win_api::watch_opens(&mut m, vec!["hands_ukx.ukx".into(), "gone.utx".into()]);
+    assert_ne!(open(&mut m, hands), INVALID_HANDLE_VALUE);
+    assert_ne!(open(&mut m, r"C:\RS3\System\Core.u"), INVALID_HANDLE_VALUE);
+    assert_eq!(open(&mut m, "gone.utx"), INVALID_HANDLE_VALUE);
+    let opened = win_api::Opened {
+        name: "hands_ukx.ukx".into(),
+        host: layer.join("Animations/Hands_UKX.ukx"),
+        bytes: 10,
+    };
+    assert_eq!(win_api::take_opens(&mut m), [opened]);
+    assert!(win_api::take_opens(&mut m).is_empty(), "taken once");
+}
+
+#[test]
+fn failed_opens_of_listed_names_are_kept_once() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let open = |m: &mut x86_jit::Machine, path: &str| {
+        let p = guest_wstr(m, path);
+        let args = [p, GENERIC_READ, 1, 0, OPEN_EXISTING, 0x80, 0];
+        stdcall(m, "kernel32.dll", "CreateFileW", &args).unwrap()
+    };
+    let names = ["gone.utx", "core.u", "never.utx"];
+    win_api::watch_opens(&mut m, names.map(String::from).to_vec());
+    // The second try of a path is answered from the memory of missing files: still one entry.
+    for path in ["Gone.utx", "Gone.utx", r"..\Textures\GONE.UTX", "unlisted.utx"] {
+        assert_eq!(open(&mut m, path), INVALID_HANDLE_VALUE);
+    }
+    assert_eq!(win_api::failed_opens(&m), ["gone.utx"]);
+    // A name tried in the wrong folder first is in both.
+    assert_eq!(open(&mut m, r"..\Maps\Core.u"), INVALID_HANDLE_VALUE);
+    assert_ne!(open(&mut m, "Core.u"), INVALID_HANDLE_VALUE);
+    assert_eq!(win_api::failed_opens(&m), ["gone.utx", "core.u"]);
+    assert_eq!(win_api::take_opens(&mut m).len(), 1);
+}
+
+#[test]
 fn create_always_truncates_in_overlay_only() {
     let d = common::dirs();
     let before = common::snapshot(&d.game);

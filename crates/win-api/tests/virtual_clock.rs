@@ -91,3 +91,21 @@ fn win_api_set_virtual_after_an_overrun_counts_behind_and_stays_monotonic() {
     x86_jit::set_virtual_clock_cap(None);
     x86_jit::set_virtual_clock(None);
 }
+
+/// The virtual clock stands still while guest threads run: threads that take turns asking for a held
+/// critical section would never let its sleeping owner's time come.
+#[test]
+fn a_critical_section_two_threads_want_lets_the_clock_reach_its_sleeping_owner() {
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    m.set_budget(1_000_000);
+    win_api::clock::set_virtual(Some(1_000_000_000));
+    let (cs, count) = common::sleeping_owner_and_a_waiter(&mut m, 50);
+    let r = stdcall(&mut m, "kernel32.dll", "EnterCriticalSection", &[cs]);
+    let now = x86_jit::virtual_clock_now();
+    win_api::clock::set_virtual(None);
+    r.unwrap();
+    assert!(m.mem().read_u32(count).unwrap() >= 1, "the owner is done");
+    assert!(now.unwrap() >= 1_050_000_000, "its sleep has passed");
+}

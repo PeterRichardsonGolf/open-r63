@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pe_loader::{ImportSymbol, LoadedImage};
+use pe_loader::{ImportSymbol, LoadedImage, StaticTls};
 
 use crate::{ExecError, Machine};
 
@@ -83,12 +83,17 @@ pub struct UnresolvedImport {
     pub name: String,
 }
 
+/// Gives every guest thread its copy of a module's static thread-local storage. Set by the hosted
+/// OS layer, which owns the threads.
+pub type TlsHook = fn(&mut Machine, &StaticTls) -> Result<(), ExecError>;
+
 #[derive(Default)]
 pub struct Linker {
     unresolved: Vec<UnresolvedImport>,
     modules: Vec<LoadedImage>,
     by_name: HashMap<String, usize>,
     source: Option<Box<dyn ModuleSource>>,
+    tls_hook: Option<TlsHook>,
 }
 
 impl Linker {
@@ -101,6 +106,12 @@ impl Machine {
     /// Sets where translated DLLs come from. Without a source, every import is hosted.
     pub fn set_module_source(&mut self, source: Box<dyn ModuleSource>) {
         self.linker.source = Some(source);
+    }
+
+    /// Called for each module with static TLS, after its imports are bound and before any of its
+    /// code runs.
+    pub fn set_tls_hook(&mut self, hook: TlsHook) {
+        self.linker.tls_hook = Some(hook);
     }
 
     /// Every loaded module, in load order.
@@ -189,6 +200,7 @@ impl Machine {
             }
         }
         let imports = img.imports.clone();
+        let tls = img.tls;
         // Registered before its dependencies load, so import cycles terminate.
         self.linker
             .by_name
@@ -207,6 +219,12 @@ impl Machine {
         for imp in &imports {
             let addr = self.resolve_import(&key, &imp.dll, &imp.symbol)?;
             self.mem_mut().write_u32(imp.iat, addr)?;
+        }
+        if let Some(tls) = &tls {
+            match self.linker.tls_hook {
+                Some(hook) => hook(self, tls)?,
+                None => eprintln!("[link] {key}: its static thread-local storage is not set up"),
+            }
         }
         // Its copy of the CRT's `_ftol`, before any of its code runs.
         if let Some(at) = crate::ftol::find_ftol(self.mem(), base, &key) {

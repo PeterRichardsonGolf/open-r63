@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 const INI: &str = "RavenShield.ini";
 /// The record's file name suffix, appended to [`INI`].
 const RECORD: &str = ".rs3-seed";
+/// The suffix of the note that [`retire_twi_console`] leaves: the console it (or the seed) took out.
+const CONSOLE_NOTE: &str = ".rs3-console";
 
 /// FNV-1a, 64 bit: a stable fingerprint of a seeded text (not a security boundary).
 pub fn fingerprint(bytes: &[u8]) -> u64 {
@@ -31,11 +33,19 @@ pub fn windowed(text: &str) -> String {
 /// The game's own player console class, used when the game's ini does not say.
 const DEFAULT_CONSOLE: &str = "R6Game.R6Console";
 
+/// The `PlayerConsole` values of `text`.
+fn player_consoles(text: &str) -> Vec<String> {
+    parse(text).remove(&("engine.engine".to_string(), "playerconsole".to_string())).map_or_else(Vec::new, |e| e.2)
+}
+
+/// The player console `text` names, when that is Twi's.
+fn twi_console(text: &str) -> Option<String> {
+    player_consoles(text).into_iter().find(|v| v.to_ascii_lowercase().contains("advancedconsole"))
+}
+
 /// Whether `text` names Twi's console as the player console.
 fn has_twi_console(text: &str) -> bool {
-    parse(text)
-        .get(&("engine.engine".to_string(), "playerconsole".to_string()))
-        .is_some_and(|e| e.2.iter().any(|v| v.to_ascii_lowercase().contains("advancedconsole")))
+    twi_console(text).is_some()
 }
 
 /// `text` with `PlayerConsole` set to the game's own console when it names Twi's: the smart-target
@@ -64,22 +74,27 @@ fn game_console(game: &Path, sys: &str) -> String {
 /// Whether Twi's console is to be dropped: the smart-target layer is on, and `RS3_KEEP_TWI_CONSOLE=1`
 /// (for testing the mod's fallback with his console active) is not set.
 fn drop_twi_console(layers: &[PathBuf]) -> bool {
-    drop_twi_console_with(layers, std::env::var("RS3_KEEP_TWI_CONSOLE").as_deref() == Ok("1"))
+    drop_twi_console_with(layers, keep_twi_console())
+}
+
+fn keep_twi_console() -> bool {
+    std::env::var("RS3_KEEP_TWI_CONSOLE").as_deref() == Ok("1")
 }
 
 fn drop_twi_console_with(layers: &[PathBuf], keep: bool) -> bool {
     crate::smarttarget::enabled(layers) && !keep
 }
 
-/// The seed text for a start: windowed, and without Twi's console when the smart-target layer is on.
-fn seed_text(text: &str, game: &Path, sys: &str, layers: &[PathBuf]) -> String {
+/// The seed text for a start: windowed, and without Twi's console when `drop` says so.
+fn seed_text(text: &str, game: &Path, sys: &str, drop: bool) -> String {
     let w = windowed(text);
-    if drop_twi_console(layers) { without_twi_console(&w, &game_console(game, sys)) } else { w }
+    if drop { without_twi_console(&w, &game_console(game, sys)) } else { w }
 }
 
 /// With the smart-target layer on, an overlay `RavenShield.ini` that still names Twi's console (the
 /// player's copy, which the seed never overwrites) gets that one key set to the game's own console. The
-/// old file is saved beside it. `Some(backup)` when it changed something.
+/// old file is saved beside it. `Some(backup)` when it changed something. A note keeps the console
+/// that was there, or that the layers' own ini names, for [`restore_twi_console`].
 pub fn retire_twi_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::Result<Option<PathBuf>> {
     if !drop_twi_console(layers) {
         return Ok(None);
@@ -87,6 +102,10 @@ pub fn retire_twi_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io
     let sys = system_name(game);
     let file = overlay.join(&sys).join(INI);
     let Ok(text) = read_text(&file) else { return Ok(None) };
+    let layers_own = || seed_source(game, layers, &[&sys, INI]).and_then(|(p, _)| read_text(&p).ok());
+    if let Some(console) = twi_console(&text).or_else(|| twi_console(&layers_own()?)) {
+        std::fs::write(file.with_file_name(format!("{INI}{CONSOLE_NOTE}")), console)?;
+    }
     if !has_twi_console(&text) {
         return Ok(None);
     }
@@ -94,6 +113,26 @@ pub fn retire_twi_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io
     std::fs::copy(&file, &backup)?;
     std::fs::write(&file, without_twi_console(&text, &game_console(game, &sys)))?;
     Ok(Some(backup))
+}
+
+/// The smart-target layer is off again: puts the console that [`retire_twi_console`] noted back, when
+/// the overlay's `RavenShield.ini` still names the game's own (another console is the player's
+/// choice). The note is used once. Returns whether it changed the file.
+pub fn restore_twi_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::Result<bool> {
+    if drop_twi_console(layers) {
+        return Ok(false);
+    }
+    let sys = system_name(game);
+    let file = overlay.join(&sys).join(INI);
+    let note = file.with_file_name(format!("{INI}{CONSOLE_NOTE}"));
+    let (Ok(console), Ok(text)) = (read_text(&note), read_text(&file)) else { return Ok(false) };
+    let own = game_console(game, &sys);
+    let is_own = player_consoles(&text).iter().any(|v| v.trim().eq_ignore_ascii_case(own.trim()));
+    if is_own {
+        std::fs::write(&file, set_values(&text, "Engine.Engine", "PlayerConsole", &[console]))?;
+    }
+    std::fs::remove_file(&note)?;
+    Ok(is_own)
 }
 
 /// `base` joined with `rel` matching each component's case-insensitively, when it exists.
@@ -211,7 +250,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
     let (src, from) = seed_source(game, layers, &rel)
         .or_else(|| default_ini(game, &sys))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{sys}/{INI} not found")))?;
-    let wanted = seed_text(&read_text(&src)?, game, &sys, layers);
+    let wanted = seed_text(&read_text(&src)?, game, &sys, drop_twi_console(layers));
     let write = |text: &str, from: &str| -> io::Result<()> {
         std::fs::create_dir_all(&out_dir)?;
         std::fs::write(&out, text)?;
@@ -227,7 +266,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
         seed_source(game, &[], &rel)
             .or_else(|| default_ini(game, &sys))
             .and_then(|(p, _)| read_text(&p).ok())
-            .map(|v| seed_text(&v, game, &sys, layers))
+            .map(|v| seed_text(&v, game, &sys, drop_twi_console(layers)))
     };
     // Ours and unchanged: the record says so. Without a record (a file from before records) it
     // is ours when it is exactly the vanilla seed the old launcher wrote.
@@ -430,13 +469,20 @@ impl Reseed {
 
 /// Plans the merge of the layers' `RavenShield.ini` with the player's changes in the overlay's.
 pub fn plan_reseed(game: &Path, layers: &[PathBuf], overlay: &Path) -> Result<Reseed, String> {
+    plan_reseed_with(game, layers, overlay, crate::smarttarget::enabled(layers))
+}
+
+/// [`plan_reseed`] where the caller knows whether SmartTarget plays: for a preview its layer may not be
+/// written yet (see [`crate::builtin_layers::preview_layers`]).
+pub fn plan_reseed_with(game: &Path, layers: &[PathBuf], overlay: &Path, smart_target: bool) -> Result<Reseed, String> {
+    let drop = smart_target && !keep_twi_console();
     let sys = system_name(game);
     let rel = [sys.as_str(), INI];
     let (src, from) = seed_source(game, layers, &rel).ok_or_else(|| format!("{sys}/{INI} not found"))?;
     let (vanilla_path, _) = seed_source(game, &[], &rel).ok_or_else(|| format!("game {sys}/{INI} not found"))?;
     let io = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
-    let layer = seed_text(&read_text(&src).map_err(|e| io(&src, e))?, game, &sys, layers);
-    let vanilla = seed_text(&read_text(&vanilla_path).map_err(|e| io(&vanilla_path, e))?, game, &sys, layers);
+    let layer = seed_text(&read_text(&src).map_err(|e| io(&src, e))?, game, &sys, drop);
+    let vanilla = seed_text(&read_text(&vanilla_path).map_err(|e| io(&vanilla_path, e))?, game, &sys, drop);
     let file = overlay.join(&sys).join(INI);
     let current = if file.exists() { read_text(&file).map_err(|e| io(&file, e))? } else { String::new() };
     let merged = if current.is_empty() { layer } else { merge_player_changes(&layer, &vanilla, &current) };
@@ -549,6 +595,32 @@ mod tests {
         assert!(text.contains("PlayerConsole=R6Game.R6Console") && text.contains("WindowedViewportX=1920"), "{text}");
         // Nothing left to do the second time.
         assert_eq!(retire_twi_console(&game, std::slice::from_ref(&layer), &overlay).unwrap(), None);
+    }
+
+    #[test]
+    fn twis_console_comes_back_when_the_smart_target_layer_is_off_again() {
+        let (game, pack, overlay) = tree("console-back");
+        fs::write(pack.join("System/RavenShield.ini"), LAYER).unwrap();
+        let smart = pack.parent().unwrap().join("smart");
+        fs::create_dir_all(&smart).unwrap();
+        smart_layer(&smart);
+        let on = [pack.clone(), smart];
+        let start = |layers: &[PathBuf]| {
+            seed_overlay_ini(&game, layers, &overlay).unwrap();
+            retire_twi_console(&game, layers, &overlay).unwrap();
+            restore_twi_console(&game, layers, &overlay).unwrap();
+            overlay_ini(&overlay)
+        };
+        assert!(start(&on).contains("PlayerConsole=R6Game.R6Console"));
+        // The game writes its ini again when it runs, so the seed no longer replaces it.
+        let played = overlay_ini(&overlay).replace("WindowedViewportX=800", "WindowedViewportX=1920");
+        fs::write(overlay.join("system/RavenShield.ini"), &played).unwrap();
+        let text = start(std::slice::from_ref(&pack));
+        assert!(text.contains("PlayerConsole=AdvancedCommands.AdvancedConsole") && text.contains("WindowedViewportX=1920"), "{text}");
+        // Off stays off: the player's own choice of the game's console is kept from then on.
+        fs::write(overlay.join("system/RavenShield.ini"), &played).unwrap();
+        assert!(start(std::slice::from_ref(&pack)).contains("PlayerConsole=R6Game.R6Console"));
+        assert!(start(&on).contains("PlayerConsole=R6Game.R6Console"));
     }
 
     #[test]

@@ -21,6 +21,9 @@ const MAX_SOURCES: usize = 256;
 const TOP: usize = 5;
 /// `[ECTFix]` lines kept between two takes (a trace flood is cut, the cut is reported).
 const MAX_ECT: usize = 64;
+/// Lines kept between two takes that start with a text asked for ([`set_log_starts`]). Each text
+/// is kept once past it.
+const MAX_HITS: usize = 256;
 /// The marker of the ECT patch's own log lines.
 const ECT_TAG: &str = "[ECTFix] ";
 
@@ -85,6 +88,9 @@ pub struct LogTap {
     commands: Option<CmdCounts>,
     /// The breach orders' `[Breach]` lines, counted (live.json's `breach`).
     breach: Option<BreachCounts>,
+    /// The texts of [`set_log_starts`], and which of them lines started with since the last take.
+    starts: Vec<String>,
+    hits: Vec<usize>,
 }
 
 /// Counts of the breach orders' `[Breach]` lines (SmartTarget, breach slice A): orders by method,
@@ -144,6 +150,8 @@ impl LogTap {
             search_state: None,
             commands: None,
             breach: None,
+            starts: Vec::new(),
+            hits: Vec::new(),
         }
     }
 
@@ -173,6 +181,9 @@ impl LogTap {
             return;
         }
         self.now.lines += 1;
+        if !self.starts.is_empty() {
+            self.look_for_starts(line);
+        }
         if line.contains("Garbage: objects:") {
             GARBAGE.fetch_add(1, Ordering::Relaxed);
         }
@@ -201,6 +212,21 @@ impl LogTap {
                 && (self.sources.len() < MAX_SOURCES || self.sources.contains_key(src))
             {
                 *self.sources.entry(src.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    /// Notes each text asked for that `line` starts with, with or without its `<tag>: `.
+    fn look_for_starts(&mut self, line: &str) {
+        let msg = line
+            .split_once(": ")
+            .filter(|(tag, _)| !tag.contains(char::is_whitespace))
+            .map_or(line, |(_, msg)| msg);
+        for (i, s) in self.starts.iter().enumerate() {
+            if (msg.starts_with(s) || line.starts_with(s))
+                && (self.hits.len() < MAX_HITS || !self.hits.contains(&i))
+            {
+                self.hits.push(i);
             }
         }
     }
@@ -481,6 +507,24 @@ pub fn commands() -> Option<serde_json::Value> {
     TAP.lock().unwrap_or_else(|e| e.into_inner()).commands_json()
 }
 
+/// Looks for lines that start with one of these texts, after their `ScriptLog: ` or other tag
+/// ([`take_log_hits`]). [`install`] forgets them: call this after it.
+pub fn set_log_starts(starts: Vec<String>) {
+    let mut t = TAP.lock().unwrap_or_else(|e| e.into_inner());
+    t.starts = starts;
+    t.hits.clear();
+}
+
+/// Adds the log bytes the game had not written yet when its run ended ([`uninstall`] is past).
+pub fn feed_tail(bytes: &[u8]) {
+    TAP.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes);
+}
+
+/// Which of the texts lines started with since the last call: one index per line.
+pub fn take_log_hits() -> Vec<usize> {
+    std::mem::take(&mut TAP.lock().unwrap_or_else(|e| e.into_inner()).hits)
+}
+
 /// Lines logged so far, for the per-frame difference in `slow_frame`.
 pub fn total_lines() -> u64 {
     LINES.load(Ordering::Relaxed)
@@ -629,7 +673,33 @@ mod tests {
         win_api::log_tap::feed(b"e\n");
         let s = take_second();
         assert_eq!((total_lines(), s.lines), (1, 1), "nothing of the first run, not its open line");
+        set_log_starts(vec!["x".into(), "e".into()]);
+        win_api::log_tap::feed(b"Log: e\n");
+        assert_eq!(take_log_hits(), [1]);
+        assert_eq!(take_log_hits(), [0; 0], "taken once");
+        win_api::log_tap::feed(b"Log: e\n");
+        install();
+        win_api::log_tap::feed(b"Log: e\n");
+        assert_eq!(take_log_hits(), [0; 0], "a new run has no texts");
         uninstall();
+    }
+
+    #[test]
+    fn a_log_line_is_matched_after_its_prefix() {
+        let mut t = LogTap::new();
+        t.starts = vec!["R6DeathCam 0.7 started".into(), "Takedown".into()];
+        t.feed(b"ScriptLog: R6DeathCam 0.7 started R6Rainbow1 health=3\n");
+        t.feed(b"R6DeathCam 0.7 started again\nLog: Takedown: x\n");
+        assert_eq!(std::mem::take(&mut t.hits), [0, 0, 1]);
+        t.feed(b"ScriptLog: no R6DeathCam 0.7 started\nScriptLog: R6DeathCam 0.7\nLog: two words: Takedown\n");
+        assert_eq!(t.hits, Vec::<usize>::new(), "only at the start");
+        for _ in 0..2 * MAX_HITS {
+            t.feed(b"Log: Takedown\n");
+        }
+        assert_eq!(t.hits.len(), MAX_HITS, "bounded when nobody takes them");
+        t.feed(b"R6DeathCam 0.7 started\nLog: Takedown\nR6DeathCam 0.7 started\n");
+        assert_eq!(t.hits.len(), MAX_HITS + 1, "still bounded");
+        assert_eq!(t.hits.last(), Some(&0), "a noisy text does not hide another one");
     }
 
     #[test]

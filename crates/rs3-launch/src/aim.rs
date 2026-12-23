@@ -170,6 +170,8 @@ struct Reticle {
     rest: Option<(u32, u32)>,
     /// Hold the reticle centred (off: the hook only feeds the other per-tick features).
     centre: bool,
+    /// Only look, for the feature log: nothing is written to the guest or told to the pad.
+    watch_only: bool,
     /// Ticks run, and ticks where a target's reticle was held at the rest position.
     ticks: u64,
     held: u64,
@@ -191,6 +193,16 @@ pub fn hook_reticle(m: &mut Machine, base: u32) -> Result<bool, ExecError> {
 /// The same per-tick hook with the centring optional (`centre` false: the reticle slides as
 /// the game has it, and the hook only publishes the posture and runs [`crate::fov`]).
 pub fn hook_controller(m: &mut Machine, base: u32, centre: bool) -> Result<bool, ExecError> {
+    hook(m, base, centre, false)
+}
+
+/// The same hook for the feature log alone, in a run where nothing else needs it: it runs the
+/// native and looks at the player, so the game plays as it does without the hook.
+pub fn hook_watch_only(m: &mut Machine, base: u32) -> Result<bool, ExecError> {
+    hook(m, base, false, true)
+}
+
+fn hook(m: &mut Machine, base: u32, centre: bool, watch_only: bool) -> Result<bool, ExecError> {
     let site = base + CALL_SITE;
     let native = base + NATIVE;
     let mut call = [0u8; 5];
@@ -203,6 +215,7 @@ pub fn hook_controller(m: &mut Machine, base: u32, centre: bool) -> Result<bool,
         native,
         rest: None,
         centre,
+        watch_only,
         ticks: 0,
         held: 0,
         locked_ticks: 0,
@@ -222,8 +235,16 @@ pub fn hook_controller(m: &mut Machine, base: u32, centre: bool) -> Result<bool,
 fn update_reticule(m: &mut Machine) -> Result<HostRet, ExecError> {
     let this = m.cpu().gpr[1];
     let dt = m.mem().read_u32(m.cpu().gpr[4] + 4)?;
-    let native = m.ext::<Reticle>().expect("installed with the hook").native;
+    let r = m.ext::<Reticle>().expect("installed with the hook");
+    let (native, watch_only) = (r.native, r.watch_only);
     m.call_this(native, this, &[dt])?;
+    if watch_only {
+        let hooks = crate::reticle_watch::Hooks { watch_only, ..Default::default() };
+        if let Err(e) = crate::reticle_watch::on_tick(m, this, hooks, None) {
+            eprintln!("[reticle] watch: {e:?}");
+        }
+        return Ok(HostRet::RetN(4));
+    }
     // The hook sees every controller tick: publish the pawn's posture for the pad's B button.
     publish_posture(read_posture(m, this).unwrap_or(None));
     crate::fov::on_controller_tick(m, this)?;
@@ -241,6 +262,7 @@ fn update_reticule(m: &mut Machine) -> Result<HostRet, ExecError> {
         aim_centre: centre,
         aim_held: held,
         aim_ticks: ticks,
+        watch_only: false,
     };
     if let Err(e) = crate::reticle_watch::on_tick(m, this, hooks, posture_now_unchecked()) {
         eprintln!("[reticle] watch: {e:?}");
@@ -318,14 +340,15 @@ fn pawn_props(m: &mut Machine, sample: u32) -> Option<(u32, u32)> {
 }
 
 /// Whether a hostile was under the crosshair at the hook's last tick (and how many ticks had
-/// one), if the hook is installed. Tests and telemetry; the pad reads [`lock_now`].
+/// one), if the hook is installed and not [`hook_watch_only`]'s. Tests and telemetry; the pad reads [`lock_now`].
 pub fn lock_stats(m: &Machine) -> Option<(bool, u64)> {
-    m.ext::<Reticle>().map(|r| (r.locked, r.locked_ticks))
+    m.ext::<Reticle>().filter(|r| !r.watch_only).map(|r| (r.locked, r.locked_ticks))
 }
 
-/// (ticks the hook ran, ticks it held the reticle centred on a target), if installed.
+/// (ticks the hook ran, ticks it held the reticle centred on a target), if installed and not
+/// [`hook_watch_only`]'s, which counts neither.
 pub fn reticle_stats(m: &Machine) -> Option<(u64, u64)> {
-    m.ext::<Reticle>().map(|r| (r.ticks, r.held))
+    m.ext::<Reticle>().filter(|r| !r.watch_only).map(|r| (r.ticks, r.held))
 }
 
 #[cfg(test)]

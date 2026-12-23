@@ -8,6 +8,7 @@
 //    guard does not play it: it sends the team to the next fallback point (SmartTargetCA.RetryMove: the nearest
 //    navigation floor, then points back toward the player) and swallows the repeated acknowledgement; only when
 //    every fallback failed does the "can't do that" play, because then the order really cannot be done.
+//    An order on a device (plant, defuse, intel) gets one retry of its own the same way (SmartTargetDeviceRetry).
 // 2. With SmartTargetCA.bVoiceSpy (a test aid, off by default) every member voice played is logged.
 //=============================================================================
 class SmartTargetVoiceGuard extends R6RainbowMemberVoices;
@@ -21,6 +22,11 @@ function PlayRainbowMemberVoices(R6Pawn aPawn, Pawn.ERainbowMembersVoices eRainb
 
     if (m_CA != None)
     {
+        if (int(eRainbowVoices) == 7 && m_CA.RetryDevice(aPawn))
+        {
+            log("[SmartTarget] voice swallowed: can't do that, retrying the device");
+            return;
+        }
         if (int(eRainbowVoices) == 7 && m_CA.RetryMove())
         {
             log("[SmartTarget] voice swallowed: can't do that, retrying the move");

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use rs3_launch::builtin_layers::is_built_in;
 use rs3_launch::devenv::{can_choose_data_dir, local_date};
 use rs3_launch::launcher::{LastRun, last_played, profiles};
 use rs3_launch::modprofile::ModProfile;
@@ -211,10 +212,12 @@ fn profile(data: &Path, name: &str) -> Profile {
         }
         None => ("its folder".to_string(), None),
     };
+    // Not the program's own: every mod profile plays with those.
+    let layers: Vec<&String> = p.layers.iter().filter(|l| !is_built_in(l)).collect();
     let what = if name == VANILLA {
         "Raven Shield 1.60 (build 412) as shipped".to_string()
     } else {
-        let names: Vec<String> = p.layers.iter().map(|l| layer_title(l)).collect();
+        let names: Vec<String> = layers.iter().map(|l| layer_title(l)).collect();
         if names.is_empty() {
             p.mod_keyword.clone()
         } else {
@@ -230,9 +233,8 @@ fn profile(data: &Path, name: &str) -> Profile {
         plans: plans.map_or(0, |d| count_files(&d, &is_plan)),
         key_binds: binds.is_some_and(|f| f.is_file()),
         last_played: last_played(&overlay),
-        layers: p
-            .layers
-            .iter()
+        layers: layers
+            .into_iter()
             .map(|l| (layer_title(l), files(l)))
             .collect(),
     }
@@ -263,8 +265,6 @@ fn layer_title(layer: &str) -> String {
     match name {
         "ce-base" => "Community Edition base".into(),
         "ect" => "Elite Counter-Terror".into(),
-        "ect-fix" => "Elite Counter-Terror fixes".into(),
-        "smart-target" => "Squad orders".into(),
         _ => {
             let mut chars = name.chars();
             match chars.next() {
@@ -336,6 +336,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(names(&Facts::quick(d.path())), names(&f));
+    }
+
+    #[test]
+    fn our_own_layers_are_not_shown_as_mods() {
+        let d = data();
+        let mut p = ModProfile::load(d.path(), "zombies").unwrap();
+        p.layers.extend(["smart-target".into(), "ect-fix".into()]);
+        p.save(d.path()).unwrap();
+        let f = Facts::load(d.path());
+        let z = &f.profiles[1];
+        assert_eq!(z.what, "Community Edition base + Zombies");
+        assert_eq!(z.layers.len(), 2, "{:?}", z.layers);
     }
 
     #[test]

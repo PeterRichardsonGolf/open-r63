@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
 use crate::state::StateKey;
 
@@ -22,6 +23,11 @@ pub struct TexDesc {
     pub levels: u32,
     /// `D3DFORMAT`.
     pub format: u32,
+}
+
+/// The level number of `level` of a cube texture's `face`: the face in the high 16 bits.
+pub const fn face_level(face: u32, level: u32) -> u32 {
+    (face << 16) | level
 }
 
 /// Column-major 4x4 matrix as D3D stores it (row vectors, `v * M`).
@@ -175,6 +181,10 @@ pub fn hit_tile_origin(k: u32) -> (u32, u32) {
     ((k % per_row) * 8, (k / per_row) * 8)
 }
 
+/// The image of [`Renderer::read_back_later`], still to be copied out of the renderer's memory:
+/// call it on a thread that has the time. None when the memory cannot be read.
+pub type LateImage = Box<dyn FnOnce() -> Option<Image> + Send>;
+
 pub trait Renderer {
     fn resize(&mut self, w: u32, h: u32);
     /// Shows frames in the game's window from now on (called when the device is created, once
@@ -202,6 +212,9 @@ pub trait Renderer {
         Ok(())
     }
     fn create_texture(&mut self, id: u32, desc: TexDesc);
+    /// A cube texture: six square faces in `D3DCUBEMAP_FACES` order, each with `desc`'s levels.
+    /// Everywhere a level is named (`upload`, `set_target`), a face's level is [`face_level`].
+    fn create_cube_texture(&mut self, _id: u32, _desc: TexDesc) {}
     /// Tightly packed rows (`pitch` bytes each) covering `rect` of `level`.
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]);
     /// Pixels the game wrote into the locked back buffer (Bink video frames): tightly packed
@@ -214,6 +227,13 @@ pub trait Renderer {
     /// show nothing).
     fn present(&mut self, visible: bool);
     fn read_back(&mut self) -> Option<Image>;
+    /// Whether [`Renderer::read_back_later`] works.
+    fn reads_back_later(&self) -> bool {
+        false
+    }
+    /// [`Renderer::read_back`] of what is drawn so far, without a wait for the GPU: the reply
+    /// comes at one of the next presents. A failed one drops `reply` unused.
+    fn read_back_later(&mut self, _reply: Sender<LateImage>) {}
     /// `rect` of the back buffer as drawn so far (every earlier draw, clear and back buffer
     /// write included), as RGBA8; None when the renderer keeps no pixels. A back buffer lock
     /// reads it so the game sees what was rendered (D3DDrv's hit testing reads its pixels back).
@@ -301,6 +321,7 @@ pub struct BackWrite {
 pub struct NullLog {
     pub size: (u32, u32),
     pub textures: Vec<(u32, TexDesc)>,
+    pub cubes: Vec<(u32, TexDesc)>,
     pub uploads: VecDeque<Upload>,
     pub back_writes: VecDeque<BackWrite>,
     pub destroyed: Vec<u32>,
@@ -343,6 +364,9 @@ impl Renderer for NullRenderer {
     }
     fn create_texture(&mut self, id: u32, desc: TexDesc) {
         self.log.borrow_mut().textures.push((id, desc));
+    }
+    fn create_cube_texture(&mut self, id: u32, desc: TexDesc) {
+        self.log.borrow_mut().cubes.push((id, desc));
     }
     fn upload(&mut self, id: u32, level: u32, rect: Rect, pitch: u32, bytes: &[u8]) {
         let mut log = self.log.borrow_mut();

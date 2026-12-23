@@ -235,6 +235,12 @@ pub(crate) fn get_tick_count(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, t, 0)
 }
 
+/// `LONG CompareFileTime(const FILETIME*, const FILETIME*)`: -1, 0 or 1.
+pub(crate) fn compare_file_time(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (a, b) = (m.mem().read_u64(m.arg(0)?)?, m.mem().read_u64(m.arg(1)?)?);
+    ret(m, a.cmp(&b) as i32 as u32, 2)
+}
+
 /// `BOOL QueryPerformanceFrequency(LARGE_INTEGER*)`: the ACPI PM timer's 3.579545 MHz.
 pub(crate) fn query_performance_frequency(m: &mut Machine) -> Result<HostRet, ExecError> {
     let p = m.arg(0)?;

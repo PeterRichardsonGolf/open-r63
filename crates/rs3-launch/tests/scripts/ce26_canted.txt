@@ -1,0 +1,18 @@
+# Community Edition 2.6: a mission, then a second one that stops on its planning screen (GARAGE_PLAN: the
+# Garage plan, its team with a sight the pack gives a canted button). There the gear page is opened. It
+# opens the Load window by itself, which Escape closes. Then the Save window is opened and closed.
+0 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1800 leave
+3000 map Garage stay game hunt plan GARAGE_PLAN
+3150 click 290 425
+3190 shot load
+3200 key 0x1B down
+3201 key 0x1B up
+3250 shot gear
+3260 click 502 425
+3300 shot save
+3400 shot save-later
+3410 key 0x1B down
+3411 key 0x1B up
+3500 shot closed
+3510 quit

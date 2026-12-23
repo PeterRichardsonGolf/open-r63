@@ -17,6 +17,9 @@
 //! **Source records** (`<data>/mods/<layer>.source.json`) say which folder a layer was copied
 //! from and what each file was: its path, size and, for a package, GUID.
 //!
+//! **The program's own layers** ([`is_built_in`]) are no profile's: they stay in `mods/` whatever
+//! happens to a profile that names them, and nothing here copies or repairs them.
+//!
 //! Every function that changes something holds the [`GameLock`] while it does, so none works
 //! while the game is running.
 
@@ -29,6 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::GameLock;
+use crate::builtin_layers::is_built_in;
 use crate::modimport::{
     ImportPlan, ImportReport, PlannedLayer, copy_save, import_plan, layer_dir, restore_interrupted,
 };
@@ -746,7 +750,7 @@ fn start_remove(
     let mut moves = vec![(profile_file(name), inside.join(PROFILE))];
     let mut layers: Vec<EntryLayer> = Vec::new();
     for l in &p.layers {
-        if layers.iter().any(|have| same_name(&have.name, l)) {
+        if is_built_in(l) || layers.iter().any(|have| same_name(&have.name, l)) {
             continue;
         }
         layers.push(EntryLayer {
@@ -1067,7 +1071,7 @@ pub fn is_only_copy(data: &Path, name: &str) -> bool {
         return true;
     };
     let game = SetupState::load(data).and_then(|s| canonical(&s.game_dir));
-    p.layers.iter().any(|l| {
+    p.layers.iter().filter(|l| !is_built_in(l)).any(|l| {
         let Some(record) = SourceRecord::read(&data.join("mods"), l) else {
             return true;
         };
@@ -1339,7 +1343,7 @@ pub fn repair(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
     let mods = data.join("mods");
     let mut report = RepairReport::default();
     let mut todo = Vec::new();
-    for l in &p.layers {
+    for l in p.layers.iter().filter(|l| !is_built_in(l)) {
         let Some(record) = SourceRecord::read(&mods, l) else {
             report.unchecked.push(l.clone());
             continue;
@@ -1604,7 +1608,7 @@ fn find(data: &Path, plan: &ImportPlan) -> Result<Found, String> {
         let elsewhere = || {
             readable.iter().find(|h| {
                 h.mod_keyword == p.mod_keyword
-                    && h.layers.len() == p.layers.len()
+                    && h.layers.iter().filter(|l| !is_built_in(l)).count() == p.layers.len()
                     && made_from(h, p)
             })
         };
@@ -1838,6 +1842,7 @@ fn replace(data: &Path, new: &ModProfile, new_layers: &[String]) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builtin_layers::play_layers;
     use crate::modimport::plan_import;
     use crate::setup::check::tests::package;
     use std::fs;
@@ -3117,6 +3122,84 @@ mod tests {
         assert!(only("zombies") && !only("merc"));
         fs::rename(&f.pack, f.pack.with_file_name("elsewhere")).unwrap();
         assert!(only("merc"));
+    }
+
+    // ---- the program's own layers
+
+    /// The pack's profiles, with our own layers as a start writes them; `zombies` alone also names
+    /// them, as `rs3 mods smart-target` and `ect-fix` leave it.
+    fn with_our_layers() -> (Packs, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let mut p = ModProfile::load(&f.data, "zombies").unwrap();
+        play_layers(&p, &f.data, true).unwrap();
+        p.layers.extend(OURS.map(String::from));
+        p.save(&f.data).unwrap();
+        let ours = our_files(&f.data);
+        assert!(ours.contains_key(Path::new("mods/smart-target/system/SmartTarget.u")));
+        assert!(ours.contains_key(Path::new("mods/ect-fix/system/ECTFix.u")));
+        (f, ours)
+    }
+
+    const OURS: [&str; 2] = ["smart-target", "ect-fix"];
+
+    /// What [`tree`] sees of our own layers.
+    fn our_files(data: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut t = tree(data);
+        t.retain(|p, _| {
+            OURS.iter()
+                .any(|l| p.starts_with(Path::new("mods").join(l)))
+        });
+        t
+    }
+
+    #[test]
+    fn our_own_layers_stay_when_a_profile_that_names_them_goes_or_comes_back() {
+        let (f, ours) = with_our_layers();
+        let data = &f.data;
+        let chain = ["ce-base", "zombies", "smart-target", "ect-fix"];
+        rename(data, "zombies", "mine").unwrap();
+        assert_eq!(ModProfile::load(data, "mine").unwrap().layers, chain);
+        assert_eq!(our_files(data), ours);
+
+        let now = SystemTime::now();
+        remove(data, "mine", false, now).unwrap();
+        assert!(
+            !data.join("mods/zombies").exists(),
+            "its own layer goes with it"
+        );
+        assert_eq!(our_files(data), ours, "ours are every profile's");
+        let r = removed(data).remove(0);
+        assert_eq!(restore(data, &r).unwrap(), "mine");
+        assert_eq!(ModProfile::load(data, "mine").unwrap().layers, chain);
+        assert_eq!(our_files(data), ours);
+
+        remove(data, "mine", false, now).unwrap();
+        delete_now(data, &removed(data).remove(0)).unwrap();
+        assert_eq!(our_files(data), ours);
+        let merc = ModProfile::load(data, "merc").unwrap();
+        let played = play_layers(&merc, data, true).unwrap();
+        assert!(
+            played.contains(&data.join("mods/smart-target")),
+            "{played:?}"
+        );
+    }
+
+    #[test]
+    fn our_own_layers_do_not_count_as_files_of_the_player() {
+        let (f, ours) = with_our_layers();
+        assert!(!is_only_copy(&f.data, "zombies"), "the pack is still there");
+        assert_eq!(repair(&f.data, "zombies"), Ok(RepairReport::default()));
+        assert!(damaged(&f.data, "zombies").is_empty());
+        // The pack again: the mod is there, under its own name and under another one.
+        for name in ["zombies", "mine"] {
+            if name == "mine" {
+                rename(&f.data, "zombies", name).unwrap();
+            }
+            let r = import(&f, &not_asked).unwrap();
+            assert!(r.profiles.is_empty() && r.layers.is_empty(), "{r:?}");
+        }
+        assert_eq!(our_files(&f.data), ours);
     }
 
     // ---- a newer pack

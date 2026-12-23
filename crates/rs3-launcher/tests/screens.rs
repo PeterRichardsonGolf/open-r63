@@ -131,11 +131,7 @@ fn facts() -> Facts {
         profile("SupplyDrop", &format!("{base} + SupplyDrop"), 33, Some(15)),
     ];
     profiles[0].made = Some("Your Steam folder (read in place)".into());
-    profiles[1].layers = vec![
-        (base.into(), 316),
-        ("Overhaul".into(), 96),
-        ("Squad orders".into(), 1),
-    ];
+    profiles[1].layers = vec![(base.into(), 316), ("Overhaul".into(), 96)];
     Facts {
         set_up: true,
         game_dir: "/mnt/games/SteamLibrary/steamapps/common/Rainbow Six 3 Gold".into(),

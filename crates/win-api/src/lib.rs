@@ -14,11 +14,12 @@ mod gdi32;
 mod handles;
 pub mod heap;
 mod kernel32;
-pub use kernel32::file::{io_stats, log_tap};
+pub use kernel32::file::{Opened, failed_opens, io_stats, log_tap, take_opens, watch_opens};
 pub use kernel32::sync::SyncObj;
 pub use kernel32::time::{first_wall_read, reset_wall_clock};
 mod oleaut32;
 pub mod run;
+mod steam_api;
 pub mod testing;
 mod thread;
 mod user32;
@@ -123,6 +124,9 @@ pub enum Object {
         name: Option<String>,
         id: u32,
     },
+    /// A `HCRYPTPROV`: its provider type.
+    CryptProvider(u32),
+    CryptHash(advapi32::Hash),
 }
 
 /// A `FindFirstFile` enumeration: the matching entries and the next one to return.
@@ -167,6 +171,11 @@ pub struct WinState {
     /// Read-only opens of missing files (lowercased absolute guest path): the generation and
     /// the error. Answered from here until the file system changes.
     pub missing_opens: std::collections::HashMap<String, (u64, Win32Error)>,
+    /// File names whose opens are kept ([`watch_opens`]), those opens until taken, and the
+    /// names with a failed one.
+    pub watched_opens: Vec<String>,
+    pub opens: Vec<Opened>,
+    pub failed_opens: Vec<String>,
     pub heaps: heap::Heaps,
     /// Captured guest console output.
     pub stdout: Vec<u8>,
@@ -181,6 +190,12 @@ pub struct WinState {
     pub std_handles: [u32; 3],
     /// Allocated TLS indices.
     pub tls_used: u64,
+    /// Fiber-local storage.
+    pub fls: kernel32::sync::Fls,
+    /// The static TLS of each loaded module that has some, by its TLS index.
+    pub static_tls: Vec<x86_jit::StaticTls>,
+    /// What `CryptGenRandom` draws from.
+    pub random: advapi32::Random,
     /// When the process started (tick counts and performance counters).
     pub start: std::time::Instant,
     pub registry: advapi32::Registry,
@@ -242,6 +257,15 @@ pub const HOSTED_DLLS: &[&str] = &[
     "api-ms-win-crt-runtime-l1-1-0.dll",
     "api-ms-win-crt-stdio-l1-1-0.dll",
     "api-ms-win-crt-private-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll",
+    "api-ms-win-crt-heap-l1-1-0.dll",
+    "api-ms-win-crt-utility-l1-1-0.dll",
+    "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-math-l1-1-0.dll",
+    "api-ms-win-crt-environment-l1-1-0.dll",
+    "api-ms-win-crt-filesystem-l1-1-0.dll",
+    "steam_api.dll",
 ];
 
 type Entry = (&'static str, &'static str, x86_jit::HostFn);
@@ -262,6 +286,9 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         error_mode: 0,
         std_handles: kernel32::console::STD_HANDLES,
         tls_used: 0,
+        fls: kernel32::sync::Fls::default(),
+        static_tls: Vec::new(),
+        random: advapi32::Random::default(),
         start: std::time::Instant::now(),
         registry: advapi32::Registry::default(),
         guid_counter: 0,
@@ -288,6 +315,9 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         vfs_opens: BTreeMap::new(),
         failed_loads: std::collections::HashMap::new(),
         missing_opens: std::collections::HashMap::new(),
+        watched_opens: Vec::new(),
+        opens: Vec::new(),
+        failed_opens: Vec::new(),
         syncs: std::collections::HashMap::new(),
         heaps: heap::Heaps::default(),
         virt: BTreeMap::new(),
@@ -309,10 +339,12 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         user32::WINDOW_FUNCTIONS,
         oleaut32::FUNCTIONS,
         winsock::FUNCTIONS,
+        winsock::ADDRESS_FUNCTIONS,
         dinput8::FUNCTIONS,
         gdi32::FUNCTIONS,
         crt::FUNCTIONS,
         winmm::FUNCTIONS,
+        steam_api::FUNCTIONS,
     ] {
         for &(dll, name, f) in table {
             m.register_host(dll, name, f);
@@ -328,6 +360,7 @@ pub fn install(m: &mut Machine, cfg: ProcessConfig) {
         install_guest_stubs(m);
     }
     user32::register_system_classes(m);
+    m.set_tls_hook(thread::load_static_tls);
     let exit_thunk = m.register_host("rs3", "thread_exit", thread::thread_exit);
     state_mut(m).threads = thread::Threads::new(kernel32::proc::THREAD_ID, exit_thunk);
 }

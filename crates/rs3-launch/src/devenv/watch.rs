@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use x86_jit::Machine;
 
-use super::guest_reflect::{NotReady, Prop, Reflect, layout};
+use super::guest_reflect::{NotReady, Prop, Reflect, default_of, layout};
 
 /// How often the object table is scanned for new objects.
 const RESCAN: Duration = Duration::from_secs(1);
@@ -271,12 +271,7 @@ fn gone(events: &mut Vec<(&'static str, Value)>, frame: u64, t: &Target) {
     }
 }
 
-/// `X` of a spec class `Default__X`: the defaults of class X and its subclasses.
-fn default_of(class: &str) -> Option<&str> {
-    class.get(..9).filter(|p| p.eq_ignore_ascii_case("Default__")).map(|_| &class[9..]).filter(|n| !n.is_empty())
-}
-
-/// The live objects of the spec's classes. Objects still there keep their last values (so
+/// The live objects of the spec's classes (`Default__X`: class X and its subclasses). Objects still there keep their last values (so
 /// they are not emitted again); objects no longer found get a last event.
 fn scan(
     r: &Reflect,

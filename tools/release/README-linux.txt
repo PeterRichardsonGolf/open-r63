@@ -31,23 +31,22 @@ options, for example --window 1600x1200. Online play is not built yet.
 
 The two script mods
 -------------------
-The mods folder holds our own two mods. They go into a mod profile, not into the game folder.
+Our own two mods are part of the program. Every mod profile plays with them; the plain game stays
+as it is. "./rs3 mods list" shows the names of the mod profiles that setup made for you.
 
-SmartTarget adds order menus, team pages and smart commands. For the plain game, make a new
-profile with it ("smart" is just a name you choose), then start that profile:
+SmartTarget adds order menus, team pages and smart commands. To have it in the plain game, make a
+new profile from the package in the mods folder ("smart" is just a name you choose), then start
+that profile:
 
     ./rs3 mods smart-target vanilla mods/SmartTarget.u --as smart
     ./rs3 play --profile smart
 
-If setup made mod profiles for you, "./rs3 mods list" shows their names. To add SmartTarget to
-one of them:
-
-    ./rs3 mods smart-target <profile> mods/SmartTarget.u
-
 ECTFix repairs the squad AI of Elite Counter-Terror (its Supply Drops build, which the Community
-Edition pack's "overhaul" profile runs). It is of no use without that mod:
+Edition pack's "overhaul" profile runs). It is used only with that mod.
 
-    ./rs3 mods ect-fix overhaul mods/ECTFix.u
+To play without the two mods, put this line in settings.toml (see the next part):
+
+    squad_orders = off
 
 Saves and settings
 ------------------

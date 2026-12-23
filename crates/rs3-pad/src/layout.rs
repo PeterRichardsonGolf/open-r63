@@ -260,12 +260,17 @@ pub const AIM_KEY: Key = Key::F4;
 
 /// The key the launcher binds to `SmartTeamRose` (the smart-target mod's team rose on its own
 /// key, for the pad's team-orders button): key down opens the game's team rose for whatever is
-/// under the crosshair, key up fires the highlighted entry.
-pub const TEAM_ROSE_KEY: Key = Key::F7;
+/// under the crosshair, key up fires the highlighted entry. Not F7: the Community Edition's tuning
+/// panel opens on it ([`RAW_READ_KEYS`]).
+pub const TEAM_ROSE_KEY: Key = Key::SingleQuote;
+/// The default before that, for a profile where the player uses [`TEAM_ROSE_KEY`] for something else.
+pub const OLD_TEAM_ROSE_KEY: Key = Key::F7;
 
 /// The key the launcher binds to `SmartGunRose` (the weapon rose): key down opens it, key up
-/// fires the highlighted entry.
-pub const GUN_ROSE_KEY: Key = Key::F8;
+/// fires the highlighted entry. Not F8: the Community Edition's sight alignment editor opens on it.
+pub const GUN_ROSE_KEY: Key = Key::GreyStar;
+/// The default before that, as [`OLD_TEAM_ROSE_KEY`].
+pub const OLD_GUN_ROSE_KEY: Key = Key::F8;
 
 /// The key the launcher binds to `SmartGearRose` (the equipment rose: primary, secondary and the
 /// two gadgets, labelled with what the operator carries). Pad Y hold.
@@ -274,11 +279,6 @@ pub const GEAR_ROSE_KEY: Key = Key::NumPad0;
 /// The key the launcher binds to `SmartRoseCancel`: closes any of the mod's open roses with no
 /// action (the pad's B).
 pub const ROSE_CANCEL_KEY: Key = Key::F9;
-
-/// The key the launcher binds to `SmartShiftHeld`: while it is held the mod keeps the team chips
-/// up. A keyboard key only; the pad does not hold it (there is no View shift layer).
-pub const SHIFT_HELD_KEY: Key = Key::NumPad2;
-pub const SHIFT_HELD_ACTION: &str = "SmartShiftHeld";
 
 /// The key the launcher binds to `SmartPadHint`: held while the pad has been used lately (the
 /// last [`PAD_HINT_SECS`]), so the mod's on-screen hints name pad inputs; released after, so they
@@ -397,6 +397,25 @@ impl Layout {
         l.pad_hint = bound(PAD_HINT_ACTION);
         l.smart_roe = bound(ROE_ACTION);
         l
+    }
+
+    /// Takes out what [`Layout::with_mods`] read for the smart-target mod: the profile still has its
+    /// keys, but the mod is not running.
+    pub fn clear_smart_target(&mut self) {
+        for slot in [
+            &mut self.rose,
+            &mut self.team_rose,
+            &mut self.gun_rose,
+            &mut self.gear_rose,
+            &mut self.rose_cancel,
+            &mut self.smart_command,
+            &mut self.smart_aim,
+            &mut self.cant,
+            &mut self.pad_hint,
+            &mut self.smart_roe,
+        ] {
+            *slot = None;
+        }
     }
 
     /// With AdvancedCommands as the console: the lower grips send its member switch
@@ -601,9 +620,11 @@ pub const ROSE_PLACEHOLDER_KEY: Key = GO_ROSE_KEY;
 /// `I`: Weapon Inspect (R6ModernHandling). `H`: R6CinematicObserver. `1`, `5`, `Space`, `NumPad1`,
 /// `NumPad5`: the Intel and wire-defusal desktop tasks. `Minus`, `GreyMinus`: R6MenuSong. `F10`:
 /// R6SupplyHub. `Tilde`: the final kill cam. `Tab`: R6Terrorism. `Slash`: Modern Handling's
-/// point-aim key (`WeaponCantKey`, configurable).
-pub const RAW_READ_KEYS: [&str; 12] = [
-    "I", "H", "1", "5", "Space", "NumPad1", "NumPad5", "Minus", "GreyMinus", "F10", "Tilde", "Tab",
+/// point-aim key (`WeaponCantKey`, configurable). `F7`: Modern Handling's tuning panel. `F8`: the
+/// sight alignment editor, with a gun that has one. The whole list, with the keys read only inside a
+/// panel or by a mod's own game mode, is in `docs/re/keys-in-use.md`.
+pub const RAW_READ_KEYS: [&str; 14] = [
+    "I", "H", "1", "5", "Space", "NumPad1", "NumPad5", "Minus", "GreyMinus", "F10", "Tilde", "Tab", "F7", "F8",
 ];
 
 /// Spare keys the launcher binds to those actions in the overlay's profile when the profile's
@@ -835,7 +856,7 @@ mod tests {
         assert!(RAW_READ_KEYS.contains(&"F10"));
         // And the keys are all distinct.
         let mut all: Vec<&str> = OUTER_KEYS.iter().map(|k| k.ini_name()).collect();
-        all.extend([GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, POINT_AIM_KEY, ROE_KEY, SHIFT_HELD_KEY, PAD_HINT_KEY].map(|k| k.ini_name()));
+        all.extend([GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, POINT_AIM_KEY, ROE_KEY, PAD_HINT_KEY].map(|k| k.ini_name()));
         let n = all.len();
         all.sort_unstable();
         all.dedup();

@@ -94,6 +94,43 @@ pub fn seed_move_binding(game: &Path, layers: &[PathBuf], overlay: &Path, from: 
     Ok(true)
 }
 
+/// Gives `key` in `[Engine.Input]` its game action `to` back where it still holds `from`, an action of
+/// ours. `None` when it holds anything else. Line endings are kept.
+fn give_back(text: &str, key: &str, from: &str, to: &str) -> Option<String> {
+    let mut inside = false;
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len());
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            inside = line.eq_ignore_ascii_case("[Engine.Input]");
+        }
+        let held = line
+            .split_once('=')
+            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case(from));
+        if inside && held {
+            changed = true;
+            out.push_str(&format!("{key}={to}{}", &raw[raw.trim_end_matches(['\r', '\n']).len()..]));
+        } else {
+            out.push_str(raw);
+        }
+    }
+    changed.then_some(out)
+}
+
+/// [`give_back`] on the overlay's profile, when there is one. True when it changed.
+pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
+    let file = overlay.join("Save").join("Profiles").join("user.ini");
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some(new) = give_back(&String::from_utf8_lossy(&bytes), key, from, to) else { return Ok(false) };
+    std::fs::write(file, new)?;
+    Ok(true)
+}
+
 /// Raises the integer option `key` in `[section]` to at least `min`. `None` when it is already
 /// there or higher, or the section or key is missing. Line endings are kept.
 pub fn raise_int(text: &str, section: &str, key: &str, min: u8) -> Option<String> {

@@ -33,6 +33,8 @@ pub const TEAM_ROSE_ALIAS: &str = "SmartTeamRose";
 pub const COMMAND_ALIAS: &str = "SmartCommand";
 /// The aim sample an LB tap sends first, bound to [`rs3_pad::layout::AIM_KEY`].
 pub const AIM_ALIAS: &str = rs3_pad::layout::SMART_AIM_ACTION;
+/// What the game binds to the aim key: a multiplayer drawing tool. The key is ours while the layer is on.
+pub const AIM_KEY_STOCK: &str = "DrawingTool";
 /// The weapon rose alias, bound to [`rs3_pad::layout::GUN_ROSE_KEY`].
 pub const GUN_ROSE_ALIAS: &str = "SmartGunRose";
 /// The point-aim toggle's alias (`TogglePointAim` in the gun rose), bound to its own key.
@@ -41,10 +43,8 @@ pub const POINT_AIM_ALIAS: &str = rs3_pad::layout::POINT_AIM_ACTION;
 pub const GEAR_ROSE_ALIAS: &str = "SmartGearRose";
 /// Closes any open mod rose, bound to [`rs3_pad::layout::ROSE_CANCEL_KEY`].
 pub const ROSE_CANCEL_ALIAS: &str = "SmartRoseCancel";
-/// Held while View is down past the legend time (and by a keyboard player who wants the legend).
 /// Held while the pad is in use (the mod's hints name pad inputs then).
 pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
-pub const SHIFT_HELD_ALIAS: &str = rs3_pad::layout::SHIFT_HELD_ACTION;
 /// The mod's ROE cycle (with a caption), bound to [`rs3_pad::layout::ROE_KEY`]: the pad's D-pad up
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
@@ -95,6 +95,40 @@ pub fn with_desc_package(text: &str) -> Option<String> {
     let a = with_list_entry(text, "Engine.R6Mod", "m_aDescriptionPackage", DESC_PACKAGE);
     let t = a.as_deref().unwrap_or(text);
     with_list_entry(t, "Engine.R6Mod", "m_ALocFile", DESC_PACKAGE).or(a)
+}
+
+/// Undoes [`with_server_actor`] and [`with_desc_package`]: what an earlier start with the layer left
+/// in the overlay's `.mod`. `None` when none of our entries is there.
+pub fn without_mod_entries(text: &str) -> Option<String> {
+    let ours = [
+        ("Engine.GameEngine", "ServerActors", ACTOR),
+        ("Engine.R6Mod", "m_aDescriptionPackage", DESC_PACKAGE),
+        ("Engine.R6Mod", "m_ALocFile", DESC_PACKAGE),
+    ];
+    let mut section = "";
+    let mut out = String::with_capacity(text.len());
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim();
+        }
+        let is_ours = line.split_once('=').is_some_and(|(k, v)| {
+            ours.iter().any(|(s, key, value)| {
+                section.eq_ignore_ascii_case(s) && k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case(value)
+            })
+        });
+        if !is_ours {
+            out.push_str(raw);
+        }
+    }
+    (out.len() != text.len()).then_some(out)
+}
+
+/// Undoes [`with_root`]: `InGameSingleRoot` points at the game's own root again. `None` when it does
+/// not point at ours.
+pub fn without_root(text: &str) -> Option<String> {
+    (with_root(text) == Ok(None))
+        .then(|| crate::profile_ini::with_ini_value(text, DEFINES_SECTION, DEFINES_KEY, VANILLA_ROOT))
 }
 
 /// Adds `key=value` to `[section]` of an ini text, after the section's last non-blank line (a new
@@ -169,6 +203,28 @@ pub fn with_root(text: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// Writes the layer's files: the compiled package, its own strings (read with
+/// `Localize(..., "SmartTarget")`; without them an older copy is removed) and the marker, last.
+pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> std::io::Result<()> {
+    use crate::builtin_layers::replace_file;
+    let layer = data.join("mods").join(LAYER);
+    let system = layer.join("system");
+    std::fs::create_dir_all(&system)?;
+    replace_file(&system.join("SmartTarget.u"), package)?;
+    let layer_int = system.join("SmartTarget.int");
+    match int {
+        Some(int) => replace_file(&layer_int, int)?,
+        None => match std::fs::remove_file(&layer_int) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
+    }
+    replace_file(
+        &layer.join(MARKER_FILE),
+        b"smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n",
+    )
+}
+
 /// Installs the layer from a compiled package and adds it to a profile. `base` is the profile
 /// to start from (`vanilla` is built in and cannot hold layers, so it needs `as_name`); the
 /// result is saved as `as_name`, else over `base`. Returns the profile written.
@@ -193,25 +249,14 @@ pub fn install(
     let mut profile = ModProfile::load(data, base)?;
     let layer = data.join("mods").join(LAYER);
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());
-    std::fs::create_dir_all(layer.join("system")).map_err(io)?;
-    std::fs::copy(package, layer.join("system").join("SmartTarget.u")).map_err(io)?;
-    // Our own strings (read with Localize(..., "SmartTarget")) ship as a sibling .int, matched in
-    // any case like the package. Without one, an older install's copy is removed.
-    let layer_int = layer.join("system").join("SmartTarget.int");
+    // Our own strings ship as a sibling .int, matched in any case like the package.
     let dir = package.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let sibling = std::fs::read_dir(dir).map_err(io)?.flatten().map(|e| e.path()).find(|p| {
         p.is_file() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SmartTarget.int"))
     });
-    match sibling {
-        Some(int) => {
-            std::fs::copy(&int, &layer_int).map_err(io)?;
-        }
-        None => match std::fs::remove_file(&layer_int) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
-            _ => {}
-        },
-    }
-    std::fs::write(layer.join(MARKER_FILE), "smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n").map_err(io)?;
+    let int = sibling.map(std::fs::read).transpose().map_err(io)?;
+    write_layer(data, &std::fs::read(package).map_err(io)?, int.as_deref()).map_err(io)?;
+    crate::builtin_layers::stamp_installed(data, LAYER).map_err(io)?;
     profile.name = name.to_string();
     if !profile.layers.iter().any(|l| l == LAYER) {
         profile.layers.push(LAYER.to_string());
@@ -244,6 +289,19 @@ mod tests {
         let half = "[Engine.R6Mod]\nm_ALocFile=smarttarget\n";
         assert_eq!(with_desc_package(half).unwrap(), "[Engine.R6Mod]\nm_ALocFile=smarttarget\nm_aDescriptionPackage=SmartTarget\n");
         assert_eq!(with_list_entry("[A]\nk=v\n", "A", "k", "V"), None);
+    }
+
+    #[test]
+    fn the_mod_and_root_entries_come_out_again() {
+        let t = "[Engine.R6Mod]\r\nm_aDescriptionPackage=R6Description\r\n\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n";
+        let on = with_server_actor(&with_desc_package(t).unwrap()).unwrap();
+        assert_eq!(without_mod_entries(&on).as_deref(), Some(t));
+        assert_eq!(without_mod_entries(t), None);
+        assert_eq!(without_mod_entries("[Other]\nServerActors=SmartTarget.SmartTargetActor\n"), None);
+        let d = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n";
+        assert_eq!(without_root(&with_root(d).unwrap().unwrap()).as_deref(), Some(d));
+        assert_eq!(without_root(d), None);
+        assert_eq!(without_root(&d.replace(VANILLA_ROOT, "Other.Root")), None, "another mod's");
     }
 
     fn tmp(tag: &str) -> PathBuf {
@@ -300,7 +358,7 @@ mod tests {
         let d = tmp("install");
         let pkg = d.join("SmartTarget.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), made_by_setup: false }
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }
             .save(&d)
             .unwrap();
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");

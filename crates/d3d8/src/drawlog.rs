@@ -299,6 +299,9 @@ fn draw_json(i: usize, n: usize, f: &Frame) -> serde_json::Value {
         "bound_mask": d.state.bound, "lights": d.state.light_kinds(), "ps": d.state.ps.is_some(),
         "projection": d.projection,
     });
+    if d.state.cube != 0 {
+        v["cube_mask"] = d.state.cube.into();
+    }
     if let Some(c) = &d.cached {
         v["cached"] = serde_json::json!({
             "vertex_buffer": c.vertices, "index_buffer": c.indices, "first_index": c.first_index,

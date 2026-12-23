@@ -63,7 +63,7 @@ pub const NAMES_RVA: u32 = 0x15_77f0;
 const MAX_OBJECTS: u32 = 1 << 20;
 const MAX_SUPERS: usize = 64;
 const MAX_FIELDS: usize = 4096;
-const MAX_TEXT: u32 = 1024;
+pub(super) const MAX_TEXT: u32 = 1024;
 
 /// A property's type, from its property class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,11 @@ pub struct Prop {
     pub kind: PropKind,
     /// The bool's bit (0 for other kinds).
     pub bitmask: u32,
+}
+
+/// `X` of a class name `Default__X`, which means the defaults of class X.
+pub(super) fn default_of(class: &str) -> Option<&str> {
+    class.get(..9).filter(|p| p.eq_ignore_ascii_case("Default__")).map(|_| &class[9..]).filter(|n| !n.is_empty())
 }
 
 /// How names are looked up.
@@ -140,6 +145,9 @@ pub struct Reflect {
     chains: RefCell<U32Map<(u32, u32, String)>>,
     /// Names resolved so far ([`Reflect::name`] calls), for the tests.
     name_lookups: Cell<u64>,
+    /// Passes over the object table ([`Reflect::objects_of_classes`]).
+    #[cfg(test)]
+    pub(crate) scans: Cell<u64>,
 }
 
 /// A map keyed by guest address, with [`U32Hash`].
@@ -206,6 +214,8 @@ impl Reflect {
             delete_me: RefCell::default(),
             chains: RefCell::default(),
             name_lookups: Cell::new(0),
+            #[cfg(test)]
+            scans: Cell::new(0),
         };
         r.check(m)?;
         Ok(r)
@@ -374,10 +384,18 @@ impl Reflect {
         hits
     }
 
-    /// One scan for several class names: (which name, object, class) for each live object.
+    /// One scan for several class names: (which name, object, class) for each live object of the
+    /// class or a subclass. A name `Default__X` gives the class object X itself (not its
+    /// subclasses), whose values are in its [`Reflect::class_defaults`].
     pub fn objects_of_classes(&self, m: &mut Machine, class_names: &[&str]) -> Vec<(usize, u32, u32)> {
+        #[cfg(test)]
+        self.scans.set(self.scans.get() + 1);
         let Some((data, count)) = self.table(m) else { return Vec::new() };
         let wanted: Vec<String> = class_names.iter().map(|n| n.to_ascii_lowercase()).collect();
+        let defaults: Vec<(usize, &str)> =
+            wanted.iter().enumerate().filter_map(|(k, n)| Some((k, default_of(n)?))).collect();
+        // The class of class objects, looked at only for `defaults`.
+        let mut class_class = 0;
         let mut verdicts = U32Map::<Vec<usize>>::default();
         // The table in one read (it is one allocation); entry by entry if that fails.
         let mut table = vec![0u8; 4 * count as usize];
@@ -394,6 +412,16 @@ impl Reflect {
             let Some(class) = self.u32(m, obj.wrapping_add(layout::OBJ_CLASS)).filter(|&c| c != 0) else { continue };
             if let std::collections::hash_map::Entry::Vacant(e) = verdicts.entry(class) {
                 e.insert(self.class_matches(m, class, &wanted));
+                if !defaults.is_empty() && self.class_own_name(m, class, &mut 0).as_deref() == Some("class") {
+                    class_class = class;
+                }
+            }
+            if class == class_class
+                && let Some(name) = self.class_own_name(m, obj, &mut 0)
+                && let Some(&(k, _)) = defaults.iter().find(|(_, n)| *n == name)
+                && self.is_alive(m, obj, class)
+            {
+                out.push((k, obj, class));
             }
             let hits = &verdicts[&class];
             if hits.is_empty() || !self.is_alive(m, obj, class) {
@@ -1272,6 +1300,17 @@ mod tests {
         w.set(derived + layout::OBJ_NAME, other);
         assert!(r.objects_of_class(&mut w.m, "Derived").is_empty());
         assert_eq!(r.objects_of_class(&mut w.m, "Other"), vec![(a, derived)]);
+    }
+
+    #[test]
+    fn a_default_name_finds_the_class_object_itself() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let (a, base, derived) = (w.a, w.base, w.derived);
+        let class_class = r.class_of(&w.m, base).unwrap();
+        let found = r.objects_of_classes(&mut w.m, &["Derived", "default__Base", "Default__Missing"]);
+        assert_eq!(found.len(), 2, "not the subclass: {found:?}");
+        assert!(found.contains(&(0, a, derived)) && found.contains(&(1, base, class_class)), "{found:?}");
     }
 
     #[test]
