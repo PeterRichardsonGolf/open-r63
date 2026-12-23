@@ -355,20 +355,24 @@ fn refuse_place(data: &Path, part: Option<&str>, what: &str, folder: &Path) -> S
     }
 }
 
-/// Refuses an overlay that is the game folder, or in one: its files would be written there.
+/// Refuses an overlay that is the game folder, or in one: its files would be written there. The same
+/// for the folder of its key binds, which a start writes and which may be a link.
 pub fn guard_overlay(overlay: &Path, game: &Path) -> Result<(), String> {
-    let inside = canonical_lenient(overlay).starts_with(canonical_lenient(game));
-    match inside
-        .then(|| game.to_path_buf())
-        .or_else(|| game_around(overlay))
-    {
-        Some(game) => Err(format!(
-            "The overlay {} is inside the game folder {}, and Open-R63 never writes there.",
-            overlay.display(),
-            game.display()
-        )),
-        None => Ok(()),
+    let binds = overlay.join("Save").join("Profiles");
+    for (what, at) in [("overlay", overlay), ("overlay's folder", &binds)] {
+        let inside = canonical_lenient(at).starts_with(canonical_lenient(game));
+        let around = inside
+            .then(|| game.to_path_buf())
+            .or_else(|| game_around(at));
+        if let Some(game) = around {
+            return Err(format!(
+                "The {what} {} is inside the game folder {}, and Open-R63 never writes there.",
+                at.display(),
+                game.display()
+            ));
+        }
     }
+    Ok(())
 }
 
 /// The game folder (stock, or a pack's) that `dir` is, or that it is or would be inside, whether
@@ -1990,6 +1994,36 @@ mod tests {
         let e = part(&f, Part::Folder, &mut |_| last.exists()).unwrap_err();
         assert!(e.stopped, "{e}");
         assert_eq!(mod_files(&f.data), before);
+    }
+
+    /// It would make a layer of the player's look like a folder of ours.
+    #[test]
+    fn a_refresh_never_takes_a_file_with_the_name_of_ours() {
+        let f = to_refresh();
+        for file in [
+            ".open-r63-staging",
+            "Mods/.open-r63-staging",
+            "Mods/Zombies/.Open-R63-Staging",
+        ] {
+            write(&f.game, file, b"");
+        }
+        part(&f, Part::Folder, &mut |_| false).unwrap();
+        assert_eq!(
+            read(
+                f.data
+                    .join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")
+            ),
+            "ZOMBIES"
+        );
+        let found: Vec<_> = tree(&f.data, false)
+            .into_iter()
+            .filter(|e| {
+                format!("{e:?}")
+                    .to_lowercase()
+                    .contains(".open-r63-staging")
+            })
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Windows reads `campaign.` and `campaign` as one name, and earlier versions made the first.

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use ue_package::PackageSummary;
 
+use crate::launcher::staging::has_mark;
+
 /// What tells a file from another version of it: its size and, for a package, the GUID in its
 /// header.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -391,6 +393,10 @@ fn copy_dir(
         let src = item.path();
         let meta = std::fs::symlink_metadata(&src)?;
         let name = item.file_name();
+        if meta.is_file() && has_mark(Path::new(&name)) {
+            // The launcher's own, nobody's save.
+            continue;
+        }
         let dst = child_ci(to, &name).unwrap_or_else(|| to.join(&name));
         let there = std::fs::symlink_metadata(&dst).ok();
         if meta.is_dir() {

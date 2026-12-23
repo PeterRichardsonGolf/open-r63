@@ -471,14 +471,17 @@ fn resolve_overlay(
             if name != "vanilla" {
                 guard_place(data)?;
             }
+            // Diagnostic runs keep the profile's layers but never the player's overlay.
+            let overlay = match headless_run_dir {
+                None => p.overlay_dir(data),
+                Some(_) if name == "vanilla" => fallback(),
+                Some(run) => run.join("overlays").join(name),
+            };
+            guard_overlay(&overlay, game)?;
             let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
-            if let Some(run) = headless_run_dir {
-                // Diagnostic runs keep the profile's layers but never the player's overlay.
-                let overlay =
-                    if name == "vanilla" { fallback() } else { run.join("overlays").join(name) };
+            if headless_run_dir.is_some() {
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
-            guard_overlay(&p.overlay_dir(data), game)?;
             let r = p.resolve_with(data, layers)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
@@ -833,6 +836,10 @@ mod tests {
             ("mods", "Mods"),
             ("overlays", "Mods"),
             ("overlays/sd", "Save"),
+            ("overlays/sd/Save", "Save"),
+            ("overlays/sd/Save/Profiles", "Save"),
+            ("run/overlays/sd", "Save"),
+            ("run/overlays/sd/Save/Profiles", "Save"),
         ] {
             let d = tempfile::tempdir().unwrap();
             let (game, data) = (d.path().join("game"), d.path().join("data"));
@@ -856,7 +863,9 @@ mod tests {
             }
             .save(&data)
             .unwrap();
-            let e = resolve_overlay(Some("sd"), None, &data, &game, true, None, || "dflt".into());
+            let run = data.join("run");
+            let run = link.starts_with("run/").then_some(&*run);
+            let e = resolve_overlay(Some("sd"), None, &data, &game, true, run, || "dflt".into());
             assert!(
                 e.as_ref().is_err_and(|e| e.contains("never writes there")),
                 "{link}: {e:?}"
@@ -867,6 +876,8 @@ mod tests {
                 (1, 0, 0),
                 "{link}"
             );
+            let layers = std::fs::read_dir(data.join("mods")).unwrap().count();
+            assert_eq!(layers, 1, "{link}: our own layers are not written");
         }
     }
 

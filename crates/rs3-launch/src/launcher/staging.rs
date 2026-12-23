@@ -9,6 +9,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::profiles::same_name;
+
 const MARK: &str = ".open-r63-staging";
 
 /// Such a folder. It is deleted when this is dropped, unless it was published or is kept.
@@ -142,13 +144,22 @@ pub(crate) fn delete(dir: &Path) -> io::Result<()> {
     std::fs::remove_dir(dir)
 }
 
-/// Deletes a folder that this very run made and published, after an error.
+/// Our file's name is in the path, as some system reads it. Such a file is never a mod's, so no copy
+/// of mod files takes it along.
+pub(crate) fn has_mark(path: &Path) -> bool {
+    path.iter().any(|n| same_name(&n.to_string_lossy(), MARK))
+}
+
+/// Deletes a folder that this very run made and published, after an error. One that cannot be
+/// marked and moved out of use stays as it is.
 pub(crate) fn take_back(dir: &Path) {
     match Staging::retire(dir) {
         Ok(gone) => drop(gone),
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        // Without its name: that is the player's.
+        Err(e) => super::log::say(format_args!(
+            "[launcher] a folder that is not needed any more cannot be deleted and stays: {}",
+            e.kind()
+        )),
     }
 }
 
@@ -191,6 +202,17 @@ mod tests {
         assert_eq!(names, ["a.u"]);
         take_back(&to);
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    /// Something of the player's has the name of our file, so the folder cannot be marked.
+    #[test]
+    fn a_folder_that_cannot_be_retired_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("x");
+        fs::create_dir_all(dir.join(MARK)).unwrap();
+        fs::write(dir.join("a.u"), "a").unwrap();
+        take_back(&dir);
+        assert!(dir.join("a.u").is_file());
     }
 
     #[cfg(unix)]

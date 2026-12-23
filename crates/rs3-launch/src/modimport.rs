@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::builtin_layers::is_built_in;
 use crate::launcher::profiles::{SourceRecord, check_name, same_name};
-use crate::launcher::staging::{Staging, take_back};
+use crate::launcher::staging::{Staging, has_mark, take_back};
 use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
@@ -216,10 +216,13 @@ fn system_package(key: &str) -> Option<String> {
     (dir == "system" && !name.contains('/')).then(|| name.to_string())
 }
 
-/// A file an import never copies: programs, ASI plugins, backups, logs and proxy DLLs.
+/// A file an import never copies: programs, ASI plugins, backups, logs and proxy DLLs, and one with
+/// the name of the launcher's own file.
 pub(crate) fn ext_skipped(rel: &Path) -> bool {
     let ext = lower_ext(rel);
-    NEVER_COPIED.contains(&ext.as_str()) || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
+    has_mark(rel)
+        || NEVER_COPIED.contains(&ext.as_str())
+        || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
 }
 
 /// A game ini (`key`, a player-written path) at `abs` whose mod keys (package paths, mods) differ

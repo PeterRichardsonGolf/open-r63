@@ -202,12 +202,42 @@ fn settle(data: &Path) {
 }
 
 /// The folders of ours that a run which was cut short left behind. Under the game lock, and with no
-/// [`REFRESHING`] any more, nothing needs them.
+/// [`REFRESHING`] any more, only a profile that the player made with one of them needs it: that one
+/// stays. All in `mods` and `overlays` stay when a profile cannot be read.
 fn leftovers(data: &Path) -> Vec<PathBuf> {
-    let holding = holding(data).ok();
-    let folders = [data.join("mods"), data.join("overlays")];
-    let all = folders.into_iter().chain(holding);
-    all.flat_map(|dir| staging::left_in(&dir)).collect()
+    let [mods, overlays] = LEFT_IN.map(|dir| staging::left_in(&data.join(dir)));
+    let mut out = holding(data).map_or_else(|_| Vec::new(), |dir| staging::left_in(&dir));
+    if mods.is_empty() && overlays.is_empty() {
+        return out;
+    }
+    match layers_named_anywhere(data) {
+        Ok(layers) => {
+            let profiles = ModProfile::list(data);
+            out.extend(mods.into_iter().filter(|d| !is_used(d, &layers)));
+            out.extend(overlays.into_iter().filter(|d| !is_used(d, &profiles)));
+        }
+        Err(file) => super::log::say(format_args!(
+            "[launcher] what an earlier run left in {} stays, because this file cannot be read: {}",
+            LEFT_IN.join(" and "),
+            file.display()
+        )),
+    }
+    out
+}
+
+/// Where a run that was cut short leaves folders, beside [`HOLDING`].
+const LEFT_IN: [&str; 2] = ["mods", "overlays"];
+
+/// One of these names, of folders beside `dir`, is `dir` or a link that leads to it or into it.
+fn is_used(dir: &Path, names: &[String]) -> bool {
+    let (beside, real) = (dir.parent().unwrap_or(dir), canonical(dir));
+    names.iter().any(|n| {
+        let leads_to = layer_dir(beside, n).and_then(|p| canonical(&p));
+        same_name(n, &file_name(dir))
+            || leads_to
+                .zip(real.as_ref())
+                .is_some_and(|(p, real)| p.starts_with(real))
+    })
 }
 
 /// The layers of all profiles, the removed ones too. An error is the file that cannot be read: its
@@ -1154,7 +1184,9 @@ pub fn purge_old(data: &Path, now: SystemTime) {
 pub fn start_purge(data: &Path, now: SystemTime) -> Option<Purge> {
     let nothing = !real_dir(&data.join(HOLDING))
         && ![RENAMING, REFRESHING].iter().any(|f| exists(&data.join(f)))
-        && leftovers(data).is_empty();
+        && LEFT_IN
+            .iter()
+            .all(|dir| staging::left_in(&data.join(dir)).is_empty());
     if nothing {
         return None;
     }
@@ -1491,7 +1523,11 @@ impl SourceRecord {
     }
 
     fn read(mods: &Path, name: &str) -> Option<Self> {
-        read_json(&Self::path(mods, name))
+        let mut record: Self = read_json(&Self::path(mods, name))?;
+        record
+            .files
+            .retain(|f| !staging::has_mark(Path::new(&f.path)));
+        Some(record)
     }
 
     pub(crate) fn write(&self, mods: &Path, name: &str) -> std::io::Result<()> {
@@ -3477,6 +3513,36 @@ mod tests {
         assert!(d.path().join("elsewhere/.z.importing/a.txt").exists());
     }
 
+    /// The player kept a half-made copy with our file in it and plays with it.
+    #[test]
+    fn a_folder_of_ours_that_a_profile_uses_stays() {
+        let d = two_profiles();
+        let data = d.path();
+        let mut used = vec![
+            left_by_us(data.join("mods"), ".my-layer"),
+            left_by_us(data.join("mods"), ".removed"),
+            left_by_us(data.join("overlays"), ".my"),
+        ];
+        profile(".my", &["base", ".My-Layer"]).save(data).unwrap();
+        profile("gone", &["base", ".removed"]).save(data).unwrap();
+        profile("too", &["base", ".removed"]).save(data).unwrap();
+        #[cfg(unix)]
+        {
+            used.push(left_by_us(data.join("mods"), ".behind"));
+            std::os::unix::fs::symlink(".behind", data.join("mods/link")).unwrap();
+            profile("linked", &["link"]).save(data).unwrap();
+        }
+        let unused = left_by_us(data.join("mods"), ".x.importing");
+        remove(data, "gone", false, at_day(0)).unwrap();
+        assert!(!unused.exists(), "a change cleans up too");
+        let unused = left_by_us(data.join("mods"), ".x.importing");
+        purge_old(data, at_day(0));
+        assert!(!unused.exists());
+        for dir in used.drain(..) {
+            assert!(dir.join("Maps/a.rsm").exists(), "{}", dir.display());
+        }
+    }
+
     /// Whatever its name is, and also when no profile has it.
     #[test]
     fn a_folder_that_the_launcher_did_not_make_stays() {
@@ -4685,7 +4751,7 @@ mod tests {
             put(data, broken, "{");
             let ours = left_by_us(data.join("mods"), ".x.importing");
             purge_old(data, at_day(30));
-            assert!(!ours.exists(), "nobody can need it");
+            assert!(ours.exists(), "that profile may use it");
             assert_eq!(blocked_by(data, at_day(30)), None, "nothing is due yet");
             purge_old(data, at_day(31));
             assert_eq!(removed(data).len(), 1);
@@ -4693,8 +4759,60 @@ mod tests {
             fs::remove_file(data.join(broken)).unwrap();
             assert_eq!(blocked_by(data, at_day(31)), None);
             purge_old(data, at_day(31));
-            assert!(removed(data).is_empty());
+            assert!(removed(data).is_empty() && !ours.exists());
         }
+    }
+
+    // ---- the name of our file
+
+    /// A pack that was made of a half-made copy: our file is no mod file, whatever its case, and
+    /// a folder of that name would be in its way.
+    #[test]
+    fn an_import_and_a_repair_never_take_a_file_with_the_name_of_ours() {
+        let f = packs();
+        for file in [
+            ".open-r63-staging",
+            "Maps/.Open-R63-Staging",
+            "Mods/Zombies/System/.open-r63-staging",
+            "Mods/Merc/.OPEN-R63-STAGING/a.u",
+            "Mods/NoMod/.open-r63-staging",
+            "Save/Plan/.open-r63-staging",
+        ] {
+            put(&f.pack, file, "");
+        }
+        put(&f.pack, "Maps/a.rsm", "map");
+        let ect = f.pack.with_file_name("ect");
+        let files = ect.join("StandaloneFiles/VanillaVersion");
+        put(&files, "System/ECT_Main.u", "ect");
+        put(&files, ".open-r63-staging", "");
+        import_choosing(
+            plan_import(&f.pack, &f.game, Some(&ect)).unwrap(),
+            &f.data,
+            &not_asked,
+        )
+        .unwrap();
+        let ours = |t: BTreeMap<PathBuf, Option<Vec<u8>>>| -> Vec<PathBuf> {
+            let found = |p: &PathBuf| {
+                p.to_string_lossy()
+                    .to_lowercase()
+                    .contains(".open-r63-staging")
+            };
+            t.into_keys().filter(found).collect()
+        };
+        assert_eq!(ours(tree(&f.data)), [PathBuf::new(); 0]);
+        assert!(f.data.join("mods/ce-base/Maps/a.rsm").exists());
+        // An earlier version could write it down.
+        let mods = f.data.join("mods");
+        let mut record = SourceRecord::read(&mods, "ce-base").unwrap();
+        record.files.push(SourceFile {
+            path: ".open-r63-staging".into(),
+            from: None,
+            id: FileId::read(&f.pack.join(".open-r63-staging")).unwrap(),
+        });
+        record.write(&mods, "ce-base").unwrap();
+        assert!(damaged(&f.data, "zombies").unwrap().is_empty());
+        repair(&f.data, "zombies").unwrap();
+        assert_eq!(ours(tree(&f.data)), [PathBuf::new(); 0]);
     }
 
     // ---- stop, up to the replacement
