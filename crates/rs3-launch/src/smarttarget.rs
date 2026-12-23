@@ -20,6 +20,8 @@ use crate::modprofile::{ModProfile, valid_name};
 pub const LAYER: &str = "smart-target";
 /// A layer with this file at its root is a smart-target layer.
 pub const MARKER_FILE: &str = "rs3-smart-target.txt";
+pub(crate) const MARKER_TEXT: &[u8] =
+    b"smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n";
 /// The section and key in the menu class defines file.
 pub const DEFINES_SECTION: &str = "UWindow.UWindowMenuClassDefines";
 pub const DEFINES_KEY: &str = "InGameSingleRoot";
@@ -219,10 +221,7 @@ pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> st
             _ => {}
         },
     }
-    replace_file(
-        &layer.join(MARKER_FILE),
-        b"smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n",
-    )
+    replace_file(&layer.join(MARKER_FILE), MARKER_TEXT)
 }
 
 /// Installs the layer from a compiled package and adds it to a profile. `base` is the profile

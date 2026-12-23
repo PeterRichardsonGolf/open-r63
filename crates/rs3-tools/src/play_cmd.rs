@@ -530,10 +530,14 @@ fn reseed_profile_ini(
     apply: bool,
 ) -> Result<Vec<String>, String> {
     use rs3_launch::builtin_layers;
-    if apply {
-        builtin_layers::play_layers(p, data, squad_orders)?;
-    }
-    let (layers, smart_target) = builtin_layers::preview_layers(p, data, squad_orders)?;
+    let (layers, smart_target) = if apply {
+        // What a start plays with, not what it would like to write: a layer may not be writable.
+        let layers = builtin_layers::play_layers(p, data, squad_orders)?;
+        let smart_target = rs3_launch::smarttarget::enabled(&layers);
+        (layers, smart_target)
+    } else {
+        builtin_layers::preview_layers(p, data, squad_orders)?
+    };
     reseed_ini_report(game, &layers, overlay, smart_target, apply)
 }
 
@@ -742,6 +746,28 @@ mod tests {
         let done = run(true);
         assert!(d.path().join("mods/smart-target/system/SmartTarget.u").is_file());
         assert_eq!(shown[..shown.len() - 1], done[..done.len() - 1], "the same diff");
+    }
+
+    /// `--apply` with a layer of ours that cannot be written: the file fits the start that follows, without it.
+    #[test]
+    fn a_reseed_uses_the_layers_a_start_has_not_those_it_would_like() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, layer, overlay) = (d.path().join("game"), d.path().join("mods/base"), d.path().join("ov"));
+        for dir in [&game, &layer] {
+            std::fs::create_dir_all(dir.join("system")).unwrap();
+        }
+        let ini = |console: &str| format!("[Engine.Engine]\nPlayerConsole={console}\n");
+        std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
+        std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
+        // A write that was cut short, with a plain file where its `system` folder goes.
+        let ours = d.path().join("mods/smart-target");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::write(ours.join("rs3-built-in.txt"), "version 0\n").unwrap();
+        std::fs::write(ours.join("system"), "in the way").unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        reseed_profile_ini(&p, d.path(), true, &game, &overlay, true).unwrap();
+        let text = std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap();
+        assert!(text.contains("PlayerConsole=AdvancedCommands.AdvancedConsole"), "{text}");
     }
 
     #[test]

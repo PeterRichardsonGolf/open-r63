@@ -15,6 +15,8 @@ use crate::modprofile::{ModProfile, valid_name};
 pub const LAYER: &str = "ect-fix";
 /// A layer with this file at its root is an ECT-fix layer.
 pub const MARKER_FILE: &str = "rs3-ect-fix.txt";
+pub(crate) const MARKER_TEXT: &[u8] =
+    b"ect-fix layer: the launcher points m_DefaultRainbowAI at ECTFix.ECTFixAI\n";
 /// The AI class ECT's Supply Drops `.mod` names, and the one the patch replaces it with.
 pub const ECT_AI: &str = "ECTPerformance.ECTOptimizedAI";
 pub const FIX_AI: &str = "ECTFix.ECTFixAI";
@@ -129,10 +131,7 @@ pub(crate) fn write_layer(data: &Path, package: &[u8]) -> std::io::Result<()> {
     if !ini.exists() {
         replace_file(&ini, INI_DEFAULT.as_bytes())?;
     }
-    replace_file(
-        &layer.join(MARKER_FILE),
-        b"ect-fix layer: the launcher points m_DefaultRainbowAI at ECTFix.ECTFixAI\n",
-    )
+    replace_file(&layer.join(MARKER_FILE), MARKER_TEXT)
 }
 
 /// Installs the layer from a compiled package and adds it to a profile (as

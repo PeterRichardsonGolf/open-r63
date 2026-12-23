@@ -8,9 +8,11 @@
 //!
 //! **Whose copy a layer is.** Each layer we write carries a stamp ([`STAMP_FILE`]) with the
 //! version and a fingerprint of every file as written. A later program replaces the files only
-//! while they still match the stamp, and only when its own version is higher. A layer from before
-//! stamps is ours when its files are byte for byte a release's ([`BuiltIn::released`]). Anything
-//! else is the player's own copy and stays as it is; deleting its folder brings ours back.
+//! while they still match the stamp, and only when its own version is higher. A file that is gone
+//! under our stamp is written again; a changed one is the player's, and a changed package makes the
+//! whole layer his. A layer from before stamps is ours when its files are byte for byte a release's
+//! ([`BuiltIn::released`]). Anything else is the player's own copy and stays as it is; deleting its
+//! folder brings ours back.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -42,6 +44,7 @@ struct BuiltIn {
     files: &'static [(&'static str, &'static [u8])],
     /// Fingerprints of `files`, in their order, for each release that had no stamps.
     released: &'static [&'static [u64]],
+    marker_text: &'static [u8],
     write: fn(&Path) -> io::Result<()>,
 }
 
@@ -58,6 +61,7 @@ const SMART_TARGET: BuiltIn = BuiltIn {
         // The same release from a clone that converted the `.int` to CRLF line endings.
         &[0x7255_df4b_1878_ecdc, 0xab08_6063_bf64_425a],
     ],
+    marker_text: smarttarget::MARKER_TEXT,
     write: |data| smarttarget::write_layer(data, SMART_TARGET_U, Some(SMART_TARGET_INT)),
 };
 
@@ -67,8 +71,14 @@ const ECT_FIX: BuiltIn = BuiltIn {
     package: "ECTFix.u",
     files: &[("ECTFix.u", ECT_FIX_U)],
     released: &[&[0x68e7_7894_467c_c0a0]],
+    marker_text: ectfix::MARKER_TEXT,
     write: |data| ectfix::write_layer(data, ECT_FIX_U),
 };
+
+/// Whether nothing is at `path`, not even a link to nothing.
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
 
 /// Writes `path` whole or not at all: another copy of the program may be reading it.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -80,6 +90,67 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+}
+
+/// `name` without the ending [`replace_file`] gives its temporary files, when it has one.
+fn temp_of(name: &str) -> Option<&str> {
+    let (target, pid) = name.strip_suffix(".new")?.rsplit_once('.')?;
+    (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).then_some(target)
+}
+
+/// Whether `rel`, a path in a layer folder, is a file our program writes there or its temporary file.
+fn is_our_file(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let rel = temp_of(&rel).unwrap_or(&rel);
+    let in_system = |f: &str| rel.eq_ignore_ascii_case(&format!("system/{f}"));
+    rel.eq_ignore_ascii_case(STAMP_FILE)
+        || in_system(ectfix::INI_FILE)
+        || [&SMART_TARGET, &ECT_FIX].iter().any(|b| {
+            rel.eq_ignore_ascii_case(b.marker) || b.files.iter().any(|(f, _)| in_system(f))
+        })
+}
+
+/// The first file under `folder` that `wanted` picks by its path from there. A link counts as a file: it is not
+/// followed. A folder that is not there holds none.
+fn find_file(folder: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Option<PathBuf>> {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(folder).unwrap_or(&path);
+            if wanted(&rel.to_string_lossy()) {
+                return Ok(Some(rel.to_path_buf()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A file of a layer against its fingerprint in the stamp.
+#[derive(Clone, Copy, PartialEq)]
+enum OnDisk {
+    Same,
+    Changed,
+    Missing,
+}
+
+/// What a start has to write of a layer.
+#[derive(PartialEq)]
+enum Due {
+    Nothing,
+    /// The whole layer: it is not there, was cut short, or is an older or incomplete one of ours.
+    All,
+    /// Only the files that are gone: the player changed another one.
+    Missing,
 }
 
 impl BuiltIn {
@@ -114,24 +185,85 @@ impl BuiltIn {
         self.on_disk_is(dir, &prints)
     }
 
-    /// Whether the layer is missing, or an older one of ours that nobody changed.
-    fn wants_writing(&self, dir: &Path) -> io::Result<bool> {
+    /// Where the layer's file `name` is, in whatever case the player wrote it.
+    fn on_disk_as(&self, dir: &Path, name: &str) -> Option<PathBuf> {
+        let file = dir.join("system").join(name);
+        if is_gone(&file) {
+            return find_ci(dir, &["system", name]);
+        }
+        Some(file)
+    }
+
+    /// Each file on disk against the stamp's fingerprints, in the order of `files`. A link to nothing is a file
+    /// that is there.
+    fn on_disk(&self, dir: &Path, written: &[Option<u64>]) -> Vec<OnDisk> {
+        let state = |(name, print): (&str, &Option<u64>)| {
+            let Some(file) = self.on_disk_as(dir, name) else {
+                return OnDisk::Missing;
+            };
+            match std::fs::read(&file) {
+                Ok(b) if Some(fingerprint(&b)) == *print => OnDisk::Same,
+                _ => OnDisk::Changed,
+            }
+        };
+        self.files
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(written)
+            .map(state)
+            .collect()
+    }
+
+    /// What a start has to write.
+    fn due(&self, dir: &Path) -> io::Result<Due> {
+        let text = match std::fs::read_to_string(dir.join(STAMP_FILE)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Not a layer yet: no folder, or what a first write left that was stopped before its stamp.
+                let empty = is_gone(&dir.join(STAMP_FILE))
+                    && find_file(dir, |f| !(temp_of(f).is_some() && is_our_file(f)))?.is_none();
+                let ours = empty
+                    || self.is_current(dir)
+                    || self.released.iter().any(|r| self.on_disk_is(dir, r));
+                return Ok(if ours { Due::All } else { Due::Nothing });
+            }
+            Err(e) => return Err(e),
+        };
+        let Some((version, written)) = self.read_stamp(&text) else {
+            return Ok(Due::Nothing);
+        };
+        if version == 0 {
+            return Ok(Due::All);
+        }
+        let files = self.on_disk(dir, &written);
+        // A newer program's layer, or the player's own build of the package.
+        if version > VERSION || files[0] == OnDisk::Changed {
+            return Ok(Due::Nothing);
+        }
+        let incomplete = files.contains(&OnDisk::Missing) || is_gone(&dir.join(self.marker));
+        Ok(match files.contains(&OnDisk::Changed) {
+            false if incomplete || version < VERSION => Due::All,
+            true if incomplete => Due::Missing,
+            _ => Due::Nothing,
+        })
+    }
+
+    /// Whether the layer is the player's own copy: other files than its stamp says, or none of our stamps on
+    /// files that are not a release's.
+    fn is_the_players(&self, dir: &Path) -> bool {
         match std::fs::read_to_string(dir.join(STAMP_FILE)) {
-            Ok(text) => Ok(self.read_stamp(&text).is_some_and(|(version, written)| {
-                version == 0 || (version < VERSION && self.on_disk_is(dir, &written))
-            })),
-            // No marker and no package either: not a layer yet. A first write that was stopped
-            // before its stamp leaves such a folder.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((!dir.join(self.marker).exists()
-                && !self.has_package(dir))
-                || self.is_current(dir)
-                || self.released.iter().any(|r| self.on_disk_is(dir, r))),
-            Err(e) => Err(e),
+            Ok(text) => self.read_stamp(&text).is_none_or(|(version, written)| {
+                version != 0 && self.on_disk(dir, &written).contains(&OnDisk::Changed)
+            }),
+            Err(e) => {
+                e.kind() == io::ErrorKind::NotFound
+                    && self.due(dir).is_ok_and(|d| d == Due::Nothing)
+            }
         }
     }
 
     /// The version and the fingerprints, in the order of `files`. `None`: not a stamp of ours.
-    fn read_stamp(&self, text: &str) -> Option<(u32, Vec<u64>)> {
+    fn read_stamp(&self, text: &str) -> Option<(u32, Vec<Option<u64>>)> {
         let mut lines = text.lines();
         let version = lines
             .next()?
@@ -148,27 +280,36 @@ impl BuiltIn {
         let of = |name: &str| prints.iter().find(|(n, _)| *n == name).map(|(_, p)| *p);
         Some((
             version,
-            self.files.iter().filter_map(|(name, _)| of(name)).collect(),
+            self.files.iter().map(|(name, _)| of(name)).collect(),
         ))
     }
 
     fn ensure(&self, data: &Path) -> io::Result<()> {
         let dir = self.dir(data);
-        if !self.wants_writing(&dir)? {
-            return Ok(());
+        match self.due(&dir)? {
+            Due::Nothing => Ok(()),
+            Due::All => {
+                std::fs::create_dir_all(&dir)?;
+                replace_file(&dir.join(STAMP_FILE), b"version 0\n")?;
+                (self.write)(data)?;
+                replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())
+            }
+            Due::Missing => {
+                // The stamp first: a file still missing after it is written at the next start.
+                replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())?;
+                std::fs::create_dir_all(dir.join("system"))?;
+                for (name, bytes) in self.files {
+                    if self.on_disk_as(&dir, name).is_none() {
+                        replace_file(&dir.join("system").join(name), bytes)?;
+                    }
+                }
+                let marker = dir.join(self.marker);
+                if is_gone(&marker) {
+                    replace_file(&marker, self.marker_text)?;
+                }
+                Ok(())
+            }
         }
-        std::fs::create_dir_all(&dir)?;
-        replace_file(&dir.join(STAMP_FILE), b"version 0\n")?;
-        (self.write)(data)?;
-        replace_file(&dir.join(STAMP_FILE), self.stamp().as_bytes())
-    }
-
-    /// Whether a newer version of the program wrote the layer and nobody changed it since.
-    fn is_newer(&self, dir: &Path) -> bool {
-        std::fs::read_to_string(dir.join(STAMP_FILE))
-            .ok()
-            .and_then(|text| self.read_stamp(&text))
-            .is_some_and(|(version, written)| version > VERSION && self.on_disk_is(dir, &written))
     }
 
     /// Whether `layer` is this one: by its folder name or its marker file.
@@ -186,23 +327,37 @@ impl BuiltIn {
     /// Whether a start can play the layer in `dir`. A `preview` also counts what the start writes.
     fn is_usable(&self, dir: &Path, preview: bool) -> bool {
         (dir.join(self.marker).is_file() && self.has_package(dir))
-            || (preview && self.wants_writing(dir).unwrap_or(false))
+            || (preview && self.due(dir).is_ok_and(|d| d != Due::Nothing))
     }
 
-    /// Puts the layer on top of `layers`, unless one of them is it or has its package already.
+    /// Whether one of `layers` is this one or has its package already.
+    fn is_among(&self, layers: &[PathBuf]) -> bool {
+        layers.iter().any(|l| self.is(l) || self.has_package(l))
+    }
+
+    /// Puts the layer on top of `layers`, unless it is among them.
     fn add_to(&self, layers: &mut Vec<PathBuf>, data: &Path, preview: bool) {
-        if layers.iter().any(|l| self.is(l) || self.has_package(l)) {
+        if self.is_among(layers) {
             return;
         }
         let dir = self.dir(data);
         if self.is_usable(&dir, preview) {
             layers.push(dir);
         } else {
-            eprintln!(
-                "warning: squad orders: no usable layer at {}; starting without it",
-                dir.display()
-            );
+            eprintln!("{}", self.unusable_note(&dir));
         }
+    }
+
+    fn unusable_note(&self, dir: &Path) -> String {
+        let hint = if self.is_the_players(dir) {
+            " (the folder holds your own files; delete it or move them to get the built-in one)"
+        } else {
+            ""
+        };
+        format!(
+            "warning: squad orders: no usable layer at {}; starting without it{hint}",
+            dir.display()
+        )
     }
 }
 
@@ -211,7 +366,7 @@ impl BuiltIn {
 fn kept_notes(layers: &[PathBuf], data: &Path) -> Vec<String> {
     let kept = |b: &&&BuiltIn| {
         let dir = b.dir(data);
-        layers.contains(&dir) && !b.is_current(&dir) && !b.is_newer(&dir)
+        layers.contains(&dir) && !b.is_current(&dir) && b.is_the_players(&dir)
     };
     let note = |b: &BuiltIn| {
         format!(
@@ -228,45 +383,32 @@ fn kept_notes(layers: &[PathBuf], data: &Path) -> Vec<String> {
 
 /// The line for a layer that `off` leaves out although it also holds files that are not ours.
 fn left_out_note(layer: &Path) -> Option<String> {
-    let ours = |rel: &Path| {
-        let rel = rel
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase();
-        let stamp = STAMP_FILE.to_ascii_lowercase();
-        rel.starts_with(&stamp)
-            || rel == format!("system/{}", ectfix::INI_FILE).to_ascii_lowercase()
-            || [&SMART_TARGET, &ECT_FIX].iter().any(|b| {
-                rel == b.marker.to_ascii_lowercase()
-                    || b.files
-                        .iter()
-                        .any(|(f, _)| rel == format!("system/{f}").to_ascii_lowercase())
-            })
-    };
-    let mut folders = vec![layer.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            // A link counts as a file: it is not followed.
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                folders.push(path);
-                continue;
-            }
-            let rel = path.strip_prefix(layer).unwrap_or(&path);
-            if !ours(rel) {
-                return Some(format!(
-                    "warning: squad_orders = off leaves out all of {}, which also holds files that are not ours ({}); move them to a layer of their own to keep them",
-                    layer.display(),
-                    rel.display()
-                ));
-            }
-        }
-    }
-    None
+    let theirs = find_file(layer, |f| !is_our_file(f)).ok()??;
+    Some(format!(
+        "warning: squad_orders = off leaves out all of {}, which also holds files that are not ours ({}); move them to a layer of their own to keep them",
+        layer.display(),
+        theirs.display()
+    ))
 }
 
-/// Writes our layers from the program itself when missing or older; a player's own newer or changed
-/// copy stays.
+/// Those lines for a profile's `layers`: for ours among them, and for ours that `on` would add from `mods/`.
+fn left_out_notes(p: &ModProfile, layers: &[PathBuf], data: &Path) -> Vec<String> {
+    let mut out: Vec<PathBuf> = layers
+        .iter()
+        .filter(|l| SMART_TARGET.is(l) || ECT_FIX.is(l))
+        .cloned()
+        .collect();
+    if !SMART_TARGET.is_among(layers) {
+        out.push(SMART_TARGET.dir(data));
+    }
+    if !ECT_FIX.is_among(layers) && sets_ect_ai(layers, &p.mod_keyword).unwrap_or(false) {
+        out.push(ECT_FIX.dir(data));
+    }
+    out.iter().filter_map(|l| left_out_note(l)).collect()
+}
+
+/// Writes our layers from the program itself when missing, incomplete or older; a player's own newer or
+/// changed copy stays.
 pub fn ensure_layers(data: &Path) -> io::Result<()> {
     let named = |b: &BuiltIn| {
         b.ensure(data)
@@ -319,16 +461,12 @@ fn orders(
         return Ok(layers);
     }
     if !on {
-        layers.retain(|l| {
-            let ours = SMART_TARGET.is(l) || ECT_FIX.is(l);
-            if ours
-                && !preview
-                && let Some(note) = left_out_note(l)
-            {
+        if !preview {
+            for note in left_out_notes(p, &layers, data) {
                 eprintln!("{note}");
             }
-            !ours
-        });
+        }
+        layers.retain(|l| !SMART_TARGET.is(l) && !ECT_FIX.is(l));
         return Ok(layers);
     }
     SMART_TARGET.add_to(&mut layers, data, preview);
@@ -802,6 +940,237 @@ mod tests {
                 "{}",
                 b.layer
             );
+        }
+    }
+
+    /// Every file below `dir` with its bytes, by path.
+    fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                out.extend(contents(&e.path()));
+            } else {
+                out.push((e.path(), fs::read(e.path()).unwrap_or_default()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_folder_with_a_file_of_the_players_is_not_a_missing_layer() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            for file in [
+                "system/SmartTarget.int",
+                "system/ECTFix.ini",
+                "notes.new",
+                "textures/a.utx",
+            ] {
+                let d = data();
+                let dir = b.dir(d.path());
+                fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+                fs::write(dir.join(file), "mine").unwrap();
+                // What a write of ours that was cut short left beside it changes nothing.
+                fs::write(dir.join(format!("{STAMP_FILE}.12.new")), "vers").unwrap();
+                let before = contents(&dir);
+                ensure_layers(d.path()).unwrap();
+                assert!(before == contents(&dir), "{}: {file}", b.layer);
+                let note = b.unusable_note(&dir);
+                assert!(note.contains("your own files"), "{note}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_is_a_file_of_the_players() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            let system = b.dir(d.path()).join("system");
+            fs::create_dir_all(&system).unwrap();
+            let link = system.join(b.package);
+            std::os::unix::fs::symlink("/nowhere/build.u", &link).unwrap();
+            ensure_layers(d.path()).unwrap();
+            assert!(
+                fs::symlink_metadata(&link).unwrap().is_symlink(),
+                "{}",
+                b.layer
+            );
+            assert!(!b.dir(d.path()).join(STAMP_FILE).exists());
+            // Under our own stamp too.
+            fs::write(b.dir(d.path()).join(STAMP_FILE), b.stamp()).unwrap();
+            ensure_layers(d.path()).unwrap();
+            assert!(
+                fs::symlink_metadata(&link).unwrap().is_symlink(),
+                "{}",
+                b.layer
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_gone_under_our_stamp_is_written_again() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let names = b.files.iter().map(|(n, _)| format!("system/{n}"));
+            for gone in names.chain([b.marker.to_string(), "system".into()]) {
+                for old in [false, true] {
+                    let d = tempfile::tempdir().unwrap();
+                    ensure_layers(d.path()).unwrap();
+                    let dir = b.dir(d.path());
+                    if old {
+                        older(b, d.path());
+                    }
+                    if gone == "system" {
+                        fs::remove_dir_all(dir.join(&gone)).unwrap();
+                    } else {
+                        fs::remove_file(dir.join(&gone)).unwrap();
+                    }
+                    assert!(b.is_usable(&dir, true), "a preview counts on it");
+                    ensure_layers(d.path()).unwrap();
+                    assert!(
+                        b.is_current(&dir) && b.is_usable(&dir, false),
+                        "{gone}, older: {old}"
+                    );
+                    assert_eq!(fs::read_to_string(dir.join(STAMP_FILE)).unwrap(), b.stamp());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_file_stays_when_another_one_is_written_again() {
+        for old in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            ensure_layers(d.path()).unwrap();
+            let dir = SMART_TARGET.dir(d.path());
+            if old {
+                older(&SMART_TARGET, d.path());
+            }
+            let (package, int) = (
+                dir.join("system/SmartTarget.u"),
+                dir.join("system/SmartTarget.int"),
+            );
+            fs::write(&int, "my words").unwrap();
+            fs::remove_file(&package).unwrap();
+            fs::remove_file(dir.join(SMART_TARGET.marker)).unwrap();
+            for _ in 0..2 {
+                ensure_layers(d.path()).unwrap();
+                assert!(fs::read(&package).unwrap() == SMART_TARGET_U);
+                assert_eq!(fs::read_to_string(&int).unwrap(), "my words");
+                assert!(SMART_TARGET.is_usable(&dir, false));
+            }
+            let notes = kept_notes(std::slice::from_ref(&dir), d.path());
+            assert_eq!(notes.len(), 1, "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_missing_in_a_players_own_build_is_left_alone_and_said() {
+        // His build over ours, and one installed by command.
+        for stamp in [SMART_TARGET.stamp(), BY_HAND.to_string()] {
+            let d = data();
+            ensure_layers(d.path()).unwrap();
+            let dir = SMART_TARGET.dir(d.path());
+            fs::write(dir.join(STAMP_FILE), &stamp).unwrap();
+            fs::write(dir.join("system/SmartTarget.u"), "my build").unwrap();
+            fs::remove_file(dir.join("system/SmartTarget.int")).unwrap();
+            let p = profile("z", "Zombies", &["plain"]);
+            let before = contents(&dir);
+            let layers = play_layers(&p, d.path(), true).unwrap();
+            assert!(before == contents(&dir), "{stamp}");
+            assert_eq!(kept_notes(&layers, d.path()).len(), 1, "{stamp}");
+        }
+        // His build under a name in another case is there too.
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            ensure_layers(d.path()).unwrap();
+            let system = b.dir(d.path()).join("system");
+            fs::remove_file(system.join(b.package)).unwrap();
+            fs::write(system.join(b.package.to_ascii_lowercase()), "my build").unwrap();
+            let before = contents(&system);
+            ensure_layers(d.path()).unwrap();
+            assert!(before == contents(&system), "{}", b.layer);
+        }
+        // Without its package it cannot be played, which is said too.
+        let d = data();
+        ensure_layers(d.path()).unwrap();
+        let dir = SMART_TARGET.dir(d.path());
+        fs::write(dir.join(STAMP_FILE), BY_HAND).unwrap();
+        fs::remove_file(dir.join("system/SmartTarget.u")).unwrap();
+        assert_eq!(
+            played(&profile("z", "Zombies", &["plain"]), d.path(), true),
+            ["plain"]
+        );
+        assert!(!dir.join("system/SmartTarget.u").exists());
+        assert!(SMART_TARGET.unusable_note(&dir).contains("your own files"));
+    }
+
+    /// A layer of ours that cannot be brought up to date is still ours, not "your own copy".
+    #[test]
+    fn a_layer_of_ours_that_cannot_be_rewritten_is_not_called_the_players() {
+        let d = data();
+        ensure_layers(d.path()).unwrap();
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            older(b, d.path());
+            // The temporary file of the stamp cannot be made: a folder is in its way.
+            let tmp = format!("{STAMP_FILE}.{}.new", std::process::id());
+            fs::create_dir_all(b.dir(d.path()).join(tmp)).unwrap();
+        }
+        assert!(ensure_layers(d.path()).is_err());
+        let layers = play_layers(&profile("sd", "SupplyDrop", &["ect"]), d.path(), true).unwrap();
+        assert_eq!(layers.len(), 3, "the older ones still play");
+        assert_eq!(kept_notes(&layers, d.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn off_names_an_unlisted_layer_of_ours_that_holds_other_files() {
+        let d = data();
+        ensure_layers(d.path()).unwrap();
+        let notes = |p: &ModProfile| {
+            let layers = p.resolve_layers(d.path()).unwrap();
+            left_out_notes(p, &layers, d.path())
+        };
+        let ect = profile("sd", "SupplyDrop", &["ect"]);
+        assert!(notes(&ect).is_empty(), "only our files");
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            fs::write(b.dir(d.path()).join("system/Mine.u"), "x").unwrap();
+        }
+        let n = notes(&ect);
+        assert!(
+            n.len() == 2 && n[0].contains("smart-target") && n[1].contains("ect-fix"),
+            "{n:?}"
+        );
+        // Listed: named once, as before.
+        assert_eq!(
+            notes(&profile(
+                "sd",
+                "SupplyDrop",
+                &["ect", "smart-target", "ect-fix"]
+            ))
+            .len(),
+            2
+        );
+        // On would not add ECTFix here, so off leaves nothing of it out.
+        let n = notes(&profile("z", "Zombies", &["plain"]));
+        assert!(n.len() == 1 && n[0].contains("smart-target"), "{n:?}");
+    }
+
+    #[test]
+    fn our_temporary_files_are_ours() {
+        let d = data();
+        ensure_layers(d.path()).unwrap();
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let dir = b.dir(d.path());
+            for f in [
+                format!("system/{}", b.package),
+                b.marker.into(),
+                STAMP_FILE.into(),
+            ] {
+                fs::write(dir.join(format!("{f}.4711.new")), "half").unwrap();
+            }
+            assert_eq!(left_out_note(&dir), None);
+            fs::write(dir.join("system/Mine.u.4711.new"), "x").unwrap();
+            assert!(left_out_note(&dir).unwrap().contains("Mine.u.4711.new"));
         }
     }
 
