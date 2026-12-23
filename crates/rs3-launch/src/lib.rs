@@ -2046,6 +2046,8 @@ fn run(
     feature_log: &mut Option<Recorder>,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
+    ini_seed::note_old_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?;
     if let Some(s) = session {
         // What the game starts from, before anything below seeds it: a replay puts it back.
         let _ = devenv::replay::snapshot_overlay(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
