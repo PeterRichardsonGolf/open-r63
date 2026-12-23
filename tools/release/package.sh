@@ -73,6 +73,8 @@ check() {
     grep -aq 'libudev\.so\.1' "$binary" || die "$binary has no Steam Controller support (SDL3 built without libudev-dev?)"
   else
     libraries=$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$headers" | tr '[:upper:]' '[:lower:]')
+    # A name that only SDL's own code has.
+    grep -aq SDL_JOYSTICK_HIDAPI_GAMECUBE "$binary" || die "$binary was built without SDL3"
     # The launcher must not open a terminal window, and the messages of rs3 belong in one.
     kind=$(awk '$1 == "Subsystem" { print $2 + 0 }' <<<"$headers")
     case $binary in

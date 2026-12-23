@@ -44,6 +44,7 @@ case $1 in
 esac
 """
 RUST_COMMIT = "a1" * 20
+SDL = "SDL_JOYSTICK_HIDAPI_GAMECUBE"
 SOURCE_COMMIT = "b2" * 20
 RUSTC = f"""#!/bin/sh
 [ "$1" != -vV ] || {{ printf 'release: %s\\ncommit-hash: {RUST_COMMIT}\\n' "${{RUSTC_RELEASE-1.99.3}}"; exit; }}
@@ -124,7 +125,7 @@ class ReleasePackage(unittest.TestCase):
         self.built = os.path.join(self.root, "built")
         for program in ("rs3", "open-r63"):
             for name in (program, program + ".exe"):
-                self.program(name, f"{program} libudev.so.1 /rustc/{RUST_COMMIT}/library\n")
+                self.program(name, f"{program} libudev.so.1 {SDL} /rustc/{RUST_COMMIT}/library\n")
 
     def write(self, rel, text, mode=0o644):
         path = os.path.join(self.root, *rel.split("/"))
@@ -318,6 +319,24 @@ class ReleasePackage(unittest.TestCase):
         for name in ("open-r63", "rs3"):
             self.program(name, "program without the library name\n")
             self.assert_refused(self.package(), f"{name} has no Steam Controller support")
+            self.program(name + ".exe", f"program /rustc/{RUST_COMMIT}/library\n")
+            self.assert_refused(self.windows(), f"{name}.exe was built without SDL3")
+
+    def test_the_menu_entry_command_takes_a_folder_with_signs(self):
+        with open(os.path.join(HERE, "release", "README-linux.txt"), encoding="utf-8") as f:
+            readme = f.read()
+        start = readme.index("    mkdir -p")
+        command = readme[start:readme.index("\n\n", start)]
+        for folder in ("plain", "a & b", "a|b"):
+            at = os.path.join(self.root, "menu", folder)
+            home = os.path.join(self.root, "home of " + folder)
+            os.makedirs(at)
+            shutil.copy(os.path.join(HERE, "release", "open-r63.desktop"), at)
+            env = {**os.environ, "HOME": home, "PWD": at}
+            subprocess.run(["bash", "-c", command], cwd=at, env=env, check=True)
+            with open(os.path.join(home, ".local/share/applications/open-r63.desktop"), encoding="utf-8") as f:
+                entry = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+            self.assertEqual((entry["Exec"], entry["Icon"]), (f'"{at}/open-r63"', at + "/open-r63.svg"))
 
     def test_both_programs_are_needed(self):
         for name in ("open-r63", "rs3"):

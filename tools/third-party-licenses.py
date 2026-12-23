@@ -204,7 +204,9 @@ def render(packages, texts, rust_notices=None, extras=()):
         licence = p.get("license") or "see the text"
         if SLINT[0] in licence and SLINT[1] in licence.split(" OR "):
             licence = SLINT[1]
-            files = [f for f in files if os.path.basename(f).startswith(licence)] or files
+            files = [f for f in files if os.path.basename(f).startswith(licence)]
+            if not files:
+                raise LicenceError(f"{p['name']} {p['version']} has no text of {licence}")
         numbers = sorted({pool.add(read(path)) for path in files})
         line = f"{p['name']} {p['version']} ({licence}): text " + ", ".join(map(str, numbers))
         if p.get("repository"):

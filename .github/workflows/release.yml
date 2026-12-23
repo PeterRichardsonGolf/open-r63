@@ -252,6 +252,8 @@ jobs:
           if ($gone) { throw "open-r63 ended: $($launcher.ExitCode)" }
           if (-not $said.Contains("Open-R63 $($env:TAG.Substring(1)),")) { throw "another version" }
           if (-not $said.Contains("the window is open")) { throw "open-r63 opened no window" }
+          # The first renderer can say so and break, and then this one is the last.
+          if ($said.Contains("no window with the software renderer")) { throw "open-r63 opened no window" }
 
   checksums:
     name: Checksums

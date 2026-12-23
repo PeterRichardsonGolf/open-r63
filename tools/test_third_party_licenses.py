@@ -143,6 +143,13 @@ class ThirdPartyLicenses(unittest.TestCase):
         self.assertIn("other 1.0.0 (MIT OR GPL-3.0-only): text 1, 2\n", out)
         self.assertNotIn("paid text", out)
 
+    def test_slint_without_its_gpl_text_is_an_error(self):
+        choice = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0"
+        self.crate("slint", choice, files={"LICENSES/LicenseRef-Slint-Royalty-free-2.0.md": "free text"})
+        self.dep("rs3-tools", "slint")
+        with self.assertRaisesRegex(tpl.LicenceError, "slint 1.0.0 has no text of GPL-3.0-only"):
+            self.render("slint")
+
     def test_ported_code_in_our_crates_is_listed(self):
         self.crate("d3d8", own=True, files={"src/gpu/SMAA-LICENSE.txt": "SMAA text"})
         self.dep("rs3-tools", "d3d8")

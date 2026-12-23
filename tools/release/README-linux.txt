@@ -23,10 +23,11 @@ Start
 4. Pick a mod profile and press PLAY.
 
 To have the launcher in your desktop's menu, open a terminal in the unpacked folder and run this
-(again if you move the folder):
+(again if you move the folder; its path must not have any of these signs: " $ ` % \):
 
     mkdir -p "$HOME/.local/share/applications"
-    sed "s|^Exec=.*|Exec=\"$PWD/open-r63\"|; s|^Icon=.*|Icon=$PWD/open-r63.svg|" \
+    here=$(printf %s "$PWD" | sed 's/[&|]/\\&/g')
+    sed "s|^Exec=.*|Exec=\"$here/open-r63\"|; s|^Icon=.*|Icon=$here/open-r63.svg|" \
         open-r63.desktop > "$HOME/.local/share/applications/open-r63.desktop"
 
 Without the launcher

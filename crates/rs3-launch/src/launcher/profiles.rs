@@ -1055,7 +1055,7 @@ pub fn purge_old(data: &Path, now: SystemTime) {
                 Some(seen) if seen > today => e.old_since = None,
                 Some(seen) if today - seen >= DAY => {
                     if let Err(why) = delete_entry(data, &dir) {
-                        super::log::say(format_args!("[launcher] {}, removed long ago, is still there: {why}", e.name));
+                        super::log::say(format_args!("[launcher] a profile removed long ago is still there: {why}"));
                     }
                     continue;
                 }

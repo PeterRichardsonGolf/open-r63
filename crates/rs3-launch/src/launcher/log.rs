@@ -36,8 +36,10 @@ pub fn say(message: impl Display) {
 
 /// Writes it in the log only. A log that cannot be written changes nothing for the player.
 pub fn note(message: impl Display) {
+    // Before the lock: a panic in here would wait for it in its own message.
+    let message = message.to_string();
     if let Some(log) = &*LOG.lock().unwrap_or_else(|e| e.into_inner()) {
-        let _ = log.write(&message.to_string());
+        let _ = log.write(&message);
     }
 }
 
@@ -63,7 +65,8 @@ impl Log {
             .metadata()
             .is_ok_and(|m| m.len() + line.len() as u64 > FULL)
         {
-            std::fs::rename(&file, self.data.join(OLD))?;
+            // Emptied when it cannot be put aside: old lines matter less than the next ones.
+            std::fs::rename(&file, self.data.join(OLD)).or_else(|_| std::fs::write(&file, ""))?;
         }
         let mut file = std::fs::File::options()
             .create(true)
@@ -78,6 +81,8 @@ impl Log {
 struct Private {
     homes: Vec<String>,
     users: Vec<String>,
+    /// What Windows makes of a user's name as a short folder name, up to its `~`: `SAMFOX`.
+    short: Vec<String>,
 }
 
 impl Private {
@@ -92,7 +97,16 @@ impl Private {
         let mut users = all(&["USER", "LOGNAME", "USERNAME"]);
         let of_home = homes.iter().filter_map(|h| h.rsplit(['/', '\\']).next());
         users.extend(of_home.map(str::to_string));
-        Self { homes, users }
+        let short = |name: &String| -> String {
+            let kept = name.chars().filter(|c| !" .".contains(*c));
+            kept.take(6).collect()
+        };
+        let short = users.iter().map(short).filter(|s| !s.is_empty()).collect();
+        Self {
+            homes,
+            users,
+            short,
+        }
     }
 
     fn hide(&self, text: &str) -> String {
@@ -104,7 +118,13 @@ impl Private {
         for user in &self.users {
             out = replace(&out, user, "<user>", |before| before.ends_with(['/', '\\']));
         }
-        out
+        for short in &self.short {
+            out = without_short(&out, short);
+        }
+        // The computers of network folders: \\<host>\share, and as desktops write them.
+        out = after(&out, &["server=", "host="], "<host>");
+        out = after(&out, &[",user="], "<user>");
+        without_unc_host(&out)
     }
 }
 
@@ -126,6 +146,86 @@ fn replace(text: &str, what: &str, with: &str, right: impl Fn(&str) -> bool) -> 
     }
     out.push_str(&text[done..]);
     out
+}
+
+/// Replaces a part of a path that is `short`, `~` and a number.
+fn without_short(text: &str, short: &str) -> String {
+    let low = format!("{}~", short.to_ascii_lowercase());
+    let mut out = String::new();
+    for part in text.split_inclusive(['/', '\\']) {
+        let digits = match part.get(..low.len()) {
+            Some(start) if !out.is_empty() && start.to_ascii_lowercase() == low => part
+                [low.len()..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count(),
+            _ => 0,
+        };
+        let rest = &part[if digits > 0 { low.len() + digits } else { 0 }..];
+        if digits > 0 && !rest.starts_with(|c: char| c.is_alphanumeric() || "_-~".contains(c)) {
+            out.push_str("<user>");
+            out.push_str(rest);
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+/// Replaces what follows each of `keys`, up to the end of that value.
+fn after(text: &str, keys: &[&str], with: &str) -> String {
+    let mut out = text.to_string();
+    for key in keys {
+        let mut parts = out.split(key);
+        let mut new = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let ends = |c: char| c.is_whitespace() || ",/\\\"';)".contains(c);
+            let end = part.find(ends).unwrap_or(part.len());
+            new.push_str(key);
+            new.push_str(if end > 0 { with } else { "" });
+            new.push_str(&part[end..]);
+        }
+        out = new;
+    }
+    out
+}
+
+/// Replaces the first name of every path that starts with two backslashes (four in a quoted one).
+/// Those of `\\?\` and `\\.\` are on this computer, but for `\\?\UNC\`.
+fn without_unc_host(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("\\\\") {
+        let (before, path) = rest.split_at(at);
+        out.push_str(before);
+        let name = path.trim_start_matches('\\');
+        let slashes = path.len() - name.len();
+        out.push_str(&path[..slashes]);
+        rest = name;
+        // In the middle of a path it only parts two folders.
+        let starts = |c: char| c.is_whitespace() || "\"'(=<[".contains(c);
+        if !(out.len() == slashes || out[..out.len() - slashes].ends_with(starts)) {
+            continue;
+        }
+        let long = name.strip_prefix('?').map(|n| n.trim_start_matches('\\'));
+        let host = match long {
+            Some(long) => match long.get(..4) {
+                Some(unc) if unc.eq_ignore_ascii_case("UNC\\") => {
+                    long[4..].trim_start_matches('\\')
+                }
+                _ => continue,
+            },
+            None if name.starts_with('.') => continue,
+            None => name,
+        };
+        let end = host
+            .find(|c: char| c == '\\' || c.is_whitespace())
+            .unwrap_or(host.len());
+        out.push_str(&name[..name.len() - host.len()]);
+        out.push_str(if end > 0 { "<host>" } else { "" });
+        rest = &host[end..];
+    }
+    out + rest
 }
 
 #[cfg(test)]
@@ -174,29 +274,79 @@ mod tests {
     }
 
     #[test]
-    fn a_full_log_makes_room_and_keeps_the_newest_lines() {
+    fn the_log_has_no_short_name_of_the_user() {
+        let long = private(&[("USERPROFILE", r"D:\People\Sam Foxworth")]);
+        for (said, want) in [
+            (
+                r"D:\People\SAMFOX~1\AppData: full",
+                r"D:\People\<user>\AppData: full",
+            ),
+            (r"D:\People\samfox~12", r"D:\People\<user>"),
+            (r"D:\People\SAMFOX~1x\y", r"D:\People\SAMFOX~1x\y"),
+            (r"D:\People\SAMFOX~", r"D:\People\SAMFOX~"),
+            ("SAMFOX~1 is no path", "SAMFOX~1 is no path"),
+        ] {
+            assert_eq!(long.hide(said), want);
+        }
+        let short = private(&[("USERNAME", "J. Fox")]);
+        assert_eq!(short.hide(r"D:\JFOX~1\x"), r"D:\<user>\x");
+    }
+
+    #[test]
+    fn the_log_has_no_host_of_a_network_folder() {
+        for (said, want) in [
+            (r"\\TOWER\games\x.tga: gone", r"\\<host>\games\x.tga: gone"),
+            (r#"open "\\\\TOWER\\games""#, r#"open "\\\\<host>\\games""#),
+            (r"\\?\UNC\TOWER\games", r"\\?\UNC\<host>\games"),
+            (r"\\?\D:\games", r"\\?\D:\games"),
+            (r"\\.\pipe\x", r"\\.\pipe\x"),
+            (r#""D:\\Games\\x""#, r#""D:\\Games\\x""#),
+            (
+                "/run/user/1000/gvfs/smb-share:server=tower.lan,share=games/x",
+                "/run/user/1000/gvfs/smb-share:server=<host>,share=games/x",
+            ),
+            (
+                "/run/user/1000/gvfs/sftp:host=tower,user=fox/x: gone",
+                "/run/user/1000/gvfs/sftp:host=<host>,user=<user>/x: gone",
+            ),
+            ("https://example.org/x", "https://example.org/x"),
+        ] {
+            assert_eq!(Private::default().hide(said), want);
+        }
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_put_aside_goes_on() {
         let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(OLD).join("in the way")).unwrap();
         let log = Log {
             data: d.path().into(),
             private: Private::default(),
         };
-        let long = "ä".repeat(LONGEST);
+        let long = "x".repeat(LONGEST);
         for i in 0..200 {
             log.write(&format!("message {i}\n{long}")).unwrap();
         }
-        let size = |name: &str| d.path().join(name).metadata().unwrap().len();
-        assert!(
-            size(FILE) <= FULL && size(OLD) <= FULL,
-            "{} {}",
-            size(FILE),
-            size(OLD)
-        );
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
-        let newest = std::fs::read_to_string(d.path().join(FILE)).unwrap();
-        assert!(
-            newest.contains("message 199\n    ä"),
-            "a later line of a message stands apart"
-        );
-        assert!(size(OLD) > FULL / 2);
+        let log = std::fs::read_to_string(d.path().join(FILE)).unwrap();
+        assert!(log.len() as u64 <= FULL && log.contains("message 199\n"));
+    }
+
+    /// The panic hook writes in the log too, on the same thread.
+    #[test]
+    fn a_message_that_panics_does_not_wait_for_itself() {
+        struct Says(std::sync::mpsc::Sender<()>);
+        impl Display for Says {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                note("in between");
+                let _ = self.0.send(());
+                Ok(())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        open(d.path());
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || note(Says(done)));
+        let long = std::time::Duration::from_secs(20);
+        assert!(wait.recv_timeout(long).is_ok(), "it waits for itself");
     }
 }

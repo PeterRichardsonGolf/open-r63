@@ -1204,13 +1204,13 @@ mod tests {
         assert!(e.contains("Nope"), "{e}");
     }
 
-    // Windows has no two folders whose names differ only in case.
-    #[cfg(not(windows))]
     #[test]
     fn new_operative_files_follow_the_base_rule() {
         let (pack, game) = (tmp("no-pack"), game_dir("no-game"));
         put(&game, "Mods/NewOperative/vanilla.u", "v");
-        put(&pack, "Mods/newoperative/Vanilla.u", "v");
+        // Windows has no two folders whose names differ only in case.
+        let other = if cfg!(windows) { "NewOperative" } else { "newoperative" };
+        put(&pack, &format!("Mods/{other}/Vanilla.u"), "v");
         put(&pack, "Mods/NewOperative/custom.u", "c");
         let plan = plan_import(&pack, &game, None).unwrap();
         assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/NewOperative/custom.u"]);
@@ -1240,7 +1240,8 @@ mod tests {
         assert_eq!((p.mod_keyword.as_str(), p.layers), ("RavenShield", vec!["ect".to_string()]));
     }
 
-    #[cfg(not(windows))] // as above
+    // Windows has no two folders whose names differ only in case.
+    #[cfg(not(windows))]
     #[test]
     fn case_only_duplicate_dirs_merge_into_one() {
         let (pack, game) = (tmp("d-pack"), game_dir("d-game"));
@@ -1633,9 +1634,14 @@ mod tests {
         put(&dir, "System/R6Ammo.int", "x=2");
         let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
         // On Windows a folder keeps the spelling it was first made with.
-        let mut found: Vec<String> = rels(layer(&plan, "ce-base")).iter().map(|r| r.to_lowercase()).collect();
+        let mut found = rels(layer(&plan, "ce-base"));
+        let mut want = ["maps/Untouched.tga", "sounds/High/x.SB0", "System/R6Ammo.int"].map(str::to_string);
+        if cfg!(windows) {
+            found.iter_mut().chain(&mut want).for_each(|r| r.make_ascii_lowercase());
+        }
         found.sort();
-        assert_eq!(found, ["maps/untouched.tga", "sounds/high/x.sb0", "system/r6ammo.int"]);
+        want.sort();
+        assert_eq!(found, want);
         assert_eq!(plan.vanilla_dropped, STEAM_FILES);
     }
 
