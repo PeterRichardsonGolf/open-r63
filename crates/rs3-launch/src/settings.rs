@@ -896,4 +896,71 @@ mod tests {
         // `fps_limit_auto` is worked out from `fps_limit`; two keys more than `tango_suicide`.
         assert_eq!(json.as_object().unwrap().len(), KEYS.len() + 1 - 2);
     }
+
+    /// The default of each key as the settings table has it.
+    fn documented_defaults() -> std::collections::HashMap<&'static str, &'static str> {
+        fn cells(cell: &str) -> impl Iterator<Item = &str> {
+            cell.split(", ").map(|c| c.trim_matches('`'))
+        }
+        let doc = include_str!("../../../docs/devenv.md");
+        let table = &doc[doc.find("| `anisotropy` |").unwrap()..];
+        let mut out = std::collections::HashMap::new();
+        for row in table.lines().map_while(|l| l.strip_prefix("| ")) {
+            let mut row = row.split(" | ");
+            let (keys, defaults) = (row.next().unwrap(), row.next().unwrap());
+            assert_eq!(cells(keys).count(), cells(defaults).count(), "{keys}");
+            out.extend(cells(keys).zip(cells(defaults)));
+        }
+        out
+    }
+
+    /// The printed settings, with the three levels of `tango_suicide` apart.
+    fn printed(s: &Settings) -> std::collections::BTreeMap<String, String> {
+        let mut out = std::collections::BTreeMap::new();
+        for (k, v) in s.to_json().as_object().unwrap() {
+            match v.as_array() {
+                Some(levels) => {
+                    for (level, v) in ["recruit", "veteran", "elite"].iter().zip(levels) {
+                        out.insert(format!("{k}_{level}"), v.to_string());
+                    }
+                }
+                None => {
+                    out.insert(k.clone(), v.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_key_sets_its_own_setting_and_has_its_default_in_the_docs() {
+        let docs = documented_defaults();
+        let defaults = Settings::default();
+        for k in KEYS {
+            let default = docs[k];
+            let other = match (k, default) {
+                (_, "true") => "false",
+                (_, "false") => "true",
+                (_, "on") => "off",
+                ("pad", _) => "off",
+                ("gyro", _) => "always",
+                ("rose_mode", _) => "toggle",
+                ("display_mode", _) => "windowed",
+                ("render_size", _) => "native",
+                ("shadow_resolution", _) => "512",
+                ("fps_limit" | "menu_fps_limit" | "fov" | "zoom_rate" | "brightness" | "contrast" | "saturation", _) => "90",
+                ("hud_scale" | "look_sensitivity" | "cursor_sensitivity", _) => "1.25",
+                // A small number that every other key takes.
+                _ => "2",
+            };
+            let mut s = defaults;
+            assert_eq!(s.set(k, other), Ok(None), "{k} = {other}");
+            let (now, before) = (printed(&s), printed(&defaults));
+            let changed: Vec<&String> = now.keys().filter(|n| now[*n] != before[*n]).collect();
+            assert_eq!(changed, [k], "{k} = {other}");
+            assert_eq!(s.set(k, default), Ok(None), "{k} = {default}");
+            assert_eq!(s, defaults, "{k}: the docs say {default}");
+        }
+        assert_eq!(docs.len(), KEYS.len());
+    }
 }
