@@ -58,6 +58,8 @@ const REFRESHING: &str = ".refreshing.json";
 /// Where a refresh keeps its files until then: the new ones under [`NEW`], and those that nobody
 /// needs after it under [`OLD`], both as in the data folder.
 const REFRESH: &str = "mods/.refreshing";
+/// The end of the name of a layer that is being copied into `mods/`; a dot is its start.
+pub(crate) const IMPORTING: &str = ".importing";
 const NEW: &str = "new";
 const OLD: &str = "old";
 
@@ -196,12 +198,30 @@ fn settle(data: &Path) {
             Step::Removed => Ok(()),
         };
     }
+    for dir in half_copied(data) {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     for dir in folders(&data.join(HOLDING)) {
         if file_name(&dir).starts_with(DELETING) && real_dir(&dir) && real_dir(&data.join(HOLDING))
         {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// The copies of mod files that an import was making when it was cut short; under the game lock
+/// there is no other import.
+fn half_copied(data: &Path) -> Vec<PathBuf> {
+    let mods = data.join("mods");
+    if !real_dir(&mods) {
+        return Vec::new();
+    }
+    let mut dirs = folders(&mods);
+    dirs.retain(|d| {
+        let name = file_name(d);
+        name.starts_with('.') && name.ends_with(IMPORTING) && real_dir(d)
+    });
+    dirs
 }
 
 /// A rename inside the data folder: from and to, relative to it.
@@ -1035,7 +1055,10 @@ fn half_moved(e: &Entry) -> String {
 /// tried again by the next purge.
 pub fn purge_old(data: &Path, now: SystemTime) {
     let left = [RENAMING, REFRESHING, REFRESH];
-    if !real_dir(&data.join(HOLDING)) && !left.iter().any(|f| exists(&data.join(f))) {
+    if !real_dir(&data.join(HOLDING))
+        && !left.iter().any(|f| exists(&data.join(f)))
+        && half_copied(data).is_empty()
+    {
         return;
     }
     let Ok(_lock) = begin(data) else { return };
@@ -2982,6 +3005,26 @@ mod tests {
         purge_old(data, at_day(30));
         purge_old(data, at_day(31));
         assert!(removed(data).is_empty());
+    }
+
+    /// A launcher that was killed in the middle of an import leaves the copy it was making.
+    #[test]
+    fn the_next_start_deletes_a_half_made_copy() {
+        let d = two_profiles();
+        let data = d.path();
+        let before = tree(data);
+        for name in [".merc.importing", ".new one.importing"] {
+            std::fs::create_dir_all(data.join("mods").join(name).join("Maps")).unwrap();
+            std::fs::write(data.join("mods").join(name).join("Maps/a.rsm"), "half").unwrap();
+        }
+        // While something else changes the files, the copy may be a live one.
+        let game = GameLock::take(data).unwrap().unwrap();
+        purge_old(data, at_day(0));
+        assert!(data.join("mods/.merc.importing/Maps/a.rsm").exists());
+        drop(game);
+        purge_old(data, at_day(0));
+        let left = tree(data);
+        assert_eq!(left.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
     }
 
     // ---- what the files on disk say

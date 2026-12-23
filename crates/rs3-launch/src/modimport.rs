@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::builtin_layers::is_built_in;
-use crate::launcher::profiles::SourceRecord;
+use crate::launcher::profiles::{IMPORTING, SourceRecord};
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
@@ -709,7 +709,7 @@ fn copy_layer_with<'a>(
 ) -> Result<(), String> {
     let record = SourceRecord::of(layer)?;
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let tmp = mods_dir.join(format!(".{}.importing", layer.name));
+    let tmp = mods_dir.join(format!(".{}{IMPORTING}", layer.name));
     let _ = std::fs::remove_dir_all(&tmp);
     let filled = (|| {
         make_dir(&tmp, meter)?;
