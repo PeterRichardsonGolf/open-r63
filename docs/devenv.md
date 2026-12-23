@@ -1352,11 +1352,12 @@ Test scaffolding (`SmartTargetBreachTest`): `CmdBreachSetup_EX` (face the neares
 `CmdBreachZulu_EX` (next order on Zulu), `CmdKitCharge_EX`, `CmdKitFlash_EX`, `CmdKitGas_EX`,
 `CmdKitShotgun_EX` (press twice), `CmdPlayerThrow_EX`, `CmdLockDoor_EX`, `CmdKitStrip_EX`, `CmdBreachSetupToward_EX`,
 `CmdPlayerOnNode_EX`, `CmdPlayerAside_EX`, `CmdBreachOpenDoor_EX`, `CmdBreachCloseDoor_EX`, `CmdBreachKillWorker_EX`,
-`CmdBreachKillFront_EX`, `CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ...` and one line per AI
+`CmdBreachKillFront_EX`, `CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ... hud="<caption shown now>"` and one line per AI
 member: state, weapon, gadget group).
 
 Any other team order stops a running breach order of that team first (`outcome=cancelled:order`): the team rose's
-clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up.
+clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up, a tap of
+the game's Action key at something out of reach.
 While the command list is up, stock roses bound to digit keys (the inventory rose on 6) are parked (`[Cmd] list
 claims digits from <n> rose(s)`), and Escape and Backspace are the list's on every install path: a global interaction
 (`SmartTargetKeyGate`, logged `key gate added`, `key gate first of <n> global interactions`) sees them before the
@@ -1374,11 +1375,15 @@ The door tap (the team key's tap on the pad, `F5`):
   every 4 s (`[Breach] doorway player=<depth>,<lat> deg= secs=`). Once he is out the team goes on by itself
   (`doorway_free waited=`); after 15 s the order ends (`outcome=held:doorway`, "Ease Open & Clear stopped" and the
   stock "can't do that" voice) and the team stands stacked as before: the next tap is a second tap again. Defuse Trap asks
-  and waits the same way: `[Cmd] trap wait door= why=doorway`, `[Cmd] trap wait over door= why=<free|doorway|no_trap|order|
-  team_switch|...> secs=`.
+  and waits the same way: `[Cmd] trap wait door= why=doorway`, `[Cmd] trap wait over door= why= secs=`. It goes out only on
+  `why=free`. After 15 s it ends as `doorway`, or as `menu` when he is out but a menu or the list was up all along ("Defuse
+  Trap stopped"). Any newer order to the team ends it without a word: `order`, `hold` or `follow` as the mod sends one,
+  `team_action`, `hold`, `follow` or `zulu` when only the team's state shows it. So do `team_switch`, `dead` and `new_pawn` (the
+  player goes on as another man), and `no_trap`.
 - A second tap during the check is remembered (`[Cmd] tap next door= order=EaseClear fast=<b>`) and goes out when the
   check ends without a trap; one that does not go out is said ("Ease Open & Clear dropped", `[Cmd] tap dropped door=
-  why=`; at a trap only the line, as the team has just told of the trap). A tap at that door while Ease Open & Clear runs,
+  why=`; at a trap only the line, as the team has just told of the trap; the caption of an order that drops it ends in
+  ", entry dropped" instead). A tap at that door while Ease Open & Clear runs,
   to the end of the entry, changes nothing, also past 90 deg, where the game calls the door open and its own order would be
   Close (`[Cmd] tap ignored door= running=EaseClear step= deg=`, the caption "Already going in" once). At a door with a known trap the team says so and holds; the front man steps
   back from the frame when the scan finds one (`approach ... as=step_back`), so the man who works the trap can pass.
