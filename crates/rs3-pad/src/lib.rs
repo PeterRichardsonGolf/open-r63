@@ -13,6 +13,7 @@ pub mod layout;
 pub mod lizard;
 pub mod mapper;
 pub mod menu;
+pub mod probe;
 pub mod rose;
 pub mod script;
 pub mod swipe;
