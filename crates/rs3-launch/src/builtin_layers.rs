@@ -28,7 +28,7 @@ const BY_HAND: &str = "installed by hand\n";
 /// The version of the built-in packages. Raise it whenever a file in `data/prebuilt/` changes, or
 /// players who have the older layer keep it (a test pins it to the files' bytes). 1 stands for the
 /// releases without stamps, 0 in a stamp for a write that was cut short (see [`BuiltIn::ensure`]).
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 const SMART_TARGET_U: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.u");
 const SMART_TARGET_INT: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.int");
@@ -1351,9 +1351,9 @@ mod tests {
         assert_eq!(
             (VERSION, all),
             (
-                5,
+                6,
                 vec![
-                    0xaa97_45cd_3afe_ce48,
+                    0x93e3_8afa_a558_249d,
                     0xc553_f7bd_9a60_8da5,
                     0x68e7_7894_467c_c0a0
                 ]

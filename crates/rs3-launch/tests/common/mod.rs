@@ -273,6 +273,12 @@ pub fn run_mod_probe(name: &str, script: &str, gpu: bool, layers: Vec<PathBuf>, 
     run_core(name, script, gpu, (640, 480), &[], None, layers, None, Some(start_mod), None, Some(probe))
 }
 
+/// [`run_mod_probe`] at another size, with keys bound first.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_probe_at(name: &str, script: &str, gpu: bool, size: (u32, u32), binds: &[(&str, &str)], layers: Vec<PathBuf>, start_mod: &str, probe: rs3_launch::FrameProbe) -> Run {
+    run_core(name, script, gpu, size, binds, Some(size), layers, None, Some(start_mod), None, Some(probe))
+}
+
 /// [`run_mod_probe`] without the GPU, with keys bound first and a scripted pad (see [`run_pad`]).
 pub fn run_mod_pad(name: &str, script: &str, binds: &[(&str, &str)], layers: Vec<PathBuf>, start_mod: &str, pad: &str, probe: rs3_launch::FrameProbe) -> Run {
     run_core(name, script, false, (640, 480), binds, None, layers, None, Some(start_mod), Some(pad), Some(probe))

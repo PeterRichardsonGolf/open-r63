@@ -1487,6 +1487,13 @@ no weapon in hand, or changing with nothing to change to, for 0.5 s is given the
 primary, else his pistol; the player's is raised in first person; `group`: his group set to the weapon in his hands).
 The stock symptom in a game log is `R6PlayerController.SwitchWeapon:01AE Accessed None`.
 
+Backup iron sights of Community Edition 2.6 (`SmartTargetIrons`; no line in any other mod profile):
+`[SmartTarget] irons: backup sights watched` (once per level), `irons: <weapon class> side rail <b> eyes <list>` (irons
+found on a gun; `True` for the guns of its table, the AKM and the Saiga 9 mm; the eye points, one per sight),
+`irons: <weapon class> none on a pistol` (taken off again) and `irons: the sight panel of <weapon class> offers irons
+<b>` (the gear screen's panel opened for another sidearm). Tests: `game_ce26_irons` with `RS3_CE26_DATA_DIR`, a player
+data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes its pictures 1920x1080.
+
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the
 layer's `SmartTarget.int` to the overlay's `Mods/<mod>/System/` (logged `launch: smart-target: SmartTarget added to
