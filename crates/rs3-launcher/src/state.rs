@@ -242,7 +242,8 @@ impl State {
         if self.facts.release.is_some() {
             facts.release = self.facts.release.take();
         }
-        let name = self.profile().name.clone();
+        let name = self.mods.name_now(&self.profile().name, &facts);
+        let in_mods = self.mods.selected(&self.facts);
         if let Some((n, t)) = &facts.trouble
             && !self.trouble.iter().any(|(have, _)| have == n)
         {
@@ -252,7 +253,7 @@ impl State {
         let at = self.facts.profiles.iter().position(|p| p.name == name);
         self.selected = at.unwrap_or(0);
         self.keep_spot();
-        self.mods.settle(&self.facts);
+        self.mods.keep(in_mods, &self.facts);
         self.tell_setup();
     }
 
@@ -382,8 +383,8 @@ impl State {
 
     /// Does what a page asked for.
     fn after(&mut self, out: Out) -> Vec<Effect> {
-        if out.close_dialog {
-            self.dialog = None;
+        if let Some(button) = out.close_dialog {
+            self.dialog = self.dialog.take().filter(|d| !d.buttons.contains(&button));
         }
         if let Some(d) = out.dialog {
             self.dialog = Some(d);
@@ -522,6 +523,10 @@ impl State {
 
     pub fn set_stacked(&mut self, stacked: bool) {
         self.stacked = stacked;
+        if !stacked {
+            self.mods.leave_text();
+            self.settings.leave_text();
+        }
         self.keep_spot();
         self.tell_setup();
     }
@@ -688,7 +693,7 @@ impl State {
             Act::Refresh => {
                 if self.facts.game_missing || self.blocked(self.profile()) {
                     return self.run(Action::CheckAgain);
-                } else if self.facts.folder_changed && !self.mods.is_copying() {
+                } else if self.facts.folder_changed && self.waits_for().is_none() {
                     return self.open_setup(true);
                 }
             }
@@ -1019,6 +1024,8 @@ impl State {
                     ..Dialog::default()
                 });
             }
+            // Setup changes the same files.
+            Action::FindFolder if self.waits_for().is_some() => {}
             Action::FindFolder => return self.open_setup(false),
             Action::Import => {
                 self.screen = Screen::Mods;

@@ -86,6 +86,8 @@ pub struct SetupError {
     pub made: Vec<String>,
     /// The files of mod profiles are half refreshed. The next start puts them right.
     pub half_refreshed: bool,
+    /// Nothing is known about how it ended: the launcher made an error of its own.
+    pub lost: bool,
 }
 
 impl std::fmt::Display for SetupError {
@@ -360,6 +362,7 @@ pub fn run_setup(
             unread: std::mem::take(&mut meter.unread),
             made,
             half_refreshed: is_half_refreshed(data),
+            lost: false,
         }
     })
 }
@@ -542,7 +545,7 @@ fn run_metered(
     state.vanilla_ready = vanilla_ready;
     state.unfinished = false;
     state.scan = scan_folder(game).map_err(|e| format!("{}: {e}", game.display()))?;
-    state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
+    state.save_after_work(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
 
     Ok(SetupReport {
         folder,
@@ -576,7 +579,7 @@ impl Keep<'_> {
         state.save_sources.extend(done.made.iter().chain(to_come).cloned());
         state.setup_layers = done.setup_layers.clone();
         state.made_layers = done.made_layers.clone();
-        state.save(self.data)
+        state.save_after_work(self.data)
     }
 }
 
@@ -659,12 +662,11 @@ fn copy_saves(
 
 /// The pack folder is not offered again. Mods can still import it.
 pub fn decline_pack(data: &Path, pack: &Path) -> Result<(), String> {
-    let mut state = SetupState::load(data).ok_or("There is no setup yet.")?;
-    if !state.declined_packs.iter().any(|p| p == pack) {
-        state.declined_packs.push(pack.to_path_buf());
-        state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
-    }
-    Ok(())
+    SetupState::update(data, |s| {
+        if !s.declined_packs.iter().any(|p| p == pack) {
+            s.declined_packs.push(pack.to_path_buf());
+        }
+    })
 }
 
 /// Files and their size.
@@ -842,16 +844,27 @@ pub(crate) fn missing_from(from: &Path, to: &Path) -> Amount {
 /// can run now. Files that are new since the last setup stay new: only a setup run makes profiles
 /// of them. Nothing is copied.
 pub fn check_again(data: &Path, stock: &StockList) -> Result<FolderReport, String> {
-    let mut state = SetupState::load(data).ok_or("There is no setup to check. Run setup first.")?;
+    check_again_with(data, stock, scan_folder)
+}
+
+fn check_again_with(
+    data: &Path,
+    stock: &StockList,
+    scan: impl FnOnce(&Path) -> std::io::Result<Scan>,
+) -> Result<FolderReport, String> {
+    let state = SetupState::load(data).ok_or("There is no setup to check. Run setup first.")?;
     check_game(&state.game_dir, stock).map_err(|e| check_error_text(&e))?;
     let folder = classify(&state.game_dir, stock)?;
-    let mut now =
-        scan_folder(&state.game_dir).map_err(|e| format!("{}: {e}", state.game_dir.display()))?;
-    now.retain(|path, _| state.scan.contains_key(path));
-    state.scan = now;
-    state.verify_confirmed = true;
-    state.vanilla_ready = !folder.has_changed_stock();
-    state.save(data).map_err(|e| format!("{}: {e}", SetupState::path(data).display()))?;
+    let mut now = scan(&state.game_dir).map_err(|e| format!("{}: {e}", state.game_dir.display()))?;
+    // That took its time, and the player can have changed the state meanwhile.
+    SetupState::update(data, |s| {
+        if s.game_dir == state.game_dir {
+            now.retain(|path, _| s.scan.contains_key(path));
+            s.scan = now;
+            s.verify_confirmed = true;
+            s.vanilla_ready = !folder.has_changed_stock();
+        }
+    })?;
     Ok(folder)
 }
 
@@ -1398,6 +1411,51 @@ mod tests {
         std::fs::remove_dir_all(&f.game).unwrap();
         assert!(check_again(&f.data, &f.stock).is_err());
         assert!(SetupState::load(&f.data).unwrap().vanilla_ready, "the state stays as it was");
+    }
+
+    /// Reading a large folder takes seconds, and the player goes on meanwhile.
+    #[test]
+    fn a_check_of_the_folder_keeps_what_the_player_changed_during_it() {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "z");
+        run(&f, &mut yes);
+        assert!(SetupState::load(&f.data).unwrap().save_sources.contains_key("zombies"));
+        check_again_with(&f.data, &f.stock, |game| {
+            SetupState::update(&f.data, |s| {
+                s.update_check = false;
+                s.last_profile = Some("mine".into());
+            })
+            .unwrap();
+            crate::launcher::profiles::rename(&f.data, "zombies", "mine").unwrap();
+            scan_folder(game)
+        })
+        .unwrap();
+        let s = SetupState::load(&f.data).unwrap();
+        let sources: Vec<_> = s.save_sources.keys().map(String::as_str).collect();
+        assert_eq!((s.update_check, sources, s.last_profile.as_deref()), (false, vec!["mine"], Some("mine")));
+        assert!(s.verify_confirmed && s.vanilla_ready);
+
+        // Another game folder meanwhile: what was read is not about it.
+        check_again_with(&f.data, &f.stock, |game| {
+            SetupState::update(&f.data, |s| *s = SetupState::new("/other".into())).unwrap();
+            scan_folder(game)
+        })
+        .unwrap();
+        assert_eq!(SetupState::load(&f.data).unwrap(), SetupState::new("/other".into()));
+    }
+
+    /// The Settings page can be used while Setup copies.
+    #[test]
+    fn a_setup_run_keeps_the_choice_of_the_release_check() {
+        let f = fixture();
+        run(&f, &mut yes);
+        add_mod(&f.game, "Zombies", "z");
+        write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
+        run(&f, &mut |_| {
+            SetupState::update(&f.data, |s| s.update_check = false).unwrap();
+            true
+        });
+        assert!(!SetupState::load(&f.data).unwrap().update_check);
     }
 
     #[test]

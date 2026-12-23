@@ -56,7 +56,11 @@ fn read_file(file: &Path) -> Result<String, String> {
     let say = |why: String| format!("{}: {why}", file.display());
     match std::fs::read(file) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|_| say("the file is not UTF-8 text".into())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::read_link(file) {
+            // The file is somewhere, on a drive that is not there now, say.
+            Ok(to) => Err(say(format!("it leads to {}, which is not there", to.display()))),
+            Err(_) => Ok(String::new()),
+        },
         Err(e) => Err(say(e.to_string())),
     }
 }
@@ -275,5 +279,22 @@ mod tests {
         change(d.path(), &[("fov", Some("75"))]).unwrap();
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "fov = 75\n");
         assert!(link.symlink_metadata().unwrap().is_symlink());
+    }
+
+    /// The file is on a drive that is not there now, say. It is not an empty file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_an_error_and_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let (gone, link) = (d.path().join("gone/real.toml"), d.path().join("settings.toml"));
+        std::os::unix::fs::symlink(&gone, &link).unwrap();
+        let read = read(d.path());
+        let changed = change(d.path(), &[("fov", Some("75"))]);
+        for e in [read, changed] {
+            let e = e.unwrap_err();
+            assert!(e.contains(&gone.display().to_string()), "{e}");
+        }
+        assert_eq!(std::fs::read_link(&link).unwrap(), gone);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "nothing is written");
     }
 }

@@ -1,9 +1,10 @@
 //! What the Mods, Settings and News pages do and say, from made-up answers: no window, no files
 //! and no request.
 
-use rs3_launch::launcher::profiles::{ModHave, Newer, RenameError};
+use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
 use rs3_launch::modimport::ImportReport;
 use rs3_launch::setup::run::SetupError;
+use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
 use rs3_launcher::input::act_of_key;
 use rs3_launcher::mods::{Did, Job};
@@ -181,7 +182,7 @@ fn a_new_name_is_checked_while_it_is_written() {
         );
         for (name, problem) in [
             ("zombies ", "Zombies already uses that name."),
-            ("Vanilla", "vanilla already uses that name."),
+            ("vanilla", "Vanilla already uses that name."),
             ("a/b", "/"),
             ("CON", "Windows"),
         ] {
@@ -492,6 +493,7 @@ fn a_mod_with_other_files_is_asked_about() {
     let two = || {
         let mut l = look();
         l.mods[3].have = ModHave::Other("SupplyDrop".into());
+        l.mods[3].beside = Some("SupplyDrop (pack 2)".into());
         let mut d = on_page(Screen::Mods, Input::Pad);
         looked(&mut d, l, 9000);
         d.asks();
@@ -503,6 +505,7 @@ fn a_mod_with_other_files_is_asked_about() {
     assert_eq!(v.title, "SUPPLYDROP HAS OTHER FILES IN THIS PACK");
     let all = format!("{} {}", v.title, v.text) + &pair(&v.pairs, "KEEP BOTH");
     assert!(!all.to_lowercase().contains("newer"));
+    assert!(pair(&v.pairs, "KEEP BOTH").contains("Makes \"SupplyDrop (pack 2)\""));
     assert_eq!(texts(&v.buttons), ["REPLACE", "SKIP", "KEEP BOTH"]);
     assert_eq!(d.focus(), (Area::Dialog, 2), "KEEP BOTH");
     d.act(Act::Activate);
@@ -513,8 +516,14 @@ fn a_mod_with_other_files_is_asked_about() {
     );
     d.answer("REPLACE");
     let answers = vec![
-        ("SupplyDrop".to_string(), Newer::KeepBoth),
-        ("Zombies".to_string(), Newer::Replace),
+        (
+            "SupplyDrop".to_string(),
+            Answer {
+                newer: Newer::KeepBoth,
+                name: Some("SupplyDrop (pack 2)".into()),
+            },
+        ),
+        ("Zombies".to_string(), Newer::Replace.into()),
     ];
     let pack = PACK.into();
     assert_eq!(d.jobs(), [Job::Import { pack, answers }]);
@@ -525,7 +534,7 @@ fn a_mod_with_other_files_is_asked_about() {
     let [Job::Import { answers, .. }] = &d.jobs()[..] else {
         panic!("no import");
     };
-    assert!(answers.iter().all(|a| a.1 == Newer::Skip));
+    assert!(answers.iter().all(|a| a.1 == Newer::Skip.into()));
 
     // With nothing left to do, nothing is started.
     let mut l = look();
@@ -630,6 +639,259 @@ fn a_late_answer_does_not_bring_the_import_back() {
     assert_eq!(mods(&d).detail.heading, "Community Edition");
 }
 
+/// A pack that is looked at, from this input, and the number that the answer comes with.
+fn looking(from: Input) -> (Desk, u64) {
+    let mut d = on_page(Screen::Mods, from);
+    d.click(Area::Add, 0);
+    d.did(Did::Picked(Picked::Folder(PACK.into())));
+    d.state.input = from;
+    match d.asks().last() {
+        Some(Effect::Mods(turn, Job::Look(_))) => (d, *turn),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// Another job with the profiles does not take the look's answer away.
+#[test]
+fn a_look_at_a_pack_goes_on_while_a_profile_is_renamed() {
+    let (mut d, turn) = looking(Input::Pad);
+    d.click(Area::List, 0);
+    d.act(Act::Secondary);
+    d.state.typed("Overhaul");
+    d.act(Act::Done);
+    assert_eq!(d.jobs().len(), 1);
+    d.state.mods_did(turn, Did::Looked(Ok((look(), None))));
+    assert_eq!(mods(&d).detail.heading, "Community Edition", "it waits");
+    d.click(Area::Add, 0);
+    assert_eq!(mods(&d).detail.heading, "3 new mods in this pack");
+    assert_eq!(d.asks(), [], "the folder is picked already");
+    let mut f = facts();
+    f.profiles[1].name = "Overhaul".into();
+    d.state.set_facts(f);
+    d.did(Did::Renamed(Ok("Overhaul".into())));
+    // What the player has is not what the look saw.
+    d.click(Area::Preview, 0);
+    assert_eq!(d.jobs(), [Job::Look(PACK.into())]);
+    d.did(Did::Looked(Ok((look(), None))));
+    d.click(Area::Preview, 0);
+    assert!(d.state.dialog_view().title.starts_with("ZOMBIES HAS"));
+}
+
+#[test]
+fn a_look_at_a_pack_can_be_cancelled_with_every_input() {
+    for from in [Input::Mouse, Input::Keys, Input::Pad] {
+        let (mut d, turn) = looking(from);
+        assert_eq!(texts(&mods(&d).detail.buttons), ["CANCEL"]);
+        assert_eq!(d.focus(), (Area::Add, 0));
+        match from {
+            Input::Mouse => d.click(Area::Preview, 0),
+            Input::Keys => d.acts(&[Act::NextArea, Act::Activate]),
+            Input::Pad => d.acts(&[Act::Right, Act::Activate]),
+        }
+        assert_eq!(mods(&d).selected, 0, "{from:?}");
+        d.state.mods_did(turn, Did::Looked(Ok((look(), None))));
+        assert_eq!(mods(&d).detail.heading, "Community Edition");
+    }
+    // The answer comes when the player is about to press CANCEL.
+    let (mut d, _) = looking(Input::Pad);
+    d.act(Act::Right);
+    d.did(Did::Looked(Ok((look(), None))));
+    assert_eq!(d.focus(), (Area::Preview, 1), "CANCEL, not MAKE");
+}
+
+/// The name in the question is the one that is made, and the table has it too.
+#[test]
+fn keep_both_says_the_name_that_is_made() {
+    let mut l = look();
+    l.mods[4].beside = Some("Zombies (pack 2)".into());
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    looked(&mut d, l, 9000);
+    d.act(Act::Activate);
+    let text = pair(&d.state.dialog_view().pairs, "KEEP BOTH");
+    assert!(text.contains("Makes \"Zombies (pack 2)\""), "{text}");
+    d.asks();
+    d.answer("KEEP BOTH");
+    let answer = Answer {
+        newer: Newer::KeepBoth,
+        name: Some("Zombies (pack 2)".into()),
+    };
+    let answers = vec![("Zombies".to_string(), answer)];
+    let pack = PACK.into();
+    assert_eq!(d.jobs(), [Job::Import { pack, answers }]);
+    assert_eq!(table(&mods(&d).detail)[4].0, "Zombies (pack 2)");
+    d.did(Did::Imported(Ok(ImportReport {
+        profiles: vec!["Merc2".into()],
+        not_made: vec![("Zombies".into(), "The name is taken.".into())],
+        ..ImportReport::default()
+    })));
+    let v = mods(&d).detail;
+    assert_eq!(pair(&v.pairs, "NOT MADE"), "Zombies: The name is taken.");
+}
+
+/// The list changes under an open question.
+#[test]
+fn a_question_is_about_the_profile_it_names() {
+    let name = "Community Edition".to_string();
+    let with_new = |mut f: Facts| {
+        let mut new = f.profiles[1].clone();
+        new.name = "Athena Sword".into();
+        f.profiles.insert(1, new);
+        f
+    };
+    let mut d = page_state("mods-remove", Input::Pad);
+    d.asks();
+    d.state.set_facts(with_new(facts()));
+    assert_eq!(mods(&d).detail.heading, name, "it stays selected");
+    d.answer("REMOVE");
+    let keep_plans = true;
+    assert_eq!(d.jobs(), [Job::Remove { name, keep_plans }]);
+
+    let mut d = page_state("mods-remove", Input::Pad);
+    d.asks();
+    let mut f = facts();
+    f.profiles.remove(1);
+    d.state.set_facts(f);
+    d.answer("REMOVE");
+    assert_eq!(d.jobs(), []);
+    assert_eq!(
+        mods(&d).said,
+        "Community Edition is not there any more. Nothing was removed."
+    );
+
+    let mut d = page_state("mods-delete-now", Input::Pad);
+    d.asks();
+    let gone = d.state.facts().removed.clone();
+    let mut f = with_new(facts());
+    f.removed = vec![gone[1].clone(), gone[0].clone()];
+    d.state.set_facts(f.clone());
+    assert_eq!(mods(&d).detail.selected, 1, "it stays selected");
+    d.answer("DELETE NOW");
+    assert_eq!(d.jobs(), [Job::DeleteNow(gone[0].clone())]);
+
+    let mut d = page_state("mods-delete-now", Input::Pad);
+    d.asks();
+    let gone = d.state.facts().removed.clone();
+    f.removed = vec![gone[1].clone()];
+    d.state.set_facts(f);
+    d.answer("DELETE NOW");
+    assert_eq!(d.jobs(), []);
+    let said = format!(
+        "{} is not in Removed profiles any more. Nothing was deleted.",
+        gone[0].name
+    );
+    assert_eq!(mods(&d).said, said);
+}
+
+#[test]
+fn nothing_is_said_of_an_import_that_nobody_knows_the_end_of() {
+    let mut d = page_state("import-copying", Input::Pad);
+    d.did(Did::Imported(Err(SetupError {
+        text: "An error of the launcher's own.".into(),
+        lost: true,
+        ..SetupError::default()
+    })));
+    let v = mods(&d).detail;
+    let made = pair(&v.pairs, "FINISHED");
+    assert!(!made.contains("Nothing half made"), "{made}");
+    assert!(made.starts_with("Not known."), "{made}");
+}
+
+/// A pack that only fits without the mods that are asked about can still be imported.
+#[test]
+fn a_mod_that_is_skipped_needs_no_room() {
+    let start = || {
+        let mut l = look();
+        let part = l.mods[4].amount;
+        l.parts = vec![(vec!["Zombies".into()], part)];
+        let mut d = on_page(Screen::Mods, Input::Pad);
+        looked(&mut d, l, 1200);
+        d.asks();
+        d
+    };
+    let mut d = start();
+    let v = mods(&d).detail;
+    assert_eq!(v.off.row_data(0), Some(false));
+    assert!(v.foot_amber && v.foot.contains("not enough for all"));
+    d.act(Act::Activate);
+    d.answer("SKIP");
+    assert_eq!(d.jobs().len(), 1);
+    let mut d = start();
+    d.act(Act::Activate);
+    d.answer("KEEP BOTH");
+    assert_eq!(d.jobs(), [], "that does not fit");
+    let said = mods(&d).said.to_string();
+    assert!(said.contains("1.3 GB") && said.contains("1.2 GB"), "{said}");
+    assert_eq!(mods(&d).detail.heading, "3 new mods in this pack");
+}
+
+#[test]
+fn the_end_of_an_import_closes_only_its_own_question() {
+    let mut d = page_state("import-stop", Input::Pad);
+    d.did(Did::Imported(Ok(ImportReport::default())));
+    assert!(!d.state.dialog_view().open);
+    let mut d = page_state("import-copying", Input::Pad);
+    d.page(Screen::Settings);
+    d.click(Area::Add, 0);
+    let title = d.state.dialog_view().title;
+    assert!(d.state.dialog_view().open);
+    d.did(Did::Imported(Ok(ImportReport::default())));
+    assert_eq!(d.state.dialog_view().title, title);
+}
+
+#[test]
+fn a_renamed_profile_stays_selected_on_home() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    let on_home = |d: &Desk| {
+        let v = d.state.home();
+        v.rows.row_data(v.selected as usize).unwrap().name
+    };
+    assert_eq!(on_home(&d), "Community Edition");
+    d.act(Act::Secondary);
+    d.state.typed("Overhaul");
+    d.act(Act::Done);
+    let mut f = facts();
+    f.profiles[1].name = "Overhaul".into();
+    d.state.set_facts(f);
+    d.did(Did::Renamed(Ok("Overhaul".into())));
+    assert_eq!(on_home(&d), "Overhaul");
+}
+
+/// Files that are there already are not copied, and the mod is not left without a word.
+#[test]
+fn a_mod_whose_files_are_there_is_ticked() {
+    let mut l = look();
+    l.mods[2].there = true;
+    l.mods.truncate(4);
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    looked(&mut d, l, 9000);
+    d.act(Act::Activate);
+    d.did(on("merc2", 0));
+    let marks: Vec<_> = mods(&d).detail.rows.iter().map(|r| r.mark).collect();
+    use ui::Mark::{None, Tick};
+    assert_eq!(marks, [None, None, Tick, None]);
+}
+
+/// Setup and an import need the same files.
+#[test]
+fn setup_waits_for_an_import() {
+    let mut d = page_state("import-copying", Input::Pad);
+    let mut f = facts();
+    f.game_missing = true;
+    d.state.set_facts(f);
+    d.page(Screen::Home);
+    d.asks();
+    d.act(Act::Activate);
+    assert_eq!(
+        (d.state.screen, d.asks()),
+        (Screen::Home, vec![]),
+        "the row"
+    );
+    d.click(Area::Preview, 0);
+    assert_eq!((d.state.screen, d.asks()), (Screen::Home, vec![]));
+    let help = d.state.home().help;
+    assert!(help.head.contains("importing"), "{}", help.head);
+}
+
 /// In the one-column layout the text between the list and the buttons is read on the way.
 #[test]
 fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
@@ -646,7 +908,7 @@ fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
     });
     d.act(Act::Down);
     assert_eq!(d.asks(), [Effect::ScrollPage(280.0)]);
-    assert_eq!(d.focus(), (Area::Add, 0));
+    assert_eq!(d.focus(), (Area::Text, 0), "what is read");
     d.state.set_lie(Lie {
         at: 500.0,
         beyond: 500.0,

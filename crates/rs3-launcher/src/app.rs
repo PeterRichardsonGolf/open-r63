@@ -14,7 +14,7 @@ use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, profiles, settings_edit};
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::releases::{LastCheck, fetch_releases};
-use rs3_launch::setup::run::check_again;
+use rs3_launch::setup::run::{SetupError, check_again};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
@@ -226,12 +226,7 @@ fn check_folder(data: &Path) -> Result<(), String> {
 }
 
 fn set_update_check(data: &Path, on: bool) -> Result<(), String> {
-    let mut state = SetupState::load(data).ok_or("Setup is not finished.")?;
-    state.update_check = on;
-    let path = SetupState::path(data);
-    state
-        .save(data)
-        .map_err(|e| format!("{} could not be written: {e}", path.display()))
+    SetupState::update(data, |s| s.update_check = on)
 }
 
 fn repair_profile(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
@@ -737,11 +732,9 @@ impl Launcher {
             game_dir: self.state.borrow().facts().game_dir.clone(),
         };
         let data = self.data.borrow().clone();
-        if let Some(mut s) = SetupState::load(&data) {
-            s.last_profile = Some(req.profile.clone());
-            if let Err(e) = s.save(&data) {
-                eprintln!("[launcher] {}: {e}", SetupState::path(&data).display());
-            }
+        let last = Some(req.profile.clone());
+        if let Err(e) = SetupState::update(&data, |s| s.last_profile = last) {
+            eprintln!("[launcher] the last played profile is not remembered: {e}");
         }
         self.close_pads();
         if let Err(e) = self.view.app.hide() {
@@ -833,7 +826,11 @@ fn mods_failure(job: &mods::Job) -> Option<mods::Did> {
         Job::Restore(_) => Did::Restored(Err(fault())),
         Job::DeleteNow(_) => Did::Deleted(Err(fault())),
         Job::Look(_) => Did::Looked(Err(fault())),
-        Job::Import { .. } => Did::Imported(Err(fault().into())),
+        Job::Import { .. } => Did::Imported(Err(SetupError {
+            text: fault(),
+            lost: true,
+            ..SetupError::default()
+        })),
         Job::AskSystem { .. } => Did::Picked(Picked::NoWindow),
         Job::List(dir) => Did::Listed(Listing {
             dir: dir.clone(),
@@ -877,7 +874,7 @@ mod tests {
     use crate::facts::{Profile, VANILLA};
     use crate::input::{PadNow, Polled};
     use crate::setup_flow::{Copied, Found};
-    use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError};
+    use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 
     type Event = Box<dyn FnOnce() + Send>;
 
@@ -1204,6 +1201,18 @@ mod tests {
         LAUNCHER.set(None);
     }
 
+    #[test]
+    fn a_panic_of_an_import_is_known_to_be_one() {
+        let job = mods::Job::Import {
+            pack: "/pack".into(),
+            answers: Vec::new(),
+        };
+        let Some(mods::Did::Imported(Err(e))) = mods_failure(&job) else {
+            panic!("no answer");
+        };
+        assert_eq!((e.lost, e.text.as_str()), (true, FAULT));
+    }
+
     /// The same for the Mods page and the release check.
     fn the_pages_work_beside_the_window(events: &Receiver<Event>, d: &tempfile::TempDir) {
         use rs3_launch::launcher::profiles::{ModHave, PackLook, PackMod};
@@ -1297,7 +1306,7 @@ mod tests {
                             name: "Merc2".into(),
                             have: ModHave::Nothing,
                             layers: vec!["merc2".into()],
-                            amount: Amount::default(),
+                            ..PackMod::default()
                         }],
                         ..PackLook::default()
                     },

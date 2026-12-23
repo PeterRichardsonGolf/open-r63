@@ -223,12 +223,20 @@ fn space_at(dir: &Path) -> Option<u64> {
 }
 
 /// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
+/// The new one can be read and written by the same people as the old one.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = path.with_file_name(format!(".{name}.writing"));
     std::fs::File::create(&part)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|mut f| {
+            // Before anything is in it. Some drives have no permissions.
+            #[cfg(unix)]
+            if let Ok(old) = std::fs::metadata(path) {
+                let _ = f.set_permissions(old.permissions());
+            }
+            f.write_all(bytes).and_then(|()| f.sync_all())
+        })
         .and_then(|()| std::fs::rename(&part, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
@@ -627,6 +635,21 @@ mod tests {
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert_eq!(r.skipped_existing, [data.join("overlay/Save/Profiles")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        for want in [0o600, 0o664] {
+            fs::write(&file, "old").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(want)).unwrap();
+            write_whole(&file, b"new").unwrap();
+            assert_eq!(format!("{:o}", mode()), format!("{want:o}"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        }
     }
 
     #[test]

@@ -47,7 +47,8 @@ impl Lie {
 pub(crate) struct Out {
     pub effects: Vec<Effect>,
     pub dialog: Option<Dialog>,
-    pub close_dialog: bool,
+    /// Closes the dialog, if it is the one with this button.
+    pub close_dialog: Option<crate::state::Action>,
     pub ask: Option<TextAsk>,
     /// Back to Home.
     pub leave: bool,

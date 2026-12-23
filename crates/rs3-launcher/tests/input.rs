@@ -206,7 +206,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
     let (enter, space, esc) = (key(Key::Return), key(Key::Space), key(Key::Escape));
     type Row = (&'static str, fn() -> State, Btn, Vec<Keys>, &'static str);
     let import: &str = format!(
-        r#"Mods Preview0 Mods(3, Import {{ pack: {:?}, answers: [("Zombies", KeepBoth)] }})"#,
+        r#"Mods Preview0 Mods(3, Import {{ pack: {:?}, answers: [("Zombies", Answer {{ newer: KeepBoth, name: Some("Zombies (pack)") }})] }})"#,
         page_states::PACK
     )
     .leak();

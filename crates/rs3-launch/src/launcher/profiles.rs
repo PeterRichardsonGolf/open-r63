@@ -118,6 +118,21 @@ pub enum Newer {
     Skip,
 }
 
+/// What the player said about a mod that a pack has another copy of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub newer: Newer,
+    /// With [`Newer::KeepBoth`]: the name of the second profile that the player was shown
+    /// ([`PackMod::beside`]). When another profile has it by then, the mod is not imported.
+    pub name: Option<String>,
+}
+
+impl From<Newer> for Answer {
+    fn from(newer: Newer) -> Self {
+        Self { newer, name: None }
+    }
+}
+
 // ---- Changing one thing at a time
 
 /// Takes the game lock and finishes what an earlier change left undone when it was cut short.
@@ -374,6 +389,16 @@ fn tagged_name(name: &str, tag: &str, taken: &dyn Fn(&str) -> bool) -> String {
         .expect("the numbers do not run out")
 }
 
+/// The second profile of a mod cannot have the name: a profile has it, or a mod of the pack.
+fn beside_taken(data: &Path, planned: &[String], name: &str) -> bool {
+    profile_taken(data, name) || planned.iter().any(|p| same_name(p, name))
+}
+
+/// The name of a second profile beside `old`, for the look at a pack and for its import.
+fn name_beside(data: &Path, planned: &[String], old: &str) -> String {
+    tagged_name(old, "pack", &|n| beside_taken(data, planned, n))
+}
+
 /// A profile has the name, or an overlay folder without a profile does.
 fn profile_taken(data: &Path, name: &str) -> bool {
     ModProfile::list(data).iter().any(|n| same_name(n, name))
@@ -426,13 +451,7 @@ fn overlay_folder(name: &str) -> PathBuf {
 /// Changes where setup fills the profiles' saves from. A state that cannot be written keeps the
 /// old name, which only means that setup does not complete an interrupted copy.
 fn change_save_sources(data: &Path, change: impl FnOnce(&mut BTreeMap<String, Vec<PathBuf>>)) {
-    if let Some(mut s) = SetupState::load(data) {
-        let before = s.save_sources.clone();
-        change(&mut s.save_sources);
-        if s.save_sources != before {
-            let _ = s.save(data);
-        }
-    }
+    let _ = SetupState::update(data, |s| change(&mut s.save_sources));
 }
 
 // ---- Rename
@@ -494,9 +513,13 @@ fn finish_rename(data: &Path, r: &Renaming) -> Result<(), String> {
         })
     });
     if done.is_ok() {
-        change_save_sources(data, |s| {
-            if let Some(from) = s.remove(&r.from) {
-                s.insert(r.to.clone(), from);
+        // As with `change_save_sources`, a state that cannot be written is no great loss.
+        let _ = SetupState::update(data, |s| {
+            if let Some(from) = s.save_sources.remove(&r.from) {
+                s.save_sources.insert(r.to.clone(), from);
+            }
+            if s.last_profile.as_ref() == Some(&r.from) {
+                s.last_profile = Some(r.to.clone());
             }
         });
     }
@@ -1693,8 +1716,9 @@ pub fn newer_in(data: &Path, plan: &ImportPlan) -> Result<Vec<String>, String> {
 }
 
 /// What the player has of a mod of a pack.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ModHave {
+    #[default]
     Nothing,
     /// This profile has it, with the pack's files.
     Same(String),
@@ -1705,13 +1729,17 @@ pub enum ModHave {
 }
 
 /// A mod of a pack.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackMod {
     pub name: String,
     pub have: ModHave,
+    /// With [`ModHave::Other`]: the name that it gets when the player keeps both.
+    pub beside: Option<String>,
     /// Its own layers, without those that several mods of the pack share, and what is in them.
     pub layers: Vec<String>,
     pub amount: Amount,
+    /// The player's folder has them already: nothing of them is copied.
+    pub there: bool,
 }
 
 /// What an import would find and do.
@@ -1720,9 +1748,23 @@ pub struct PackLook {
     pub mods: Vec<PackMod>,
     /// What it copies, at the most: when no mod is skipped.
     pub to_copy: Amount,
+    /// What of that is only for some of the mods: their names, and how much it is.
+    pub parts: Vec<(Vec<String>, Amount)>,
 }
 
 impl PackLook {
+    /// What it copies when the player skips these mods.
+    pub fn to_copy_without(&self, skipped: &[&str]) -> Amount {
+        let mut out = self.to_copy;
+        for (mods, part) in &self.parts {
+            if mods.iter().all(|m| skipped.contains(&m.as_str())) {
+                out.files = out.files.saturating_sub(part.files);
+                out.bytes = out.bytes.saturating_sub(part.bytes);
+            }
+        }
+        out
+    }
+
     /// The profiles that have a mod of the pack with other files.
     pub fn others(&self) -> Vec<&str> {
         let mods = self.mods.iter();
@@ -1744,8 +1786,23 @@ pub fn look_at_pack(data: &Path, plan: &ImportPlan) -> Result<PackLook, String> 
         let with = plan.profiles.iter().filter(|p| p.layers.iter().any(|n| n == l));
         with.count()
     };
+    let planned: Vec<String> = plan.profiles.iter().map(|p| p.name.clone()).collect();
+    let made = |have: &Have| matches!(have, Have::Nothing | Have::Other(_));
     let mut out = PackLook::default();
-    let mut wanted: Vec<&str> = Vec::new();
+    let mut there = HashSet::new();
+    for l in &plan.layers {
+        let users = plan.profiles.iter().zip(&profiles);
+        let users = users.filter(|(p, have)| made(have) && p.layers.contains(&l.name));
+        let users: Vec<String> = users.map(|(p, _)| p.name.clone()).collect();
+        if users.is_empty() {
+            continue;
+        }
+        if layer_there(&mods, &l.name, &records[&l.name]).is_some() {
+            there.insert(l.name.as_str());
+        } else {
+            out.parts.push((users, sizes[l.name.as_str()]));
+        }
+    }
     for (p, have) in plan.profiles.iter().zip(profiles) {
         let own = p.layers.iter().filter(|l| users(l) == 1);
         let own: Vec<String> = own.cloned().collect();
@@ -1753,32 +1810,37 @@ pub fn look_at_pack(data: &Path, plan: &ImportPlan) -> Result<PackLook, String> 
         for l in &own {
             amount += sizes.get(l.as_str()).copied().unwrap_or_default();
         }
-        let have = match have {
-            Have::Nothing => ModHave::Nothing,
-            Have::Same(old) => ModHave::Same(old.name),
-            Have::Other(old) => ModHave::Other(old.name),
-            Have::Unreadable => ModHave::Unreadable,
-        };
-        if matches!(have, ModHave::Nothing | ModHave::Other(_)) {
-            wanted.extend(p.layers.iter().map(String::as_str));
+        if made(&have) {
             // Kept beside the old one it is a new profile, with all of the pack's.
             let overlay = match have {
-                ModHave::Nothing => p.overlay_dir(data),
+                Have::Nothing => p.overlay_dir(data),
                 _ => data.join("overlays/.new"),
             };
-            out.to_copy += saves_for(plan.saves_of(p), &overlay);
+            let saves = saves_for(plan.saves_of(p), &overlay);
+            out.parts.push((vec![p.name.clone()], saves));
         }
+        let needs = if own.is_empty() { &p.layers } else { &own };
+        let there = needs.iter().all(|l| there.contains(l.as_str()));
+        let (have, beside) = match have {
+            Have::Nothing => (ModHave::Nothing, None),
+            Have::Same(old) => (ModHave::Same(old.name), None),
+            Have::Other(old) => {
+                let beside = name_beside(data, &planned, &old.name);
+                (ModHave::Other(old.name), Some(beside))
+            }
+            Have::Unreadable => (ModHave::Unreadable, None),
+        };
         out.mods.push(PackMod {
             name: p.name.clone(),
             have,
+            beside,
             layers: own,
             amount,
+            there,
         });
     }
-    for l in plan.layers.iter().filter(|l| wanted.contains(&l.name.as_str())) {
-        if layer_there(&mods, &l.name, &records[&l.name]).is_none() {
-            out.to_copy += sizes[l.name.as_str()];
-        }
+    for (_, part) in &out.parts {
+        out.to_copy += *part;
     }
     Ok(out)
 }
@@ -1817,7 +1879,7 @@ fn layer_there(mods: &Path, layer: &str, record: &SourceRecord) -> Option<PathBu
 pub fn import_watched(
     plan: ImportPlan,
     data: &Path,
-    choose: &dyn Fn(&str) -> Newer,
+    choose: &dyn Fn(&str) -> Answer,
     progress: &mut dyn FnMut(Progress<'_>) -> bool,
 ) -> Result<ImportReport, SetupError> {
     let mut meter = Meter::new(progress);
@@ -1830,6 +1892,7 @@ pub fn import_watched(
         unread: std::mem::take(&mut meter.unread),
         made,
         half_refreshed: false,
+        lost: false,
     })
 }
 
@@ -1844,14 +1907,14 @@ pub fn import_choosing(
     data: &Path,
     choose: &dyn Fn(&str) -> Newer,
 ) -> Result<ImportReport, String> {
-    import_watched(plan, data, choose, &mut |_| true).map_err(|e| e.text)
+    import_watched(plan, data, &|n| choose(n).into(), &mut |_| true).map_err(|e| e.text)
 }
 
 /// `made` gets the profiles that are made, also when it ends with an error.
 fn import_with(
     mut plan: ImportPlan,
     data: &Path,
-    choose: &dyn Fn(&str) -> Newer,
+    choose: &dyn Fn(&str) -> Answer,
     meter: &mut Meter<'_>,
     made: &mut Vec<String>,
 ) -> Result<ImportReport, String> {
@@ -1866,6 +1929,7 @@ fn import_with(
     // of its name.
     let mut make: Vec<(ModProfile, Option<Vec<PathBuf>>)> = Vec::new();
     let mut kept_profiles = Vec::new();
+    let mut not_made = Vec::new();
     let planned: Vec<String> = plan.profiles.iter().map(|p| p.name.clone()).collect();
     for (mut p, have) in std::mem::take(&mut plan.profiles).into_iter().zip(profiles) {
         let saves = plan.saves_of(&p).to_vec();
@@ -1884,22 +1948,32 @@ fn import_with(
                 kept_profiles.push(p.name);
                 continue;
             }
-            Have::Other(old) => match choose(&old.name) {
-                Newer::Skip => {
-                    kept_profiles.push(old.name);
-                    continue;
+            Have::Other(old) => {
+                let Answer { newer, name } = choose(&old.name);
+                match newer {
+                    Newer::Skip => {
+                        kept_profiles.push(old.name);
+                        continue;
+                    }
+                    Newer::KeepBoth => {
+                        // The player was told the name: it is this one or none.
+                        if let Some(n) = name.as_ref().filter(|n| beside_taken(data, &planned, n)) {
+                            let why = format!(
+                                "Another profile has the name {n} by now. Import the folder again \
+                                 to make this one."
+                            );
+                            not_made.push((p.name, why));
+                            continue;
+                        }
+                        p.name = name.unwrap_or_else(|| name_beside(data, &planned, &old.name));
+                        false
+                    }
+                    Newer::Replace => {
+                        p.name = old.name;
+                        true
+                    }
                 }
-                Newer::KeepBoth => {
-                    let taken =
-                        |n: &str| profile_taken(data, n) || planned.iter().any(|p| same_name(p, n));
-                    p.name = tagged_name(&old.name, "pack", &taken);
-                    false
-                }
-                Newer::Replace => {
-                    p.name = old.name;
-                    true
-                }
-            },
+            }
         };
         make.push((p, (!replaces).then_some(saves)));
     }
@@ -2004,6 +2078,7 @@ fn import_with(
         changed_ini: plan.changed_ini,
         kept,
         kept_profiles,
+        not_made,
         bytes_copied,
         saves: saves_copied,
         renamed: plan.renamed,
@@ -3721,13 +3796,73 @@ mod tests {
         assert_eq!(look(&f).mods[0].have, ModHave::Nothing);
     }
 
+    /// The player reads the name before the import, and gets it or nothing.
+    #[test]
+    fn the_second_profile_gets_the_name_that_was_shown() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        newer_zombies(&f);
+        import(&f, &|_| Newer::KeepBoth).unwrap();
+        put(&f.pack, "Mods/Zombies/System/Zombies.u", package(4, 5, 412, 300));
+        let shown = look_at_pack(&f.data, &plan_of(&f)).unwrap().mods[1].beside.clone();
+        let answer = |_: &str| Answer { newer: Newer::KeepBoth, name: shown.clone() };
+        let start = || import_watched(plan_of(&f), &f.data, &answer, &mut |_| true).unwrap();
+        // Another program takes it first.
+        let taken = f.data.join("overlays").join(shown.as_deref().unwrap_or("none"));
+        let was_there = taken.exists();
+        fs::create_dir_all(&taken).unwrap();
+        let before = tree(&f.data);
+        let r = start();
+        let why = r.not_made.first().map(|(_, why)| why.clone()).unwrap_or_default();
+        assert_eq!((r.profiles, was_there), (vec![], false), "it is not renamed");
+        assert_eq!(r.not_made[0].0, "zombies");
+        assert!(why.contains("zombies (pack 2)"), "{why}");
+        assert_eq!(tree(&f.data), before);
+        fs::remove_dir(&taken).unwrap();
+        assert_eq!(start().profiles, [shown.clone().unwrap()]);
+        assert_eq!(shown.as_deref(), Some("zombies (pack 2)"));
+    }
+
+    #[test]
+    fn the_look_says_what_a_skipped_mod_saves_and_which_files_are_there() {
+        let f = packs();
+        let look = || look_at_pack(&f.data, &plan_of(&f)).unwrap();
+        // Two files of the base, which both need, and two of each.
+        let without = |l: &PackLook, n: &[&str]| l.to_copy_without(n).files;
+        let l = look();
+        assert_eq!(l.to_copy.files, 6);
+        assert_eq!([without(&l, &["merc"]), without(&l, &["merc", "zombies"])], [4, 0]);
+        let there = |l: &PackLook| l.mods.iter().map(|m| m.there).collect::<Vec<_>>();
+        assert_eq!(there(&l), [false, false]);
+        import(&f, &not_asked).unwrap();
+        newer_zombies(&f);
+        // The profile is gone, its layer is not.
+        fs::remove_file(f.data.join("mod-profiles/merc.json")).unwrap();
+        let l = look();
+        assert_eq!(l.mods[0].have, ModHave::Nothing);
+        assert_eq!(there(&l), [true, false]);
+        assert_eq!((l.to_copy.files, without(&l, &["zombies"])), (2, 0));
+    }
+
+    #[test]
+    fn a_rename_keeps_the_last_played_profile() {
+        let d = two_profiles();
+        let mut s = SetupState::new(PathBuf::from("/game"));
+        s.last_profile = Some("zombies".into());
+        s.save(d.path()).unwrap();
+        rename(d.path(), "merc", "other").unwrap();
+        rename(d.path(), "zombies", "mine").unwrap();
+        let last = SetupState::load(d.path()).unwrap().last_profile;
+        assert_eq!(last.as_deref(), Some("mine"));
+    }
+
     #[test]
     fn an_import_tells_how_far_it_is_and_keeps_finished_profiles_when_it_is_stopped() {
         let f = packs();
         put(&f.pack, "Save/Profiles/user.ini", "binds");
         let total = look_at_pack(&f.data, &plan_of(&f)).unwrap().to_copy;
         let mut last = Vec::new();
-        import_watched(plan_of(&f), &f.data, &not_asked, &mut |p| {
+        import_watched(plan_of(&f), &f.data, &|n| not_asked(n).into(), &mut |p| {
             // All but the key binds of both.
             assert_eq!((p.files + 2, p.bytes + 10), (total.files, total.bytes));
             last.push((p.layer.to_string(), p.bytes_done));
@@ -3740,7 +3875,7 @@ mod tests {
         let f = packs();
         // Stopped in the middle of the second mod's layer.
         let mut mods = Vec::new();
-        let e = import_watched(plan_of(&f), &f.data, &not_asked, &mut |p| {
+        let e = import_watched(plan_of(&f), &f.data, &|n| not_asked(n).into(), &mut |p| {
             if p.layer != "ce-base" && !mods.contains(&p.layer.to_string()) {
                 mods.push(p.layer.to_string());
             }

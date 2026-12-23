@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rs3_launch::launcher::profiles::{self, Newer, PackLook};
+use rs3_launch::launcher::profiles::{self, Answer, Newer, PackLook};
 use rs3_launch::modimport::ImportPlan;
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::free_space;
@@ -77,14 +77,15 @@ impl Worker {
     fn import(
         &self,
         pack: &Path,
-        answers: &[(String, Newer)],
+        answers: &[(String, Answer)],
         tell: &mut dyn FnMut(Did),
     ) -> Result<rs3_launch::modimport::ImportReport, rs3_launch::setup::run::SetupError> {
         let plan = self.plan(pack)?;
         // One that the player was not asked about stays as it is.
         let answer = |name: &str| {
             let mut all = answers.iter();
-            all.find(|(n, _)| n == name).map_or(Newer::Skip, |a| a.1)
+            all.find(|(n, _)| n == name)
+                .map_or(Newer::Skip.into(), |a| a.1.clone())
         };
         let mut progress = crate::setup_work::progress(&self.stop, |c| tell(Did::Progress(c)));
         profiles::import_watched(plan, &self.data, &answer, &mut progress)
@@ -188,7 +189,7 @@ mod tests {
         let Some(Did::Imported(Ok(report))) = last else {
             panic!("{last:?}");
         };
-        assert_eq!(report.profiles, [name.clone()]);
+        assert_eq!(report.profiles, std::slice::from_ref(&name));
         assert!(progress > 0);
 
         // Another case is another name.

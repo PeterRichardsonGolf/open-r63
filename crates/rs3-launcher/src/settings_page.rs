@@ -351,6 +351,8 @@ enum Spot {
     Row(usize),
     Restore,
     Folder,
+    /// The description below them, in the one-column layout.
+    Text,
     Return,
 }
 
@@ -407,22 +409,36 @@ impl SettingsPage {
             (Act::Down, Spot::Row(_)) => self.spot = self.below(),
             (Act::Up, Spot::Restore | Spot::Folder) => self.spot = Spot::Row(n - 1),
             // The description is below them there.
-            (Act::Down, Spot::Restore | Spot::Folder) => match lie.read(true).filter(|_| stacked) {
-                Some(e) => self.out.effects.push(e),
-                None => self.spot = Spot::Return,
-            },
+            (Act::Down, Spot::Restore | Spot::Folder | Spot::Text) => {
+                self.spot = match lie.read(true).filter(|_| stacked) {
+                    Some(e) => {
+                        self.out.effects.push(e);
+                        Spot::Text
+                    }
+                    None => Spot::Return,
+                }
+            }
+            (Act::Up | Act::Activate, Spot::Text) => self.spot = self.below(),
             (Act::Left, Spot::Restore | Spot::Folder) if !stacked => self.spot = Spot::Section,
             (Act::Up, Spot::Return) => self.spot = self.below(),
             (Act::NextArea | Act::PrevArea, _) => {
                 let areas = [Spot::Section, Spot::Row(0), self.below(), Spot::Return];
                 let here = match self.spot {
                     Spot::Row(_) => Spot::Row(0),
+                    Spot::Text => self.below(),
                     s => s,
                 };
                 let at = areas.iter().position(|a| *a == here).unwrap_or(0);
                 self.spot = areas[crate::page::round(at, areas.len(), act == Act::NextArea)];
             }
             _ => {}
+        }
+    }
+
+    /// The layout has no text of its own to go to.
+    pub(crate) fn leave_text(&mut self) {
+        if self.spot == Spot::Text {
+            self.spot = self.below();
         }
     }
 
@@ -593,6 +609,7 @@ impl SettingsPage {
             Spot::Row(i) => (ui::Area::Table, i),
             Spot::Restore => (ui::Area::Add, 0),
             Spot::Folder => (ui::Area::Preview, 0),
+            Spot::Text => (ui::Area::Text, 0),
             Spot::Return => (ui::Area::Quit, 0),
         }
     }
@@ -606,13 +623,19 @@ impl SettingsPage {
         let a = match self.spot {
             Spot::Section => "Open",
             Spot::Row(_) => "Change",
+            Spot::Text => "To the button",
             _ => "Select",
         };
         let b = match self.spot {
             Spot::Section | Spot::Return => "Back",
             _ => "Sections",
         };
-        let mut out = vec![('A', a.into()), ('+', "Move".into())];
+        let moves = if self.spot == Spot::Text {
+            "Scroll"
+        } else {
+            "Move"
+        };
+        let mut out = vec![('A', a.into()), ('+', moves.into())];
         out.extend(restore());
         out.extend([('P', "Pages".into()), ('B', b.into())]);
         out

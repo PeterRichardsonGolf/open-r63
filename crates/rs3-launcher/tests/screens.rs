@@ -792,8 +792,11 @@ fn what_has_the_focus_on_a_page_is_all_in_view() {
                 };
                 let f = d.state.focus();
                 let page = lie();
-                // Text that is read can take what has the focus out of view.
-                let reads = matches!(act, Some(Act::Down | Act::Up)) && page.beyond > 1.0;
+                // Text that is read can take what has the focus out of view, but not in the one
+                // column of these pages.
+                let stacked = rs3_launcher::scale::stacked(w as f32, h as f32);
+                let all = stacked && matches!(d.state.screen, Screen::Settings | Screen::Mods);
+                let reads = matches!(act, Some(Act::Down | Act::Up)) && page.beyond > 1.0 && !all;
                 if f.area == ui::Area::Quit || reads {
                     continue;
                 }

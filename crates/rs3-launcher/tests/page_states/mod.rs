@@ -271,12 +271,17 @@ pub fn removed(names: &[&str]) -> Vec<Removed> {
 pub fn look() -> PackLook {
     let one = |name: &str, have, files, mb: u64| PackMod {
         name: name.into(),
+        beside: match &have {
+            ModHave::Other(n) => Some(format!("{n} (pack)")),
+            _ => None,
+        },
         have,
         layers: vec![name.to_lowercase()],
         amount: Amount {
             files,
             bytes: mb * MB,
         },
+        there: false,
     };
     PackLook {
         mods: vec![
@@ -290,6 +295,7 @@ pub fn look() -> PackLook {
             files: 401,
             bytes: 1315 * MB,
         },
+        parts: Vec::new(),
     }
 }
 

@@ -33,6 +33,8 @@ pub struct ImportReport {
     pub kept: Vec<String>,
     /// Profiles that already existed and were left as they were (`replace_existing: false`).
     pub kept_profiles: Vec<String>,
+    /// The mods of which no profile was made, and why.
+    pub not_made: Vec<(String, String)>,
     /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
     pub bytes_copied: u64,
     /// The saves and key binds that the new profiles got.
@@ -885,6 +887,7 @@ pub(crate) fn import_metered(
         changed_ini: plan.changed_ini,
         kept,
         kept_profiles,
+        not_made: Vec::new(),
         bytes_copied,
         saves,
         renamed: plan.renamed,

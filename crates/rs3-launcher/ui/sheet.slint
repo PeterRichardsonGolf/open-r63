@@ -472,4 +472,13 @@ export component PageFrame inherits Rectangle {
         amber: root.amber;
     }
     @children
+    // What has the focus is always in view: while text goes by, that is all of the panels.
+    FocusFrame {
+        x: root.m;
+        y: root.top;
+        width: root.width - 2 * root.m;
+        height: root.room;
+        plate: transparent;
+        focused: root.focus-on.shown && root.focus-on.area == Area.text;
+    }
 }

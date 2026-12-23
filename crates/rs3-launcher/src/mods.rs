@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rs3_launch::devenv::local_date;
-use rs3_launch::launcher::profiles::{ModHave, Newer, PackLook, PackMod, Removed, RenameError};
+use rs3_launch::launcher::profiles::{
+    Answer, ModHave, Newer, PackLook, PackMod, Removed, RenameError,
+};
 use rs3_launch::modimport::ImportReport;
 use rs3_launch::settings;
-use rs3_launch::setup::run::SetupError;
+use rs3_launch::setup::run::{Amount, SetupError};
 use rs3_launch::setup::size_text;
 
 use crate::facts::{Facts, Profile, Source, layer_title};
@@ -39,7 +41,7 @@ pub enum Job {
     /// Import it. The answers for the mods that the player has with other files, by profile.
     Import {
         pack: PathBuf,
-        answers: Vec<(String, Newer)>,
+        answers: Vec<(String, Answer)>,
     },
     StopImport,
     /// The system's own window for picking a folder.
@@ -124,7 +126,22 @@ enum Spot {
     /// The selected row of the table beside the list.
     Table,
     Button(usize),
+    /// The text between the list and the buttons, in the one-column layout.
+    Text,
     Return,
+}
+
+/// What is selected, however the list changes.
+pub(crate) enum Selected {
+    Nothing,
+    Profile(String),
+    Removed(Removed),
+}
+
+/// What an open question to remove or delete is about.
+enum Asked {
+    Profile(String),
+    Removed(Removed),
 }
 
 /// A pack folder that was looked at.
@@ -133,6 +150,16 @@ struct Pack {
     dir: PathBuf,
     look: PackLook,
     free: Option<u64>,
+}
+
+impl Pack {
+    /// What is copied when every mod that the player has with other files is skipped.
+    fn least(&self) -> Amount {
+        let asked = self.look.mods.iter();
+        let asked = asked.filter(|m| matches!(m.have, ModHave::Other(_)));
+        let asked: Vec<&str> = asked.map(|m| m.name.as_str()).collect();
+        self.look.to_copy_without(&asked)
+    }
 }
 
 /// How far the import is.
@@ -162,7 +189,7 @@ pub struct Mods {
     stage: Stage,
     folders: FolderList,
     /// The answers so far about mods that the player has with other files.
-    answers: Vec<(String, Newer)>,
+    answers: Vec<(String, Answer)>,
     /// The layers that the import has begun to copy.
     begun: Vec<String>,
     stopping: bool,
@@ -170,18 +197,31 @@ pub struct Mods {
     quit_after: bool,
     /// The profile that is being renamed.
     renaming: Option<String>,
+    /// Its old and new name, until that is done.
+    renamed: Option<(String, String)>,
+    asked: Option<Asked>,
+    /// The profiles changed since the pack folder was looked at.
+    stale: bool,
     /// What is being done to the profiles, and what the player reads when it is done.
     doing: Option<(&'static str, String)>,
     /// Said in the help box until something else is selected.
     note: Option<String>,
-    /// Goes up with each job, so that an answer that comes too late is known.
+    /// Goes up with each step of an import, so that an answer that comes too late is known. A
+    /// change of a profile leaves it alone: its answer always counts, and it takes none away.
     turn: u64,
     pub(crate) out: Out,
 }
 
 impl Mods {
+    /// The next step of an import.
     fn job(&mut self, job: Job) {
         self.turn += 1;
+        self.out.effects.push(Effect::Mods(self.turn, job));
+    }
+
+    /// A change of a profile: what is being done, and what the player reads when it is.
+    fn change(&mut self, what: &'static str, said: String, job: Job) {
+        self.doing = Some((what, said));
         self.out.effects.push(Effect::Mods(self.turn, job));
     }
 
@@ -233,6 +273,44 @@ impl Mods {
         self.import = false;
     }
 
+    /// What this profile is called in new facts, which can come before the answer of a rename.
+    pub(crate) fn name_now(&self, name: &str, f: &Facts) -> String {
+        let renamed = self.renamed.as_ref().filter(|(from, to)| {
+            let has = |n: &String| f.profiles.iter().any(|p| p.name == *n);
+            from == name && !has(from) && has(to)
+        });
+        renamed.map_or(name, |(_, to)| to).to_string()
+    }
+
+    /// What is selected in the list, also while the import is beside it.
+    pub(crate) fn selected(&self, f: &Facts) -> Selected {
+        match (f.mods().get(self.row), f.removed.get(self.removed)) {
+            (Some(p), _) => Selected::Profile(p.name.clone()),
+            (None, Some(r)) => Selected::Removed(r.clone()),
+            _ => Selected::Nothing,
+        }
+    }
+
+    /// New facts: the selection stays on what it was on.
+    pub(crate) fn keep(&mut self, on: Selected, f: &Facts) {
+        match on {
+            Selected::Profile(name) => {
+                let name = self.name_now(&name, f);
+                if let Some(i) = f.mods().iter().position(|p| p.name == name) {
+                    self.row = i;
+                }
+            }
+            Selected::Removed(r) => {
+                self.row = f.mods().len();
+                if let Some(i) = f.removed.iter().position(|now| is_same(now, &r)) {
+                    self.removed = i;
+                }
+            }
+            Selected::Nothing => {}
+        }
+        self.settle(f);
+    }
+
     /// After the facts changed: nothing selected is gone.
     pub(crate) fn settle(&mut self, f: &Facts) {
         self.row = self.row.min(Self::rows(f).saturating_sub(1));
@@ -241,7 +319,7 @@ impl Mods {
             Spot::Row => !self.import && Self::rows(f) > 0,
             Spot::Table => self.has_table(f),
             Spot::Button(i) => self.buttons(f).get(i).is_some_and(|b| b.2),
-            Spot::Import | Spot::Return => true,
+            Spot::Import | Spot::Text | Spot::Return => true,
         };
         if !ok {
             self.spot = self.first_spot(f);
@@ -252,6 +330,8 @@ impl Mods {
         if self.import {
             return match &self.stage {
                 Stage::Folders => Spot::Table,
+                // Its CANCEL is there, but not under a finger that is still on the button.
+                Stage::Looking(_) => Spot::Import,
                 _ => self.first_button(f).unwrap_or(Spot::Import),
             };
         }
@@ -287,7 +367,7 @@ impl Mods {
     fn back(&mut self, f: &Facts) {
         match self.spot {
             _ if self.import && self.is_copying() => self.ask_stop(false),
-            Spot::Button(_) | Spot::Table if !self.import => self.spot = Spot::Row,
+            Spot::Button(_) | Spot::Table | Spot::Text if !self.import => self.spot = Spot::Row,
             _ if self.import => self.close_import(f),
             _ => self.out.leave = true,
         }
@@ -312,6 +392,7 @@ impl Mods {
         let areas = self.areas(f);
         let here = match self.spot {
             Spot::Button(_) => self.first_button(f).unwrap_or(Spot::Return),
+            Spot::Text => Spot::Import,
             s => s,
         };
         let at = areas.iter().position(|a| *a == here).unwrap_or(0);
@@ -358,13 +439,23 @@ impl Mods {
                 self.go_to(rows - 1);
                 Spot::Row
             }
-            (Spot::Row | Spot::Import, Act::Right) => beside.unwrap_or(self.spot),
-            (Spot::Import, Act::Down) if stacked => {
-                if let Some(e) = lie.read_past(true) {
-                    return self.out.effects.push(e);
+            (Spot::Row | Spot::Import | Spot::Text, Act::Right) => beside.unwrap_or(self.spot),
+            (Spot::Text, Act::Down) | (Spot::Import, Act::Down) if stacked => {
+                match lie.read_past(true) {
+                    Some(e) => {
+                        self.out.effects.push(e);
+                        Spot::Text
+                    }
+                    None => beside.unwrap_or(Spot::Return),
                 }
-                beside.unwrap_or(Spot::Return)
             }
+            (Spot::Text, Act::Up) => match lie.read_past(false) {
+                Some(e) => {
+                    self.out.effects.push(e);
+                    Spot::Text
+                }
+                None => Spot::Import,
+            },
             (Spot::Import, Act::Down) => Spot::Return,
             (Spot::Table, Act::Up | Act::Down) => {
                 let moved = self.step_table(down, f);
@@ -408,6 +499,9 @@ impl Mods {
                     lie.read(down)
                 };
                 if let Some(e) = read {
+                    if stacked && !down {
+                        self.spot = Spot::Text;
+                    }
                     return self.out.effects.push(e);
                 }
                 match act {
@@ -448,6 +542,7 @@ impl Mods {
                 self.spot = beside.unwrap_or(self.spot);
             }
             Spot::Import => self.start_import(from, f),
+            Spot::Text => self.spot = self.first_button(f).unwrap_or(Spot::Return),
             Spot::Table if self.import => {
                 if let Some(to) = self.folders.chosen() {
                     self.open_folder(to);
@@ -496,6 +591,13 @@ impl Mods {
             }
             ui::Area::Quit => self.out.leave = true,
             _ => {}
+        }
+    }
+
+    /// The layout has no text of its own to go to.
+    pub(crate) fn leave_text(&mut self) {
+        if self.spot == Spot::Text {
+            self.spot = Spot::Import;
         }
     }
 
@@ -548,7 +650,8 @@ impl Mods {
             return out;
         }
         match &self.stage {
-            Stage::Idle | Stage::Looking(_) => Vec::new(),
+            Stage::Idle => Vec::new(),
+            Stage::Looking(_) => vec![but(Do::Close, "CANCEL")],
             Stage::Folders => {
                 let here = self.folders.dir().is_some();
                 let ok = here && self.folders.error().is_none() && !self.folders.loading;
@@ -570,7 +673,7 @@ impl Mods {
                 ],
                 n => {
                     let what = if n == 1 { "PROFILE" } else { "PROFILES" };
-                    let fits = p.free.is_none_or(|b| b >= p.look.to_copy.bytes);
+                    let fits = p.free.is_none_or(|b| b >= p.least().bytes);
                     vec![
                         (Do::Make, format!("MAKE {n} {what}"), fits && !waits),
                         but(Do::Close, "CANCEL"),
@@ -609,7 +712,7 @@ impl Mods {
                         .into(),
                     text: name.clone(),
                     limit: 40,
-                    taken: others.map(|p| p.name.clone()).collect(),
+                    taken: others.map(|p| p.title().to_string()).collect(),
                 });
                 self.renaming = Some(name);
             }
@@ -620,28 +723,34 @@ impl Mods {
             Do::AskRemove => {
                 if let Some(p) = self.profile(f) {
                     self.out.dialog = Some(ask_remove(p, f));
+                    self.asked = Some(Asked::Profile(p.name.clone()));
                 }
             }
             Do::Remove => {
-                if let Some(name) = name {
-                    self.doing = Some((
-                        "Removing a profile...",
-                        format!("{name} is in Removed profiles for 30 days."),
-                    ));
-                    self.job(Job::Remove {
+                let Some(Asked::Profile(name)) = self.asked.take() else {
+                    return;
+                };
+                if !f.mods().iter().any(|p| p.name == name) {
+                    let gone = format!("{name} is not there any more. Nothing was removed.");
+                    self.note = Some(gone);
+                    return;
+                }
+                self.change(
+                    "Removing a profile...",
+                    format!("{name} is in Removed profiles for 30 days."),
+                    Job::Remove {
                         name,
                         keep_plans: check,
-                    });
-                }
+                    },
+                );
             }
             Do::Restore => {
                 if let Some(r) = self.gone(f).cloned() {
-                    self.doing = Some(("Restoring a profile...", String::new()));
-                    self.job(Job::Restore(r));
+                    self.change("Restoring a profile...", String::new(), Job::Restore(r));
                 }
             }
             Do::AskDelete => {
-                if let Some(r) = self.gone(f) {
+                if let Some(r) = self.gone(f).cloned() {
                     self.out.dialog = Some(Dialog {
                         title: format!("DELETE {} NOW?", r.name.to_uppercase()),
                         text: format!(
@@ -655,22 +764,39 @@ impl Mods {
                         width: 640.0,
                         ..Dialog::default()
                     });
+                    self.asked = Some(Asked::Removed(r));
                 }
             }
             Do::Delete => {
-                if let Some(r) = self.gone(f).cloned() {
-                    self.doing = Some(("Deleting a profile...", format!("{} is deleted.", r.name)));
-                    self.job(Job::DeleteNow(r));
+                let Some(Asked::Removed(r)) = self.asked.take() else {
+                    return;
+                };
+                if !f.removed.iter().any(|now| is_same(now, &r)) {
+                    self.note = Some(format!(
+                        "{} is not in Removed profiles any more. Nothing was deleted.",
+                        r.name
+                    ));
+                    return;
                 }
+                let said = format!("{} is deleted.", r.name);
+                self.change("Deleting a profile...", said, Job::DeleteNow(r));
             }
             Do::PickPack => self.pick(from),
             Do::Make => {
+                self.note = None;
+                if self.look_again() {
+                    return;
+                }
                 self.answers.clear();
                 self.ask_next();
             }
             Do::Answer(a) => {
-                let next = self.open_question().map(str::to_string);
-                self.answers.extend(next.map(|n| (n, a)));
+                let next = self.open_question().map(|(old, beside)| {
+                    let name = beside.filter(|_| a == Newer::KeepBoth);
+                    let name = name.map(str::to_string);
+                    (old.to_string(), Answer { newer: a, name })
+                });
+                self.answers.extend(next);
                 self.ask_next();
             }
             Do::Close => self.close_import(f),
@@ -719,19 +845,22 @@ impl Mods {
         if let Some(from) = self.renaming.take()
             && from != to
         {
-            self.doing = Some(("Renaming a profile...", String::new()));
-            self.job(Job::Rename { from, to });
+            self.renamed = Some((from.clone(), to.clone()));
+            let job = Job::Rename { from, to };
+            self.change("Renaming a profile...", String::new(), job);
         }
     }
 
     // ---- The import
 
     pub(crate) fn start_import(&mut self, from: Input, f: &Facts) {
-        self.import = true;
+        let back = !std::mem::replace(&mut self.import, true);
         self.note = None;
         match self.stage {
             // It is there already.
             Stage::Copying(..) | Stage::Looking(_) => {}
+            // The look ended while the player was elsewhere.
+            Stage::Ready(_) if back => drop(self.look_again()),
             _ => self.pick(from),
         }
         self.spot = self.first_spot(f);
@@ -779,24 +908,70 @@ impl Mods {
 
     fn look_at(&mut self, dir: PathBuf) {
         self.stage = Stage::Looking(dir.clone());
+        self.stale = false;
         self.job(Job::Look(dir));
         self.spot = Spot::Import;
     }
 
-    /// The next mod that the player has with other files and was not asked about.
-    fn open_question(&self) -> Option<&str> {
+    /// Looks at the folder again when the profiles are not the ones that it was compared with.
+    fn look_again(&mut self) -> bool {
+        match &self.stage {
+            Stage::Ready(p) if self.stale => {
+                let dir = p.dir.clone();
+                self.look_at(dir);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The next mod that the player has with other files and was not asked about: the player's
+    /// profile, and the name of a second one.
+    fn open_question(&self) -> Option<(&str, Option<&str>)> {
         let Stage::Ready(p) = &self.stage else {
             return None;
         };
-        let asked = |n: &str| self.answers.iter().any(|(a, _)| a == n);
-        p.look.others().into_iter().find(|n| !asked(n))
+        p.look.mods.iter().find_map(|m| match &m.have {
+            ModHave::Other(old) if self.answer(old).is_none() => {
+                Some((&**old, m.beside.as_deref()))
+            }
+            _ => None,
+        })
+    }
+
+    fn answer(&self, old: &str) -> Option<&Answer> {
+        let mut all = self.answers.iter();
+        all.find(|(n, _)| n == old).map(|(_, a)| a)
+    }
+
+    fn is_skipped(&self, m: &PackMod) -> bool {
+        match &m.have {
+            ModHave::Nothing => false,
+            ModHave::Other(old) => self.answer(old).is_some_and(|a| a.newer == Newer::Skip),
+            _ => true,
+        }
+    }
+
+    /// The name of the profile that the import makes of it.
+    fn name_of<'a>(&'a self, m: &'a PackMod) -> &'a str {
+        match &m.have {
+            ModHave::Other(old) => match self.answer(old) {
+                Some(Answer {
+                    newer: Newer::KeepBoth,
+                    name: Some(n),
+                }) => n,
+                _ => old,
+            },
+            _ => &m.name,
+        }
     }
 
     /// Asks it, or starts the import when nothing is left to ask.
     fn ask_next(&mut self) {
-        let Some(name) = self.open_question().map(str::to_string) else {
+        let Some((name, beside)) = self.open_question() else {
             return self.copy();
         };
+        let beside = beside.unwrap_or(name);
         self.out.dialog = Some(Dialog {
             title: format!("{} HAS OTHER FILES IN THIS PACK", name.to_uppercase()),
             text: format!(
@@ -806,7 +981,7 @@ impl Mods {
             pairs: vec![
                 (
                     "KEEP BOTH".into(),
-                    format!("Makes \"{name} (pack)\" next to yours. Nothing of yours changes."),
+                    format!("Makes \"{beside}\" next to yours. Nothing of yours changes."),
                 ),
                 (
                     "REPLACE".into(),
@@ -830,12 +1005,21 @@ impl Mods {
         let Stage::Ready(p) = std::mem::take(&mut self.stage) else {
             return;
         };
-        let skipped = |m: &PackMod| match &m.have {
-            ModHave::Nothing => false,
-            ModHave::Other(n) => self.answers.contains(&(n.clone(), Newer::Skip)),
-            _ => true,
-        };
-        if p.look.mods.iter().all(skipped) {
+        let skipped = p.look.mods.iter().filter(|m| self.is_skipped(m));
+        let skipped: Vec<&str> = skipped.map(|m| m.name.as_str()).collect();
+        let need = p.look.to_copy_without(&skipped).bytes;
+        let all = skipped.len() == p.look.mods.len();
+        if let Some(free) = p.free.filter(|b| *b < need && !all) {
+            self.note = Some(format!(
+                "Nothing was imported: that needs {}, and {} are free. Skip more of the mods, or \
+                 make room on the drive and pick the folder again.",
+                size_text(need),
+                size_text(free)
+            ));
+            self.stage = Stage::Ready(p);
+            return;
+        }
+        if all {
             self.note = Some("Nothing was imported: every mod was skipped.".into());
             self.stage = Stage::Ready(p);
             return;
@@ -879,17 +1063,23 @@ impl Mods {
         let late = turn != self.turn;
         match did {
             Did::Renamed(Ok(name)) => {
+                self.renamed = None;
+                self.stale = true;
                 self.done(Some(format!("The profile is called {name} now.")));
                 self.select_quietly(&name, f);
             }
-            Did::Renamed(Err(e)) => self.failed(
-                "THE PROFILE WAS NOT RENAMED",
-                match e {
-                    RenameError::NameTaken => "Another profile already uses that name.".into(),
-                    RenameError::BadName(why) | RenameError::Io(why) => why,
-                },
-            ),
+            Did::Renamed(Err(e)) => {
+                self.renamed = None;
+                self.failed(
+                    "THE PROFILE WAS NOT RENAMED",
+                    match e {
+                        RenameError::NameTaken => "Another profile already uses that name.".into(),
+                        RenameError::BadName(why) | RenameError::Io(why) => why,
+                    },
+                );
+            }
             Did::Removed(Ok(left)) => {
+                self.stale = true;
                 let said = self.done(None);
                 if !left.is_empty() {
                     self.out.dialog = Some(Dialog {
@@ -911,6 +1101,7 @@ impl Mods {
             }
             Did::Removed(Err(why)) => self.failed("THE PROFILE WAS NOT REMOVED", why),
             Did::Restored(Ok(name)) => {
+                self.stale = true;
                 self.done(Some(format!("{name} is back, with its saves.")));
                 self.select_quietly(&name, f);
             }
@@ -924,7 +1115,7 @@ impl Mods {
                         Err(e) => Stage::Stopped(p.dir, e.into()),
                     };
                     self.stopping = false;
-                    self.out.close_dialog = true;
+                    self.out.close_dialog = Some(Action::Mods(Do::KeepGoing));
                     if self.quit_after {
                         self.out.effects.push(Effect::Quit);
                     }
@@ -948,23 +1139,30 @@ impl Mods {
                         Ok((look, free)) => Stage::Ready(Pack { dir, look, free }),
                         Err(why) => Stage::CannotLook(dir, why),
                     };
-                    if self.import && self.spot == Spot::Import {
-                        self.spot = self.first_spot(f);
+                    match self.spot {
+                        Spot::Import if self.import => self.spot = self.first_spot(f),
+                        // CANCEL has the focus. It must not turn into MAKE under the finger.
+                        Spot::Button(_) if self.import => {
+                            let mut all = self.buttons(f).into_iter();
+                            let at = all.position(|b| b.0 == Do::Close);
+                            self.spot = at.map_or(Spot::Import, Spot::Button);
+                        }
+                        _ => {}
                     }
                 }
             }
             Did::Picked(Picked::Folder(dir)) => {
-                self.out.close_dialog = true;
+                self.out.close_dialog = Some(Action::Mods(Do::ListHere));
                 self.look_at(dir);
             }
             Did::Picked(Picked::Cancelled) => {
-                self.out.close_dialog = true;
+                self.out.close_dialog = Some(Action::Mods(Do::ListHere));
                 if matches!(self.stage, Stage::Idle) {
                     self.close_import(f);
                 }
             }
             Did::Picked(Picked::NoWindow) => {
-                self.out.close_dialog = true;
+                self.out.close_dialog = Some(Action::Mods(Do::ListHere));
                 self.list_folders();
             }
             Did::Listed(l) => self.folders.listed(l),
@@ -1016,6 +1214,7 @@ impl Mods {
             }
             Spot::Table => (ui::Area::Table, self.removed),
             Spot::Button(i) => (ui::Area::Preview, i),
+            Spot::Text => (ui::Area::Text, 0),
             Spot::Return => (ui::Area::Quit, 0),
         }
     }
@@ -1029,6 +1228,7 @@ impl Mods {
         }
         let mut out = vec![match self.spot {
             Spot::Table if self.import => hint('A', "Open the folder"),
+            Spot::Text => hint('A', "To the buttons"),
             _ => hint('A', "Select"),
         }];
         if self.in_folders() {
@@ -1040,13 +1240,14 @@ impl Mods {
             if self.profile(f).is_some() {
                 out.push(hint('X', "Rename"));
             }
-            out.push(hint('+', "Move"));
+            let text = self.spot == Spot::Text;
+            out.push(hint('+', if text { "Scroll" } else { "Move" }));
             out.push(hint('P', "Pages"));
         }
         let back = match self.spot {
             _ if self.import && self.is_copying() => "Stop import",
             _ if self.import => "Close the import",
-            Spot::Button(_) | Spot::Table => "Back to list",
+            Spot::Button(_) | Spot::Table | Spot::Text => "Back to list",
             _ => "Back",
         };
         out.push(hint('B', back));
@@ -1264,8 +1465,13 @@ impl Mods {
                         size_text(p.look.to_copy.bytes)
                     )
                     .into();
-                    if p.free.is_some_and(|b| b < p.look.to_copy.bytes) {
-                        v.foot = format!("{} That is not enough.", v.foot).into();
+                    if let Some(free) = p.free.filter(|b| *b < p.look.to_copy.bytes) {
+                        let what = if free < p.least().bytes {
+                            ""
+                        } else {
+                            " for all of it"
+                        };
+                        v.foot = format!("{} That is not enough{what}.", v.foot).into();
                         v.foot_amber = true;
                     }
                 }
@@ -1281,11 +1487,7 @@ impl Mods {
                 v
             }
             Stage::Copying(p, c) => {
-                let skipped = |m: &PackMod| match &m.have {
-                    ModHave::Nothing => false,
-                    ModHave::Other(n) => self.answers.contains(&(n.clone(), Newer::Skip)),
-                    _ => true,
-                };
+                let skipped = |m: &PackMod| self.is_skipped(m);
                 let n = p.look.mods.iter().filter(|m| !skipped(m)).count();
                 let mut v = with(&p.dir, &format!("Importing {}", count(n, "mod")));
                 v.bar = percent(c.bytes_done, c.bytes) as f32 / 100.0;
@@ -1301,7 +1503,7 @@ impl Mods {
                             .mods
                             .iter()
                             .find(|m| has(m, &c.layer))
-                            .map_or_else(|| layer_title(&c.layer), |m| m.name.clone()),
+                            .map_or_else(|| layer_title(&c.layer), |m| self.name_of(m).into()),
                         size_text(c.bytes_done),
                         size_text(c.bytes),
                         time_left(c)
@@ -1314,7 +1516,7 @@ impl Mods {
                         ("skipped".into(), ui::Mark::None, true)
                     } else if has(m, &c.layer) {
                         ("copying".into(), ui::Mark::None, false)
-                    } else if self.begun.iter().any(|l| has(m, l)) {
+                    } else if m.there || self.begun.iter().any(|l| has(m, l)) {
                         (String::new(), ui::Mark::Tick, false)
                     } else {
                         ("-".into(), ui::Mark::None, true)
@@ -1339,6 +1541,10 @@ impl Mods {
                 if !r.kept_profiles.is_empty() {
                     more.push(("AS THEY WERE", listed(&r.kept_profiles)));
                 }
+                if !r.not_made.is_empty() {
+                    let lines = r.not_made.iter().map(|(m, why)| format!("{m}: {why}"));
+                    more.push(("NOT MADE", lines.collect::<Vec<_>>().join("\n")));
+                }
                 if !r.renamed.is_empty() {
                     let lines: Vec<String> = r.renamed.iter().map(ToString::to_string).collect();
                     more.push(("OTHER NAME", lines.join("\n")));
@@ -1360,6 +1566,9 @@ impl Mods {
                 more.push((
                     "FINISHED",
                     match &e.made[..] {
+                        _ if e.lost => {
+                            "Not known. The list of mod profiles shows what is there now.".into()
+                        }
                         [] => "No profile. Nothing half made was left behind.".into(),
                         made => format!("{}. The rest was not made.", listed(made)),
                     },
@@ -1392,10 +1601,15 @@ impl Mods {
         let rows = p.look.mods.iter().map(|m| {
             let (word, mark, quiet) = say(m);
             let files = m.amount.files.to_string();
+            let name = if self.is_copying() {
+                self.name_of(m)
+            } else {
+                &m.name
+            };
             ui::SheetRow {
                 mark,
                 quiet,
-                ..row("", &m.name, &[&files, &short_size(m.amount.bytes), &word])
+                ..row("", name, &[&files, &short_size(m.amount.bytes), &word])
             }
         });
         let copying = self.is_copying();
@@ -1432,6 +1646,11 @@ fn only_copy(p: &Profile, f: &Facts) -> Option<&'static str> {
         Source::Unknown => "It is not known where they came from.",
     };
     p.only_copy.then_some(why)
+}
+
+/// The same removal: its days left and its size can be other ones by now.
+fn is_same(a: &Removed, b: &Removed) -> bool {
+    (&a.name, a.when) == (&b.name, b.when)
 }
 
 fn ask_remove(p: &Profile, f: &Facts) -> Dialog {

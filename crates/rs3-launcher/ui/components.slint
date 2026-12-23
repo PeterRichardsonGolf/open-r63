@@ -1,7 +1,9 @@
 import { Caps, Line, Native, Para, Theme } from "theme.slint";
 
 /// The parts of a screen that can have the focus.
-export enum Area { list, add, preview, play, quit, dialog, field, clear, key, table, less, more }
+export enum Area { list, add, preview, play, quit, dialog, field, clear, key, table, less, more,
+    /// The panels of a page, while their text is read.
+    text }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
