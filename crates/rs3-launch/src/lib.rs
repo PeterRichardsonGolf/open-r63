@@ -42,6 +42,7 @@ pub mod ers3;
 pub mod zoomramp;
 pub mod ownshadow;
 pub mod shadowres;
+pub mod soundzones;
 pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
@@ -1420,6 +1421,13 @@ fn live_now(
         "offered": eax.offered, "enabled": eax.enabled, "environment": eax.environment,
         "decay_time": eax.decay_time, "room": eax.room, "voices_sending": eax.voices_sending,
         "playing_sending_3d": eax.playing_sending_3d, "playing_sending_2d": eax.playing_sending_2d,
+        // Room-aware echo (`eax_rooms`): the listener's sound zone, and the playing voices in the
+        // same one, in another, and where it is not known.
+        "rooms": eax.rooms, "listener_sound_zone": eax.listener_room,
+        "playing_same_room": eax.playing_same_room, "playing_other_room": eax.playing_other_room,
+        "playing_unknown_room": eax.playing_unknown_room,
+        "room_lookups": eax.room_lookups, "room_us": eax.room_us,
+        "room_frame_us_max": eax.room_frame_us_max,
         "listener_sets": eax.listener_sets, "reverb_us": eax.reverb_us,
         "reverb_cpu_us": eax.reverb_cpu_us,
     });
@@ -2343,6 +2351,19 @@ fn run(
     // The zoom ramp at `zoom_rate` degrees a second (`zoom_ramp`); its FOV telemetry either way.
     zoomramp::install(m, cfg.settings.zoom_ramp, cfg.settings.zoom_rate as f32);
     let mut zoom_error_seen = false;
+    // Room-aware echo (`eax_rooms`): a sound in another sound zone than the listener echoes less.
+    if cfg.settings.eax
+        && cfg.settings.eax_rooms
+        && let Err(why) = soundzones::install(m, game.engine_obj)
+    {
+        eprintln!("[eax] room-aware echo is off: {why}");
+        if let Some(s) = session {
+            s.event(
+                "warn",
+                serde_json::json!({"frame": 0, "what": "eax_rooms", "error": why}),
+            );
+        }
+    }
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
     // `render_size = native`: the game renders at the host window's size.

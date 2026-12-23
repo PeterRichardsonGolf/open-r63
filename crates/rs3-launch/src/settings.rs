@@ -136,6 +136,9 @@ pub struct Settings {
     /// We offer EAX to the game (the EAX 3 reverb in our audio layer); the game's own EAX box
     /// still decides. False greys the box, as a card without EAX would.
     pub eax: bool,
+    /// Room-aware echo: a sound in another of the map's sound zones than the listener sends less
+    /// to the reverb. Acts only while the game's EAX is on.
+    pub eax_rooms: bool,
     /// `display_mode`: borderless (default) or windowed.
     pub display_mode: DisplayMode,
     /// `render_size`: game (default) or native.
@@ -182,6 +185,7 @@ impl Default for Settings {
             shadow_resolution: 128,
             shadow_detail: true,
             eax: true,
+            eax_rooms: true,
             display_mode: DisplayMode::Borderless,
             render_size: RenderSize::Game,
             fps_limit_auto: false,
@@ -198,7 +202,7 @@ const HUD_ASPECT_MILLI: (u32, u32) = (1333, 4000);
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 32] = [
+const KEYS: [&str; 33] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -228,6 +232,7 @@ const KEYS: [&str; 32] = [
     "shadow_resolution",
     "shadow_detail",
     "eax",
+    "eax_rooms",
     "display_mode",
     "render_size",
     "squad_orders",
@@ -313,7 +318,7 @@ impl Settings {
                 Ok(w)
             }
             "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
-            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
+            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "eax_rooms" | "squad_orders" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
@@ -326,6 +331,7 @@ impl Settings {
                     "own_shadow" => self.own_shadow = on,
                     "shadow_detail" => self.shadow_detail = on,
                     "eax" => self.eax = on,
+                    "eax_rooms" => self.eax_rooms = on,
                     "squad_orders" => self.squad_orders = on,
                     _ => self.hud_fit_weapon_name = on,
                 }
@@ -530,6 +536,7 @@ impl Settings {
             "shadow_resolution": self.shadow_resolution,
             "shadow_detail": self.shadow_detail,
             "eax": self.eax,
+            "eax_rooms": self.eax_rooms,
             "display_mode": self.display_mode.name(),
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
@@ -540,7 +547,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} squad_orders={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -568,6 +575,7 @@ impl Settings {
             self.shadow_resolution,
             self.shadow_detail,
             self.eax,
+            self.eax_rooms,
             self.display_mode.name(),
             self.render_size.name(),
             self.fps_limit_auto,

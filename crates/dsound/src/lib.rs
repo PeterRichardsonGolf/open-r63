@@ -14,12 +14,14 @@ pub mod engine;
 pub mod mixer;
 pub mod reverb;
 mod objects;
+mod rooms;
 pub mod sink;
 
 use std::time::{Duration, Instant};
 
 use x86_jit::Machine;
 
+pub use rooms::{LevelId, RoomFinder, set_room_finder};
 pub use sink::{CpalOutput, CpalSink, NullSink, Sink, WavFile, WavRecorder, write_wav};
 
 /// Mixed output kept for marks: the last 10 s.
@@ -52,6 +54,10 @@ pub(crate) struct Buf {
     pub shared: bool,
     /// The EAX 3 `Room` send in millibels (EAX 3's default 0).
     pub eax_room: i32,
+    /// The room it was found in (`None`: unknown), and the position that was looked up (`None`:
+    /// not yet).
+    pub room: Option<u32>,
+    pub room_at: Option<[f32; 3]>,
     /// The parameters last pushed to the engine (`None`: push the next ones whatever they are).
     pub pushed: Option<VoiceParams>,
 }
@@ -160,6 +166,9 @@ pub(crate) struct DsState {
     pub eax_offered: bool,
     /// The EAX 3 listener block the game last set, decoded and as words (for `Get`).
     pub eax_listener: Option<(eax::Listener3, [u32; 28])>,
+    /// Which room each sound is in (`eax_rooms` setting; `None`: every sound counts as in the
+    /// listener's).
+    pub rooms: Option<rooms::Rooms>,
     /// Every buffer's data and play state, mixed here.
     pub engine: engine::Engine,
     /// The device renders the engine on its own clock; `pump` doesn't.
@@ -215,6 +224,7 @@ fn install_with(m: &mut Machine, sink: Box<dyn Sink>, engine: engine::Engine, re
         eax: std::collections::BTreeMap::new(),
         eax_offered: true,
         eax_listener: None,
+        rooms: None,
         engine,
         realtime,
         frozen: false,
@@ -262,6 +272,7 @@ impl win_api::WaveSink for WaveVoices {
                 rate: fmt.rate,
                 looping: false,
                 send: 0.0,
+                elsewhere: None,
             },
         );
         self.engine.play(id);
@@ -312,6 +323,46 @@ pub fn eax_sends(m: &Machine) -> Vec<f32> {
     v.into_iter().map(|e| e.1).filter(|&g| g > 0.0).collect()
 }
 
+/// The DirectSound listener's position, in the units and axes the game gives it.
+pub fn listener_position(m: &Machine) -> Option<[f32; 3]> {
+    m.ext::<DsState>().map(|s| s.listener.pos)
+}
+
+/// A playing 3D buffer, for tests and diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Voice3d {
+    pub id: u32,
+    /// Its DirectSound position (relative to the listener in `DS3DMODE_HEADRELATIVE`, 1).
+    pub pos: [f32; 3],
+    pub mode: u32,
+    /// The room it was found in ([`set_room_finder`]).
+    pub room: Option<u32>,
+    /// Where it was when that was looked up: less than the finder's step from `pos` at the end of
+    /// a frame.
+    pub room_at: Option<[f32; 3]>,
+}
+
+/// The playing 3D buffers now, by id.
+pub fn playing_3d(m: &Machine) -> Vec<Voice3d> {
+    let Some(s) = m.ext::<DsState>() else {
+        return Vec::new();
+    };
+    let mut v: Vec<_> = s
+        .buffers
+        .iter()
+        .filter(|&(&id, b)| b.reverb_source() && s.engine.playing(id))
+        .map(|(&id, b)| Voice3d {
+            id,
+            pos: b.pos3d,
+            mode: b.mode3d,
+            room: b.room,
+            room_at: b.room_at,
+        })
+        .collect();
+    v.sort_by_key(|e| e.id);
+    v
+}
+
 /// EAX as the game uses it now (telemetry: `live.json` `audio.eax`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EaxStatus {
@@ -328,6 +379,19 @@ pub struct EaxStatus {
     /// zero), 3D buffers and 2D buffers. 2D is 0 unless 2D buffers leak into the reverb again.
     pub playing_sending_3d: usize,
     pub playing_sending_2d: usize,
+    /// A room finder is set (`eax_rooms`), the listener's room, and the playing voices mixed into
+    /// the reverb now by where they are: in the listener's room, in another one, unknown.
+    pub rooms: bool,
+    pub listener_room: Option<u32>,
+    pub playing_same_room: usize,
+    pub playing_other_room: usize,
+    pub playing_unknown_room: usize,
+    /// Rooms looked up so far and the time that took, microseconds, with the gains recomputed for
+    /// a change of room.
+    pub room_lookups: u64,
+    pub room_us: u64,
+    /// The most of it in one frame.
+    pub room_frame_us_max: u64,
     /// Listener blocks set so far.
     pub listener_sets: u64,
     /// Time in the reverb so far, microseconds: wall time, and the rendering thread's CPU time
@@ -341,12 +405,17 @@ pub fn eax_status(m: &Machine) -> EaxStatus {
     let Some(s) = m.ext::<DsState>() else { return EaxStatus::default() };
     let l = s.eax_listener.map(|(l, _)| l);
     let (mut p3, mut p2) = (0, 0);
+    let here = s.rooms.as_ref().and_then(|r| r.listener);
+    let mut relations = [0; 3];
     for (&id, b) in &s.buffers {
-        if s.engine.params(id).is_some_and(|p| p.send > 0.0) && s.engine.playing(id) {
+        if s.engine.params(id).is_some_and(|p| p.reverb_gain() > 0.0) && s.engine.playing(id) {
             if b.flags & DSBCAPS_CTRL3D != 0 {
                 p3 += 1
             } else {
                 p2 += 1
+            }
+            if s.rooms.is_some() {
+                relations[rooms::relation(b, here) as usize] += 1;
             }
         }
     }
@@ -359,6 +428,14 @@ pub fn eax_status(m: &Machine) -> EaxStatus {
         voices_sending: eax_sends(m).len(),
         playing_sending_3d: p3,
         playing_sending_2d: p2,
+        rooms: s.rooms.is_some(),
+        listener_room: here,
+        playing_same_room: relations[rooms::Relation::Same as usize],
+        playing_other_room: relations[rooms::Relation::Other as usize],
+        playing_unknown_room: relations[rooms::Relation::Unknown as usize],
+        room_lookups: s.rooms.as_ref().map_or(0, |r| r.lookups),
+        room_us: s.rooms.as_ref().map_or(0, |r| r.ns / 1000),
+        room_frame_us_max: s.rooms.as_ref().map_or(0, |r| r.frame_ns_max / 1000),
         listener_sets: s.eax.get(&(eax::LISTENER3, eax::LISTENER_ALL)).map_or(0, |e| e.0),
         reverb_us: s.engine.stats().reverb_ns / 1000,
         reverb_cpu_us: s.engine.stats().reverb_cpu_ns / 1000,
@@ -380,18 +457,37 @@ fn sync_where(s: &mut DsState, which: impl Fn(&Buf) -> bool) {
         pending,
         engine,
         eax_listener,
+        rooms,
         ..
     } = s;
     let block = eax_listener.as_ref().map(|(l, _)| l);
+    let here = rooms.as_ref().and_then(|r| r.listener);
     pending.clear();
     for (&id, b) in buffers.iter_mut().filter(|(_, b)| which(b)) {
-        let p = voice_params(b, listener, block);
+        let p = voice_params(b, listener, block, here);
         if b.pushed.is_none_or(|q| !q.same(&p)) {
             b.pushed = Some(p);
             pending.push((id, p));
         }
     }
     engine.set_params_many(pending);
+}
+
+/// [`sync_where`] for the buffers `ids`.
+fn sync_voices(s: &mut DsState, here: Option<u32>, ids: &[u32]) {
+    let block = s.eax_listener.as_ref().map(|(l, _)| l);
+    s.pending.clear();
+    for &id in ids {
+        let Some(b) = s.buffers.get_mut(&id) else {
+            continue;
+        };
+        let p = voice_params(b, &s.listener, block, here);
+        if b.pushed.is_none_or(|q| !q.same(&p)) {
+            b.pushed = Some(p);
+            s.pending.push((id, p));
+        }
+    }
+    s.engine.set_params_many(&s.pending);
 }
 
 /// Telemetry: each EAX property the game set, as `set id: count, last data words`.
@@ -423,10 +519,17 @@ pub fn stats(m: &Machine) -> Stats {
 }
 
 /// A buffer's parameters (volume, pan, 3D against the listener, frequency, looping, and the
-/// reverb send while the game has set a listener block).
-fn voice_params(b: &Buf, l: &Listener, block: Option<&eax::Listener3>) -> VoiceParams {
+/// reverb send while the game has set a listener block; `here`: the listener's room).
+fn voice_params(
+    b: &Buf,
+    l: &Listener,
+    block: Option<&eax::Listener3>,
+    here: Option<u32>,
+) -> VoiceParams {
+    let elsewhere = block.is_some() && rooms::relation(b, here) == rooms::Relation::Other;
     VoiceParams {
         send: block.map_or(0.0, |block| wet_gain(b, l, block)),
+        elsewhere: elsewhere.then(|| other_room_gain(b, l)),
         gains: gains(b, l),
         rate: if b.freq == 0 { b.fmt.rate } else { b.freq },
         looping: b.looping,
@@ -436,7 +539,13 @@ fn voice_params(b: &Buf, l: &Listener, block: Option<&eax::Listener3>) -> VoiceP
 /// Pushes one buffer's parameters to the engine, unless they are the ones it already has.
 pub(crate) fn sync_voice(s: &mut DsState, id: u32) {
     if let Some(b) = s.buffers.get_mut(&id) {
-        let p = voice_params(b, &s.listener, s.eax_listener.as_ref().map(|(l, _)| l));
+        let here = s.rooms.as_ref().and_then(|r| r.listener);
+        let p = voice_params(
+            b,
+            &s.listener,
+            s.eax_listener.as_ref().map(|(l, _)| l),
+            here,
+        );
         if b.pushed.is_none_or(|q| !q.same(&p)) {
             b.pushed = Some(p);
             s.engine.set_params(id, p);
@@ -498,12 +607,14 @@ pub fn pump_now(m: &mut Machine) {
     mix(m, n as usize);
 }
 
-/// End of a game frame: the output latency target follows the frame's length (audio is mixed
-/// once per frame, so the queue must last until the next), then mixes up to now.
+/// End of a game frame: the rooms of the listener and of moved sounds are looked up, the output
+/// latency target follows the frame's length (audio is mixed once per frame, so the queue must
+/// last until the next), then mixes up to now.
 pub fn end_frame(m: &mut Machine) {
     if m.ext::<DsState>().is_none() {
         return;
     }
+    rooms::frame(m);
     let s = st(m);
     if s.realtime {
         // 3D gains follow the listener once a game tick, as the game sets positions.
@@ -598,6 +709,16 @@ fn wet_gain(b: &Buf, l: &Listener, block: &eax::Listener3) -> f32 {
     let travelled = metres / (block.decay_time * SPEED_OF_SOUND);
     let auto = dry + (1.0 - dry) * 0.001f32.powf(travelled);
     send * inverse(block.room_rolloff) * auto
+}
+
+/// How far below its own dry level a sound in another room than the listener sends: 10 dB.
+const OTHER_ROOM: f32 = 0.316_227_77;
+
+/// The gain into the reverb of a buffer in another room than the listener: its dry level without
+/// pan and direction (so it falls with distance) and its EAX `Room`, 10 dB down.
+fn other_room_gain(b: &Buf, l: &Listener) -> f32 {
+    let (_, _, dc, min) = geometry(b, l);
+    mixer::gain_db(b.volume) * b.send() * (min / (min + l.rolloff * (dc - min))) * OTHER_ROOM
 }
 
 /// Left/right gains of a buffer: volume, pan, and (3D buffers) distance and direction.

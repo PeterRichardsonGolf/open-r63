@@ -600,6 +600,26 @@ fn eax_is_offered_by_default() {
 }
 
 #[test]
+fn room_aware_echo_is_on_by_default() {
+    assert!(Settings::default().eax_rooms);
+    let (s, w) = parse("eax_rooms = off\n");
+    assert!(!s.eax_rooms && s.eax && w.is_empty());
+    let (s, w) = parse("eax_rooms = near\n");
+    assert!(s.eax_rooms, "a wrong value changes nothing");
+    assert!(w.len() == 1 && w[0].contains("eax_rooms"), "{w:?}");
+    let off = Settings::default()
+        .with_env(|k| (k == "RS3_EAX_ROOMS").then(|| "0".to_owned()))
+        .0;
+    assert!(
+        !off.eax_rooms && off.summary().contains(" eax_rooms=false"),
+        "{}",
+        off.summary()
+    );
+    assert_eq!(Settings::default().to_json()["eax_rooms"], true);
+    assert_eq!(off.to_json()["eax_rooms"], false);
+}
+
+#[test]
 fn display_and_render_size_parse() {
     use rs3_launch::settings::{DisplayMode, RenderSize};
     let d = Settings::default();

@@ -155,6 +155,8 @@ fn create_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
         shared: false,
         pushed: None,
         eax_room: 0,
+        room: None,
+        room_at: None,
     };
     let s = st(m);
     let id = s.next_id;
@@ -184,6 +186,7 @@ fn duplicate_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
     b.looping = false;
     // The engine copies the parent's parameters; push this one's whatever they are.
     b.pushed = None;
+    b.room_at = None;
     let s = st(m);
     let id = s.next_id;
     s.next_id += 1;
@@ -460,8 +463,10 @@ fn unlock(m: &mut Machine) -> Result<HostRet, ExecError> {
 fn play(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (this, flags) = (m.arg(0)?, m.arg(3)?);
     crate::pump_now(m);
-    update(m, this, |b| b.looping = flags & DSBPLAY_LOOPING != 0)?;
     let id = id_of(m, this)?;
+    // Before the parameters go to the engine, so the sound starts with its own room's echo.
+    crate::rooms::starting(m, id);
+    update(m, this, |b| b.looping = flags & DSBPLAY_LOOPING != 0)?;
     if trace_on() {
         eprintln!(
             "[dsound] Play id={id} looping={} at mixed_frames={}",

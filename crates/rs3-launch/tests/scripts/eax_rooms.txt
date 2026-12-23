@@ -1,0 +1,9 @@
+# Oil Refinery with the stock mission plan: the teams, the terrorists and the player make sounds in
+# several of the map's sound zones. The test compares the rooms with the game's own zones.
+10 map Oil_Refinery plan Oil Refinery/Mission/OIL_MISSION_ACTION.pln
+560 console god
+900 button 0 down
+912 button 0 up
+1200 button 0 down
+1212 button 0 up
+3500 quit

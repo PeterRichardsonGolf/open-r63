@@ -4,6 +4,8 @@
 //! automatic send decay, which brings back what the dry path lost, less 60 dB over DecayTime x
 //! the speed of sound.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 use guest_mem::GuestMemory;
@@ -39,7 +41,9 @@ fn guid_bytes(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Vec<u8> {
 /// property set (the listener block goes through it), on a frozen clock.
 struct Scene {
     m: Machine,
+    ds: u32,
     b: u32,
+    b3: u32,
     ks: u32,
     looping: bool,
 }
@@ -172,7 +176,9 @@ impl Scene {
         );
         Self {
             m,
+            ds,
             b,
+            b3,
             ks,
             looping: false,
         }
@@ -483,6 +489,7 @@ fn close_sources_are_unchanged() {
             rate: RATE,
             looping: false,
             send: g.min(1.0),
+            elsewhere: None,
         },
     );
     e.play(1);
@@ -495,4 +502,384 @@ fn close_sources_are_unchanged() {
         .fold(0.0f32, f32::max);
     eprintln!("inside min distance: largest difference from the old path {worst:e}");
     assert!(worst <= 1e-6);
+}
+
+// Room-aware echo.
+
+/// The rooms a scene's finder answers with (0: unknown) for the listener, at the origin, and for
+/// any other place, in which level, and how often it was asked for each.
+#[derive(Default)]
+struct Rooms {
+    /// The level's identity (0: no level).
+    level: AtomicU32,
+    listener: AtomicU32,
+    source: AtomicU32,
+    listener_asks: AtomicU32,
+    source_asks: AtomicU32,
+}
+
+/// Gives the scene a room finder that moves count for from `step` units.
+fn with_rooms(s: &mut Scene, listener: u32, source: u32, step: f32) -> Arc<Rooms> {
+    let rooms = Arc::new(Rooms {
+        level: 1.into(),
+        listener: listener.into(),
+        source: source.into(),
+        ..Rooms::default()
+    });
+    let (r, l) = (rooms.clone(), rooms.clone());
+    dsound::set_room_finder(
+        &mut s.m,
+        step,
+        Box::new(move |_| Some(u64::from(l.level.load(Relaxed))).filter(|&k| k != 0)),
+        Box::new(move |_, at| {
+            let (room, asks) = if at == [0.0; 3] {
+                (&r.listener, &r.listener_asks)
+            } else {
+                (&r.source, &r.source_asks)
+            };
+            asks.fetch_add(1, Relaxed);
+            Some(room.load(Relaxed)).filter(|&k| k != 0)
+        }),
+    );
+    rooms
+}
+
+/// [`click`] with the listener and the source in the given rooms (0: unknown).
+fn click_in(listener: u32, source: u32, src: Src) -> Vec<f32> {
+    let mut s = Scene::new(src);
+    with_rooms(&mut s, listener, source, 1.0);
+    s.block(block(0.0, 1.49));
+    dsound::end_frame(&mut s.m);
+    s.click()
+}
+
+fn bits(x: &[f32]) -> Vec<u32> {
+    x.iter().map(|v| v.to_bits()).collect()
+}
+
+#[test]
+fn the_same_or_an_unknown_room_changes_no_sample() {
+    let src = Src::ahead(10.0);
+    let plain = bits(&click(block(0.0, 1.49), src));
+    assert!(bits(&click_in(3, 3, src)) == plain, "the same room");
+    assert!(
+        bits(&click_in(3, 0, src)) == plain,
+        "the source's room is unknown"
+    );
+    assert!(
+        bits(&click_in(0, 3, src)) == plain,
+        "the listener's room is unknown"
+    );
+    assert!(bits(&click_in(0, 0, src)) == plain, "both are unknown");
+}
+
+#[test]
+fn another_room_sends_10_db_below_the_dry_level() {
+    // At the minimum distance the send in the same room is the dry level itself (1), so the wet
+    // is 10 dB down; at 10x the minimum the dry is 20 dB lower, and the other room's wet with it.
+    // It holds from the sound's first sample (the click): a sound that starts elsewhere does not
+    // fade down from the full echo.
+    let (near, far) = (Src::ahead(1.0), Src::ahead(10.0));
+    let (dry_same, same) = dry_wet_db(&click_in(3, 3, near));
+    let (dry1, wet1) = dry_wet_db(&click_in(3, 4, near));
+    let (dry10, wet10) = dry_wet_db(&click_in(3, 4, far));
+    let (dry10_same, _) = dry_wet_db(&click_in(3, 3, far));
+    eprintln!(
+        "same room 1x: wet {same:.2} dB; other room 1x: {wet1:.2} dB, 10x: {wet10:.2} dB (dry {dry1:.2} / {dry10:.2} dB)"
+    );
+    assert!(
+        (same - wet1 - 10.0).abs() <= 0.05,
+        "1x: {:.2} dB down",
+        same - wet1
+    );
+    assert!(
+        (same - wet10 - 30.0).abs() <= 0.05,
+        "10x: {:.2} dB down",
+        same - wet10
+    );
+    assert!(
+        (dry1, dry10) == (dry_same, dry10_same),
+        "the dry sound does not change"
+    );
+}
+
+#[test]
+fn another_room_keeps_the_buffers_own_room() {
+    let wet = |room_mb: i32| {
+        let mut s = Scene::new(Src::ahead(5.0));
+        with_rooms(&mut s, 3, 4, 1.0);
+        s.block(block(0.0, 1.49));
+        let set = scratch(
+            &mut s.m,
+            &guid_bytes(
+                0xA8FA_6881,
+                0xB476,
+                0x11D3,
+                [0xBD, 0xB9, 0x00, 0xC0, 0xF0, 0x2D, 0xDF, 0x87],
+            ),
+        );
+        let data = scratch(&mut s.m, &room_mb.to_le_bytes());
+        assert_eq!(call(&mut s.m, KS, "Set", &[s.ks, set, 7, 0, 0, data, 4]), 0);
+        dsound::end_frame(&mut s.m);
+        dry_wet_db(&s.click()).1
+    };
+    let drop = wet(0) - wet(-600);
+    eprintln!("a Room of -600 mB in another room: {drop:.2} dB down");
+    assert!((drop - 6.0).abs() <= 0.05);
+}
+
+/// Fills the scene's buffer with 11 whole periods of a 110 Hz tone (a loop with no seam).
+fn tone(s: &mut Scene) {
+    let m = &mut s.m;
+    let (p1, s1, p2, s2) = (out(m), out(m), out(m), out(m));
+    assert_eq!(call(m, BUF, "Lock", &[s.b, 0, 9600, p1, s1, p2, s2, 0]), 0);
+    let ptr = m.mem().read_u32(p1).unwrap();
+    let bytes: Vec<u8> = (0..4800)
+        .flat_map(|i| {
+            ((8000.0 * (2.0 * std::f64::consts::PI * 110.0 * f64::from(i) / 48_000.0).sin()) as i16)
+                .to_le_bytes()
+        })
+        .collect();
+    m.mem_mut().write_bytes(ptr, &bytes).unwrap();
+    assert_eq!(call(m, BUF, "Unlock", &[s.b, ptr, 9600, 0, 0]), 0);
+}
+
+#[test]
+fn a_change_of_room_does_not_click_and_takes_50_ms() {
+    // A tone plays on while the listener goes to another room and back. What the change adds is
+    // the difference to the same run with no change (the dry cancels out): its largest step in
+    // each change against its RMS once settled stays within 1.3 times the settled one's (a jump
+    // makes it twice that), and it settles only after the 50 ms fade.
+    let run = |changes: bool| {
+        let mut s = Scene::new(Src::ahead(5.0));
+        tone(&mut s);
+        let rooms = with_rooms(&mut s, 3, 3, 1.0);
+        s.block(block(0.0, 0.3));
+        s.play_loop(1.0);
+        for room in [4, 3] {
+            rooms
+                .listener
+                .store(if changes { room } else { 3 }, Relaxed);
+            dsound::end_frame(&mut s.m);
+            for _ in 0..4 {
+                dsound::pump(&mut s.m, Duration::from_millis(250));
+            }
+        }
+        let ring = dsound::recent_audio(&s.m);
+        ring[ring.len() - 4 * RATE as usize..]
+            .iter()
+            .step_by(2)
+            .map(|&x| f64::from(x))
+            .collect::<Vec<_>>()
+    };
+    let d: Vec<f64> = run(true)
+        .iter()
+        .zip(run(false))
+        .map(|(a, b)| a - b)
+        .collect();
+    let ms = |t: usize| t * RATE as usize / 1000;
+    let rms = |a: usize, b: usize| {
+        (d[ms(a)..ms(b)].iter().map(|s| s * s).sum::<f64>() / ms(b - a) as f64).sqrt()
+    };
+    let step = |a: usize, b: usize| {
+        d[ms(a)..ms(b)]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max)
+    };
+    let level = rms(800, 1000);
+    let steady = step(800, 1000) / level;
+    let (away, back) = (step(0, 200) / level, step(1000, 1200) / level);
+    let (early, half) = (rms(7, 17) / level, rms(27, 37) / level);
+    eprintln!(
+        "room change: largest step over the RMS {steady:.4} steady, {away:.4} away, {back:.4} back; level {early:.2} at 5 ms, {half:.2} at 25 ms"
+    );
+    assert!(level > 1e-4, "the echo changed: {level:e}");
+    assert!(away <= 1.3 * steady && back <= 1.3 * steady, "no click");
+    assert!(early < 0.35 && half < 0.9, "it fades, not jumps");
+}
+
+#[test]
+fn rooms_are_looked_up_at_a_start_and_after_a_move() {
+    let mut s = Scene::new(Src::ahead(100.0));
+    let rooms = with_rooms(&mut s, 3, 4, 50.0);
+    let asks = |r: &Rooms| (r.listener_asks.load(Relaxed), r.source_asks.load(Relaxed));
+    dsound::end_frame(&mut s.m);
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    assert_eq!(asks(&rooms), (0, 0), "no reverb: nobody asks");
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Stop", &[s.b]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(asks(&rooms), (1, 0), "a stopped sound is not looked up");
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    assert_eq!(asks(&rooms), (1, 1), "a sound that starts is, at once");
+    let go = |s: &mut Scene, z: f32| {
+        assert_eq!(
+            call(&mut s.m, B3D, "SetPosition", &[s.b3, 0, 0, z.to_bits(), 0]),
+            0
+        );
+        dsound::end_frame(&mut s.m);
+    };
+    go(&mut s, 140.0);
+    assert_eq!(asks(&rooms), (2, 1), "40 units: not again");
+    go(&mut s, 151.0);
+    assert_eq!(asks(&rooms), (3, 2), "51 units from the last lookup");
+    go(&mut s, 151.0);
+    assert_eq!(asks(&rooms), (4, 2), "the listener is asked once a frame");
+}
+
+#[test]
+fn the_status_counts_the_rooms() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    let count = |s: &Scene| {
+        let e = dsound::eax_status(&s.m);
+        (
+            e.rooms,
+            e.listener_room,
+            e.playing_same_room,
+            e.playing_other_room,
+            e.playing_unknown_room,
+        )
+    };
+    assert_eq!(count(&s), (false, None, 0, 0, 0), "no finder");
+    let rooms = with_rooms(&mut s, 3, 3, 1.0);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(count(&s), (true, Some(3), 1, 0, 0));
+    rooms.listener.store(4, Relaxed);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(count(&s), (true, Some(4), 0, 1, 0));
+    rooms.listener.store(0, Relaxed);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(count(&s), (true, None, 0, 0, 1));
+}
+
+#[test]
+fn a_head_relative_source_has_no_room() {
+    // Its position is an offset from the listener, not a place in the world.
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 4, 1.0);
+    s.block(block(0.0, 1.49));
+    assert_eq!(call(&mut s.m, B3D, "SetMode", &[s.b3, 1, 0]), 0);
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(rooms.source_asks.load(Relaxed), 0);
+    assert_eq!(dsound::eax_status(&s.m).playing_unknown_room, 1);
+}
+
+#[test]
+fn a_2d_sound_and_one_with_3d_off_have_no_room() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 4, 1.0);
+    s.block(block(0.0, 1.49));
+    assert_eq!(call(&mut s.m, B3D, "SetMode", &[s.b3, 2, 0]), 0); // DS3DMODE_DISABLE
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    let flat = buffer(&mut s.m, s.ds, 0x80, 9600); // CTRLVOLUME alone
+    call(&mut s.m, BUF, "Play", &[flat, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(rooms.source_asks.load(Relaxed), 0, "neither is looked up");
+    let e = dsound::eax_status(&s.m);
+    assert_eq!((e.playing_same_room, e.playing_other_room), (0, 0));
+    // The buffer made for 3D still sends, by its volume; the 2D one is dry.
+    assert_eq!((e.playing_unknown_room, e.playing_sending_2d), (1, 0));
+}
+
+#[test]
+fn a_sound_placed_after_its_start_gets_the_room_it_was_placed_in() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 4, 1.0);
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    rooms.source.store(3, Relaxed);
+    let z = 60.0f32.to_bits();
+    assert_eq!(call(&mut s.m, B3D, "SetPosition", &[s.b3, 0, 0, z, 0]), 0);
+    assert_eq!(
+        dsound::playing_3d(&s.m)[0].room,
+        Some(4),
+        "where it started"
+    );
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (Some(3), Some(3)), "by the end of the frame");
+    assert_eq!(dsound::eax_status(&s.m).playing_same_room, 1);
+}
+
+#[test]
+fn a_sound_moved_while_it_was_stopped_starts_in_its_new_room() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 4, 50.0);
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (Some(4), Some(3)));
+    call(&mut s.m, BUF, "Stop", &[s.b]);
+    // Less than the finder's step: only the start itself has it looked up again.
+    let z = 25.0f32.to_bits();
+    assert_eq!(call(&mut s.m, B3D, "SetPosition", &[s.b3, 0, 0, z, 0]), 0);
+    rooms.source.store(3, Relaxed);
+    dsound::end_frame(&mut s.m);
+    let asked = rooms.source_asks.load(Relaxed);
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    assert_eq!(rooms.source_asks.load(Relaxed), asked + 1, "at once");
+    assert_eq!(found(&s), (Some(3), Some(3)));
+}
+
+/// The playing sound's room and the listener's, by the status and the voice.
+fn found(s: &Scene) -> (Option<u32>, Option<u32>) {
+    (
+        dsound::playing_3d(&s.m)[0].room,
+        dsound::eax_status(&s.m).listener_room,
+    )
+}
+
+#[test]
+fn a_still_sound_gets_a_new_room_in_another_level() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 3, 1.0);
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (Some(3), Some(3)));
+    // The next level, with the sound still playing where it was.
+    rooms.level.store(2, Relaxed);
+    rooms.listener.store(7, Relaxed);
+    rooms.source.store(8, Relaxed);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (Some(8), Some(7)), "not the old level's room");
+    assert_eq!(dsound::eax_status(&s.m).playing_other_room, 1);
+    let asked = rooms.source_asks.load(Relaxed);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(rooms.source_asks.load(Relaxed), asked, "found once");
+}
+
+#[test]
+fn a_sound_that_started_without_a_level_gets_its_room_when_there_is_one() {
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 0, 0, 1.0);
+    rooms.level.store(0, Relaxed);
+    s.block(block(0.0, 1.49));
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (None, None), "loading");
+    rooms.level.store(1, Relaxed);
+    rooms.listener.store(3, Relaxed);
+    rooms.source.store(4, Relaxed);
+    dsound::end_frame(&mut s.m);
+    assert_eq!(found(&s), (Some(4), Some(3)));
+}
+
+#[test]
+fn the_first_sound_of_a_level_has_the_right_echo_at_once() {
+    // Level 2 begins between two frames, and a sound starts before the next one ends: it must
+    // not be compared with the listener's room in level 1.
+    let mut s = Scene::new(Src::ahead(5.0));
+    let rooms = with_rooms(&mut s, 3, 3, 1.0);
+    s.block(block(0.0, 1.49));
+    dsound::end_frame(&mut s.m);
+    rooms.level.store(2, Relaxed);
+    rooms.listener.store(7, Relaxed);
+    rooms.source.store(7, Relaxed);
+    call(&mut s.m, BUF, "Play", &[s.b, 0, 0, 1]);
+    assert_eq!(found(&s), (Some(7), Some(7)));
 }

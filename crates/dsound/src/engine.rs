@@ -46,8 +46,14 @@ impl VoiceParams {
         self.gains.0.to_bits() == o.gains.0.to_bits()
             && self.gains.1.to_bits() == o.gains.1.to_bits()
             && self.send.to_bits() == o.send.to_bits()
+            && self.elsewhere.map(f32::to_bits) == o.elsewhere.map(f32::to_bits)
             && self.rate == o.rate
             && self.looping == o.looping
+    }
+
+    /// The gain into the reverb now, once no change of room is fading.
+    pub fn reverb_gain(&self) -> f32 {
+        self.elsewhere.unwrap_or(self.send)
     }
 }
 
@@ -61,7 +67,14 @@ pub struct VoiceParams {
     /// The gain into the EAX reverb (volume, the buffer's `Room`, and for a 3D buffer the room
     /// rolloff and automatic send decay; not the dry gains); 0 without a listener block.
     pub send: f32,
+    /// The gain into the reverb instead of `send` while the voice is in another room than the
+    /// listener (`None`: the same room, or unknown). A playing voice fades over [`ROOM_FADE`]
+    /// samples when it goes from one to the other.
+    pub elsewhere: Option<f32>,
 }
+
+/// Samples a playing voice's send takes from one room's level to the other's: 50 ms.
+const ROOM_FADE: u32 = mixer::RATE / 20;
 
 /// Run-wide output telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -92,6 +105,8 @@ struct EVoice {
     /// load holds its stream thread), and replaying the stale loop sounds like a stuck record.
     streaming: bool,
     fresh_until: f64,
+    /// A change of room fading: the send it started from, and the samples left.
+    room_fade: (f32, u32),
 }
 
 impl EVoice {
@@ -105,7 +120,34 @@ impl EVoice {
             played: 0.0,
             streaming: false,
             fresh_until: 0.0,
+            room_fade: (0.0, 0),
         }
+    }
+
+    /// The send `i` samples from now: the parameters' own, or on the way there from the send
+    /// before a change of room.
+    fn send_at(&self, i: usize) -> f32 {
+        let (from, left) = self.room_fade;
+        let to = self.params.reverb_gain();
+        let left = left.saturating_sub(i as u32);
+        if left == 0 {
+            to
+        } else {
+            to + (from - to) * left as f32 / ROOM_FADE as f32
+        }
+    }
+
+    fn set_params(&mut self, p: VoiceParams) {
+        if p.elsewhere.is_some() != self.params.elsewhere.is_some() {
+            // Only a sound being heard fades; one not mixed yet has its level from the start.
+            let heard = self.playing && self.played > 0.0;
+            self.room_fade = if heard {
+                (self.send_at(0), ROOM_FADE)
+            } else {
+                (0.0, 0)
+            };
+        }
+        self.params = p;
     }
 }
 
@@ -114,6 +156,8 @@ struct State {
     /// send bus it reads.
     reverb: Option<crate::reverb::Reverb>,
     bus: Vec<f32>,
+    /// Scratch: a voice whose send is fading.
+    faded: Vec<f32>,
     voices: IdMap<EVoice>,
     /// Buffer bytes by data id (a duplicate's voice points at its parent's data).
     data: IdMap<Vec<u8>>,
@@ -243,6 +287,7 @@ impl Engine {
             hash: BlockHashes::from_env(),
             reverb: None,
             bus: Vec::new(),
+            faded: Vec::new(),
         })))
     }
 
@@ -268,6 +313,7 @@ impl Engine {
             rate: fmt.rate,
             looping: false,
             send: 0.0,
+            elsewhere: None,
         };
         s.voices.insert(id, EVoice::new(id, fmt, params));
     }
@@ -324,7 +370,7 @@ impl Engine {
 
     pub fn set_params(&self, id: u32, p: VoiceParams) {
         if let Some(v) = self.lock().voices.get_mut(&id) {
-            v.params = p;
+            v.set_params(p);
         }
     }
 
@@ -336,7 +382,7 @@ impl Engine {
         let mut s = self.lock();
         for &(id, p) in items {
             if let Some(v) = s.voices.get_mut(&id) {
-                v.params = p;
+                v.set_params(p);
             }
         }
     }
@@ -346,6 +392,7 @@ impl Engine {
             && !v.playing
         {
             v.playing = true;
+            v.room_fade = (0.0, 0);
             v.played = 0.0;
             v.streaming = false;
         }
@@ -370,6 +417,15 @@ impl Engine {
 
     pub fn playing(&self, id: u32) -> bool {
         self.lock().voices.get(&id).is_some_and(|v| v.playing)
+    }
+
+    /// Keeps the ids whose voice is playing (one lock for all of them).
+    pub(crate) fn retain_playing(&self, ids: &mut Vec<u32>) {
+        if ids.is_empty() {
+            return;
+        }
+        let s = self.lock();
+        ids.retain(|id| s.voices.get(id).is_some_and(|v| v.playing));
     }
 
     /// The parameters the voice mixes with now (tests and telemetry).
@@ -420,6 +476,7 @@ impl Engine {
             stats,
             reverb,
             bus,
+            faded,
             ..
         } = &mut *s;
         if reverb.is_some() {
@@ -447,12 +504,33 @@ impl Engine {
                 gains: v.params.gains,
                 rate: v.params.rate,
             };
-            if reverb.is_some() && v.params.send > 0.0 {
+            let send = v.params.reverb_gain();
+            if reverb.is_some() && v.room_fade.1 > 0 {
+                // A change of room: the span at full level, then into the bus sample by sample
+                // at the fading send.
+                faded.clear();
+                faded.resize(out.len(), 0.0);
+                let mut sent = voice;
+                sent.gains = (1.0, 1.0);
+                mixer::mix_voice(faded, bytes, &mut sent);
+                for (i, (b, f)) in bus
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(faded.as_chunks::<2>().0)
+                    .enumerate()
+                {
+                    let g = v.send_at(i);
+                    b[0] += f[0] * g;
+                    b[1] += f[1] * g;
+                }
+            } else if reverb.is_some() && send > 0.0 {
                 // The send: the same span again, at the send's own gain, into the reverb's bus.
                 let mut sent = voice;
-                sent.gains = (v.params.send, v.params.send);
+                sent.gains = (send, send);
                 mixer::mix_voice(bus, bytes, &mut sent);
             }
+            v.room_fade.1 = v.room_fade.1.saturating_sub(frames as u32);
             mixer::mix_voice(out, bytes, &mut voice);
             v.pos = voice.pos;
             v.playing = voice.playing;
@@ -483,5 +561,54 @@ impl Engine {
         if let Some(t) = &mut s.tap {
             t.push(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sound that goes to another room and comes back before the fade is over turns round from the
+    /// level it is at.
+    #[test]
+    fn a_change_of_room_turned_back_in_mid_fade_does_not_jump() {
+        let fmt = Format {
+            channels: 1,
+            bits: 16,
+            rate: 48_000,
+        };
+        let here = VoiceParams {
+            gains: (1.0, 1.0),
+            rate: 48_000,
+            looping: true,
+            send: 1.0,
+            elsewhere: None,
+        };
+        let away = VoiceParams {
+            elsewhere: Some(0.2),
+            ..here
+        };
+        let mut v = EVoice::new(1, fmt, here);
+        (v.playing, v.played) = (true, 1.0);
+        let mut level = v.send_at(0);
+        let mut mix = |v: &mut EVoice, samples: u32| {
+            for i in 0..samples {
+                let now = v.send_at(i as usize);
+                let step = (now - level).abs();
+                assert!(
+                    step <= 0.81 / ROOM_FADE as f32,
+                    "a step of {step} at sample {i}"
+                );
+                level = now;
+            }
+            v.room_fade.1 = v.room_fade.1.saturating_sub(samples);
+            level
+        };
+        v.set_params(away);
+        let half = mix(&mut v, ROOM_FADE / 2);
+        assert!((half - 0.6).abs() < 0.01, "{half}");
+        v.set_params(here);
+        assert!(mix(&mut v, 10) < 0.61, "from where it was");
+        assert_eq!(mix(&mut v, ROOM_FADE), 1.0, "and all the way back");
     }
 }

@@ -24,6 +24,7 @@ fn unity(rate: u32, looping: bool) -> VoiceParams {
         rate,
         looping,
         send: 0.0,
+        elsewhere: None,
     }
 }
 
@@ -215,6 +216,7 @@ fn noise_into_the_reverb() -> Engine {
             rate: 48_000,
             looping: false,
             send: 1.0,
+            elsewhere: None,
         },
     );
     e.play(1);

@@ -120,7 +120,16 @@ fn click_voice(e: &Engine, id: u32, send: f32) {
     bytes[0..2].copy_from_slice(&20000i16.to_le_bytes());
     e.add_voice(id, mono16(), bytes.len());
     e.write(id, 0, &bytes);
-    e.set_params(id, VoiceParams { gains: (1.0, 1.0), rate: RATE, looping: false, send });
+    e.set_params(
+        id,
+        VoiceParams {
+            gains: (1.0, 1.0),
+            rate: RATE,
+            looping: false,
+            send,
+            elsewhere: None,
+        },
+    );
     e.play(id);
 }
 
@@ -172,7 +181,16 @@ fn stereo_and_3d_voices_send() {
     bytes[0..4].copy_from_slice(&[0x20, 0x4e, 0x20, 0x4e]);
     e.add_voice(2, Format { channels: 2, bits: 16, rate: RATE }, bytes.len());
     e.write(2, 0, &bytes);
-    e.set_params(2, VoiceParams { gains: (0.3, 0.9), rate: RATE, looping: false, send: 0.5 });
+    e.set_params(
+        2,
+        VoiceParams {
+            gains: (0.3, 0.9),
+            rate: RATE,
+            looping: false,
+            send: 0.5,
+            elsewhere: None,
+        },
+    );
     e.play(2);
     let out = render(&e, RATE as usize);
     assert!(out[9600..].iter().any(|&s| s != 0.0));
