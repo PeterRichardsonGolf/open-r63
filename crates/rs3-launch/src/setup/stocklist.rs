@@ -74,8 +74,8 @@ fn key(rel: &str) -> String {
 
 /// Whether the original game writes this file (relative to the game folder) while playing:
 /// everything under `Save/` and `ScreenShot/`, and in `system/` the files `RavenShield.ini`,
-/// `RavenShield.log`, `Sound.ini`, `WindowsPos.ini`, `Server.ini` and `Shot*.bmp`. Any case,
-/// either slash.
+/// `RavenShield.log`, `Sound.ini`, `WindowsPos.ini`, `Server.ini` and `Shot*.bmp` (a number,
+/// with or without a dash before it). Any case, either slash.
 pub fn is_player_written_path(rel: &str) -> bool {
     let k = key(rel);
     if k.starts_with("save/") || k.starts_with("screenshot/") {
@@ -90,6 +90,7 @@ pub fn is_player_written_path(rel: &str) -> bool {
     ) || name
         .strip_prefix("shot")
         .and_then(|n| n.strip_suffix(".bmp"))
+        .map(|n| n.strip_prefix('-').unwrap_or(n))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -601,6 +602,7 @@ mod tests {
             assert!(!is_language_variant(p), "{p}");
         }
         assert!(is_player_written_path("system/Shot0042.bmp"));
+        assert!(is_player_written_path("system/Shot-0001.bmp"));
         assert!(!is_player_written_path("system/ShotgunSkin.bmp"));
         assert!(!is_player_written_path("system/Shot.bmp"));
     }

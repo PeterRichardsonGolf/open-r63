@@ -323,6 +323,14 @@ fn current_server_file(files: &[Found]) -> Option<String> {
     (!name.is_empty() && !name.contains("..")).then(|| format!("system/{name}"))
 }
 
+/// A program of the game that Open-R63 never runs or reads: all but `UCC.exe`, whose code starts
+/// the engine. Players often have another `RavenShield.exe`, and on Linux Steam's Verify puts its
+/// own beside one whose name has other capitals, so asking for the stock one could go on for ever.
+fn never_run(rel: &str) -> bool {
+    let rel = lower(rel);
+    rel.ends_with(".exe") && rel != "system/ucc.exe"
+}
+
 /// The state of one stock-listed file.
 fn listed_state(f: &Found, e: &StockEntry) -> FileState {
     if e.player_written {
@@ -330,6 +338,9 @@ fn listed_state(f: &Found, e: &StockEntry) -> FileState {
     }
     if e.localised {
         // Another language ships other text, voices and videos at these paths.
+        return FileState::Stock;
+    }
+    if never_run(&e.path) {
         return FileState::Stock;
     }
     if f.size != e.size {
@@ -694,6 +705,23 @@ pub(crate) mod tests {
         let r = classify(dir.path(), &stock).unwrap();
         assert_eq!(r.changed, ["Mods/RavenShield.mod", "System/Core.dll"]);
         assert!(r.mods.is_empty());
+    }
+
+    /// Another `RavenShield.exe` is no reason to wait for Steam's Verify, also when Verify put the
+    /// stock one beside it. The engine starts from `UCC.exe`, so that one counts.
+    #[test]
+    fn a_replaced_program_that_never_runs_is_not_changed_stock() {
+        let dir = stock_tree();
+        write(dir.path(), "system/RavenShield.exe", &pe(1, 0x9000, 0x600));
+        write(dir.path(), "system/UCC.exe", &pe(2, 0x9000, 0x600));
+        let stock = StockList::parse(&StockList::generate(dir.path()).unwrap()).unwrap();
+        write(dir.path(), "system/RavenShield.exe", &pe(3, 0x5000, 0x400));
+        assert!(classify(dir.path(), &stock).unwrap().is_clean());
+        write(dir.path(), "system/RavenShield.exe", &pe(1, 0x9000, 0x600));
+        write(dir.path(), "system/ravenshield.exe", &pe(3, 0x5000, 0x400));
+        assert!(classify(dir.path(), &stock).unwrap().is_clean());
+        write(dir.path(), "system/UCC.exe", &pe(3, 0x5000, 0x400));
+        assert_eq!(classify(dir.path(), &stock).unwrap().changed, ["system/UCC.exe"]);
     }
 
     #[test]

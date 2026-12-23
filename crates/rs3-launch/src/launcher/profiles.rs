@@ -4799,7 +4799,7 @@ mod tests {
             };
             t.into_keys().filter(found).collect()
         };
-        assert_eq!(ours(tree(&f.data)), [PathBuf::new(); 0]);
+        assert!(ours(tree(&f.data)).is_empty());
         assert!(f.data.join("mods/ce-base/Maps/a.rsm").exists());
         // An earlier version could write it down.
         let mods = f.data.join("mods");
@@ -4812,7 +4812,7 @@ mod tests {
         record.write(&mods, "ce-base").unwrap();
         assert!(damaged(&f.data, "zombies").unwrap().is_empty());
         repair(&f.data, "zombies").unwrap();
-        assert_eq!(ours(tree(&f.data)), [PathBuf::new(); 0]);
+        assert!(ours(tree(&f.data)).is_empty());
     }
 
     // ---- stop, up to the replacement

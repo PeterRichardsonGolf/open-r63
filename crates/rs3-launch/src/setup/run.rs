@@ -2283,6 +2283,21 @@ mod tests {
         real(&pack)
     }
 
+    /// A game with no mods, played on Linux: another `RavenShield.exe`, copies of programs put
+    /// aside and a screenshot. There is nothing to make a profile of.
+    #[test]
+    fn a_folder_without_mods_gives_no_modded_profile() {
+        let f = fixture();
+        write(&f.game, "system/ravenshield.exe", b"MZ another");
+        write(&f.game, "Core.dll", b"MZ core");
+        write(&f.game, "system/backup exe and core/Core.dll", b"MZ core");
+        write(&f.game, "system/backup exe and core/RavenShield.exe", b"MZ stock");
+        write(&f.game, "system/Shot-0001.bmp", b"BM");
+        let r = run(&f, &mut |_| false);
+        assert!(r.profiles_made.is_empty(), "{:?}", r.profiles_made);
+        assert!(r.vanilla_ready);
+    }
+
     #[test]
     fn added_files_only_give_a_modded_profile_without_verify() {
         let f = fixture();
