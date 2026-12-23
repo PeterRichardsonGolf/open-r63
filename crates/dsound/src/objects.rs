@@ -13,7 +13,7 @@ const DS_OK: u32 = 0;
 const DSERR_INVALIDPARAM: u32 = 0x8007_0057;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DSBCAPS_PRIMARYBUFFER: u32 = 0x1;
-const DSBCAPS_CTRL3D: u32 = 0x10;
+pub(crate) const DSBCAPS_CTRL3D: u32 = 0x10;
 const DSBLOCK_FROMWRITECURSOR: u32 = 0x1;
 const DSBLOCK_ENTIREBUFFER: u32 = 0x2;
 const DSBPLAY_LOOPING: u32 = 0x1;
@@ -759,12 +759,11 @@ fn ks_set(m: &mut Machine) -> Result<HostRet, ExecError> {
         }
         let l = crate::eax::Listener3::from_words(&words);
         let s = st(m);
-        let first = s.eax_listener.is_none();
         s.eax_listener = Some((l, words));
         s.engine.set_reverb(Some(l));
-        if first {
-            crate::sync_all(s);
-        }
+        // Every send follows the block (it appears, and the 3D sends' decay follows DecayTime
+        // and RoomRolloffFactor); only the buffers whose parameters changed are pushed.
+        crate::sync_all(s);
     } else if data != 0 && set3 == crate::eax::BUFFER3 && prop == crate::eax::BUFFER_ROOM && len >= 4 {
         let room = m.mem().read_u32(data)? as i32;
         let buffer = id_of(m, this)?;

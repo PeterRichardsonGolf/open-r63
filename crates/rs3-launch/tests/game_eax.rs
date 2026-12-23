@@ -37,6 +37,16 @@ fn seed_overlay(game: &Path, overlay: &Path) {
 }
 
 fn run(offered: bool) -> dsound::EaxStatus {
+    let (eax, mixed) = run_counting(offered);
+    eprintln!(
+        "mixed frames: {mixed} ({:.1} s of audio)",
+        mixed as f64 / f64::from(dsound::mixer::RATE)
+    );
+    eax
+}
+
+/// The EAX status and the engine's mixed frames at the last frame.
+fn run_counting(offered: bool) -> (dsound::EaxStatus, u64) {
     let game = std::env::var_os("RS3_GAME_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("game"));
     let overlay = root().join(format!(".run/tests/eax-{offered}"));
     let _ = std::fs::remove_dir_all(&overlay);
@@ -49,9 +59,11 @@ fn run(offered: bool) -> dsound::EaxStatus {
     cfg.settings.eax = offered;
     cfg.max_frames = Some(script.last_frame() + 5);
     cfg.add_script(&script);
-    let seen = Arc::new(Mutex::new(dsound::EaxStatus::default()));
+    let seen = Arc::new(Mutex::new((dsound::EaxStatus::default(), 0u64)));
     let s = seen.clone();
-    cfg.frame_probe = Some(FrameProbe::new(move |_, m| *s.lock().unwrap() = dsound::eax_status(m)));
+    cfg.frame_probe = Some(FrameProbe::new(move |_, m| {
+        *s.lock().unwrap() = (dsound::eax_status(m), dsound::stats(m).mixed_frames)
+    }));
     let out = play(cfg);
     assert!(out.exit.is_ok(), "{:?}", out.exit);
     *seen.lock().unwrap()

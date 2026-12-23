@@ -2,6 +2,12 @@
 //! behind one lock so the audio device's callback thread can mix while the game's frame thread
 //! changes parameters. With a device, mixing runs on the device's clock and a slow game frame
 //! no longer starves the output; without one (tests, headless) the frame loop renders.
+//!
+//! `render` sets flush-to-zero and denormals-are-zero (MXCSR) for its own scope only, and puts
+//! the caller's MXCSR back before it returns. Rust and LLVM assume the default floating-point
+//! environment, so code run under FTZ/DAZ may differ from it in subnormal values; that is fine
+//! for mixing, but keep the scope to `render`: do not set them for longer or on other paths (the
+//! game thread, which renders in frame mode, needs its MXCSR exactly as the launcher pins it).
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -52,7 +58,8 @@ pub struct VoiceParams {
     /// Source frames per second (`SetFrequency`, else the format's rate).
     pub rate: u32,
     pub looping: bool,
-    /// The EAX reverb send (the buffer's `Room` as a gain); 0 without a listener block.
+    /// The gain into the EAX reverb (volume, the buffer's `Room`, and for a 3D buffer the room
+    /// rolloff and automatic send decay; not the dry gains); 0 without a listener block.
     pub send: f32,
 }
 
@@ -60,8 +67,11 @@ pub struct VoiceParams {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EngineStats {
     pub mixed_frames: u64,
-    /// Time spent in the EAX reverb, all told (nanoseconds).
+    /// Time spent in the EAX reverb, all told (nanoseconds): wall time, and the rendering
+    /// thread's CPU time (without the time it was preempted; 0 where the platform has no
+    /// thread clock).
     pub reverb_ns: u64,
+    pub reverb_cpu_ns: u64,
     /// RMS of the last rendered span, and the largest sample so far (both before the limiter).
     pub rms: f32,
     pub peak: f32,
@@ -149,6 +159,59 @@ impl BlockHashes {
             }
         }
     }
+}
+
+/// Flush to zero and denormals are zero (MXCSR bits 15 and 6) on the calling thread while it
+/// lives; the caller's MXCSR comes back on drop. Nothing on targets without SSE control.
+struct FlushToZero {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    saved: u32,
+}
+
+impl FlushToZero {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn new() -> Self {
+        let mut saved = 0u32;
+        // SAFETY: stores the calling thread's MXCSR to a local, then loads it with FTZ and DAZ
+        // set (valid on every SSE2 CPU); `drop` loads the saved value back.
+        unsafe {
+            std::arch::asm!("stmxcsr [{0}]", in(reg) &mut saved, options(nostack));
+            let ftz = saved | 0x8040;
+            std::arch::asm!("ldmxcsr [{0}]", in(reg) &ftz, options(nostack, readonly));
+        }
+        Self { saved }
+    }
+
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    fn new() -> Self {
+        Self {}
+    }
+}
+
+impl Drop for FlushToZero {
+    fn drop(&mut self) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: loads the value `new` stored from this thread's MXCSR.
+        unsafe {
+            std::arch::asm!("ldmxcsr [{0}]", in(reg) &self.saved, options(nostack, readonly));
+        }
+    }
+}
+
+/// The calling thread's CPU time so far in nanoseconds (0 without a thread clock).
+fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid out-pointer for the calling thread's clock.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0 {
+            return t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64;
+        }
+    }
+    0
 }
 
 /// Cheap to clone: every clone is the same engine.
@@ -346,6 +409,10 @@ impl Engine {
         if frames == 0 {
             return;
         }
+        // The reverb's feedback decays into subnormal numbers after a sound, which cost a slow
+        // path per operation on x86: flush them to zero while mixing (the caller's mode returns
+        // when `_ftz` drops).
+        let _ftz = FlushToZero::new();
         let mut s = self.lock();
         let State {
             voices,
@@ -381,9 +448,9 @@ impl Engine {
                 rate: v.params.rate,
             };
             if reverb.is_some() && v.params.send > 0.0 {
-                // The send: the same span again, at the send's gain, into the reverb's bus.
+                // The send: the same span again, at the send's own gain, into the reverb's bus.
                 let mut sent = voice;
-                sent.gains = (voice.gains.0 * v.params.send, voice.gains.1 * v.params.send);
+                sent.gains = (v.params.send, v.params.send);
                 mixer::mix_voice(bus, bytes, &mut sent);
             }
             mixer::mix_voice(out, bytes, &mut voice);
@@ -392,7 +459,9 @@ impl Engine {
         }
         if let Some(r) = reverb {
             let started = std::time::Instant::now();
+            let cpu = thread_cpu_ns();
             r.process(bus, out);
+            stats.reverb_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
             stats.reverb_ns += started.elapsed().as_nanos() as u64;
         }
         let sum: f32 = out.iter().map(|x| x * x).sum();

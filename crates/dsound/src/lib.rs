@@ -27,6 +27,7 @@ pub const RING_FRAMES: usize = mixer::RATE as usize * 10;
 
 use engine::{IdMap, VoiceParams};
 use mixer::Format;
+use objects::DSBCAPS_CTRL3D;
 
 /// One DirectSound buffer.
 #[derive(Debug, Clone)]
@@ -58,7 +59,24 @@ pub(crate) struct Buf {
 impl Buf {
     /// 3D processing applies: its gains follow the listener.
     fn three_d(&self) -> bool {
-        self.flags & 0x10 != 0 && self.mode3d != 2
+        self.flags & DSBCAPS_CTRL3D != 0 && self.mode3d != 2
+    }
+
+    /// Feeds the EAX reverb: a secondary buffer created with `DSBCAPS_CTRL3D`. A 2D buffer (the
+    /// sound DLL's music, ambience and dialog streams, flags 0x80e8) stays dry, and a 3D buffer
+    /// keeps its send in `DS3DMODE_DISABLE`, as DSOAL's buffer setup does: only buffers without
+    /// CTRL3D get their effect slots cleared, the 3D mode never touches them.
+    fn reverb_source(&self) -> bool {
+        self.flags & DSBCAPS_CTRL3D != 0 && !self.primary
+    }
+
+    /// The reverb send while a listener block is set (0: none).
+    fn send(&self) -> f32 {
+        if self.reverb_source() {
+            eax::mb_to_gain(self.eax_room)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -285,11 +303,11 @@ pub fn eax_listener(m: &Machine) -> Option<eax::Listener3> {
     m.ext::<DsState>().and_then(|s| s.eax_listener.map(|(l, _)| l))
 }
 
-/// The reverb send of each secondary buffer (by id) while a listener block is set; empty
-/// otherwise (telemetry and tests).
+/// The reverb send of each buffer that sends (3D secondary buffers, by id) while a listener
+/// block is set; empty otherwise (telemetry and tests).
 pub fn eax_sends(m: &Machine) -> Vec<f32> {
     let Some(s) = m.ext::<DsState>().filter(|s| s.eax_listener.is_some()) else { return Vec::new() };
-    let mut v: Vec<_> = s.buffers.iter().filter(|(_, b)| !b.primary).map(|(&id, b)| (id, eax::mb_to_gain(b.eax_room))).collect();
+    let mut v: Vec<_> = s.buffers.iter().filter(|(_, b)| b.reverb_source()).map(|(&id, b)| (id, b.send())).collect();
     v.sort_by_key(|e| e.0);
     v.into_iter().map(|e| e.1).filter(|&g| g > 0.0).collect()
 }
@@ -304,18 +322,34 @@ pub struct EaxStatus {
     pub environment: u32,
     pub decay_time: f32,
     pub room: i32,
-    /// Secondary buffers with a send above zero.
+    /// Buffers with a send above zero, playing or not (3D secondary buffers only).
     pub voices_sending: usize,
+    /// Playing voices mixed into the reverb now (the send in the engine's own parameters, above
+    /// zero), 3D buffers and 2D buffers. 2D is 0 unless 2D buffers leak into the reverb again.
+    pub playing_sending_3d: usize,
+    pub playing_sending_2d: usize,
     /// Listener blocks set so far.
     pub listener_sets: u64,
-    /// Time in the reverb so far, microseconds.
+    /// Time in the reverb so far, microseconds: wall time, and the rendering thread's CPU time
+    /// (0 where the platform has no thread clock). Wall far above CPU: the thread was preempted.
     pub reverb_us: u64,
+    pub reverb_cpu_us: u64,
 }
 
 /// EAX as the game uses it now.
 pub fn eax_status(m: &Machine) -> EaxStatus {
     let Some(s) = m.ext::<DsState>() else { return EaxStatus::default() };
     let l = s.eax_listener.map(|(l, _)| l);
+    let (mut p3, mut p2) = (0, 0);
+    for (&id, b) in &s.buffers {
+        if s.engine.params(id).is_some_and(|p| p.send > 0.0) && s.engine.playing(id) {
+            if b.flags & DSBCAPS_CTRL3D != 0 {
+                p3 += 1
+            } else {
+                p2 += 1
+            }
+        }
+    }
     EaxStatus {
         offered: s.eax_offered,
         enabled: l.is_some(),
@@ -323,17 +357,41 @@ pub fn eax_status(m: &Machine) -> EaxStatus {
         decay_time: l.map_or(0.0, |l| l.decay_time),
         room: l.map_or(0, |l| l.room),
         voices_sending: eax_sends(m).len(),
+        playing_sending_3d: p3,
+        playing_sending_2d: p2,
         listener_sets: s.eax.get(&(eax::LISTENER3, eax::LISTENER_ALL)).map_or(0, |e| e.0),
         reverb_us: s.engine.stats().reverb_ns / 1000,
+        reverb_cpu_us: s.engine.stats().reverb_cpu_ns / 1000,
     }
 }
 
-/// After the listener block appears or goes: every buffer's send is pushed again.
+/// After the listener block changes: every buffer's parameters are recomputed, and the ones
+/// that changed are pushed to the engine under one lock.
 pub(crate) fn sync_all(s: &mut DsState) {
-    let ids: Vec<u32> = s.buffers.keys().copied().collect();
-    for id in ids {
-        sync_voice(s, id);
+    sync_where(s, |_| true);
+}
+
+/// Recomputes the parameters of the buffers `which` picks and pushes the changed ones under one
+/// engine lock (the list is kept between calls: no allocation once it has grown).
+fn sync_where(s: &mut DsState, which: impl Fn(&Buf) -> bool) {
+    let DsState {
+        buffers,
+        listener,
+        pending,
+        engine,
+        eax_listener,
+        ..
+    } = s;
+    let block = eax_listener.as_ref().map(|(l, _)| l);
+    pending.clear();
+    for (&id, b) in buffers.iter_mut().filter(|(_, b)| which(b)) {
+        let p = voice_params(b, listener, block);
+        if b.pushed.is_none_or(|q| !q.same(&p)) {
+            b.pushed = Some(p);
+            pending.push((id, p));
+        }
     }
+    engine.set_params_many(pending);
 }
 
 /// Telemetry: each EAX property the game set, as `set id: count, last data words`.
@@ -364,10 +422,11 @@ pub fn stats(m: &Machine) -> Stats {
     })
 }
 
-/// A buffer's parameters (volume, pan, 3D against the listener, frequency, looping).
-fn voice_params(b: &Buf, l: &Listener, eax_on: bool) -> VoiceParams {
+/// A buffer's parameters (volume, pan, 3D against the listener, frequency, looping, and the
+/// reverb send while the game has set a listener block).
+fn voice_params(b: &Buf, l: &Listener, block: Option<&eax::Listener3>) -> VoiceParams {
     VoiceParams {
-        send: if eax_on && !b.primary { eax::mb_to_gain(b.eax_room) } else { 0.0 },
+        send: block.map_or(0.0, |block| wet_gain(b, l, block)),
         gains: gains(b, l),
         rate: if b.freq == 0 { b.fmt.rate } else { b.freq },
         looping: b.looping,
@@ -377,7 +436,7 @@ fn voice_params(b: &Buf, l: &Listener, eax_on: bool) -> VoiceParams {
 /// Pushes one buffer's parameters to the engine, unless they are the ones it already has.
 pub(crate) fn sync_voice(s: &mut DsState, id: u32) {
     if let Some(b) = s.buffers.get_mut(&id) {
-        let p = voice_params(b, &s.listener, s.eax_listener.is_some());
+        let p = voice_params(b, &s.listener, s.eax_listener.as_ref().map(|(l, _)| l));
         if b.pushed.is_none_or(|q| !q.same(&p)) {
             b.pushed = Some(p);
             s.engine.set_params(id, p);
@@ -402,23 +461,7 @@ fn sync_listener(s: &mut DsState) {
         return;
     }
     s.listener_moved = false;
-    let eax_on = s.eax_listener.is_some();
-    let DsState {
-        buffers,
-        listener,
-        pending,
-        engine,
-        ..
-    } = s;
-    pending.clear();
-    for (&id, b) in buffers.iter_mut().filter(|(_, b)| b.three_d()) {
-        let p = voice_params(b, listener, eax_on);
-        if b.pushed.is_none_or(|q| !q.same(&p)) {
-            b.pushed = Some(p);
-            pending.push((id, p));
-        }
-    }
-    engine.set_params_many(pending);
+    sync_where(s, Buf::three_d);
 }
 
 /// Tests: stops the calls that mix up to "now" (`Play`, `Stop`, `GetStatus`,
@@ -512,13 +555,12 @@ pub fn recent_audio(m: &Machine) -> Vec<f32> {
         .map_or_else(Vec::new, |s| s.engine.recent())
 }
 
-/// Left/right gains of a buffer: volume, pan, and (3D buffers) distance and direction.
-fn gains(b: &Buf, l: &Listener) -> (f32, f32) {
-    let vol = mixer::gain_db(b.volume);
-    let (pl, pr) = mixer::pan_gains(b.pan);
-    if !b.three_d() {
-        return (vol * pl, vol * pr);
-    }
+/// The speed of sound in m/s, for the reverb send's automatic decay.
+const SPEED_OF_SOUND: f32 = 343.3;
+
+/// A 3D buffer against the listener: the vector to it, its distance, and the distance clamped
+/// to its minimum and maximum (what the attenuation uses), with the minimum.
+fn geometry(b: &Buf, l: &Listener) -> ([f32; 3], f32, f32, f32) {
     let rel = if b.mode3d == 1 {
         b.pos3d
     } else {
@@ -530,7 +572,42 @@ fn gains(b: &Buf, l: &Listener) -> (f32, f32) {
     };
     let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
     let min = b.min_dist.max(1e-3);
-    let dc = d.clamp(min, b.max_dist.max(min));
+    (rel, d, d.clamp(min, b.max_dist.max(min)), min)
+}
+
+/// The gain of a buffer into the reverb (0 if it does not send): its volume and its EAX `Room`,
+/// and for a 3D buffer the listener block's room rolloff and the automatic send decay. Neither
+/// the pan nor the dry distance attenuation applies, as in DSOAL on OpenAL Soft (how the
+/// community pack renders the original): a distant source keeps most of its reverb.
+/// - Room rolloff: inverse distance like the dry path, with the block's `RoomRolloffFactor`
+///   (0 in the blocks the game sets: no attenuation).
+/// - Automatic send decay (EFX): of the level the dry path lost to distance, the wet gets back
+///   what is left after the sound travelled past the minimum distance in a room that loses
+///   60 dB in DecayTime. That path is the true distance (not clamped to the maximum, so a source
+///   beyond it keeps losing reverb) less the minimum, scaled like the dry falloff by the DS3D
+///   rolloff factor, in metres (the DS3D distance factor is metres per unit).
+fn wet_gain(b: &Buf, l: &Listener, block: &eax::Listener3) -> f32 {
+    let send = mixer::gain_db(b.volume) * b.send();
+    if send == 0.0 || !b.three_d() {
+        return send;
+    }
+    let (_, d, dc, min) = geometry(b, l);
+    let inverse = |rolloff: f32| min / (min + rolloff * (dc - min));
+    let dry = inverse(l.rolloff);
+    let metres = (d - min).max(0.0) * l.rolloff * l.distance_factor;
+    let travelled = metres / (block.decay_time * SPEED_OF_SOUND);
+    let auto = dry + (1.0 - dry) * 0.001f32.powf(travelled);
+    send * inverse(block.room_rolloff) * auto
+}
+
+/// Left/right gains of a buffer: volume, pan, and (3D buffers) distance and direction.
+fn gains(b: &Buf, l: &Listener) -> (f32, f32) {
+    let vol = mixer::gain_db(b.volume);
+    let (pl, pr) = mixer::pan_gains(b.pan);
+    if !b.three_d() {
+        return (vol * pl, vol * pr);
+    }
+    let (rel, d, dc, min) = geometry(b, l);
     let att = min / (min + l.rolloff * (dc - min));
     // Direction: the component along the listener's right (up x front, left-handed).
     let (f, t) = (l.front, l.top);

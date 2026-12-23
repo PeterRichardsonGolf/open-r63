@@ -13,4 +13,7 @@ win-api = { path = "../win-api" }
 guest-mem = { path = "../guest-mem" }
 cpal = "0.18.2"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]

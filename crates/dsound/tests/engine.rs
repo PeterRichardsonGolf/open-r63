@@ -4,6 +4,8 @@
 use dsound::engine::{Engine, VoiceParams};
 use dsound::mixer::Format;
 
+mod blocks;
+
 fn mono16(rate: u32) -> Format {
     Format {
         channels: 1,
@@ -194,4 +196,101 @@ fn audio_hash_is_stable_for_same_input_and_changes_with_one_sample() {
     let b = block_hashes(&data);
     assert_eq!(a[0], b[0], "the first block did not change");
     assert_ne!(a[1], b[1], "one sample changed the second block's hash");
+}
+
+/// An engine on the small-room block with one voice of 0.5 s of noise sending fully to the reverb.
+fn noise_into_the_reverb() -> Engine {
+    let e = Engine::new();
+    e.set_reverb(Some(blocks::fire_hangar()));
+    let mut g = blocks::Lcg(11);
+    let noise: Vec<u8> = (0..24_000)
+        .flat_map(|_| ((g.next() * 8000.0) as i16).to_le_bytes())
+        .collect();
+    e.add_voice(1, mono16(48_000), noise.len());
+    e.write(1, 0, &noise);
+    e.set_params(
+        1,
+        VoiceParams {
+            gains: (1.0, 1.0),
+            rate: 48_000,
+            looping: false,
+            send: 1.0,
+        },
+    );
+    e.play(1);
+    e
+}
+
+// The flush comes from the x86 MXCSR guard in `render` (a no-op on other targets).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn the_reverb_state_flushes_to_zero_after_silence() {
+    let e = noise_into_the_reverb();
+    // 0.5 s of noise, then 20 s of silence, in 10 ms device blocks.
+    let mut out = vec![0f32; 2 * 480];
+    let mut subnormal = 0;
+    for block in 0..2050 {
+        e.render(&mut out);
+        if block >= 1950 {
+            subnormal += out.iter().filter(|x| x.is_subnormal()).count();
+        }
+    }
+    assert_eq!(
+        subnormal, 0,
+        "subnormal output samples in the last second of silence"
+    );
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn mxcsr() -> u32 {
+    let mut c = 0u32;
+    // SAFETY: stores the control register to a local.
+    unsafe { std::arch::asm!("stmxcsr [{0}]", in(reg) &mut c, options(nostack)) };
+    c
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn set_mxcsr(c: u32) {
+    // SAFETY: loads a valid MXCSR value (the test's own values, reserved bits clear).
+    unsafe { std::arch::asm!("ldmxcsr [{0}]", in(reg) &c, options(nostack, readonly)) };
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn render_keeps_the_callers_mxcsr() {
+    // The game thread renders in frame mode, and its MXCSR is policed (round to nearest, no FTZ,
+    // no DAZ): whatever render sets for itself must be put back. The sticky flags (0-5) are free.
+    const CONTROL: u32 = 0xFFC0;
+    let saved = mxcsr();
+    let e = noise_into_the_reverb();
+    let mut out = vec![0f32; 2 * 480];
+    for start in [0x1F80, 0x5F80] {
+        set_mxcsr(start);
+        for _ in 0..10 {
+            e.render(&mut out);
+        }
+        let after = mxcsr();
+        set_mxcsr(saved);
+        assert_eq!(
+            after & CONTROL,
+            start & CONTROL,
+            "MXCSR {start:#x} came back as {after:#x}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_reverb_reports_its_thread_cpu_time() {
+    let e = noise_into_the_reverb();
+    let mut out = vec![0f32; 2 * 480];
+    for _ in 0..50 {
+        e.render(&mut out);
+    }
+    let s = e.stats();
+    assert!(s.reverb_cpu_ns > 0, "{s:?}");
+    assert!(
+        s.reverb_cpu_ns <= s.reverb_ns + 1_000_000,
+        "CPU time within wall time: {s:?}"
+    );
 }

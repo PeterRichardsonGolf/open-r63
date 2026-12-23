@@ -825,6 +825,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "guest-mem",
+ "libc",
  "win-api",
  "x86-jit",
 ]

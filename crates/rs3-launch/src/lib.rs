@@ -1419,7 +1419,9 @@ fn live_now(
     v["audio"]["eax"] = serde_json::json!({
         "offered": eax.offered, "enabled": eax.enabled, "environment": eax.environment,
         "decay_time": eax.decay_time, "room": eax.room, "voices_sending": eax.voices_sending,
+        "playing_sending_3d": eax.playing_sending_3d, "playing_sending_2d": eax.playing_sending_2d,
         "listener_sets": eax.listener_sets, "reverb_us": eax.reverb_us,
+        "reverb_cpu_us": eax.reverb_cpu_us,
     });
     // The menu signal the pad sees now: true (a menu is up), false, or null (unknown: the game).
     v["pad_menu"] = pad::menu_up_now().into();
