@@ -194,6 +194,9 @@ pub struct State {
     lie: Lie,
 }
 
+/// What the pad's B does on a question of an import.
+const SKIP: Action = Action::Mods(mods::Do::Answer(Newer::Skip));
+
 impl State {
     pub fn new(facts: Facts) -> Self {
         let names = |n: &str| facts.profiles.iter().position(|p| p.name == n);
@@ -880,6 +883,10 @@ impl State {
             Act::NextArea => d.focus = (d.focus + 1) % n,
             Act::PrevArea => d.focus = (d.focus + n - 1) % n,
             Act::Back => match d.back {
+                // The pad's B leaves one mod out; Escape leaves the import, as it leaves all else.
+                Some(SKIP) if self.input == Input::Keys => {
+                    return self.run(Action::Mods(mods::Do::CancelImport));
+                }
                 Some(a) => return self.run(a),
                 None => self.dialog = None,
             },
@@ -1713,8 +1720,8 @@ impl State {
             if d.check.is_some() {
                 out.insert(1, x("Keep plans on/off"));
             }
-            // B is not always CANCEL.
-            if d.back == Some(Action::Mods(mods::Do::Answer(Newer::Skip))) {
+            // B is not always CANCEL. Escape is.
+            if pad && d.back == Some(SKIP) {
                 out.pop();
                 out.push(b("Skip"));
             }

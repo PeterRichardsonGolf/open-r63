@@ -31,6 +31,29 @@ fn a_start_without_a_window_is_in_the_log_without_the_home_folder() {
     assert!(!log.contains(&*home.path().to_string_lossy()), "{log}");
 }
 
+/// The game folder is never written, not even by the log and the lock.
+#[test]
+fn a_data_folder_in_the_game_folder_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let game = home.path().join("game");
+    std::fs::create_dir_all(game.join("System")).unwrap();
+    std::fs::write(game.join("System/Core.u"), "stock").unwrap();
+    for data in [game.clone(), game.join("Open-R63")] {
+        let run = Command::new(env!("CARGO_BIN_EXE_open-r63"))
+            .env("HOME", home.path())
+            .env("RS3_DATA_DIR", &data)
+            .env("OPEN_R63_RENDERER", "fail-software")
+            .env("PATH", "")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        assert_eq!(std::fs::read_dir(&game).unwrap().count(), 1, "only System");
+        let said = String::from_utf8(run.stderr).unwrap();
+        assert!(said.contains("inside the game folder"), "{said}");
+    }
+}
+
 /// The player's folder is on a drive that is not connected. A new empty one in its place would look
 /// as if the saves were gone.
 #[test]

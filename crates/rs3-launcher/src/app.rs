@@ -473,6 +473,8 @@ impl Launcher {
                     let facts = used.as_ref().ok().map(|(data, _)| Facts::load(data));
                     on_window(move |l| {
                         let used = used.map(|(data, first)| l.use_data(data, first));
+                        // All reads that have begun by now are of the folder before.
+                        let facts = facts.map(|f| (next_read(), f));
                         l.setup_did(turn, facts, Did::Data(used));
                     });
                 });
@@ -497,9 +499,11 @@ impl Launcher {
                     let tell = |did: Did| {
                         // The profiles are other ones now.
                         let changes = matches!(did, Did::Copied(_) | Did::CheckedAgain(_));
-                        let facts = changes
-                            .then(|| guarded(|| (work.facts)(&worker.data)))
-                            .flatten();
+                        let facts = changes.then(|| {
+                            let at = next_read();
+                            guarded(|| (work.facts)(&worker.data)).map(|f| (at, f))
+                        });
+                        let facts = facts.flatten();
                         on_window(move |l| l.setup_did(turn, facts, did));
                     };
                     if guarded(|| (work.setup)(&worker, job, &mut |did| tell(did))).is_none()
@@ -512,11 +516,12 @@ impl Launcher {
         }
     }
 
-    fn setup_did(self: &Rc<Self>, turn: u64, facts: Option<Facts>, did: Did) {
+    /// `facts` with the number of the read that found them.
+    fn setup_did(self: &Rc<Self>, turn: u64, facts: Option<(u64, Facts)>, did: Did) {
         // Verify may have put the game's own pictures back.
         let new_files = matches!(did, Did::Copied(Ok(_)) | Did::CheckedAgain(Ok(_)));
         self.input(|s| {
-            if let Some(facts) = facts {
+            if let Some((_, facts)) = facts.filter(|(at, _)| is_newest(&self.read, *at)) {
                 s.set_facts(facts);
             }
             s.setup_did(turn, did)
@@ -1187,6 +1192,7 @@ mod tests {
         l.hear_pads();
         assert_eq!(l.state.borrow().screen, Screen::Home, "held from before");
         setup_works_beside_the_window(&events, &d);
+        an_old_read_does_not_undo_setup(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
         the_window_does_not_wait_for_the_disk(&events, &d);
     }
@@ -1393,6 +1399,39 @@ mod tests {
         assert!(l.state.borrow().waits_for().is_none());
         answer_of(events, "the facts again");
         assert_eq!(l.state.borrow().facts().used, 2);
+    }
+
+    /// Setup has a newer look at the disk than a slow read that began before it ended.
+    fn an_old_read_does_not_undo_setup(events: &Receiver<Event>, d: &tempfile::TempDir) {
+        static BEGUN: AtomicBool = AtomicBool::new(false);
+        static GO_ON: AtomicBool = AtomicBool::new(false);
+        let work = Work {
+            // The first one is slow, and has what was there when it began.
+            facts: |_| {
+                let slow = !BEGUN.swap(true, Relaxed);
+                while slow && !GO_ON.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Facts {
+                    used: if slow { 1 } else { 2 },
+                    ..Facts::default()
+                }
+            },
+            setup: |_, _, tell| tell(Did::CheckedAgain(Err("made up".into()))),
+            ..FAILS
+        };
+        let l = launcher(work, d.path());
+        let data = d.path().to_path_buf();
+        std::thread::spawn(move || read_facts(work, &data));
+        while !BEGUN.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        l.setup_job(0, Job::CheckAgain("/game".into()));
+        answer_of(events, "the end of Setup's work");
+        assert_eq!(l.state.borrow().facts().used, 2);
+        GO_ON.store(true, Relaxed);
+        answer_of(events, "the old read");
+        assert_eq!(l.state.borrow().facts().used, 2, "it is older");
     }
 
     /// Setup's work is on other threads: the window goes on, asks before it closes in the middle of

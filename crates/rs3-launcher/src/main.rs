@@ -16,6 +16,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let data = rs3_launch::devenv::data_dir();
+    if let Err(e) = rs3_launch::setup::run::guard_data_place(&data) {
+        system::message("Open-R63", &e);
+        return ExitCode::FAILURE;
+    }
     log::open(&data);
     log_panics();
     #[cfg(feature = "steam-controller")]

@@ -664,10 +664,11 @@ impl Mods {
             } else {
                 Vec::new()
             };
+            let folder = self.profile(f).is_some_and(|p| p.folder != Path::new(""));
             for b in &mut out {
                 // Not known yet: its folder, and whether it has plans to keep.
                 b.2 = match b.0 {
-                    Do::OpenFolder => !f.unread,
+                    Do::OpenFolder => !f.unread && folder,
                     Do::AskRemove => !waits && !f.unread,
                     _ => !waits,
                 };
@@ -1262,6 +1263,8 @@ impl Mods {
                 f.profiles.iter_mut().for_each(|p| {
                     if p.name == *from {
                         p.name.clone_from(to);
+                        // It has the old name.
+                        p.folder.clear();
                     }
                 });
             }

@@ -867,6 +867,30 @@ fn a_data_folder_that_cannot_be_written() {
     });
 }
 
+/// The test whether a folder can be written in writes over nothing of the player's.
+#[test]
+fn a_file_of_the_player_stays_when_the_folder_is_tried() {
+    let mut p = Player::new(Input::Keys);
+    let dir = p.root.join("Open-R63");
+    put(&dir, ".can-write", b"mine");
+    let (data, first) = use_data(&dir, |d| choose_data_dir_from(d, p.env())).unwrap();
+    assert_eq!(std::fs::read(data.join(".can-write")).unwrap(), b"mine");
+    drop(first);
+    p.worker.data = data.clone();
+    p.start();
+    p.act(Act::Activate);
+    assert_ne!(p.stage(), Stage::NoData);
+    assert_eq!(std::fs::read(data.join(".can-write")).unwrap(), b"mine");
+    let hidden = |p: &PathBuf| {
+        p.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".can-write")
+    };
+    let left = std::fs::read_dir(&data).unwrap().map(|e| e.unwrap().path());
+    assert_eq!(left.filter(hidden).count(), 1);
+}
+
 #[test]
 fn a_choice_that_fails_leaves_nothing_behind() {
     let p = Player::new(Input::Keys);

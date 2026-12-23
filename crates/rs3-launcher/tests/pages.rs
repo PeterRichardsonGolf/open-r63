@@ -239,6 +239,70 @@ fn the_hints_of_the_mods_page() {
     for (name, want) in all {
         assert_eq!(hints(&page_state(name, Input::Pad)), want, "{name}");
     }
+    let keys = hints(&page_state("import-newer", Input::Keys));
+    assert_eq!(keys, ["Select", "Cancel"], "Escape");
+}
+
+/// Two mods of the pack with other files than the player's.
+fn asked_twice(from: Input) -> Desk {
+    let mut d = on_page(Screen::Mods, from);
+    let mut l = look();
+    l.mods[0].have = ModHave::Other("Merc2".into());
+    l.mods[0].beside = Some("Merc2 (pack)".into());
+    looked(&mut d, l, 212_000);
+    d.asks();
+    d.act(Act::Activate);
+    assert!(d.state.dialog_view().title.starts_with("MERC2"));
+    d
+}
+
+/// Escape leaves the import, on every question of it. The pad's B is SKIP.
+#[test]
+fn escape_on_a_question_cancels_the_import() {
+    for answered in [0, 1] {
+        let mut d = asked_twice(Input::Keys);
+        for _ in 0..answered {
+            d.answer("KEEP BOTH");
+        }
+        d.act(Act::Back);
+        assert_eq!(d.asks(), [], "nothing is copied");
+        assert!(!d.state.dialog_view().open);
+        let v = mods(&d);
+        assert_eq!(v.detail.heading, "Community Edition", "back in the list");
+        let said = "The import was cancelled. Nothing was copied or changed.";
+        assert_eq!(v.said, said);
+    }
+    let mut d = asked_twice(Input::Pad);
+    d.act(Act::Back);
+    assert!(d.state.dialog_view().title.starts_with("ZOMBIES"));
+    d.act(Act::Back);
+    let [Job::Import { answers, .. }] = &d.jobs()[..] else {
+        panic!("no import");
+    };
+    assert!(answers.len() == 2 && answers.iter().all(|a| a.1 == Newer::Skip.into()));
+}
+
+/// The folder of a profile has its name.
+#[test]
+fn after_a_rename_the_folder_waits_for_the_new_facts() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.act(Act::Secondary);
+    d.state.typed("Overhaul");
+    d.act(Act::Done);
+    d.did(Did::Renamed(Ok("Overhaul".into())));
+    d.asks();
+    let open = |d: &Desk| {
+        let v = mods(d).detail;
+        let i = v.buttons.iter().position(|b| b == "OPEN FOLDER").unwrap();
+        !v.off.row_data(i).unwrap()
+    };
+    assert!(!open(&d));
+    d.click(Area::Preview, 1);
+    assert_eq!(d.asks(), []);
+    let mut f = facts();
+    f.profiles[1].name = "Overhaul".into();
+    d.state.set_facts(f);
+    assert!(open(&d));
 }
 
 #[test]

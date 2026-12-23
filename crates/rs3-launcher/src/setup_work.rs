@@ -1,5 +1,6 @@
 //! What Setup has done on the disk, each [`Job`] on a thread of its own. Nothing of the window.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -188,11 +189,22 @@ fn outside_games(data: &Path) -> Result<(), String> {
 
 /// Makes the folder when it is not there, and writes in it to see that it can be done.
 fn can_write(dir: &Path) -> Result<(), String> {
-    let probe = dir.join(".can-write");
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&probe, "x"))
-        .and_then(|()| std::fs::remove_file(&probe))
-        .map_err(|e| e.to_string())
+    let probe = || {
+        std::fs::create_dir_all(dir)?;
+        for n in 0.. {
+            // Never a file that is there: that one is the player's, or of another launcher.
+            let probe = dir.join(format!(".can-write-{}-{n}", std::process::id()));
+            match std::fs::File::create_new(&probe) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => {
+                    let written = made.and_then(|mut f| f.write_all(b"x"));
+                    return written.and_then(|()| std::fs::remove_file(&probe));
+                }
+            }
+        }
+        Ok(())
+    };
+    probe().map_err(|e: std::io::Error| e.to_string())
 }
 
 /// The folder for the player's data in the one that was picked: that one when it is empty or is
