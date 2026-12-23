@@ -2385,8 +2385,8 @@ fn import_with(
                 // An earlier version did not ask the mod for its name.
                 if old.title.is_none() && p.title.is_some() && p.name == old.name {
                     old.title.clone_from(&p.title);
-                    old.save(data)
-                        .map_err(|e| format!("profile {}: {e}", old.name))?;
+                    // Without it the name of its file is shown, as before.
+                    let _ = old.save(data);
                 }
                 for l in plan.layers.iter().filter(|l| p.layers.contains(&l.name)) {
                     for name in &old.layers {
@@ -3077,6 +3077,27 @@ mod tests {
             ModProfile::load(&f.data, "merc").unwrap().shown(),
             "Hired Guns"
         );
+    }
+
+    /// The name to show is no reason to fail.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_cannot_be_written_does_not_stop_an_import() {
+        let f = packs();
+        put(
+            &f.pack,
+            "Mods/Merc/System/R6Mod.int",
+            "[Merc]\nModName=Hired Guns\n",
+        );
+        import(&f, &not_asked).unwrap();
+        let mut p = ModProfile::load(&f.data, "merc").unwrap();
+        p.title = None;
+        p.save(&f.data).unwrap();
+        read_only(&f.data.join("mod-profiles"), || {
+            let r = import(&f, &not_asked).unwrap();
+            assert!(r.kept_profiles.contains(&"merc".to_string()));
+        });
+        assert_eq!(ModProfile::load(&f.data, "merc").unwrap(), p);
     }
 
     #[test]

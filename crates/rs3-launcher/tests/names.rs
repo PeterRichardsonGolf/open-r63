@@ -3,6 +3,7 @@
 mod page_states;
 mod setup_states;
 
+use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer};
 use rs3_launch::modimport::{ImportReport, NotMade};
 use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError, SetupReport};
@@ -359,6 +360,7 @@ fn setups_lists_say_the_names() {
 fn nothing_is_deleted_under_a_name_that_another_one_has() {
     let mut f = pack_facts();
     f.removed = removed(&["alpha", "beta", "zombies", "zombies"]);
+    f.removed[0].plans = 7;
     for r in &mut f.removed {
         if r.name != "zombies" {
             r.title = Some("Patrol".into());
@@ -377,8 +379,13 @@ fn nothing_is_deleted_under_a_name_that_another_one_has() {
         d.click(Area::Preview, 1);
         let v = d.state.dialog_view();
         assert_eq!(v.title, format!("DELETE {} NOW?", row.to_uppercase()));
-        // The title has one line only.
-        assert!(v.text.contains(row), "{}", v.text);
+        // The title has one line only, so what is below it says which one it is.
+        let r = &d.state.facts().removed[i];
+        assert_eq!(pair(&v.pairs, "PROFILE"), *row);
+        assert_eq!(pair(&v.pairs, "FILE NAME"), r.name);
+        assert_eq!(pair(&v.pairs, "REMOVED"), local_date(r.when));
+        let plans = if i == 0 { "7 plans" } else { "3 plans" };
+        assert_eq!(pair(&v.pairs, "SAVES"), plans);
         seen.push(row.clone());
         d.act(Act::Back);
     }

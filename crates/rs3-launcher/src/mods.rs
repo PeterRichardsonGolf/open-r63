@@ -787,17 +787,20 @@ impl Mods {
             }
             Do::AskDelete => {
                 if let Some((r, name)) = self.gone(f).map(|(r, name)| (r.clone(), name)) {
-                    // The title has one line, which may be too short for all of the name.
-                    let what = match names::in_two(&name) {
-                        (_, "") => "Its mod files, saves and key binds".to_string(),
-                        _ => format!("The mod files, saves and key binds of {name}"),
-                    };
                     self.out.dialog = Some(Dialog {
                         title: format!("DELETE {} NOW?", name.to_uppercase()),
                         text: format!(
-                            "{what} ({}) are deleted at once. This cannot be undone.",
+                            "Its mod files, saves and key binds ({}) are deleted at once. This \
+                             cannot be undone.",
                             size_text(r.bytes)
                         ),
+                        // The title has one line, which may be too short for all of the name.
+                        pairs: vec![
+                            ("PROFILE".into(), name.clone()),
+                            ("FILE NAME".into(), r.name.clone()),
+                            ("REMOVED".into(), local_date(r.when)),
+                            ("SAVES".into(), plans(r.plans)),
+                        ],
                         tail: "Your Steam folder and pack folders are not changed.".into(),
                         buttons: vec![Action::Mods(Do::Delete), Action::Cancel],
                         focus: 1,
