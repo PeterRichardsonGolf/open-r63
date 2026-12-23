@@ -110,7 +110,7 @@ fn fast_move_runs_to_the_end_and_a_new_order_replaces_the_token() {
 
 const BREACH_BINDS: &[(&str, &str)] = &[("F2", "CmdBreachSetup_EX"), ("J", "CmdKitCharge_EX"), ("F7", "SmartTeamRose"), ("Y", "GoCodeZulu")];
 // Shift is the Run key, as players do (the stock profile binds Run to the right mouse button).
-const TAP_BINDS: &[(&str, &str)] = &[("F4", "SmartAim"), ("F5", "SmartCommand"), ("F6", "CmdFaceDoor_EX"), ("Shift", "Run"), ("F2", "CmdBreachSetup_EX")];
+const TAP_BINDS: &[(&str, &str)] = &[("F4", "SmartAim"), ("F5", "SmartCommand"), ("F6", "CmdFaceDoor_EX"), ("Shift", "Run"), ("F2", "CmdBreachSetup_EX"), ("B", "CmdPlayerAside_EX")];
 
 fn ect_run_binds(cell: &'static OnceLock<Option<common::Run>>, name: &str, script: &str, binds: &'static [(&'static str, &'static str)]) -> Option<&'static common::Run> {
     cell.get_or_init(|| {
@@ -210,14 +210,12 @@ fn the_tap_with_shift_is_fast_and_without_shift_is_not() {
     assert!(fnum(end[0], "run_share") >= 0.85, "{}", end[0]);
 }
 
-/// Shift held on the second tap: Ease Open & Clear is Fast too, a breach token that lasts until the team is in.
-#[test]
-fn the_second_tap_with_shift_is_fast_too() {
-    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
-    let script = include_str!("scripts/fast_tap.txt").replace("2306 key 0x74 down\n2309 key 0x74 up\n", "2305 key 0x10 down\n2306 key 0x74 down\n2309 key 0x74 up\n2311 key 0x10 up\n");
-    // The player beside the door, not in front of it: with him in the doorway nobody gets in.
-    let script = script.replace("key 0x75 ", "key 0x71 ");
-    let Some(r) = ect_run_binds(&RUN, "fast-tap-twice", &script, TAP_BINDS) else { return };
+/// The tap script with Shift held for the second tap too.
+fn both_taps_fast() -> String {
+    include_str!("scripts/fast_tap.txt").replace("2306 key 0x74 down\n2309 key 0x74 up\n", "2305 key 0x10 down\n2306 key 0x74 down\n2309 key 0x74 up\n2311 key 0x10 up\n")
+}
+
+fn second_tap_is_fast(r: &common::Run) {
     let all = r.lines("[Fast]").join("\n");
     let tok = r.lines("[Fast] token ");
     assert_eq!(tok.len(), 2, "{all}\n{}", r.lines("[Breach]").join("\n"));
@@ -225,6 +223,27 @@ fn the_second_tap_with_shift_is_fast_too() {
     let end = r.lines("[Fast] end ");
     assert!(end.len() == 2 && end[1].contains("why=finish"), "{all}");
     assert!(r.lines("[Breach] outcome ").iter().any(|l| l.contains("method=EaseClear") && l.contains("outcome=entered")), "{}", r.lines("[Breach]").join("\n"));
+}
+
+/// Shift held on the second tap: Ease Open & Clear is Fast too, a breach token that lasts until the team is in.
+#[test]
+fn the_second_tap_with_shift_is_fast_too() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    // The player beside the door, not in front of it.
+    let script = both_taps_fast().replace("key 0x75 ", "key 0x71 ");
+    let Some(r) = ect_run_binds(&RUN, "fast-tap-twice", &script, TAP_BINDS) else { return };
+    second_tap_is_fast(r);
+}
+
+/// The same with the player in front of the door, on its path node: the team waits, still Fast, until he steps aside.
+#[test]
+fn the_second_fast_tap_waits_for_the_player_to_leave_the_doorway() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let script = both_taps_fast().replace("2700 quit", "2366 key 0x42 down   # B: the player steps aside\n2369 key 0x42 up\n2760 quit");
+    let Some(r) = ect_run_binds(&RUN, "fast-tap-doorway", &script, TAP_BINDS) else { return };
+    assert!(r.lines("[Breach] doorway ").iter().any(|l| l.contains(" deg=0 ")), "{}", r.lines("[Breach]").join("\n"));
+    assert_eq!(r.lines("[Breach] doorway_free ").len(), 1, "{}", r.lines("[Breach]").join("\n"));
+    second_tap_is_fast(r);
 }
 
 /// A Fast Stack Up from the list: the team runs to the stack point; the token ends when it has

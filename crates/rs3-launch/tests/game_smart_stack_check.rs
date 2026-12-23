@@ -24,6 +24,12 @@ const BINDS: &[(&str, &str)] = &[
     ("V", "CmdBreachProbe_EX"),
     ("R", "RegroupOnMe"),
     ("H", "Hold_EX"),
+    ("N", "CmdPlayerOnNode_EX"),
+    ("B", "CmdPlayerAside_EX"),
+    ("O", "CmdBreachOpenDoor_EX"),
+    ("Y", "CmdFaceDoorLeaf_EX"),
+    ("T", "NextTeam_EX"),
+    ("J", "CmdBreachKillFront_EX"),
 ];
 
 const BANK: &str = "Banking House/Mission/BNK_MISSION.pln";
@@ -291,6 +297,215 @@ fn at_a_locked_door_the_second_tap_picks_the_lock_first() {
     goes_in(r);
 }
 
+/// How often the caption line said `text`.
+fn said(r: &common::Run, text: &str) -> usize {
+    r.lines("[SmartTarget] hud:").iter().filter(|l| l.contains(text)).count()
+}
+
+/// The door's angle in each probe.
+fn probed(r: &common::Run) -> Vec<i64> {
+    r.lines("[BreachTest] probe status=").iter().map(|l| num(l, "door_deg")).collect()
+}
+
+/// Taps at the leaf once the game calls the door open (from 90 degrees on), one after the other into the flood: the
+/// stock default order there is Close. The player steps in front of the door to see its leaf, and out of the way again.
+#[test]
+fn taps_at_the_opening_door_never_cancel_the_entry_or_close_it() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let mut keys = vec![(1500, "F2"), (1510, "U"), (1560, "F4"), (1566, "F5"), (1800, "F4"), (1806, "F5"), (1840, "N"), (1892, "B")];
+    for at in [1844, 1856, 1868, 1880] {
+        keys.extend([(at, "Y"), (at + 3, "F4"), (at + 6, "F5")]);
+    }
+    let Some(r) = play(&RUN, "tap-opening", false, || script(BANK, &keys, 2300)) else { return };
+    let kept = r.lines("[Cmd] tap ignored ");
+    assert!(kept.iter().any(|l| num(l, "deg") >= 90 && l.contains(" step=act ")), "no tap past 90 degrees:\n{}", dump(r));
+    assert!(kept.iter().any(|l| l.contains(" step=flood ")), "no tap in the flood:\n{}", dump(r));
+    assert_eq!(said(r, "Already going in"), 1, "{}", dump(r));
+    goes_in(r);
+    assert!(steps(r, "outcome", "EaseClear").iter().all(|l| num(l, "deg") >= 90), "the door was closed again:\n{}", dump(r));
+}
+
+/// An order for another door while the team eases this one open: the entry ends, and the tap there is a first tap. A
+/// team switch then ends that stack.
+#[test]
+fn a_tap_at_another_door_ends_the_entry_and_a_team_switch_the_stack() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1560, "F4"),
+        (1566, "F5"),
+        (1800, "F4"),
+        (1806, "F5"),
+        (1824, "G"), // at the other door
+        (1836, "F4"),
+        (1842, "F5"),
+        (1850, "U"),
+        (2200, "T"),
+    ];
+    let Some(r) = play(&RUN, "tap-elsewhere", false, || script(BANK, &keys, 2300)) else { return };
+    let o = steps(r, "outcome", "EaseClear");
+    assert!(o.len() == 1 && o[0].contains(" outcome=cancelled:"), "{}", dump(r));
+    let c = steps(r, "order", "TrapCheck");
+    let door = |l: &str| l.split(" door=").nth(1).unwrap().split(' ').next().unwrap().to_string();
+    assert!(c.len() == 2 && door(c[0]) != door(c[1]), "{}", dump(r));
+    let gone = r.lines("[Cmd] stack forgotten ");
+    assert!(gone.last().is_some_and(|l| l.contains("by=team_switch") && door(l) == door(c[1])), "{}", dump(r));
+}
+
+/// Stacked at one door, a tap at another: a first tap there.
+#[test]
+fn a_tap_at_another_door_while_stacked_is_a_first_tap() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1500, "F2"), (1510, "U"), (1560, "F4"), (1566, "F5"), (1800, "G"), (1810, "U"), (1840, "F4"), (1846, "F5")];
+    let Some(r) = play(&RUN, "tap-other", false, || script(BANK, &keys, 2200)) else { return };
+    assert_eq!(r.lines("[Cmd] trap_check ").len(), 2, "{}", dump(r));
+    assert_eq!(r.lines("[Cmd] stack forgotten ").len(), 1, "{}", dump(r));
+    assert!(!r.log.contains("method=EaseClear"), "{}", dump(r));
+}
+
+#[test]
+fn the_next_man_goes_in_when_the_front_man_is_shot_at_the_door() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1500, "F2"), (1510, "U"), (1560, "F4"), (1566, "F5"), (1760, "J"), (1800, "F4"), (1806, "F5")];
+    let Some(r) = play(&RUN, "tap-front-down", false, || script(BANK, &keys, 2300)) else { return };
+    let dead = r.lines("[BreachTest] killed front ")[0].split(' ').rev().nth(1).unwrap().to_string();
+    let o = steps(r, "order", "EaseClear");
+    assert!(o.len() == 1 && !o[0].contains(&format!(" carrier={dead} ")), "{}", dump(r));
+    goes_in(r);
+}
+
+/// The player in front of the door at the second tap: the door stays shut, the team asks him out at once and goes in by
+/// itself when he is.
+#[test]
+fn the_door_stays_shut_until_the_player_is_out_of_the_doorway() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1560, "F4"),
+        (1566, "F5"),
+        (1760, "N"), // in the doorway, looking at the leaf
+        (1770, "Y"),
+        (1800, "F4"),
+        (1806, "F5"),
+        (1830, "V"),
+        (1860, "V"),
+        (1866, "B"), // out of it after 5 s
+    ];
+    let Some(r) = play(&RUN, "tap-doorway", false, || script(BANK, &keys, 2300)) else { return };
+    let ask = steps(r, "doorway", "EaseClear");
+    assert!(ask.len() == 2 && num(ask[0], "deg") == 0 && ask[0].contains(" secs=0.0 "), "asked at once, then every 4 s:\n{}", dump(r));
+    assert_eq!(said(r, "Step out of the doorway"), 2, "{}", dump(r));
+    assert_eq!(probed(r), [0, 0], "{}", dump(r));
+    assert!(at(r, "[Breach] doorway_free ", 0) < at(r, "[Breach] ease ", 0), "{}", dump(r));
+    goes_in(r);
+}
+
+/// He stays there: after 15 s the team says so and stands stacked as before, so the next tap is a second tap.
+#[test]
+fn the_team_stays_stacked_when_the_player_never_leaves_the_doorway() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1560, "F4"),
+        (1566, "F5"),
+        (1760, "N"),
+        (1770, "Y"),
+        (1800, "F4"),
+        (1806, "F5"),
+        (1980, "V"),
+        (2020, "V"),
+        (2030, "F2"), // beside the door again
+        (2050, "F4"),
+        (2056, "F5"),
+    ];
+    let Some(r) = play(&RUN, "tap-doorway-stays", false, || script(BANK, &keys, 2550)) else { return };
+    let o = steps(r, "outcome", "EaseClear");
+    assert!(o.len() == 2 && o[0].contains(" outcome=held:doorway deg=0 "), "{}", dump(r));
+    assert_eq!(probed(r), [0, 0], "{}", dump(r));
+    assert_eq!(said(r, "Ease Open & Clear stopped"), 1, "{}", dump(r));
+    assert_eq!(r.lines("RMV_TeamOrderFromLeadNil").len(), 1, "the end is not spoken:\n{}", dump(r));
+    assert_eq!(r.lines("[Cmd] trap_check ").len(), 1, "the tap after it was a first tap:\n{}", dump(r));
+    goes_in(r);
+}
+
+/// The player walks into the doorway while the door is easing open: the old rule, nobody gets in, and the end is captioned.
+#[test]
+fn an_entry_the_player_blocks_later_ends_with_a_word() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1500, "F2"), (1510, "U"), (1560, "F4"), (1566, "F5"), (1800, "F4"), (1806, "F5"), (1836, "N")];
+    let Some(r) = play(&RUN, "tap-doorway-late", false, || script(BANK, &keys, 2300)) else { return };
+    assert!(steps(r, "outcome", "EaseClear").iter().any(|l| l.contains(" outcome=flood_no_entry ")), "{}", dump(r));
+    assert_eq!(said(r, "Ease Open & Clear stopped"), 1, "{}", dump(r));
+}
+
+/// A door found 60 degrees open, which the game still calls closed: both taps work there, and the second eases it on.
+#[test]
+fn both_taps_work_at_a_door_that_stands_ajar() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1500, "F2"), (1510, "U"), (1530, "O"), (1560, "F4"), (1566, "F5"), (1760, "V"), (1800, "F4"), (1806, "F5")];
+    let Some(r) = play(&RUN, "tap-ajar", false, || script(BANK, &keys, 2300)) else { return };
+    let c = steps(r, "outcome", "TrapCheck");
+    assert!(c.len() == 1 && c[0].contains(" outcome=checked "), "{}", dump(r));
+    assert!((50..=70).contains(&probed(r)[0]), "{}", dump(r));
+    goes_in(r);
+    let e = steps(r, "ease", "EaseClear");
+    assert!(e.len() == 1 && num(e[0], "deg") >= 160, "{e:?}");
+}
+
+/// The list's Stack & Check cancelled during its look through the crack, with a tap remembered: the leaf goes back to
+/// where it was, and the tap is not dropped in silence.
+#[test]
+fn a_cancelled_look_closes_the_crack_and_says_the_tap_is_dropped() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1530, "K"),
+        (1560, "F7"),
+        (1572, "3"),
+        (1584, "1"),
+        (1600, "F4"),
+        (1604, "F5"),
+        (1612, "H"),
+        (1700, "V"),
+    ];
+    let Some(r) = play(&RUN, "check-cancelled", false, || script(BANK, &keys, 1800)) else { return };
+    assert_eq!(steps(r, "crack", "StackCheck").len(), 1, "cancelled before the look:\n{}", dump(r));
+    assert!(steps(r, "outcome", "StackCheck").iter().any(|l| l.contains(" outcome=cancelled:")), "{}", dump(r));
+    assert_eq!(probed(r), [0], "the crack was left open:\n{}", dump(r));
+    assert!(r.log.contains("[Cmd] tap next ") && r.lines("[Cmd] tap dropped ").len() == 1, "{}", dump(r));
+    assert_eq!(said(r, "Ease Open & Clear dropped"), 1, "{}", dump(r));
+    assert!(!r.log.contains("method=EaseClear"), "{}", dump(r));
+}
+
+/// A trap that is there only once the door is cracked: the check ends as a trap, not as a clear door.
+#[test]
+fn a_trap_first_seen_through_the_crack_ends_the_check_as_a_trap() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1530, "K"),
+        (1560, "F7"),
+        (1572, "3"),
+        (1584, "1"),
+        (1608, "F8"),
+        (1700, "V"),
+        (1800, "F4"),
+        (1806, "F5"),
+        (1900, "V"),
+    ];
+    let Some(r) = play(&RUN, "check-late-trap", false, || script(BANK, &keys, 1950)) else { return };
+    assert!(r.lines("[Cmd] stack_check team=").iter().any(|l| l.contains("method=crack") && l.contains("traps=1")), "{}", dump(r));
+    assert!(steps(r, "outcome", "StackCheck").iter().any(|l| l.contains(" outcome=trap deg=0 ")), "{}", dump(r));
+    assert_eq!(r.lines("[Cmd] stack_check_trap ").len(), 2, "at the look and at the tap:\n{}", dump(r));
+    assert_eq!(probed(r), [0, 0], "{}", dump(r));
+    assert!(!r.log.contains("method=EaseClear"), "{}", dump(r));
+}
+
 #[test]
 fn the_check_method_is_snake_then_heartbeat_then_a_crack_and_never_on_a_locked_door() {
     let Some(r) = taps() else { return };
@@ -310,7 +525,7 @@ fn the_check_method_is_snake_then_heartbeat_then_a_crack_and_never_on_a_locked_d
 // ---------------------------------------------------------------------------------------------
 
 const TRAP_BINDS: &[(&str, &str)] =
-    &[("F2", "CmdBreachSetup_EX"), ("U", "CmdBreachTeamUp_EX"), ("F6", "CmdFaceDoor_EX"), ("F8", "CmdTrapPlace_EX"), ("F9", "CmdTrapCheck_EX"), ("NumPad7", "CmdTeamProbe_EX"), ("F11", "CmdTrapDefuse_EX")];
+    &[("F2", "CmdBreachSetup_EX"), ("U", "CmdBreachTeamUp_EX"), ("F6", "CmdFaceDoor_EX"), ("F8", "CmdTrapPlace_EX"), ("F9", "CmdTrapCheck_EX"), ("NumPad7", "CmdTeamProbe_EX"), ("F11", "CmdTrapDefuse_EX"), ("B", "CmdPlayerAside_EX")];
 const TRAP_INI: &str = "[SmartTarget.SmartTargetCA]\r\nTrapClasses=TerrorismDoorTrap\r\nTrapClasses=DoorTripwire\r\nTrapClasses=DynamicDoorTrap\r\nTrapClasses=DynamicTripwire\r\nTrapClasses=SmartTargetTestTrap\r\nStallSecs=5\r\n";
 
 fn trap_run(cell: &'static OnceLock<Option<common::Run>>, name: &str, script: &str, ini: &str) -> Option<&'static common::Run> {
@@ -356,6 +571,22 @@ fn defuse_trap_sends_the_team_and_the_row_reverts_when_the_trap_is_gone() {
     assert!(r.lines("[Breach] approach ").iter().any(|l| l.contains(" as=step_back ")), "{}", r.lines("[Breach]").join("\n"));
     assert!(r.log.contains("[TrapTest] worked by="), "the team never worked the trap:\n{}", r.lines("[").join("\n"));
     assert_eq!(probe_trapdoor(r, 3), "0", "the door is forgotten once its trap is gone");
+}
+
+/// Defuse Trap ordered from the door's own path node, where the man who works the trap has to stand: the team asks the
+/// player out at the order and works the trap by itself when he is.
+#[test]
+fn defuse_trap_asks_the_player_out_of_the_doorway_first() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = trap_run(&RUN, "trap-doorway", include_str!("scripts/trap_doorway.txt"), TRAP_INI) else { return };
+    let wait = at(r, "[Cmd] trap wait door=", 0);
+    let ask = at(r, "Step out of the doorway", wait);
+    let order = at(r, "order=Defuse Trap", 0);
+    assert!(ask < order && at(r, "[Cmd] trap wait over ", ask) < order, "{}", dump(r));
+    assert!(r.log[ask..order].contains("why=free"), "{}", dump(r));
+    assert_eq!(said(r, "Step out of the doorway"), 2, "at once, then every 4 s:\n{}", dump(r));
+    assert!(r.log[order..].contains("[TrapTest] worked by="), "the team never worked the trap:\n{}", dump(r));
+    assert_eq!(probe_trapdoor(r, 3), "0", "{}", dump(r));
 }
 
 #[test]
