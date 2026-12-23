@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::builtin_layers::read_file;
+
 /// Binds `action` to `key` in the `[Engine.Input]` section, unless the action is already bound
 /// to some key or the key is already taken: the player's own choices win. Returns the new text,
 /// or `None` when nothing needs to change (no section, action bound, key taken). Line endings
@@ -81,7 +83,7 @@ pub fn move_binding(text: &str, from: &str, to: &str, action: &str) -> Option<St
 pub fn seed_move_binding(game: &Path, layers: &[PathBuf], overlay: &Path, from: &str, to: &str, action: &str) -> std::io::Result<bool> {
     let out = overlay.join("Save").join("Profiles").join("user.ini");
     let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = std::fs::read(&source) else {
+    let Ok(bytes) = read_file(&source) else {
         return Ok(false);
     };
     let Some(new) = move_binding(&String::from_utf8_lossy(&bytes), from, to, action) else {
@@ -121,7 +123,7 @@ fn give_back(text: &str, key: &str, from: &str, to: &str) -> Option<String> {
 /// [`give_back`] on the overlay's profile, when there is one. True when it changed.
 pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
     let file = overlay.join("Save").join("Profiles").join("user.ini");
-    let bytes = match std::fs::read(&file) {
+    let bytes = match read_file(&file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
@@ -237,7 +239,7 @@ pub fn seed_option_at_least(
     let rel = Path::new("Save").join("Profiles").join("user.ini");
     let out = overlay.join(&rel);
     let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = std::fs::read(&source) else {
+    let Ok(bytes) = read_file(&source) else {
         return Ok(());
     };
     if let Some(new) = raise_int(&String::from_utf8_lossy(&bytes), section, key, min) {
@@ -273,7 +275,7 @@ pub fn seed_bindings_over(
     let rel = Path::new("Save").join("Profiles").join("user.ini");
     let out = overlay.join(&rel);
     let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = std::fs::read(&source) else {
+    let Ok(bytes) = read_file(&source) else {
         return Ok(());
     };
     let text = String::from_utf8_lossy(&bytes);

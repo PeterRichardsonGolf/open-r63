@@ -64,9 +64,9 @@ pub const PRE_REC_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::I;
 /// The actor OpenRVS spawns in single player from the active mod's `ServerActors`.
 pub const ACTOR: &str = "SmartTarget.SmartTargetActor";
 
-/// Whether any layer is a smart-target layer.
+/// Whether any layer is a smart-target layer that can play: with its marker and its package.
 pub fn enabled(layers: &[PathBuf]) -> bool {
-    layers.iter().any(|l| l.join(MARKER_FILE).is_file())
+    crate::builtin_layers::has_smart_target(layers)
 }
 
 /// Whether an `openrvs.ini` text turns on `bUseMPModsInSinglePlayer`, the OpenRVS switch that
@@ -208,12 +208,11 @@ pub fn with_root(text: &str) -> Result<Option<String>, String> {
 /// Writes the layer's files: the compiled package, its own strings (read with
 /// `Localize(..., "SmartTarget")`; without them an older copy is removed) and the marker, last.
 pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> std::io::Result<()> {
-    use crate::builtin_layers::replace_file;
+    use crate::builtin_layers::{place, replace_file};
     let layer = data.join("mods").join(LAYER);
-    let system = layer.join("system");
-    std::fs::create_dir_all(&system)?;
-    replace_file(&system.join("SmartTarget.u"), package)?;
-    let layer_int = system.join("SmartTarget.int");
+    let (file, layer_int) = (place(&layer, "SmartTarget.u")?, place(&layer, "SmartTarget.int")?);
+    std::fs::create_dir_all(file.parent().unwrap_or(&layer))?;
+    replace_file(&file, package)?;
     match int {
         Some(int) => replace_file(&layer_int, int)?,
         None => match std::fs::remove_file(&layer_int) {

@@ -61,9 +61,124 @@ bSquadLog=True\r\n\
 fSquadWindow=10.0\r\n\
 fDoorLeafReach=250.0\r\n";
 
-/// Whether any layer is an ECT-fix layer.
+/// The suffix of the note beside the overlay's copy of a `.mod`: the squad AI the pack named at the last
+/// start. A copy that still names it follows the pack; any other class there is the player's choice.
+const NOTE: &str = ".rs3-squad-ai";
+
+/// Whether any layer is an ECT-fix layer that can play: with its marker and its package.
 pub fn enabled(layers: &[PathBuf]) -> bool {
-    layers.iter().any(|l| l.join(MARKER_FILE).is_file())
+    crate::builtin_layers::has_ect_fix(layers)
+}
+
+/// Whether `class` is ECT's squad AI or our patch of it.
+pub(crate) fn is_ect(class: &str) -> bool {
+    class.eq_ignore_ascii_case(ECT_AI) || class.eq_ignore_ascii_case(FIX_AI)
+}
+
+/// The value of a line that sets `m_DefaultRainbowAI`. Commented lines (`//`) set nothing.
+fn ai_value(line: &str) -> Option<&str> {
+    let (k, v) = line.split_once('=')?;
+    (!line.trim_start().starts_with("//") && k.trim().eq_ignore_ascii_case(KEY)).then(|| v.trim())
+}
+
+/// The squad AI class a `.mod` text sets: the last line counts.
+fn ai_class(text: &str) -> Option<String> {
+    text.lines().filter_map(ai_value).next_back().map(str::to_string)
+}
+
+/// The `.mod` text with every active `m_DefaultRainbowAI` set to `class`, keeping line endings.
+fn with_class(text: &str, class: &str) -> String {
+    let set = |line: &str| match ai_value(line) {
+        Some(_) => format!("{KEY}={class}{}", &line[line.trim_end_matches(['\r', '\n']).len()..]),
+        None => line.to_string(),
+    };
+    text.split_inclusive('\n').map(set).collect()
+}
+
+/// The squad AI of the active mod.
+pub(crate) struct SquadAi {
+    /// The class that counts: the overlay's, or the pack's when the overlay's copy only repeats what an older pack
+    /// said.
+    pub wanted: Option<String>,
+    /// The overlay's copy of the `.mod` and its text.
+    copy: Option<(PathBuf, String)>,
+    /// The class of the `.mod` below the overlay.
+    pack: Option<String>,
+}
+
+/// Which class counts when the overlay's copy of a `.mod` names `copy`, the pack's own file names `pack`, and
+/// the pack's named `noted` at the last start.
+fn class_that_counts<'a>(copy: &'a str, pack: &'a str, noted: Option<&str>) -> &'a str {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let players = match noted {
+        // From before the note: our own class, or the one we put back, came from the pack.
+        None => !is_ect(copy),
+        // Our patch stands for ECT's class, which came from the pack or was the player's.
+        Some(n) if same(copy, FIX_AI) => !is_ect(n),
+        Some(n) => !same(copy, n),
+    };
+    if players { copy } else { pack }
+}
+
+fn note_file(copy: &Path) -> PathBuf {
+    let mut name = copy.file_name().unwrap_or_default().to_os_string();
+    name.push(NOTE);
+    copy.with_file_name(name)
+}
+
+/// Looks up the squad AI of the mod `kw` as the game will read it. `None` without a `.mod` for it.
+pub(crate) fn squad_ai(vfs: &win_api::Vfs, kw: &str) -> Result<Option<SquadAi>, String> {
+    use crate::builtin_layers::read_file;
+    use crate::ini_seed::find_ci;
+    let Some(name) = crate::mod_file_name(vfs, kw) else { return Ok(None) };
+    let text = |p: &Path| {
+        read_file(p)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let below = |dir: &Path| find_ci(dir, &["Mods", &name]).filter(|p| p.is_file());
+    let own = vfs.layers().iter().rev().find_map(|l| below(l)).or_else(|| {
+        (!vfs.hides_game(&format!("mods/{name}"))).then(|| below(vfs.game_dir())).flatten()
+    });
+    let pack = own.map(|p| text(&p)).transpose()?.and_then(|t| ai_class(&t));
+    let copy = match vfs.resolve_read_origin(&format!(r"C:\RS3\Mods\{name}")) {
+        Some((p, win_api::Origin::Overlay)) => Some((p.clone(), text(&p)?)),
+        _ => None,
+    };
+    let wanted = match &copy {
+        None => pack.clone(),
+        Some((file, t)) => ai_class(t).map(|class| match &pack {
+            Some(pack) => {
+                let noted = read_file(&note_file(file)).ok().map(|b| String::from_utf8_lossy(&b).trim().to_string());
+                class_that_counts(&class, pack, noted.as_deref()).to_string()
+            }
+            None => class,
+        }),
+    };
+    Ok(Some(SquadAi { wanted, copy, pack }))
+}
+
+/// Brings an overlay copy that an older pack left behind up to the pack's squad AI; the rest of the copy, which
+/// may be the player's, stays. Returns the class it wrote.
+pub(crate) fn follow_pack(ai: &SquadAi) -> std::io::Result<Option<&str>> {
+    let (Some((file, text)), Some(wanted)) = (&ai.copy, &ai.wanted) else { return Ok(None) };
+    let now = ai_class(text).unwrap_or_default();
+    // ECT's class and our patch of it are the ECT-fix layer's to switch.
+    if now.eq_ignore_ascii_case(wanted) || (is_ect(&now) && is_ect(wanted)) {
+        return Ok(None);
+    }
+    std::fs::write(file, with_class(text, wanted))?;
+    Ok(Some(wanted))
+}
+
+/// Notes the pack's squad AI beside the overlay's copy of the `.mod`, for [`squad_ai`] at the next start.
+pub(crate) fn note_pack(ai: &SquadAi) -> std::io::Result<()> {
+    let (Some((file, _)), Some(pack)) = (&ai.copy, &ai.pack) else { return Ok(()) };
+    let note = note_file(file);
+    if crate::builtin_layers::read_file(&note).is_ok_and(|b| b == pack.as_bytes()) {
+        return Ok(());
+    }
+    std::fs::write(note, pack)
 }
 
 /// The `.mod` text with its active `m_DefaultRainbowAI` pointing at [`FIX_AI`], keeping line
@@ -122,14 +237,14 @@ pub fn without_fix_ai(text: &str) -> Option<String> {
 /// Writes the layer's files: the compiled package, its settings file when there is none yet, and the
 /// marker, last.
 pub(crate) fn write_layer(data: &Path, package: &[u8]) -> std::io::Result<()> {
-    use crate::builtin_layers::replace_file;
+    use crate::builtin_layers::{place, replace_file};
     let layer = data.join("mods").join(LAYER);
-    let system = layer.join("system");
-    std::fs::create_dir_all(&system)?;
-    replace_file(&system.join("ECTFix.u"), package)?;
+    let (file, ini) = (place(&layer, "ECTFix.u")?, place(&layer, INI_FILE)?);
+    std::fs::create_dir_all(file.parent().unwrap_or(&layer))?;
+    replace_file(&file, package)?;
     // In any letter case, and a link to nothing too: the settings file is the player's.
-    if crate::ini_seed::find_ci(&system, &[INI_FILE]).is_none() {
-        replace_file(&system.join(INI_FILE), INI_DEFAULT.as_bytes())?;
+    if std::fs::symlink_metadata(&ini).is_err() {
+        replace_file(&ini, INI_DEFAULT.as_bytes())?;
     }
     replace_file(&layer.join(MARKER_FILE), MARKER_TEXT)
 }

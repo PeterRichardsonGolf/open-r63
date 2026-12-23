@@ -184,7 +184,7 @@ fn system_name(game: &Path) -> String {
 }
 
 fn read_text(path: &Path) -> io::Result<String> {
-    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+    Ok(String::from_utf8_lossy(&crate::builtin_layers::read_file(path)?).into_owned())
 }
 
 /// What a start did to the overlay's `RavenShield.ini`.
@@ -260,7 +260,7 @@ pub fn seed_overlay_ini(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
         write(&wanted, &from)?;
         return Ok(Seeded::Created { from });
     }
-    let have = std::fs::read(&out)?;
+    let have = crate::builtin_layers::read_file(&out)?;
     let have_hash = fingerprint(&have);
     let vanilla = || {
         seed_source(game, &[], &rel)
@@ -545,6 +545,8 @@ mod tests {
     /// A layer folder that is a smart-target layer (the marker file the launcher looks for).
     fn smart_layer(layer: &Path) {
         fs::write(layer.join(crate::smarttarget::MARKER_FILE), "x").unwrap();
+        fs::create_dir_all(layer.join("System")).unwrap();
+        fs::write(layer.join("System/SmartTarget.u"), "x").unwrap();
     }
 
     #[test]

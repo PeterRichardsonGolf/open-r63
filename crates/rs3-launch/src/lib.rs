@@ -57,6 +57,7 @@ pub use script::Script;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use builtin_layers::read_file;
 use devenv::features::recorder::Recorder;
 use x86_jit::{DirSource, ExecError, Machine, ModuleSource};
 
@@ -350,7 +351,7 @@ fn seed_start_mod(cfg: &PlayConfig) -> Result<(), ExecError> {
         return Ok(());
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay openrvs.ini: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
     let value = own.as_deref().unwrap_or("");
     let new = profile_ini::with_ini_value(&old, "OpenRVS.OpenMods", "ForceStartMod", value);
     if new != old {
@@ -377,7 +378,7 @@ fn seed_tango_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
     let shipped = String::from_utf8_lossy(&shipped).into_owned();
     let io = |e: std::io::Error| ExecError::Host(format!("overlay TangoAI.ini: {e}"));
     let current = match vfs.resolve_read(&guest) {
-        Some(p) => String::from_utf8_lossy(&std::fs::read(p).map_err(io)?).into_owned(),
+        Some(p) => String::from_utf8_lossy(&read_file(&p).map_err(io)?).into_owned(),
         None => shipped.clone(),
     };
     if let Some(new) = tango::with_suicide(&current, &shipped, cfg.settings.tango_suicide) {
@@ -407,7 +408,7 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some(src) = vfs.resolve_read(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
     match ectfix::with_ai_class(&old) {
         Ok(None) => {}
         Ok(Some(new)) => {
@@ -425,6 +426,29 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// Before the squads' part of the start: an overlay copy of the active `.mod` that an older pack left behind takes
+/// the squad AI the pack names now (see [`ectfix::squad_ai`]). Its other lines stay.
+fn follow_pack_squad_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
+    let host = |e: String| ExecError::Host(format!("overlay .mod: {e}"));
+    let Some(ai) = active_squad_ai(cfg)? else { return Ok(()) };
+    if let Some(class) = ectfix::follow_pack(&ai).map_err(|e| host(e.to_string()))? {
+        eprintln!("launch: the pack's .mod has another squad AI now: {class} is in the overlay's copy too");
+    }
+    Ok(())
+}
+
+/// After it: notes the pack's squad AI for the next start.
+fn note_pack_squad_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
+    let Some(ai) = active_squad_ai(cfg)? else { return Ok(()) };
+    ectfix::note_pack(&ai).map_err(|e| ExecError::Host(format!("overlay .mod note: {e}")))
+}
+
+fn active_squad_ai(cfg: &PlayConfig) -> Result<Option<ectfix::SquadAi>, ExecError> {
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
+    ectfix::squad_ai(&vfs, cfg.start_mod.as_deref().unwrap_or("RavenShield")).map_err(ExecError::Host)
+}
+
 /// The ECT-fix layer is off: a launch with it on rewrote the overlay's copy of the `.mod`, and the
 /// overlay outlives the layer, so the line would still name `ECTFix.ECTFixAI` (a package that is
 /// no longer on the path: the squads would get no AI class). Puts ECT's class back, in the overlay's
@@ -434,7 +458,7 @@ fn unseed_ect_fix(vfs: &win_api::Vfs, kw: &str) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some((src, win_api::Origin::Overlay)) = vfs.resolve_read_origin(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
     if let Some(new) = ectfix::without_fix_ai(&old) {
         std::fs::write(&src, new).map_err(io)?;
         eprintln!("launch: ect-fix layer is off: {file} in the overlay builds the team AI from {} again", ectfix::ECT_AI);
@@ -452,7 +476,7 @@ fn ini_in(layer: &Path, name: &str) -> Option<Vec<u8>> {
         .ok()?
         .flatten()
         .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        .and_then(|e| std::fs::read(e.path()).ok())
+        .and_then(|e| read_file(&e.path()).ok())
 }
 
 /// Turns the smart-target layer on (see [`smarttarget`]): points `InGameSingleRoot` at its root
@@ -469,7 +493,8 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         .with_hidden_game(cfg.hidden_game_paths.clone());
     let mod_text = mod_file_name(&vfs, kw)
         .and_then(|f| vfs.resolve_read(&format!(r"C:\RS3\Mods\{f}")))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_file(&p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let defines = menu_defines_name(&mod_text);
     let system = win_api::run::system_dir(&cfg.game_dir);
@@ -479,13 +504,14 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // starts the mod without touching any menu class. It reads `Mods/<keyword>.mod`.
     let openrvs = vfs
         .resolve_read(&format!(r"C:\RS3\{dir}\openrvs.ini"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_file(&p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .is_some_and(|t| smarttarget::openrvs_runs_server_actors(&t));
     let mod_guest = format!(r"C:\RS3\Mods\{kw}.mod");
     let mut started = false;
     if openrvs && let Some(src) = vfs.resolve_read(&mod_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {mod_guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+        let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
         match smarttarget::with_server_actor(&old) {
             None => started = true,
             Some(new) => {
@@ -505,7 +531,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let desc_guest = mod_file_name(&vfs, kw).map_or_else(|| mod_guest.clone(), |f| format!(r"C:\RS3\Mods\{f}"));
     if let Some(src) = vfs.resolve_read(&desc_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {desc_guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+        let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
         if let Some(new) = smarttarget::with_desc_package(&old) {
             let out = vfs
                 .resolve_write(&desc_guest)
@@ -541,7 +567,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             Some(guest) => {
                 let src = vfs.resolve_read(&guest).expect("found above");
                 let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-                let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+                let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
                 match smarttarget::with_root(&old) {
                     Ok(None) => {}
                     Ok(Some(new)) => {
@@ -676,22 +702,21 @@ fn menu_defines_name(mod_text: &str) -> String {
         .unwrap_or_else(|| "R6ClassDefines".into())
 }
 
-/// Whether the game can load a SmartTarget package: our layer's, or one that a pack or the game
-/// folder has.
-fn has_smart_target(cfg: &PlayConfig) -> bool {
-    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some();
-    smarttarget::enabled(&cfg.layers) || cfg.layers.iter().any(package) || package(&cfg.game_dir)
+/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer.
+fn pack_has_smart_target(cfg: &PlayConfig) -> bool {
+    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some_and(|p| p.is_file());
+    cfg.layers.iter().any(package) || package(&cfg.game_dir)
 }
 
 /// The smart-target layer is off: an earlier start with it left its entries in the overlay's copies
 /// of the `.mod` and the menu defines file, and those name classes that are no longer on the path
-/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only.
+/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only. A pack that has
+/// the package itself keeps what its own files name.
 fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
-    if has_smart_target(cfg) {
-        return Ok(());
-    }
+    let theirs = pack_has_smart_target(cfg);
     let aim_key = rs3_pad::layout::AIM_KEY.ini_name();
-    if profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
+    if !theirs
+        && profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
         .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?
     {
         eprintln!("launch: smart-target layer is off: {aim_key} is {} again", smarttarget::AIM_KEY_STOCK);
@@ -702,8 +727,16 @@ fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let undo = |guest: &str, without: fn(&str) -> Option<String>| -> Result<(), ExecError> {
         let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) else { return Ok(()) };
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&file).map_err(io)?).into_owned();
-        if let Some(new) = without(&old) {
+        let old = String::from_utf8_lossy(&read_file(&file).map_err(io)?).into_owned();
+        let packs_own = || {
+            let rel: Vec<&str> = guest.trim_start_matches(r"C:\RS3\").split('\\').collect();
+            ini_seed::seed_source(&cfg.game_dir, &cfg.layers, &rel)
+                .and_then(|(p, _)| read_file(&p).ok())
+                .is_none_or(|b| without(&String::from_utf8_lossy(&b)).is_some())
+        };
+        if let Some(new) = without(&old)
+            && !(theirs && packs_own())
+        {
             std::fs::write(&file, new).map_err(io)?;
             eprintln!("launch: smart-target layer is off: its entries are out of the overlay's {guest}");
         }
@@ -714,7 +747,7 @@ fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     undo(&mod_guest, smarttarget::without_mod_entries)?;
     let mod_text = vfs
         .resolve_read(&mod_guest)
-        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|p| read_file(&p).ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let system = win_api::run::system_dir(&cfg.game_dir);
@@ -758,7 +791,7 @@ fn seed_dynamic_ops(cfg: &PlayConfig) -> Result<(), ExecError> {
         },
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay DynamicOps.ini: {e}"));
-    let text = String::from_utf8_lossy(&std::fs::read(&source).map_err(io)?).into_owned();
+    let text = String::from_utf8_lossy(&read_file(&source).map_err(io)?).into_owned();
     if !key_of(&text).is_some_and(|k| k.eq_ignore_ascii_case("IK_H")) {
         return Ok(());
     }
@@ -811,7 +844,7 @@ fn mod_file_name(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
         return None;
     }
     let keyword_of = |path: &Path| -> Option<String> {
-        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+        let text = String::from_utf8_lossy(&read_file(path).ok()?).into_owned();
         text.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
             k.trim().eq_ignore_ascii_case("m_szKeyword").then(|| v.trim().to_string())
@@ -839,7 +872,7 @@ fn mod_file_keyword(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
         return None;
     }
     let keyword_of = |path: &Path| -> Option<String> {
-        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+        let text = String::from_utf8_lossy(&read_file(path).ok()?).into_owned();
         text.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
             k.trim().eq_ignore_ascii_case("m_szKeyword").then(|| v.trim().to_string())
@@ -868,7 +901,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
         .chain(cfg.layers.iter().rev())
         .chain(std::iter::once(&cfg.game_dir))
         .map(|d| d.join(&rel))
-        .find_map(|p| std::fs::read(p).ok())
+        .find_map(|p| read_file(&p).ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let default = Layout::default_rs3();
@@ -895,7 +928,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
-    if !has_smart_target(cfg) {
+    if !(smarttarget::enabled(&cfg.layers) || pack_has_smart_target(cfg)) {
         // The profile keeps the mod's keys for the next start with it, but nothing listens to them
         // now, so the pad's holds stay the game's own.
         layout.clear_smart_target();
@@ -974,7 +1007,7 @@ fn layer_ini(cfg: &PlayConfig, name: &str) -> Option<String> {
             .ok()?
             .flatten()
             .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-            .and_then(|e| std::fs::read(e.path()).ok())
+            .and_then(|e| read_file(&e.path()).ok())
     };
     std::iter::once(&cfg.overlay_dir)
         .chain(cfg.layers.iter().rev())
@@ -2003,10 +2036,12 @@ fn run(
         eprintln!("[ini] the smart-target layer is off: PlayerConsole is Twi's again");
     }
     seed_start_mod(cfg)?;
+    follow_pack_squad_ai(cfg)?;
     seed_smart_target(cfg)?;
     seed_dynamic_ops(cfg)?;
     seed_tango_ai(cfg)?;
     seed_ect_fix(cfg)?;
+    note_pack_squad_ai(cfg)?;
     // `--map`: the plan goes into the overlay before boot (the game reads it at the start).
     let mut map_chain: std::collections::VecDeque<mapstart::Chain> = cfg.map_chain.iter().cloned().collect();
     let mut map_start = match &cfg.map_start {
@@ -3944,7 +3979,7 @@ mod start_mod_tests {
         assert!(!squad_commands(&cfg));
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         cfg.layers = vec![layer];
         assert!(squad_commands(&cfg), "the smart-target layer has its own");
         assert!(!advanced_console(&cfg), "and the console is the game's");
@@ -3993,12 +4028,116 @@ mod start_mod_tests {
         assert_eq!(fs::read_to_string(game.join("System/openrvs.ini")).unwrap(), INI);
     }
 
+    /// What makes a folder one of our layers that can play: the marker and the package.
+    fn layer_of_ours(dir: &Path, marker: &str, package: &str) {
+        let system = ini_seed::find_ci(dir, &["system"]).unwrap_or_else(|| dir.join("System"));
+        fs::create_dir_all(&system).unwrap();
+        fs::write(system.join(package), "x").unwrap();
+        fs::write(dir.join(marker), "x").unwrap();
+    }
+
+    /// A pack that has a SmartTarget package itself: off takes out what our layer put into the overlay, and leaves
+    /// what the pack's own files name.
+    #[test]
+    fn off_takes_our_entries_out_also_when_the_pack_has_the_package() {
+        for own in [false, true] {
+            let (game, overlay) = dirs(if own { "pack-own" } else { "pack-bare" });
+            let pack = game.parent().unwrap().join("pack");
+            for d in ["Mods", "System"] {
+                fs::create_dir_all(pack.join(d)).unwrap();
+            }
+            fs::write(pack.join("System/SmartTarget.u"), "theirs").unwrap();
+            let mut m = "[Engine.R6Mod]\r\nm_szKeyword=X\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n".to_string();
+            if own {
+                m = smarttarget::with_server_actor(&m).unwrap();
+            }
+            fs::write(pack.join("Mods/X.mod"), &m).unwrap();
+            fs::write(game.join("System/openrvs.ini"), "bUseMPModsInSinglePlayer=True\r\n").unwrap();
+            let layer = game.parent().unwrap().join("layer");
+            layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+            let mut cfg = PlayConfig::new(&game, &overlay);
+            cfg.start_mod = Some("X".into());
+            cfg.layers = vec![pack.clone(), layer];
+            seed_smart_target(&cfg).unwrap();
+            cfg.layers.pop();
+            seed_smart_target(&cfg).unwrap();
+            let left = fs::read_to_string(overlay.join("Mods/X.mod")).unwrap();
+            assert_eq!(left.contains(smarttarget::ACTOR), own, "{left}");
+        }
+    }
+
+    /// The squads' part of a start, with the layers that a start would mount.
+    fn squad_start(data: &Path, game: &Path, overlay: &Path) -> Vec<String> {
+        let p = modprofile::ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["pack".into()],
+            ..modprofile::ModProfile::vanilla()
+        };
+        let none = Default::default();
+        let around = builtin_layers::Around { overlay, game: Some((game, &none)) };
+        let mut cfg = PlayConfig::new(game, overlay);
+        cfg.layers = builtin_layers::play_layers_in(&p, data, true, around).unwrap();
+        cfg.start_mod = Some("SupplyDrop".into());
+        follow_pack_squad_ai(&cfg).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        note_pack_squad_ai(&cfg).unwrap();
+        cfg.layers.iter().map(|l| l.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_packs_new_squad_ai_is_not_hidden_by_our_old_copy_of_its_mod_file() {
+        let (game, overlay) = dirs("new-ai");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: &str| {
+            format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI={ai}\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n")
+        };
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let ai = || {
+            let t = fs::read_to_string(&copy).unwrap();
+            t.lines().find_map(|l| l.strip_prefix("m_DefaultRainbowAI=").map(str::to_string)).unwrap()
+        };
+        let with_fix = ["pack", "smart-target", "ect-fix"];
+        fs::write(pack.join("SupplyDrop.mod"), text(ectfix::ECT_AI)).unwrap();
+        assert_eq!(squad_start(&data, &game, &overlay), with_fix);
+        assert_eq!(ai(), ectfix::FIX_AI);
+        let mine = fs::read_to_string(&copy).unwrap().replace("X.Y\r\n", "X.Y\r\nServerActors=My.Actor\r\n");
+        fs::write(&copy, mine).unwrap();
+        // The pack changes its squad AI, and back.
+        for (packs, wants, layers) in [
+            ("NewAI.Squad", "NewAI.Squad", &with_fix[..2]),
+            ("NewerAI.Squad", "NewerAI.Squad", &with_fix[..2]),
+            (ectfix::ECT_AI, ectfix::FIX_AI, &with_fix[..]),
+        ] {
+            fs::write(pack.join("SupplyDrop.mod"), text(packs)).unwrap();
+            assert_eq!(squad_start(&data, &game, &overlay), layers, "{packs}");
+            assert_eq!(ai(), wants);
+            assert!(fs::read_to_string(&copy).unwrap().contains("ServerActors=My.Actor"), "his other changes stay");
+        }
+        // Another class in the overlay is the player's own choice: the game reads it, so it decides.
+        fs::write(&copy, text("Mine.Squad")).unwrap();
+        for packs in [ectfix::ECT_AI, "NewAI.Squad"] {
+            fs::write(pack.join("SupplyDrop.mod"), text(packs)).unwrap();
+            assert_eq!(squad_start(&data, &game, &overlay), with_fix[..2], "{packs}");
+            assert_eq!(ai(), "Mine.Squad");
+        }
+        // Also when it is Elite Counter-Terror's on a pack that has another.
+        fs::write(&copy, text(ectfix::ECT_AI)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(squad_start(&data, &game, &overlay), with_fix);
+            assert_eq!(ai(), ectfix::FIX_AI);
+        }
+    }
+
     /// A smart-target layer plus a layer with the Community Edition's Dynamic Ops settings.
     fn dynops_cfg(tag: &str, key: &str) -> (PathBuf, PathBuf, PathBuf, PlayConfig) {
         let (game, overlay) = dirs(tag);
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let ce = game.parent().unwrap().join("ce");
         fs::create_dir_all(ce.join("system")).unwrap();
         fs::write(
@@ -4043,7 +4182,7 @@ mod start_mod_tests {
         let (game, overlay) = dirs("dynops-none");
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![st];
         seed_dynamic_ops(&cfg).unwrap();
@@ -4057,10 +4196,10 @@ mod start_mod_tests {
         let (game, overlay) = dirs("radio");
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let fix = game.parent().unwrap().join("fix");
         fs::create_dir_all(fix.join("Save/Profiles")).unwrap();
-        fs::write(fix.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&fix, ectfix::MARKER_FILE, "ECTFix.u");
         fs::write(fix.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nI=\r\nNumPad8=\r\nV=PreRecMessages\r\n").unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![fix.clone(), st];
@@ -4075,7 +4214,7 @@ mod start_mod_tests {
         fs::write(g2.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nI=\r\nNumPad8=\r\nV=PreRecMessages\r\n").unwrap();
         let st2 = g2.parent().unwrap().join("st");
         fs::create_dir_all(&st2).unwrap();
-        fs::write(st2.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st2, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut c2 = PlayConfig::new(&g2, &o2);
         c2.layers = vec![st2];
         seed_smart_target(&c2).unwrap();
@@ -4088,7 +4227,7 @@ mod start_mod_tests {
         let (game, overlay) = dirs(tag);
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
         let file = overlay.join("Save/Profiles/user.ini");
         fs::write(&file, format!("[Engine.Input]\r\n{input}")).unwrap();
@@ -4150,7 +4289,7 @@ mod start_mod_tests {
         fs::write(game.join("System/SDDefines.ini"), defs).unwrap();
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4178,7 +4317,7 @@ mod start_mod_tests {
             fs::write(game.join("System/openrvs.ini"), format!("bUseMPModsInSinglePlayer={openrvs}\r\n")).unwrap();
             let layer = game.parent().unwrap().join("layer");
             fs::create_dir_all(&layer).unwrap();
-            fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+            layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
             let mut cfg = PlayConfig::new(&game, &overlay);
             cfg.start_mod = Some("SupplyDrop".into());
             // Off from the start: nothing is written.
@@ -4206,7 +4345,7 @@ mod start_mod_tests {
         fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nF4=DrawingTool\r\nF5=\r\n").unwrap();
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         let user = overlay.join("Save/Profiles/user.ini");
         seed_smart_target(&cfg).unwrap();
@@ -4241,7 +4380,7 @@ mod start_mod_tests {
         assert!(l.rose.is_none() && l.gun_rose.is_none() && l.smart_command.is_none());
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         cfg.layers = vec![layer];
         let l = pad_layout(&cfg);
         assert!(l.rose.is_some() && l.gun_rose.is_some() && l.smart_command.is_some());
@@ -4254,7 +4393,7 @@ mod start_mod_tests {
         fs::create_dir_all(layer.join("Mods")).unwrap();
         let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n//m_DefaultRainbowAI=ECT_Main.ECTRainbowAI\r\nm_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
         fs::write(layer.join("Mods/SupplyDrop.mod"), m).unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4280,7 +4419,7 @@ mod start_mod_tests {
         fs::create_dir_all(layer.join("Mods")).unwrap();
         let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
         fs::write(layer.join("Mods/SupplyDrop.mod"), m).unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut on = PlayConfig::new(&game, &overlay);
         on.layers = vec![layer.clone()];
         on.start_mod = Some("SupplyDrop".into());
@@ -4311,7 +4450,7 @@ mod start_mod_tests {
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(layer.join("Mods")).unwrap();
         fs::write(layer.join("Mods/SupplyDrop.mod"), "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI=Other.AI\r\n").unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4333,7 +4472,7 @@ mod start_mod_tests {
         let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n";
         fs::write(layer.join("Mods/SupplyDrop/system/SDClassDefines.ini"), defs).unwrap();
         fs::write(layer.join("Mods/RandomOps/System/SDClassDefines.ini"), "[x]\r\n").unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4359,7 +4498,7 @@ mod start_mod_tests {
         let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6PMCCommand.PMCInGameRoot\r\n";
         fs::create_dir_all(layer.join("system")).unwrap();
         fs::write(layer.join("system/SDClassDefines.ini"), defs).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());

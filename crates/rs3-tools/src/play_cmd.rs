@@ -86,6 +86,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
         resolve_overlay(
+        Some((&game.game_dir, &game.hidden_game_paths)),
         o.profile.as_deref(),
         o.overlay,
         &rs3_launch::devenv::data_dir(),
@@ -406,8 +407,9 @@ fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), Strin
 
 /// The overlay, layers and start mod for a run. `--profile` and `--overlay` are exclusive. A
 /// profile resolves under `data` (its layers, with our squad orders in or out as `squad_orders` says,
-/// its own overlay, its mod keyword); without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
+/// its own overlay, its mod keyword; `game` is the game folder and what it hides); without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
 fn resolve_overlay(
+    game: Option<(&std::path::Path, &std::collections::HashSet<String>)>,
     profile: Option<&str>,
     overlay: Option<PathBuf>,
     data: &std::path::Path,
@@ -419,14 +421,18 @@ fn resolve_overlay(
         (Some(_), Some(_)) => Err("--profile and --overlay are exclusive".into()),
         (Some(name), None) => {
             let p = ModProfile::load(data, name)?;
-            let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
+            let play = |overlay: &std::path::Path| {
+                let around = rs3_launch::builtin_layers::Around { overlay, game };
+                rs3_launch::builtin_layers::play_layers_in(&p, data, squad_orders, around)
+            };
             if let Some(run) = headless_run_dir {
                 // Diagnostic runs keep the profile's layers but never the player's overlay.
                 let overlay =
                     if name == "vanilla" { fallback() } else { run.join("overlays").join(name) };
+                let layers = play(&overlay)?;
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
-            let r = p.resolve_with(data, layers)?;
+            let r = p.resolve_with(data, play(&p.overlay_dir(data))?)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
         (None, o) => Ok((o.unwrap_or_else(fallback), Vec::new(), None)),
@@ -505,8 +511,8 @@ pub fn reseed_ini(
     apply: bool,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
-    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
-    let game = game.as_path();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?;
+    let game = (game.game_dir.as_path(), &game.hidden_game_paths);
     let p = ModProfile::load(&data, profile)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
     use std::io::Write;
@@ -525,18 +531,19 @@ fn reseed_profile_ini(
     p: &ModProfile,
     data: &std::path::Path,
     squad_orders: bool,
-    game: &std::path::Path,
+    (game, hidden): (&std::path::Path, &std::collections::HashSet<String>),
     overlay: &std::path::Path,
     apply: bool,
 ) -> Result<Vec<String>, String> {
-    use rs3_launch::builtin_layers;
+    use rs3_launch::builtin_layers::{self, Around};
+    let around = Around { overlay, game: Some((game, hidden)) };
     let (layers, smart_target) = if apply {
         // What a start plays with, not what it would like to write: a layer may not be writable.
-        let layers = builtin_layers::play_layers(p, data, squad_orders)?;
+        let layers = builtin_layers::play_layers_in(p, data, squad_orders, around)?;
         let smart_target = rs3_launch::smarttarget::enabled(&layers);
         (layers, smart_target)
     } else {
-        builtin_layers::preview_layers(p, data, squad_orders)?
+        builtin_layers::preview_layers(p, data, squad_orders, around)?
     };
     reseed_ini_report(game, &layers, overlay, smart_target, apply)
 }
@@ -659,7 +666,7 @@ mod tests {
     #[test]
     fn profile_and_overlay_together_is_an_error() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("x"), Some("o".into()), d.path(), false, None, || "dflt".into())
+        let e = resolve_overlay(None, Some("x"), Some("o".into()), d.path(), false, None, || "dflt".into())
             .unwrap_err();
         assert_eq!(e, "--profile and --overlay are exclusive");
     }
@@ -667,11 +674,11 @@ mod tests {
     #[test]
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
-        let (o, l, m) = resolve_overlay(None, None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, None, None, d.path(), false, None, || "dflt".into()).unwrap();
         assert_eq!(o, PathBuf::from("dflt"));
         assert!(l.is_empty());
         assert_eq!(m, None);
-        let (o, ..) = resolve_overlay(None, Some("mine".into()), d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, ..) = resolve_overlay(None, None, Some("mine".into()), d.path(), false, None, || "dflt".into()).unwrap();
         assert_eq!(o, PathBuf::from("mine"));
     }
 
@@ -690,11 +697,11 @@ mod tests {
         }
         .save(d.path())
         .unwrap();
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, Some("sd"), None, d.path(), false, None, || "dflt".into()).unwrap();
         assert_eq!(o, d.path().join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base"), d.path().join("mods/pack")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
-        let (o, l, m) = resolve_overlay(Some("vanilla"), None, d.path(), false, None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, Some("vanilla"), None, d.path(), false, None, || "dflt".into()).unwrap();
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
@@ -737,7 +744,7 @@ mod tests {
         std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
         std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
         let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
-        let run = |apply| reseed_profile_ini(&p, d.path(), true, &game, &overlay, apply).unwrap();
+        let run = |apply| reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, apply).unwrap();
         let shown = run(false);
         assert!(!d.path().join("mods/smart-target").exists() && !d.path().join("mods/ect-fix").exists());
         assert!(!overlay.exists());
@@ -765,7 +772,7 @@ mod tests {
         std::fs::write(ours.join("rs3-built-in.txt"), "version 0\n").unwrap();
         std::fs::write(ours.join("system"), "in the way").unwrap();
         let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
-        reseed_profile_ini(&p, d.path(), true, &game, &overlay, true).unwrap();
+        reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, true).unwrap();
         let text = std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap();
         assert!(text.contains("PlayerConsole=AdvancedCommands.AdvancedConsole"), "{text}");
     }
@@ -790,12 +797,12 @@ mod tests {
             .save(d.path())
             .unwrap();
         let run = std::path::Path::new(".run");
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, Some("sd"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
         assert_eq!(o, run.join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
         assert!(!d.path().join("overlays").exists(), "player's data folder was touched");
-        let (o, ..) = resolve_overlay(Some("vanilla"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
+        let (o, ..) = resolve_overlay(None, Some("vanilla"), None, d.path(), false, Some(run), || ".run/overlay".into()).unwrap();
         assert_eq!(o, PathBuf::from(".run/overlay"));
     }
 
@@ -808,7 +815,7 @@ mod tests {
             .save(d.path())
             .unwrap();
         for run in [None, Some(std::path::Path::new(".run"))] {
-            let layers = |on| resolve_overlay(Some("sd"), None, d.path(), on, run, || "dflt".into()).unwrap().1;
+            let layers = |on| resolve_overlay(None, Some("sd"), None, d.path(), on, run, || "dflt".into()).unwrap().1;
             assert_eq!(layers(true), [d.path().join("mods/base"), d.path().join("mods/smart-target")]);
             assert_eq!(layers(false), [d.path().join("mods/base")]);
         }
@@ -840,7 +847,7 @@ mod tests {
     #[test]
     fn an_unknown_profile_is_an_error_naming_it() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("nope"), None, d.path(), false, None, || "dflt".into()).unwrap_err();
+        let e = resolve_overlay(None, Some("nope"), None, d.path(), false, None, || "dflt".into()).unwrap_err();
         assert!(e.contains("nope"), "{e}");
     }
 }
