@@ -30,6 +30,10 @@ const BINDS: &[(&str, &str)] = &[
     ("Y", "CmdFaceDoorLeaf_EX"),
     ("T", "NextTeam_EX"),
     ("J", "CmdBreachKillFront_EX"),
+    ("I", "CmdTrapDefuse_EX"),
+    ("M", "CmdPeekClear_EX"),
+    ("P", "CmdPossessFirstAi_EX"),
+    ("Z", "CmdDeviceRaised_EX"),
 ];
 
 const BANK: &str = "Banking House/Mission/BNK_MISSION.pln";
@@ -587,6 +591,99 @@ fn defuse_trap_asks_the_player_out_of_the_doorway_first() {
     assert_eq!(said(r, "Step out of the doorway"), 2, "at once, then every 4 s:\n{}", dump(r));
     assert!(r.log[order..].contains("[TrapTest] worked by="), "the team never worked the trap:\n{}", dump(r));
     assert_eq!(probe_trapdoor(r, 3), "0", "{}", dump(r));
+}
+
+/// What the caption line showed in each probe.
+fn shown(r: &common::Run) -> Vec<String> {
+    r.lines("[BreachTest] probe status=").iter().map(|l| l.split(" hud=\"").nth(1).unwrap_or_default().trim_end_matches('"').to_string()).collect()
+}
+
+/// A tap at another door drops the one remembered at this door: the caption on the screen says that too.
+#[test]
+fn a_remembered_tap_dropped_by_a_tap_elsewhere_is_said_on_the_screen() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1500, "F2"), (1560, "F4"), (1566, "F5"), (1572, "F5"), (1576, "G"), (1582, "F4"), (1588, "F5"), (1592, "V")];
+    let Some(r) = play(&RUN, "tap-dropped", false, || script(BANK, &keys, 1700)) else { return };
+    assert!(r.log.contains("[Cmd] tap next ") && r.lines("[Cmd] tap dropped ").len() == 1, "{}", dump(r));
+    let hud = shown(r);
+    assert!(hud.len() == 1 && hud[0].contains("Stack & Check for Traps") && hud[0].contains("dropped"), "{hud:?}\n{}", dump(r));
+}
+
+/// A trapped door, the team stacked and checked there, the player in its doorway at frame 1700 and looking at the leaf;
+/// Defuse Trap at 1720, then `keys`.
+fn waiting(cell: &'static OnceLock<Option<common::Run>>, name: &str, keys: &[(u32, &str)], quit: u32) -> Option<&'static common::Run> {
+    let scene = [(1500, "F2"), (1510, "U"), (1530, "F8"), (1560, "F4"), (1566, "F5"), (1700, "N"), (1710, "Y"), (1720, "I")];
+    let r = play(cell, name, false, || script(BANK, &[&scene, keys].concat(), quit))?;
+    assert!(r.log.contains("[Cmd] trap wait door="), "Defuse Trap did not wait:\n{}", dump(r));
+    Some(r)
+}
+
+/// The wait ended for `why`, and from there on the team neither asks the player out nor goes to the trap.
+fn no_defuse_after(r: &common::Run, why: &str) {
+    let over = at(r, "[Cmd] trap wait over ", 0);
+    assert!(r.log[over..].lines().next().unwrap().contains(&format!(" why={why} ")), "{}", dump(r));
+    assert!(!r.log.contains("order=Defuse Trap"), "Defuse Trap went out by itself:\n{}", dump(r));
+    assert!(!r.log[over..].contains("Step out of the doorway"), "asked out for an order that is gone:\n{}", dump(r));
+}
+
+/// The player in the doorway, Defuse Trap, then Open & Clear from the list, and only then he steps out.
+#[test]
+fn a_door_order_replaces_a_defuse_trap_that_waits() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [(1732, "F7"), (1744, "4"), (1756, "1"), (1830, "B"), (2100, "V")];
+    let Some(r) = waiting(&RUN, "trap-wait-door-order", &keys, 2150) else { return };
+    assert!(at(r, "order=Open & Clear ", 0) > at(r, "[Cmd] trap wait door=", 0), "{}", dump(r));
+    no_defuse_after(r, "order");
+    assert!(probed(r)[0] >= 60, "the newer order did not go on:\n{}", dump(r));
+}
+
+#[test]
+fn a_breach_order_replaces_a_defuse_trap_that_waits() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = waiting(&RUN, "trap-wait-breach-order", &[(1744, "M"), (1764, "B")], 2150) else { return };
+    no_defuse_after(r, "order");
+    let o = steps(r, "outcome", "PeekClear");
+    assert!(o.len() == 1 && !o[0].contains(" outcome=cancelled:"), "the newer order did not go on:\n{}", dump(r));
+}
+
+/// The game's own regroup key.
+#[test]
+fn a_regroup_replaces_a_defuse_trap_that_waits() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = waiting(&RUN, "trap-wait-regroup", &[(1744, "R"), (1830, "B")], 1950) else { return };
+    let over = r.lines("[Cmd] trap wait over ");
+    assert!(over.len() == 1 && (over[0].contains("why=order ") || over[0].contains("why=follow ")), "{}", dump(r));
+    assert!(!r.log.contains("order=Defuse Trap"), "{}", dump(r));
+}
+
+/// A stock team order that no path of ours sends (here on a device ahead): the team's own state shows it.
+#[test]
+fn a_stock_order_the_mod_did_not_send_replaces_a_defuse_trap_that_waits() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = waiting(&RUN, "trap-wait-stock-order", &[(1744, "Z"), (1830, "B")], 1950) else { return };
+    assert!(r.log.contains("[DeviceTest] order "), "{}", dump(r));
+    no_defuse_after(r, "team_action");
+}
+
+/// The player goes on as another man, who stands outside the doorway: nobody stepped out of it.
+#[test]
+fn a_defuse_trap_that_waits_ends_with_the_man_who_gave_it() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = waiting(&RUN, "trap-wait-new-man", &[(1744, "P")], 1950) else { return };
+    assert!(r.log.contains("[BreachTest] possess first_ai index=1"), "{}", dump(r));
+    no_defuse_after(r, "new_pawn");
+}
+
+/// Out of the doorway in the frame the list comes up, and the list stays up for longer than the wait lasts.
+#[test]
+fn a_defuse_trap_that_waits_for_a_menu_ends_after_the_same_time() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let Some(r) = waiting(&RUN, "trap-wait-menu", &[(1744, "B"), (1744, "F7"), (1960, "F7")], 2050) else { return };
+    let over = r.lines("[Cmd] trap wait over ");
+    let secs: f32 = over[0].split(" secs=").nth(1).unwrap().trim().parse().unwrap();
+    assert!(over.len() == 1 && (15.0..16.0).contains(&secs), "{}", dump(r));
+    no_defuse_after(r, "menu");
+    assert_eq!(said(r, "Defuse Trap stopped"), 1, "{}", dump(r));
 }
 
 #[test]
