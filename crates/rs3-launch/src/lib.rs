@@ -2278,7 +2278,12 @@ fn run(
     let mut frame_trace = std::env::var_os("RS3_FRAME_TRACE")
         .and_then(|p| std::fs::File::create(p).ok())
         .map(std::io::LineWriter::new);
-    let mut jitlist = devenv::jitlist::JitList::open(cfg.data_dir.as_deref(), &cfg.layers, cfg.start_mod.as_deref());
+    let mut jitlist = devenv::jitlist::JitList::open(
+        cfg.data_dir.as_deref(),
+        &cfg.layers,
+        cfg.start_mod.as_deref(),
+        m.exec_mode(),
+    );
     let mut gaps = 0;
     let mut marks = 0u32;
     let mut mark_wanted = false;

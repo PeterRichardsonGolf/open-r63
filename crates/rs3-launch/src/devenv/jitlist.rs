@@ -561,9 +561,18 @@ impl FrameMedian {
 const SAVE_EVERY: Duration = Duration::from_secs(120);
 
 impl JitList {
-    /// `None` without a data folder, or with `RS3_JIT_PRE=0`. `RS3_JIT_PRE_MS` sets the slice
-    /// (default 3 ms).
-    pub fn open(data_dir: Option<&Path>, layers: &[PathBuf], start_mod: Option<&str>) -> Option<Self> {
+    /// `None` in native mode (nothing is translated, so the file is neither read nor written),
+    /// without a data folder, or with `RS3_JIT_PRE=0`. `RS3_JIT_PRE_MS` sets the slice (default 3 ms).
+    pub fn open(
+        data_dir: Option<&Path>,
+        layers: &[PathBuf],
+        start_mod: Option<&str>,
+        exec: x86_jit::ExecMode,
+    ) -> Option<Self> {
+        if exec == x86_jit::ExecMode::Native {
+            eprintln!("[jit] translation list: not used, the game's code runs natively");
+            return None;
+        }
         let dir = data_dir?;
         if std::env::var("RS3_JIT_PRE").as_deref() == Ok("0") {
             return None;
@@ -1012,6 +1021,38 @@ mod tests {
         assert_eq!(load(&p), v);
         std::fs::write(&p, b"\xff\xfe garbage").unwrap();
         assert!(load(&p).is_empty(), "garbage: cold start, no panic");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A data folder with a saved list of two blocks; the file is dated a day back, so any write shows.
+    fn saved_folder(name: &str) -> (PathBuf, PathBuf, Vec<TranslationRecord>) {
+        let dir = std::env::temp_dir().join(format!("rs3-jitlist-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let p = path_for(&dir, &[], None);
+        let v = vec![rec(0x401000, &[(0x401000, 0x401004)], 9), rec(0x402000, &[(0x402000, 0x402010)], 8)];
+        save(&p, &v).unwrap();
+        let day_ago = std::time::SystemTime::now() - Duration::from_secs(86_400);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(day_ago).unwrap();
+        (dir, p, v)
+    }
+
+    #[test]
+    fn a_native_run_opens_no_list() {
+        let (dir, p, _) = saved_folder("native");
+        let state = || (std::fs::read(&p).unwrap(), std::fs::metadata(&p).unwrap().modified().unwrap());
+        let before = state();
+        let list = JitList::open(Some(&dir), &[], None, x86_jit::ExecMode::Native);
+        assert!(list.is_none(), "native execution translates nothing: there is no list to use");
+        assert!(state() == before, "the translator's saved list stays as it was");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_translator_still_opens_the_saved_list() {
+        let (dir, p, v) = saved_folder("jit");
+        let list = JitList::open(Some(&dir), &[], None, x86_jit::ExecMode::Jit).expect("a list");
+        assert_eq!(list.pre.list, v);
+        assert_eq!(list.path, p);
         std::fs::remove_dir_all(&dir).ok();
     }
 
