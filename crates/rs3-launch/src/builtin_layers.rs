@@ -80,6 +80,11 @@ fn is_gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
+/// The error of a file that is there and cannot be read, with its name.
+fn cannot_read(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display()))
+}
+
 /// Writes `path` whole or not at all: another copy of the program may be reading it.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -216,18 +221,37 @@ impl BuiltIn {
         Some(file)
     }
 
+    /// The fingerprint of the layer's file `name`; `None` when it is not there or a link to nothing. What is there
+    /// and cannot be read is an error: nobody knows whose it is.
+    fn print_on_disk(&self, dir: &Path, name: &str) -> io::Result<Option<u64>> {
+        let Some(file) = self.on_disk_as(dir, name) else {
+            return Ok(None);
+        };
+        match std::fs::read(&file) {
+            Ok(bytes) => Ok(Some(fingerprint(&bytes))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(cannot_read(&file, e)),
+        }
+    }
+
     /// Each file on disk against the stamp's fingerprints, in the order of `files`. A link to nothing is a file
-    /// that is there. A write cut short by a program that noted no fingerprints left files of ours.
-    fn on_disk(&self, dir: &Path, stamp: &Stamp) -> Vec<OnDisk> {
+    /// that is there. A write cut short by a program that noted no fingerprints left files of ours. An error when
+    /// a file with fingerprints cannot be read.
+    fn on_disk(&self, dir: &Path, stamp: &Stamp) -> io::Result<Vec<OnDisk>> {
         let state = |(name, prints): (&str, &Vec<u64>)| {
-            let Some(file) = self.on_disk_as(dir, name) else {
-                return OnDisk::Missing;
-            };
-            match std::fs::read(&file) {
-                _ if stamp.version == 0 && prints.is_empty() => OnDisk::Same,
-                Ok(b) if prints.contains(&fingerprint(&b)) => OnDisk::Same,
-                _ => OnDisk::Changed,
-            }
+            Ok(if self.on_disk_as(dir, name).is_none() {
+                OnDisk::Missing
+            } else if prints.is_empty() {
+                match stamp.version {
+                    0 => OnDisk::Same,
+                    _ => OnDisk::Changed,
+                }
+            } else {
+                match self.print_on_disk(dir, name)? {
+                    Some(print) if prints.contains(&print) => OnDisk::Same,
+                    _ => OnDisk::Changed,
+                }
+            })
         };
         self.files
             .iter()
@@ -248,16 +272,25 @@ impl BuiltIn {
                 let ours = empty
                     || self.is_current(dir)
                     || self.released.iter().any(|r| self.on_disk_is(dir, r));
+                if !ours {
+                    for (name, _) in self.files {
+                        self.print_on_disk(dir, name)?;
+                    }
+                }
                 return Ok(if ours { Due::All } else { Due::Nothing });
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(cannot_read(&dir.join(STAMP_FILE), e)),
         };
         let Some(stamp) = self.read_stamp(&text) else {
             return Ok(Due::Nothing);
         };
-        let files = self.on_disk(dir, &stamp);
-        // A newer program's layer, or the player's own build of the package.
-        if stamp.version > VERSION || files[0] == OnDisk::Changed {
+        // A newer program's layer.
+        if stamp.version > VERSION {
+            return Ok(Due::Nothing);
+        }
+        let files = self.on_disk(dir, &stamp)?;
+        // The player's own build of the package.
+        if files[0] == OnDisk::Changed {
             return Ok(Due::Nothing);
         }
         let incomplete = files.contains(&OnDisk::Missing) || is_gone(&dir.join(self.marker));
@@ -269,12 +302,13 @@ impl BuiltIn {
     }
 
     /// Whether the layer is the player's own copy: other files than its stamp says, or none of our stamps on
-    /// files that are not a release's.
+    /// files that are not a release's. Not when one of them cannot be read.
     fn is_the_players(&self, dir: &Path) -> bool {
         match std::fs::read_to_string(dir.join(STAMP_FILE)) {
-            Ok(text) => self
-                .read_stamp(&text)
-                .is_none_or(|stamp| self.on_disk(dir, &stamp).contains(&OnDisk::Changed)),
+            Ok(text) => self.read_stamp(&text).is_none_or(|stamp| {
+                let files = self.on_disk(dir, &stamp);
+                files.is_ok_and(|f| f.contains(&OnDisk::Changed))
+            }),
             Err(e) => {
                 e.kind() == io::ErrorKind::NotFound
                     && self.due(dir).is_ok_and(|d| d == Due::Nothing)
@@ -319,12 +353,7 @@ impl BuiltIn {
                 // written over.
                 let mut prints = self.built_in_prints();
                 for ((name, _), prints) in self.files.iter().zip(&mut prints) {
-                    let old = self.on_disk_as(&dir, name);
-                    match old.map(std::fs::read) {
-                        Some(Ok(old)) => prints.push(fingerprint(&old)),
-                        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                        _ => {}
-                    }
+                    prints.extend(self.print_on_disk(&dir, name)?);
                 }
                 let half = Stamp { version: 0, prints };
                 replace_file(&dir.join(STAMP_FILE), self.stamp_text(&half).as_bytes())?;
@@ -532,7 +561,7 @@ pub fn play_layers(
         && p.name != "vanilla"
         && let Err(e) = ensure_layers(data)
     {
-        eprintln!("warning: squad orders: cannot write our script mods: {e}");
+        eprintln!("warning: squad orders: our script mods are not up to date: {e}");
     }
     let layers = orders(p, listed_layers(p, data)?, data, squad_orders, false)?;
     if squad_orders && p.name != "vanilla" {
@@ -1193,12 +1222,48 @@ mod tests {
             let package = dir.join("system").join(b.package);
             fs::remove_file(&package).unwrap();
             std::os::unix::fs::symlink(&package, &package).unwrap();
-            assert!(b.ensure(d.path()).is_err(), "{}: written over", b.layer);
+            let e = b.ensure(d.path()).expect_err("written over").to_string();
+            assert!(
+                e.starts_with("cannot read ") && e.contains(b.package),
+                "{e}"
+            );
             let stamp = fs::read_to_string(dir.join(STAMP_FILE)).unwrap();
             assert_eq!(stamp, "version 0\n", "{}: stamp changed", b.layer);
             fs::remove_file(&package).unwrap();
             b.ensure(d.path()).unwrap();
             assert!(b.is_current(&dir), "{}: not finished", b.layer);
+        }
+    }
+
+    /// With any stamp: an unreadable package is named as such, not called the player's, and stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_package_that_cannot_be_read_is_not_called_the_players() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            for stamp in [Some(b.stamp()), None] {
+                let d = tempfile::tempdir().unwrap();
+                b.ensure(d.path()).unwrap();
+                let dir = b.dir(d.path());
+                match &stamp {
+                    Some(text) => fs::write(dir.join(STAMP_FILE), text).unwrap(),
+                    None => fs::remove_file(dir.join(STAMP_FILE)).unwrap(),
+                }
+                let package = dir.join("system").join(b.package);
+                fs::remove_file(&package).unwrap();
+                std::os::unix::fs::symlink(&package, &package).unwrap();
+                let e = ensure_layers(d.path()).unwrap_err().to_string();
+                assert!(
+                    e.contains(&format!("cannot read {}", package.display())),
+                    "{e}"
+                );
+                assert!(!b.is_the_players(&dir), "{}: {stamp:?}", b.layer);
+                assert_eq!(
+                    kept_notes(std::slice::from_ref(&dir), d.path()),
+                    Vec::<String>::new()
+                );
+                assert!(!b.unusable_note(&dir).contains("your own files"));
+                assert!(fs::symlink_metadata(&package).unwrap().is_symlink());
+            }
         }
     }
 
