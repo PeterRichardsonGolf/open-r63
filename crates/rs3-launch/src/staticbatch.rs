@@ -28,6 +28,8 @@ const COLLECT_GARBAGE: &str = "?CollectGarbage@UObject@@SAXK@Z";
 
 /// `ULevel::Actors` (`TArray<AActor*>`: data, count, max).
 const LEVEL_ACTORS: u32 = 0x30;
+/// More slots than any level has: a header that says more is not read as one.
+const MOST_ACTORS: u32 = 1 << 20;
 /// `AActor`: `StaticMesh`, `Skins`, `NightVisionSkins`, `m_Batches` (the last three `TArray`s).
 const ACTOR_STATIC_MESH: u32 = 0x170;
 const ACTOR_SKINS: u32 = 0x1e0;
@@ -104,11 +106,27 @@ fn holds_a_lost_material(m: &Machine, actor: u32) -> Result<bool, ExecError> {
     Ok(false)
 }
 
+/// The actors in the `TArray` at `actors`, without the slots that cannot be read. None when its header
+/// is no array's.
+fn readable_actors(m: &Machine, actors: u32) -> Vec<u32> {
+    let word = |at: u32| m.mem().read_u32(at).ok();
+    let (Some(data), Some(num), Some(max)) = (word(actors), word(actors + 4), word(actors + 8))
+    else {
+        return Vec::new();
+    };
+    if num > max || max > MOST_ACTORS {
+        return Vec::new();
+    }
+    (0..num)
+        .filter_map(|i| word(data.wrapping_add(4 * i)))
+        .collect()
+}
+
 /// Empties the entries of each actor in the `TArray` at `actors` that holds a lost material;
 /// how many. What cannot be read is left alone: the sweep must not end a game that would go on.
 fn sweep(m: &mut Machine, actors: u32) -> u64 {
     let mut dropped = 0;
-    for actor in heads(m, actors, 4).unwrap_or_default() {
+    for actor in readable_actors(m, actors) {
         if actor != 0
             && holds_a_lost_material(m, actor).unwrap_or(false)
             && drop_batches(m, actor).is_ok()
@@ -200,7 +218,9 @@ mod tests {
 
     fn array(m: &mut Machine, at: u32, data: u32, stride: u32, items: &[u32]) {
         m.mem_mut().write_u32(at, data).unwrap();
-        m.mem_mut().write_u32(at + 4, items.len() as u32).unwrap();
+        for k in [4, 8] {
+            m.mem_mut().write_u32(at + k, items.len() as u32).unwrap();
+        }
         for (i, v) in items.iter().enumerate() {
             m.mem_mut().write_u32(data + stride * i as u32, *v).unwrap();
         }
@@ -322,5 +342,36 @@ mod tests {
             0,
             "nor does a list that cannot be read"
         );
+    }
+
+    /// One page of the list is not there: the actors before and after it are looked at all the same.
+    #[test]
+    fn a_slot_that_cannot_be_read_does_not_hide_the_others() {
+        const LIST: u32 = 0x2_0FFC;
+        const HEAD: u32 = ARRAYS + 0x800;
+        let last = 0x401;
+        for slot in [0, last] {
+            let mut m = batched();
+            m.mem_mut().map(0x2_0000, 0x1000, Prot::RW).unwrap();
+            m.mem_mut().map(0x2_2000, 0x1000, Prot::RW).unwrap();
+            for (k, v) in [LIST, last + 1, last + 1].into_iter().enumerate() {
+                m.mem_mut().write_u32(HEAD + 4 * k as u32, v).unwrap();
+            }
+            m.mem_mut().write_u32(LIST + 4 * slot, ACTOR).unwrap();
+            m.mem_mut()
+                .write_u32(BATCHES + 0x100 + BATCH_MATERIAL, NEW_SKY)
+                .unwrap();
+            assert_eq!(sweep(&mut m, HEAD), 1, "slot {slot}");
+            // More actors than there is room for: not a list.
+            array(
+                &mut m,
+                ACTOR + ACTOR_BATCHES,
+                BATCHES,
+                ENTRY,
+                &[BATCHES + 0x100],
+            );
+            m.mem_mut().write_u32(HEAD + 8, last).unwrap();
+            assert_eq!(sweep(&mut m, HEAD), 0, "slot {slot}");
+        }
     }
 }

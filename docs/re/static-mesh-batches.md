@@ -79,9 +79,17 @@ Without a mod it should be rare (read):
 
 `RS3_STATIC_BATCH_FIX=0` turns it off.
 
-What it does not do: a new skin alone is not drawn at once. The actor keeps its old look, as in 1.60, until a collection
-finds the old material lost. A mesh that arrives by replication is covered only by that second check, so a client can
-still read past the array before the next collection.
+What it does not catch:
+
+- **A mesh written directly**, not through `SetStaticMesh`, as replication does. Only the second check can find it, and
+  only by a material the actor no longer refers to. A new mesh with the old one's materials keeps the old entries for
+  good: the old sections are drawn, and one with more sections is read past the array, as in the original game.
+- **A new skin** alone is not drawn at once. The actor keeps its old look, as in the original game, until a collection
+  finds the old material lost. The check looks for the material anywhere in the actor's skins, night skins and mesh, not
+  in the section's own slot. So a skin that is still used in another slot goes on showing the old look after that too,
+  until no slot has it. Its material is alive then, so this is a wrong picture and not a crash.
+
+A comparison of the mesh at every draw would catch both. It would cost time in every frame, and is not done.
 
 What it changes on screen (run): the normal view of the swapped sky has the same pixels with and without the fix. A main
 view of the sky actor itself drew the first two sections of the old sky and now draws the new one. On Bank, Island_Dawn

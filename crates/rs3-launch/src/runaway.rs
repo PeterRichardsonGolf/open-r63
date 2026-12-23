@@ -12,6 +12,7 @@
 //! `-norunaway` switch still works: over the limit it starts the count again, without a message.
 //! `RS3_RUNAWAY_LIMIT=<jumps>` sets another limit (up to 2147483646); 0 keeps 1.60's.
 
+use guest_mem::MemError;
 use iced_x86::{Code, Mnemonic, Register};
 use x86_jit::{ExecError, Machine};
 
@@ -111,15 +112,30 @@ pub fn asked(value: Option<&str>) -> Result<Option<u32>, String> {
     }
 }
 
-/// Writes `limit` at each of `places`, or puts [`STOCK`] back where it was written already.
-fn write_all(m: &mut Machine, places: &[u32], limit: u32) -> Result<(), ExecError> {
-    for (done, &at) in places.iter().enumerate() {
-        if let Err(e) = m.mem_mut().write_u32(at, limit) {
-            for &at in &places[..done] {
-                m.mem_mut().write_u32(at, STOCK)?;
+/// Writes `limit` with `write` at each of `places`. When one fails, [`STOCK`] goes back there too, as
+/// a write can fail after its copy (the page's protection is given back last), and in all places before
+/// it. The error names those that do not read [`STOCK`] then.
+fn write_all(
+    m: &mut Machine,
+    places: &[u32],
+    limit: u32,
+    write: impl Fn(&mut Machine, u32, u32) -> Result<(), MemError>,
+) -> Result<(), ExecError> {
+    for (k, &at) in places.iter().enumerate() {
+        let Err(e) = write(m, at, limit) else {
+            continue;
+        };
+        let mut left = String::new();
+        for &at in &places[..=k] {
+            let _ = write(m, at, STOCK);
+            if m.mem().read_u32(at) != Ok(STOCK) {
+                left.push_str(&format!(" {at:#x}"));
             }
-            return Err(e.into());
         }
+        return Err(match left.is_empty() {
+            true => e.into(),
+            false => ExecError::Host(format!("{e}; 1.60's limit could not be put back at{left}")),
+        });
     }
     Ok(())
 }
@@ -134,7 +150,9 @@ pub fn install(m: &mut Machine, core: u32, limit: u32) -> Result<bool, ExecError
     }
     // `cmp eax, imm32` and `push imm32`: one opcode byte, then the number.
     let places = SITES.map(|s| [core + s.test + 1, core + s.message + 1]);
-    let written = write_all(m, places.as_flattened(), limit);
+    let written = write_all(m, places.as_flattened(), limit, |m, at, v| {
+        m.mem_mut().write_u32(at, v)
+    });
     m.forget_translations();
     written?;
     m.set_ext(Installed { limit });
@@ -171,18 +189,57 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_write_that_fails_puts_the_stock_limit_back() {
-        const AT: u32 = 0x1_0000;
+    const AT: u32 = 0x1_0000;
+    const PLACES: [u32; 3] = [AT, AT + 4, AT + 8];
+
+    fn machine() -> Machine {
         let mut mem = GuestMemory::new().unwrap();
         mem.map(AT, 0x1000, Prot::RW).unwrap();
         let mut m = Machine::new(mem).unwrap();
-        m.mem_mut().write_u32(AT, STOCK).unwrap();
-        m.mem_mut().write_u32(AT + 4, STOCK).unwrap();
-        assert!(write_all(&mut m, &[AT, AT + 4, 0x7000_0000], LIMIT).is_err());
-        let now = [AT, AT + 4].map(|at| m.mem().read_u32(at).unwrap());
-        assert_eq!(now, [STOCK; 2], "all places or none");
-        write_all(&mut m, &[AT, AT + 4], LIMIT).unwrap();
-        assert_eq!(m.mem().read_u32(AT + 4).unwrap(), LIMIT);
+        for at in PLACES {
+            m.mem_mut().write_u32(at, STOCK).unwrap();
+        }
+        m
+    }
+
+    fn numbers(m: &Machine) -> [u32; 3] {
+        PLACES.map(|at| m.mem().read_u32(at).unwrap())
+    }
+
+    /// Writes, and then fails for `limit` at the second place, as a write whose page does not get its
+    /// protection back.
+    fn fails_after_the_copy(m: &mut Machine, at: u32, v: u32) -> Result<(), MemError> {
+        m.mem_mut().write_u32(at, v)?;
+        match (at, v) {
+            (0x1_0004, LIMIT) => Err(MemError::Os("protection".into())),
+            _ => Ok(()),
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_puts_the_stock_limit_back() {
+        let mut m = machine();
+        let e = write_all(&mut m, &PLACES, LIMIT, fails_after_the_copy).unwrap_err();
+        assert_eq!(numbers(&m), [STOCK; 3], "all places or none");
+        assert!(!e.to_string().contains("put back"), "{e}");
+        write_all(&mut m, &PLACES, LIMIT, |m, at, v| {
+            m.mem_mut().write_u32(at, v)
+        })
+        .unwrap();
+        assert_eq!(numbers(&m), [LIMIT; 3]);
+    }
+
+    /// The first place keeps our limit: the others go back all the same, and the error says which did not.
+    #[test]
+    fn a_limit_that_cannot_be_put_back_is_named() {
+        let mut m = machine();
+        let e = write_all(&mut m, &PLACES, LIMIT, |m, at, v| match (at, v) {
+            (AT, STOCK) => Err(MemError::Os("protection".into())),
+            _ => fails_after_the_copy(m, at, v),
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(numbers(&m), [LIMIT, STOCK, STOCK]);
+        assert!(e.ends_with("could not be put back at 0x10000"), "{e}");
     }
 }

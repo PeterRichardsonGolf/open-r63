@@ -45,6 +45,13 @@ the counter, the branch, the message's number and the call that logs it, with al
 between the branch and the message, which looks for `-norunaway`, is not compared. If one check fails,
 nothing is changed and the log says so.
 
+If a write fails, 1.60's number goes back in the place that failed and in those before it. If that fails too,
+the log names the places.
+
+Why 10,000,000: the largest start counted is 1,073,094 jumps. A worse one was estimated, not run: a map with
+10,000 actors where each of 12 men goes through all 24 offsets makes about 3,400,000. The limit is about three
+times that. 4,000,000 would hold for it too, with little room.
+
 `RS3_RUNAWAY_LIMIT` sets another limit, 0 keeps 1.60's. The largest is 2,147,483,646: the comparison is
 signed, so no count is ever above 2,147,483,647.
 
@@ -60,5 +67,6 @@ stopped with the message and the right number.
 | a walk over every actor | 0.17 s | 0.07 s |
 | a 3,000-unit `Trace` | 11.7 s | 4.4 s |
 
-The time depends on what the loop calls, as only jumps are counted. A loop that calls something slow freezes
-the game for longer before the message: ten times as long as in 1.60.
+So the message for a true endless loop now comes after 0.03 s to 11.7 s in these four. The time depends on what
+the loop calls, as only jumps are counted, and nothing here limits the time itself. The limit allows ten times
+the jumps of 1.60. How long the original takes for the same loops was not measured.
