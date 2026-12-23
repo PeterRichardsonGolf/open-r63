@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -271,6 +271,8 @@ struct Launcher {
     /// Finishes what was cut short and deletes what is not needed any more. It holds the lock that
     /// the game needs.
     tidying: RefCell<Option<JoinHandle<()>>>,
+    /// The number of the newest read of the disk that is shown.
+    read: Cell<u64>,
 }
 
 /// How often the pads are read, and how often it is looked for one when there is none.
@@ -331,6 +333,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         pad_timer: Timer::default(),
         since: Instant::now(),
         tidying: RefCell::new(None),
+        read: Cell::new(0),
     });
     LAUNCHER.set(Some(launcher.clone()));
     launcher.listen();
@@ -571,22 +574,23 @@ impl Launcher {
             }
             let tell = |did: mods::Did| {
                 let ended = changes && !matches!(did, mods::Did::Progress(_));
-                let facts = ended
-                    .then(|| guarded(|| (work.facts)(&worker.data)))
-                    .flatten();
+                let at = ended.then(next_read);
                 on_window(move |l| {
-                    l.input(|s| {
-                        if let Some(facts) = facts {
-                            s.set_facts(facts);
-                        }
-                        s.mods_did(turn, did)
-                    });
+                    // A read from before the change does not know of it.
+                    if let Some(at) = at {
+                        is_newest(&l.read, at);
+                    }
+                    l.input(|s| s.mods_did(turn, did));
                 });
             };
             if guarded(|| (work.mods)(&worker, job, &mut |did| tell(did))).is_none()
                 && let Some(did) = failed
             {
                 tell(did);
+            }
+            // The answer does not wait for this: the drive can be slow.
+            if changes {
+                read_facts(work, &worker.data);
             }
         });
     }
@@ -613,9 +617,7 @@ impl Launcher {
         self.tidying.replace(Some(tidy));
         std::thread::spawn(move || {
             for () in changed {
-                if let Some(facts) = guarded(|| (work.facts)(&data)) {
-                    on_window(|l| l.change(|s| s.set_facts(facts)));
-                }
+                read_facts(work, &data);
             }
         });
     }
@@ -732,16 +734,22 @@ impl Launcher {
                 std::thread::spawn(move || {
                     let result =
                         guarded(|| (work.check)(&data)).unwrap_or_else(|| Err(FAULT.into()));
-                    let facts = guarded(|| (work.facts)(&data));
-                    on_window(|l| l.change(|s| s.checked(facts, result)));
+                    let (at, facts) = (next_read(), guarded(|| (work.facts)(&data)));
+                    on_window(move |l| {
+                        let facts = facts.filter(|_| is_newest(&l.read, at));
+                        l.change(|s| s.checked(facts, result));
+                    });
                 });
             }
             Effect::Repair(name) => {
                 std::thread::spawn(move || {
                     let result = guarded(|| (work.repair)(&data, &name))
                         .unwrap_or_else(|| Err(RepairError::Io(FAULT.into())));
-                    let facts = guarded(|| (work.facts)(&data));
-                    on_window(move |l| l.change(|s| s.repaired(&name, facts, result)));
+                    let (at, facts) = (next_read(), guarded(|| (work.facts)(&data)));
+                    on_window(move |l| {
+                        let facts = facts.filter(|_| is_newest(&l.read, at));
+                        l.change(|s| s.repaired(&name, facts, result));
+                    });
                 });
             }
         }
@@ -778,27 +786,29 @@ impl Launcher {
             }
             let how = guarded(|| play_until_it_ends(|| (work.play)(&req)))
                 .unwrap_or_else(|| Ended::CouldNotStart(FAULT.into()));
-            let known = guarded(|| match &how {
-                Ended::Crashed {
-                    report,
-                    reached_menu: false,
-                } => Some((work.trouble)(&data, &req.profile, report.clone())),
-                Ended::CouldNotStart(_) => Some((work.trouble)(&data, &req.profile, None)),
-                _ => None,
-            })
-            .flatten();
-            let facts = guarded(|| (work.facts)(&data));
+            let (at, profile, end) = (next_read(), req.profile.clone(), how.clone());
             on_window(move |l| {
+                // A read from before the end does not know of it.
+                is_newest(&l.read, at);
                 l.playing.set(false);
-                l.change(|s| {
-                    if let Some(facts) = facts {
-                        s.set_facts(facts);
-                    }
-                    s.ended(&req.profile, how, known);
-                });
+                l.change(|s| s.ended(&profile, end));
                 l.to_front();
                 l.open_pads();
             });
+            // The window does not wait for these: the drive can be slow.
+            let report = match &how {
+                Ended::Crashed {
+                    report,
+                    reached_menu: false,
+                } => Some(report.clone()),
+                Ended::CouldNotStart(_) => Some(None),
+                _ => None,
+            };
+            if let Some(report) = report {
+                let found = guarded(|| (work.trouble)(&data, &req.profile, report));
+                on_window(move |l| l.change(|s| s.files_checked(&req.profile, &how, found)));
+            }
+            read_facts(work, &data);
         });
     }
 
@@ -872,6 +882,33 @@ fn mods_failure(job: &mods::Job) -> Option<mods::Did> {
         }),
         Job::StopImport => return None,
     })
+}
+
+/// The reads of the disk are numbered as they begin, and so are the changes to it as they end: one
+/// that took long never hides what came after it began.
+static READS_BEGUN: AtomicU64 = AtomicU64::new(0);
+
+fn next_read() -> u64 {
+    READS_BEGUN.fetch_add(1, Relaxed) + 1
+}
+
+/// Whether nothing newer is shown yet. Then this is the newest.
+fn is_newest(shown: &Cell<u64>, at: u64) -> bool {
+    let newest = at > shown.get();
+    shown.set(at.max(shown.get()));
+    newest
+}
+
+/// Reads the facts, and shows them when that is done.
+fn read_facts(work: Work, data: &Path) {
+    let at = next_read();
+    if let Some(facts) = guarded(|| (work.facts)(data)) {
+        on_window(move |l| {
+            if is_newest(&l.read, at) {
+                l.change(|s| s.set_facts(facts));
+            }
+        });
+    }
 }
 
 fn play_until_it_ends(mut play: impl FnMut() -> Ended) -> Ended {
@@ -981,6 +1018,7 @@ mod tests {
             pad_timer: Timer::default(),
             since: Instant::now(),
             tidying: RefCell::new(None),
+            read: Cell::new(0),
         });
         LAUNCHER.set(Some(l.clone()));
         l.view.app.show().unwrap();
@@ -1042,12 +1080,14 @@ mod tests {
         l.input(|s| s.act(Act::Activate, Input::Pad));
         assert!(l.playing.get() && !open(&l));
         answer_of(&events, "play");
+        answer_of(&events, "its files");
         assert!(!l.playing.get() && open(&l));
         assert_eq!(l.state.borrow().dialog_view().title, "ZOMBIES CAN'T START");
         l.input(|s| s.act(Act::Back, Input::Pad));
         l.input(|s| s.act(Act::Activate, Input::Pad));
         assert!(l.playing.get(), "PLAY works again");
         answer_of(&events, "play again");
+        answer_of(&events, "its files again");
 
         // How the game ended is kept when what comes after it fails.
         let crashes = Work {
@@ -1062,6 +1102,10 @@ mod tests {
         answer_of(&events, "a crash");
         assert!(!l.playing.get() && open(&l));
         assert_eq!(l.state.borrow().dialog_view().title, "THE GAME CRASHED");
+        answer_of(&events, "a look at its files that broke off");
+        let to_do = l.state.borrow().home().preview.pairs;
+        let to_do = slint::Model::row_data(&to_do, 1).unwrap().value;
+        assert!(to_do.contains("could not be checked"), "{to_do}");
 
         let l = launcher(FAILS, d.path());
         l.input(|s| s.act(Act::Secondary, Input::Pad));
@@ -1112,6 +1156,7 @@ mod tests {
         answer_of(&events, "a game");
         assert!(!l.playing.get() && !l.state.borrow().dialog_view().open);
         assert_eq!(opened_and_closed(), (2, 1), "opened again");
+        answer_of(&events, "the facts after it");
         l.hear_pads();
         assert!(!l.playing.get(), "A is still held from the game");
         // In the background they are not listened to.
@@ -1143,6 +1188,172 @@ mod tests {
         assert_eq!(l.state.borrow().screen, Screen::Home, "held from before");
         setup_works_beside_the_window(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
+        the_window_does_not_wait_for_the_disk(&events, &d);
+    }
+
+    /// How far the made-up disk answers: a read with a higher number hangs.
+    static READS: AtomicUsize = AtomicUsize::new(0);
+
+    fn hangs(at: usize) {
+        while READS.load(Relaxed) < at {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// What became of the game or of a profile is shown at once, also when the drive is slow.
+    fn the_window_does_not_wait_for_the_disk(events: &Receiver<Event>, d: &tempfile::TempDir) {
+        let named = |names: &[&str]| -> Vec<Profile> {
+            let profile = |n: &&str| Profile {
+                name: n.to_string(),
+                ..Profile::default()
+            };
+            names.iter().map(profile).collect()
+        };
+        let crashes = Work {
+            play: |_| Ended::Crashed {
+                report: None,
+                reached_menu: false,
+            },
+            trouble: |_, _, _| {
+                hangs(1);
+                Trouble {
+                    damaged: vec!["System/Zombies.u".into()],
+                    ..Trouble::default()
+                }
+            },
+            facts: |_| {
+                hangs(2);
+                Facts {
+                    used: 2,
+                    ..Facts::default()
+                }
+            },
+            ..FAILS
+        };
+        let l = launcher(crashes, d.path());
+        let mut f = l.state.borrow().facts().clone();
+        f.trouble = None;
+        l.state.replace(State::new(f));
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        answer_of(events, "the end of the game, with a disk that hangs");
+        assert!(!l.playing.get() && l.view.app.window().is_visible());
+        assert_eq!(l.state.borrow().dialog_view().title, "THE GAME CRASHED");
+        let happened = |l: &Launcher| {
+            let pairs = l.state.borrow().home().preview.pairs;
+            slint::Model::iter(&pairs)
+                .map(|p| p.value.to_string() + " ")
+                .collect::<String>()
+        };
+        let said = happened(&l);
+        assert!(said.contains("Looking at its mod files"), "{said}");
+        assert!(!said.contains("as they were copied"), "not known: {said}");
+        READS.store(1, Relaxed);
+        answer_of(events, "what is known of its files");
+        assert!(happened(&l).contains("Zombies.u is missing"));
+        assert_eq!(l.state.borrow().facts().used, 0);
+        READS.store(2, Relaxed);
+        answer_of(events, "the facts");
+        assert_eq!(l.state.borrow().facts().used, 2);
+
+        // A rename and an import.
+        let changes = Work {
+            facts: |_| {
+                hangs(3);
+                let profile = |n: &str| Profile {
+                    name: n.into(),
+                    plans: 7,
+                    ..Profile::default()
+                };
+                Facts {
+                    set_up: true,
+                    profiles: [VANILLA, "Merc2", "Undead"].map(profile).into(),
+                    ..Facts::default()
+                }
+            },
+            mods: |_, job, tell| match job {
+                mods::Job::Rename { to, .. } => tell(mods::Did::Renamed(Ok(to))),
+                mods::Job::Look(_) => tell(mods::Did::Looked(Ok((
+                    rs3_launch::launcher::profiles::PackLook {
+                        mods: vec![rs3_launch::launcher::profiles::PackMod {
+                            name: "Merc2".into(),
+                            layers: vec!["merc2".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    None,
+                )))),
+                mods::Job::AskSystem { .. } => {
+                    tell(mods::Did::Picked(Picked::Folder("/pack".into())))
+                }
+                mods::Job::Import { .. } => tell(mods::Did::Imported(Ok(
+                    rs3_launch::modimport::ImportReport {
+                        profiles: vec!["Merc2".into()],
+                        ..Default::default()
+                    },
+                ))),
+                job => panic!("{job:?}"),
+            },
+            ..FAILS
+        };
+        let l = launcher(changes, d.path());
+        l.state.replace(State::new(Facts {
+            set_up: true,
+            vanilla_ready: true,
+            profiles: named(&[VANILLA, "Zombies"]),
+            last_profile: Some("Zombies".into()),
+            ..Facts::default()
+        }));
+        l.listen();
+        let act = |acts: &[Act]| {
+            for a in acts {
+                l.input(|s| s.act(*a, Input::Keys));
+            }
+        };
+        let names = || -> Vec<String> {
+            let s = l.state.borrow();
+            s.facts().profiles.iter().map(|p| p.name.clone()).collect()
+        };
+        act(&[Act::Tab(1), Act::Secondary]);
+        l.input(|s| {
+            s.typed("Undead");
+            s.act(Act::Done, Input::Keys)
+        });
+        assert!(l.state.borrow().waits_for().is_some());
+        answer_of(events, "a rename, with a disk that hangs");
+        assert_eq!(l.state.borrow().waits_for(), None);
+        assert_eq!(names(), [VANILLA, "Undead"]);
+        assert_eq!(l.state.borrow().mods_view().detail.heading, "Undead");
+        act(&[Act::NextArea, Act::Activate]);
+        answer_of(events, "the folder");
+        answer_of(events, "the look");
+        act(&[Act::Activate]);
+        answer_of(events, "an import, with a disk that hangs");
+        assert_eq!(l.state.borrow().waits_for(), None);
+        let heading = l.state.borrow().mods_view().detail.heading;
+        assert_eq!(heading, "1 mod profile made");
+        act(&[Act::Activate]);
+        let v = l.state.borrow().mods_view().detail;
+        assert_eq!(v.heading, "Merc2", "SHOW IN THE LIST knows it");
+        assert_eq!(v.text, "Reading the profile...", "and nothing more yet");
+        READS.store(3, Relaxed);
+        // The first of these reads began before the import ended: it must not take Merc2 away.
+        for _ in 0..2 {
+            answer_of(events, "the facts");
+        }
+        assert_eq!(names(), [VANILLA, "Merc2", "Undead"]);
+        assert_eq!(l.state.borrow().mods_view().detail.heading, "Merc2");
+        assert!(!l.state.borrow().facts().unread);
+    }
+
+    /// A read of the disk that is older than what is shown changes nothing.
+    #[test]
+    fn an_older_read_is_not_shown() {
+        let shown = Cell::new(0);
+        let (old, new) = (next_read(), next_read());
+        assert!(is_newest(&shown, new));
+        assert!(!is_newest(&shown, old));
+        assert!(is_newest(&shown, next_read()));
     }
 
     /// Set to end the made-up tidying.
@@ -1414,6 +1625,7 @@ mod tests {
             answer_of(events, "the end of the import");
             let v = l.state.borrow().mods_view().detail;
             assert_eq!(v.heading, "The import was stopped");
+            answer_of(events, "the facts after it");
             act(&l, &[Act::Back]);
         }
         let l = new(FAILS, false);

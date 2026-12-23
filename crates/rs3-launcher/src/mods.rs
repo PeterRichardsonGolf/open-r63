@@ -13,7 +13,7 @@ use rs3_launch::settings;
 use rs3_launch::setup::run::{Amount, SetupError};
 use rs3_launch::setup::size_text;
 
-use crate::facts::{Facts, Profile, Source, layer_title};
+use crate::facts::{Facts, Profile, Source, VANILLA, layer_title};
 use crate::folder_pick::{FolderList, Listing, Picked, SHOWN};
 use crate::osk::TextAsk;
 use crate::page::{Lie, Out, column, pairs, round, row, sheet};
@@ -211,6 +211,8 @@ pub struct Mods {
     stale: bool,
     /// What is being done to the profiles, and what the player reads when it is done.
     doing: Option<(&'static str, String)>,
+    /// The job of that.
+    changing: Option<Job>,
     /// Said in the help box until something else is selected.
     note: Option<String>,
     /// Goes up with each step of an import, so that an answer that comes too late is known. A
@@ -228,6 +230,7 @@ impl Mods {
 
     /// A change of a profile: what is being done, and what the player reads when it is.
     fn change(&mut self, what: &'static str, said: String, job: Job) {
+        self.changing = Some(job.clone());
         self.doing = Some((what, said));
         self.out.effects.push(Effect::Mods(self.turn, job));
     }
@@ -1240,6 +1243,53 @@ impl Mods {
             Did::Listed(l) => self.folders.listed(l),
         }
         self.settle(f);
+    }
+
+    /// The facts with the names that are right after a change that went well. What is in the
+    /// profiles is still the old one, or not known.
+    pub(crate) fn after(&self, did: &Did, f: &Facts) -> Option<Facts> {
+        // The mark of the last run is the window's to know.
+        let mut f = Facts {
+            trouble: None,
+            ..f.clone()
+        };
+        let mut new: &[String] = &[];
+        match (did, &self.changing) {
+            (Did::Renamed(Ok(to)), Some(Job::Rename { from, .. })) => {
+                f.profiles.iter_mut().for_each(|p| {
+                    if p.name == *from {
+                        p.name.clone_from(to);
+                    }
+                });
+            }
+            (Did::Removed(Ok(_)), Some(Job::Remove { name, .. })) => {
+                f.profiles.retain(|p| p.name != *name);
+            }
+            (Did::Restored(Ok(name)), Some(Job::Restore(r))) => {
+                f.removed.retain(|now| !is_same(now, r));
+                new = std::slice::from_ref(name);
+            }
+            (Did::Deleted(Ok(())), Some(Job::DeleteNow(r))) => {
+                f.removed.retain(|now| !is_same(now, r));
+            }
+            (Did::Imported(Ok(r)), _) => new = &r.profiles,
+            (Did::Imported(Err(e)), _) => new = &e.made,
+            _ => return None,
+        }
+        for name in new {
+            // Also one with that name before is another one now.
+            f.profiles.retain(|p| p.name != *name);
+            f.profiles.push(Profile {
+                name: name.clone(),
+                ..Profile::default()
+            });
+            f.unread = true;
+        }
+        f.profiles.sort_by(|a, b| {
+            let key = |p: &Profile| (p.name != VANILLA, p.name.clone());
+            key(a).cmp(&key(b))
+        });
+        Some(f)
     }
 
     /// The profile gets the selection, but the focus stays where the player went meanwhile.

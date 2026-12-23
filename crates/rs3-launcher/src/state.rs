@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::facts::{Facts, Profile, Trouble, VANILLA};
+use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
 use crate::mods::{self, Mods};
 use crate::news::News;
 use crate::osk::{self, Does, Entry, Outcome, Place};
@@ -431,8 +431,12 @@ impl State {
         self.lie = lie;
     }
 
-    /// A part of the Mods page's work ended, or goes on. The facts are the new ones already.
+    /// A part of the Mods page's work ended, or goes on. What is in the profiles is read later: the
+    /// names are right at once.
     pub fn mods_did(&mut self, turn: u64, did: mods::Did) -> Vec<Effect> {
+        if let Some(names) = self.mods.after(&did, &self.facts) {
+            self.set_facts(names);
+        }
         self.mods.did(turn, did, &self.facts);
         self.after_mods()
     }
@@ -1068,9 +1072,9 @@ impl State {
 
     // ---- What became of it
 
-    /// The game ended (not to be started again): what the player sees of it. `trouble` is what is
-    /// known about the profile's files when it did not get to its menu.
-    pub fn ended(&mut self, profile: &str, how: Ended, trouble: Option<Trouble>) {
+    /// The game ended (not to be started again): what the player sees of it. When it did not get to
+    /// its menu, [`Self::files_checked`] comes after it.
+    pub fn ended(&mut self, profile: &str, how: Ended) {
         if let Some(i) = self.facts.profiles.iter().position(|p| p.name == profile) {
             self.select(i);
         }
@@ -1078,10 +1082,6 @@ impl State {
         self.dialog = None;
         self.entry = None;
         let title = self.profile().title().to_string();
-        let mut mark = |t: Trouble| {
-            self.trouble.retain(|(n, _)| n != profile);
-            self.trouble.push((profile.to_string(), t));
-        };
         match how {
             Ended::Quit | Ended::Restart => {
                 self.trouble.retain(|(n, _)| n != profile);
@@ -1091,13 +1091,14 @@ impl State {
                 report,
                 reached_menu,
             } => {
-                if reached_menu {
-                    self.trouble.retain(|(n, _)| n != profile);
-                } else {
-                    mark(Trouble {
+                self.trouble.retain(|(n, _)| n != profile);
+                if !reached_menu {
+                    let looks = Trouble {
                         report: report.clone(),
-                        ..trouble.unwrap_or_default()
-                    });
+                        looked: Looked::Now,
+                        ..Trouble::default()
+                    };
+                    self.trouble.push((profile.to_string(), looks));
                 }
                 let mut buttons = vec![Action::PlayAgain, Action::Close];
                 if report.is_some() {
@@ -1118,13 +1119,6 @@ impl State {
                 });
             }
             Ended::CouldNotStart(why) => {
-                // Without damaged files the reason lies elsewhere, and the profile is not marked.
-                if let Some(t) = trouble.filter(|t| !t.damaged.is_empty()) {
-                    mark(Trouble {
-                        why: Some(why.clone()),
-                        ..t
-                    });
-                }
                 self.dialog = Some(Dialog {
                     title: format!("{} CAN'T START", title.to_uppercase()),
                     text: why,
@@ -1134,6 +1128,36 @@ impl State {
                 });
             }
         }
+    }
+
+    /// The files of a profile were looked at, because the game `how` ended before its menu; `None`:
+    /// that broke off.
+    pub fn files_checked(&mut self, profile: &str, how: &Ended, found: Option<Trouble>) {
+        let marked = self.trouble.iter_mut().find(|(n, _)| n == profile);
+        match (how, marked) {
+            // Without damaged files the reason lies elsewhere, and the profile is not marked.
+            (Ended::CouldNotStart(why), marked) => {
+                let Some(t) = found.filter(|t| !t.damaged.is_empty()) else {
+                    return;
+                };
+                let why = Some(why.clone());
+                let t = Trouble { why, ..t };
+                match marked {
+                    Some((_, now)) => *now = t,
+                    None => self.trouble.push((profile.to_string(), t)),
+                }
+            }
+            (_, Some((_, now))) if now.looked == Looked::Now => {
+                let found = found.unwrap_or(Trouble {
+                    looked: Looked::Failed,
+                    ..Trouble::default()
+                });
+                let report = now.report.take();
+                *now = Trouble { report, ..found };
+            }
+            _ => {}
+        }
+        self.keep_spot();
     }
 
     /// Another game has the player's files.
@@ -1580,8 +1604,16 @@ impl State {
             } else {
                 (
                     format!("{title} stopped with an error before its main menu."),
-                    "Its mod files are as they were copied. Other profiles are not affected."
-                        .into(),
+                    match t.looked {
+                        Looked::Yes => {
+                            "Its mod files are as they were copied. Other profiles are not affected."
+                        }
+                        Looked::Now => "Looking at its mod files...",
+                        Looked::Failed => {
+                            "Its mod files could not be checked. Other profiles are not affected."
+                        }
+                    }
+                    .into(),
                 )
             }
         } else if f.folder_changed {
@@ -1834,7 +1866,12 @@ fn trouble_text(p: &Profile, t: &Trouble) -> (String, String) {
     let why = t.why.clone();
     (
         why.unwrap_or("The game stopped with an error before its main menu.".into()),
-        "Its mod files are as they were copied. The log may say more.".into(),
+        match t.looked {
+            Looked::Yes => "Its mod files are as they were copied. The log may say more.",
+            Looked::Now => "Looking at its mod files...",
+            Looked::Failed => "Its mod files could not be checked. The log may say more.",
+        }
+        .into(),
     )
 }
 
@@ -2254,11 +2291,10 @@ mod tests {
             damaged: vec!["System/IronWrath.u".into()],
             ..Trouble::default()
         };
-        s.ended(
-            "Iron Wrath",
-            crashed(false, Some("/s/crash.txt")),
-            Some(bad),
-        );
+        let crash = crashed(false, Some("/s/crash.txt"));
+        s.ended("Iron Wrath", crash.clone());
+        assert_eq!(labels(&s.home().preview.buttons), ["SHOW THE LOG"]);
+        s.files_checked("Iron Wrath", &crash, Some(bad));
         let d = s.dialog_view();
         assert_eq!(d.title, "THE GAME CRASHED");
         assert!(d.text.starts_with("Iron Wrath"));
@@ -2311,7 +2347,7 @@ mod tests {
     #[test]
     fn a_crash_after_the_menu_marks_nothing() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", crashed(true, None), None);
+        s.ended("Zombies", crashed(true, None));
         assert_eq!(selected(&s), "Zombies");
         assert_eq!(labels(&s.dialog_view().buttons), ["PLAY AGAIN", "CLOSE"]);
         assert_eq!(s.home().preview.status, "");
@@ -2320,9 +2356,9 @@ mod tests {
             s.act(Act::Activate, Input::Pad),
             [Effect::Play("Zombies".into())]
         );
-        s.ended("Zombies", crashed(false, None), None);
+        s.ended("Zombies", crashed(false, None));
         assert_eq!(s.home().preview.status, "WON'T START");
-        s.ended("Zombies", Ended::Quit, None);
+        s.ended("Zombies", Ended::Quit);
         assert_eq!(s.home().preview.status, "", "it played since");
         assert!(!s.dialog_view().open);
     }
@@ -2330,9 +2366,9 @@ mod tests {
     #[test]
     fn a_crash_after_the_menu_takes_the_mark_of_an_earlier_one() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", crashed(false, None), None);
+        s.ended("Zombies", crashed(false, None));
         assert_eq!(s.home().preview.status, "WON'T START");
-        s.ended("Zombies", crashed(true, None), None);
+        s.ended("Zombies", crashed(true, None));
         assert_eq!(s.home().preview.status, "", "it got to its menu since");
         assert_eq!(s.dialog_view().title, "THE GAME CRASHED");
     }
@@ -2340,19 +2376,34 @@ mod tests {
     #[test]
     fn a_game_that_never_started_says_why() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", Ended::AlreadyRunning, None);
+        s.ended("Zombies", Ended::AlreadyRunning);
         assert_eq!(s.dialog_view().title, "THE GAME IS ALREADY RUNNING");
-        s.ended(
-            "Zombies",
-            Ended::CouldNotStart("No program.".into()),
-            Some(Trouble::default()),
-        );
+        let how = Ended::CouldNotStart("No program.".into());
+        s.ended("Zombies", how.clone());
+        s.files_checked("Zombies", &how, Some(Trouble::default()));
         let d = s.dialog_view();
         assert_eq!(
             (d.title.as_str(), d.text.as_str()),
             ("ZOMBIES CAN'T START", "No program.")
         );
         assert_eq!(s.home().preview.status, "", "its files are fine");
+        let bad = Trouble {
+            damaged: vec!["System/Zombies.u".into()],
+            ..Trouble::default()
+        };
+        s.files_checked("Zombies", &how, Some(bad));
+        assert_eq!(labels(&s.home().preview.buttons), ["REPAIR"]);
+    }
+
+    /// The player went on before the files were looked at.
+    #[test]
+    fn a_late_look_at_the_files_does_not_mark_a_profile_that_played() {
+        let mut s = home(facts(&THREE));
+        let crash = crashed(false, None);
+        s.ended("Zombies", crash.clone());
+        s.ended("Zombies", Ended::Quit);
+        s.files_checked("Zombies", &crash, Some(Trouble::default()));
+        assert_eq!(s.home().preview.status, "");
     }
 
     #[test]

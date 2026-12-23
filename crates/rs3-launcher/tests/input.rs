@@ -724,7 +724,7 @@ fn a_pad_that_the_game_cannot_use_is_told_once() {
     assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
     let play = [Effect::Play("Iron Wrath".into())];
     assert_eq!(d.press(Btn::South), play, "it is known now");
-    d.state.ended("Iron Wrath", Ended::Quit, None);
+    d.state.ended("Iron Wrath", Ended::Quit);
     assert_eq!(d.press(Btn::South), play, "after a game too");
 
     // PLAY ANYWAY

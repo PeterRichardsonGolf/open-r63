@@ -84,6 +84,18 @@ pub struct Trouble {
     pub report: Option<PathBuf>,
     /// A repair found that the source does not have the files any more.
     pub source_gone: bool,
+    /// Whether its files were looked at.
+    pub looked: Looked,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Looked {
+    #[default]
+    Yes,
+    /// That goes on.
+    Now,
+    /// It broke off.
+    Failed,
 }
 
 /// A release newer than the running program.
@@ -265,6 +277,7 @@ pub fn trouble(data: &Path, name: &str, report: Option<PathBuf>) -> Trouble {
         damaged: profiles::damaged(data, name),
         report: report.filter(|r| r.is_file()),
         source_gone: false,
+        looked: Looked::Yes,
     }
 }
 

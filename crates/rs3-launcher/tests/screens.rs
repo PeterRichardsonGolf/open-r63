@@ -257,16 +257,16 @@ fn state(name: &str) -> State {
             s.input = Input::Pad;
         }
         "error-repair-source-gone" => s.repaired("Iron Wrath", f, Err(RepairError::SourceGone)),
-        "crashed" => s.ended(name_of, crash, None),
+        "crashed" => s.ended(name_of, crash),
         "already-running" => {
             // The pads are the game's while it runs.
             s.pad_unplugged();
-            s.ended(name_of, Ended::AlreadyRunning, None);
+            s.ended(name_of, Ended::AlreadyRunning);
         }
         "could-not-start" => {
             let why = "The program that runs the game is missing: /opt/open-r63/rs3. Unpack the \
                        whole download again.";
-            s.ended(name_of, Ended::CouldNotStart(why.into()), None);
+            s.ended(name_of, Ended::CouldNotStart(why.into()));
         }
         "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
         "pad-not-in-game" | "pad-not-in-game-shapes" => {
