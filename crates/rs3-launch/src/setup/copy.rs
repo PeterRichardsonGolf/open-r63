@@ -235,6 +235,49 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         })
 }
 
+/// Writes a new file whole, and never over one that is there: whoever finds the file finds all of
+/// it, also after a power cut. Returns whether it wrote.
+pub(crate) fn write_new_whole(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.writing"));
+    std::fs::File::create(&part)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+    let wrote = publish(&part, path)?;
+    if let Some(dir) = path.parent() {
+        sync_names(dir);
+    }
+    Ok(wrote)
+}
+
+/// The drive has all of these files, which are under `dir`, before anything is written that counts
+/// on them. One request for all of them where there is such a thing.
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_files(dir: &Path, _: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let dir = std::fs::File::open(dir)?;
+    // SAFETY: the descriptor is open until the end of the function.
+    match unsafe { libc::syncfs(dir.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sync_files(_: &Path, mut files: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    files.try_for_each(|f| std::fs::File::options().write(true).open(f)?.sync_all())
+}
+
+/// The same for the names in a folder, where that can be asked for.
+pub(crate) fn sync_names(dir: &Path) {
+    if cfg!(unix) {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+}
+
 /// What one or more copies did. Paths are the destination files.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CopyReport {
@@ -355,6 +398,7 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
     };
     let copied = std::fs::File::open(part)
         .and_then(|mut p| io::copy(&mut p, &mut f))
+        .and_then(|_| f.sync_all())
         .and_then(|_| check_copy(dst, &FileId::read(part)?));
     match copied {
         Ok(()) => Ok(true),

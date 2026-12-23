@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use rs3_launch::devenv::NotChosen;
 use rs3_launch::setup::check::{CheckError, check_game};
 use rs3_launch::setup::copy::free_space;
 use rs3_launch::setup::run::{
@@ -14,7 +15,7 @@ use rs3_launch::setup::steam::{find_installs, steam_roots};
 use rs3_launch::setup::stocklist::StockList;
 
 use crate::folder_pick::{self, Picked};
-use crate::setup_flow::{Copied, Did, Found, Job, library_name};
+use crate::setup_flow::{Copied, Did, Found, Job, NoFolder, library_name};
 use crate::single::{self, First};
 
 /// How often the window hears of the copy.
@@ -198,10 +199,11 @@ fn data_folder_in(dir: &Path) -> PathBuf {
 /// remember it. When that fails nothing new is left behind.
 pub fn use_data(
     dir: &Path,
-    choose: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Result<(PathBuf, First), String> {
+    choose: impl FnOnce(&Path) -> Result<(), NotChosen>,
+) -> Result<(PathBuf, First), NoFolder> {
     let data = data_folder_in(dir);
-    outside_games(&data)?;
+    let picked = |why: String| NoFolder::Picked(data.clone(), why);
+    outside_games(&data).map_err(picked)?;
     let files = single::FILES.map(|f| data.join(f));
     let parents = data.ancestors().map(Path::to_path_buf);
     let new: Vec<PathBuf> = files
@@ -209,11 +211,16 @@ pub fn use_data(
         .chain(parents)
         .filter(|p| !p.exists())
         .collect();
-    let used = can_write(&data).and_then(|()| {
-        let first = single::claim(&data).ok_or("Another Open-R63 launcher uses this folder.")?;
-        choose(&data).map_err(|e| e.to_string())?;
+    let used = (|| {
+        can_write(&data).map_err(picked)?;
+        let first = single::claim(&data)
+            .ok_or_else(|| picked("Another Open-R63 launcher uses this folder.".into()))?;
+        choose(&data).map_err(|e| match e.settings {
+            Some(settings) => NoFolder::Settings(settings, e.error.to_string()),
+            None => picked(e.error.to_string()),
+        })?;
         Ok(first)
-    });
+    })();
     match used {
         Ok(first) => Ok((data, first)),
         Err(e) => {

@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use crate::launcher::profiles::SourceRecord;
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
-use crate::setup::copy::{Meter, check_copy, write_whole};
+use crate::setup::copy::{
+    CopyReport, Meter, check_copy, child_ci, copy_missing, sync_files, sync_names, write_whole,
+};
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
@@ -32,6 +34,8 @@ pub struct ImportReport {
     pub kept_profiles: Vec<String>,
     /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
     pub bytes_copied: u64,
+    /// The saves and key binds that the new profiles got.
+    pub saves: CopyReport,
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -91,6 +95,31 @@ pub struct ImportPlan {
     pub vanilla_dropped: usize,
     /// See [`ImportReport::changed_ini`].
     pub changed_ini: Vec<PathBuf>,
+    /// The `Save/` folders that a new profile gets its saves and key binds from, the first one
+    /// first: that of the folder the mods are in.
+    pub saves: Vec<PathBuf>,
+    /// The layer `ect` and its profile are from a folder of their own.
+    pub(crate) with_ect: bool,
+}
+
+impl ImportPlan {
+    /// The [`ImportPlan::saves`] for a profile of the plan. They are not the ones of ECT's own.
+    pub(crate) fn saves_of(&self, p: &ModProfile) -> &[PathBuf] {
+        if self.with_ect && p.layers == ["ect"] { &[] } else { &self.saves }
+    }
+}
+
+/// Copies what is missing in the profile's overlay from a `Save/` folder.
+pub(crate) fn copy_save(
+    from: &Path,
+    overlay: &Path,
+    data: &Path,
+    meter: &mut Meter<'_>,
+) -> Result<CopyReport, String> {
+    let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
+    copy_missing(from, &to, data)
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
 
 /// The profile of the pack's `SupplyDrop.mod`: blueq's guide calls the pack "the Overhaul
@@ -585,7 +614,8 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
             made_by_setup: false,
         });
     }
-    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini })
+    let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
+    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some() })
 }
 
 /// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
@@ -645,7 +675,9 @@ fn copy_layer_with<'a>(
             copy(meter, &f.src, &dst).map_err(|e| io(&f.src, e))?;
             check_copy(&dst, id).map_err(|e| io(&f.src, e))?;
         }
-        Ok(())
+        sync_files(&tmp, layer.files.iter().map(|f| tmp.join(&f.rel)))
+            .inspect_err(|e| meter.write_failed(e))
+            .map_err(|e| io(&tmp, e))
     })();
     if let Err(e) = filled {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -685,7 +717,9 @@ fn copy_layer_with<'a>(
     record
         .write(mods_dir, &layer.name)
         .inspect_err(|e| meter.write_failed(e))
-        .map_err(|e| io(&record_file, e))
+        .map_err(|e| io(&record_file, e))?;
+    sync_names(mods_dir);
+    Ok(())
 }
 
 /// Makes the folder and those above it; `meter` hears of a full drive.
@@ -737,8 +771,9 @@ pub fn import_plan(
 }
 
 /// [`import_plan`], copying with `meter`, which can stop it. A profile is written as soon as its
-/// layers are there, so what is finished when the copy stops is whole. `made` hears of each new
-/// profile once its file is there.
+/// layers and, for a new one, its saves and key binds are there. So a profile that exists is whole,
+/// whenever the copy ends: one without key binds would get vanilla's when it is played. `made` hears
+/// of each new profile once its file is there.
 pub(crate) fn import_metered(
     plan: ImportPlan,
     data: &Path,
@@ -751,13 +786,19 @@ pub(crate) fn import_metered(
     make_dir(&mods_dir, meter)?;
     let existing = ModProfile::list(data);
     let mut kept_profiles = Vec::new();
+    let mut saves = CopyReport::default();
     let mut write = |p: &ModProfile, meter: &mut Meter<'_>| -> Result<(), String> {
+        // Names in any case: Windows and macOS file systems ignore it.
+        let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
+        if !there {
+            for from in plan.saves_of(p) {
+                saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
+            }
+        }
         let mut failed = |e: std::io::Error| {
             meter.write_failed(&e);
             format!("profile {}: {e}", p.name)
         };
-        // Names in any case: Windows and macOS file systems ignore it.
-        let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
         if there && !replace_profile(&p.name) {
             kept_profiles.push(p.name.clone());
         } else if there {
@@ -801,6 +842,7 @@ pub(crate) fn import_metered(
         kept,
         kept_profiles,
         bytes_copied,
+        saves,
     })
 }
 
@@ -858,6 +900,30 @@ mod tests {
         assert_eq!(fs::read_to_string(base.join("system/vanilla.INI")).unwrap(), "override");
         assert!(!base.join("sounds").exists(), "an identical copy of a vanilla file is left out");
         assert!(!base.join("Save/Profiles").exists() && !base.join("Song-Tool").exists());
+    }
+
+    #[test]
+    fn a_new_profile_gets_the_packs_saves_and_one_that_is_there_keeps_its_own() {
+        let (pack, game, data, ect) = (tmp("sv-pack"), game_dir("sv-game"), tmp("sv-data"), tmp("sv-ect"));
+        put(&pack, "System/Core.u", "core");
+        for name in ["Merc", "Zombies"] {
+            put(&pack, &format!("Mods/{name}.mod"), &format!("m_szKeyword={name}\n"));
+            put(&pack, &format!("Mods/{name}/System/{name}.u"), name);
+        }
+        put(&pack, "Save/Profiles/user.ini", "the pack's");
+        put(&ect, "StandaloneFiles/VanillaVersion/Textures/ECT_Main.utx", "e");
+        put(&data, "mod-profiles/merc.json", r#"{"name": "merc", "mod_keyword": "X", "layers": []}"#);
+        put(&data, "overlay/Save/Profiles/user.ini", "vanilla's");
+        let r = import_pack(&pack, &game, &data, Some(&ect)).unwrap();
+        assert_eq!(r.profiles, ["merc", "zombies", "ect"]);
+        assert_eq!(r.saves.copied, [data.join("overlays/zombies/Save/Profiles/user.ini")]);
+        let binds = |name: &str| {
+            let r = ModProfile::load(&data, name).unwrap().resolve(&data).unwrap();
+            fs::read_to_string(r.overlay.join("Save/Profiles/user.ini")).unwrap()
+        };
+        assert_eq!(binds("zombies"), "the pack's");
+        assert_eq!(binds("merc"), "vanilla's", "it was there");
+        assert_eq!(binds("ect"), "vanilla's", "its files are not the pack's");
     }
 
     #[test]

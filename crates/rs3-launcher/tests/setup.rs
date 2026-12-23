@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use rs3_launch::devenv::{choose_data_dir_from, chosen_data_dir};
 use rs3_launch::setup::check::CheckError;
+use rs3_launch::setup::run::SetupError;
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
 use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::Picked;
-use rs3_launcher::setup_flow::{Did, Job, Stage};
+use rs3_launcher::setup_flow::{Did, Job, NoFolder, Stage};
 use rs3_launcher::setup_work::{Worker, use_data};
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui;
@@ -819,6 +820,36 @@ fn a_data_folder_that_cannot_be_written() {
         assert!(SetupState::load(&other).is_some());
         assert_eq!(std::fs::read(p.root.join("rs3")).unwrap(), b"a file");
     });
+    // The page names the folder that is in the way.
+    both(|mut p| {
+        put(&p.root, "rs3", b"a file");
+        p.start();
+        p.act(Act::Activate);
+        let folder = |p: &Player| p.view().pairs.row_data(0).unwrap().value.to_string();
+        assert!(folder(&p).ends_with("rs3"), "{}", folder(&p));
+        let other = p.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        put(&p.root, "config", b"");
+        p.pick(&other);
+        assert_eq!(p.stage(), Stage::NoData);
+        assert!(
+            p.view().lead.contains("settings folder"),
+            "{}",
+            p.view().lead
+        );
+        assert!(folder(&p).contains("config"), "{}", folder(&p));
+        // The picked one itself cannot be used: it is in the game.
+        let inside = p.game.join("mine");
+        std::fs::create_dir_all(&inside).unwrap();
+        p.pick(&inside);
+        assert_eq!(p.stage(), Stage::NoData);
+        assert!(
+            p.view().lead.contains("folder you picked"),
+            "{}",
+            p.view().lead
+        );
+        assert!(folder(&p).contains("mine"), "{}", folder(&p));
+    });
     both(|mut p| {
         put(&p.root, "rs3", b"a file");
         p.start();
@@ -841,7 +872,8 @@ fn a_choice_that_fails_leaves_nothing_behind() {
     let before = tree(&p.root);
     let choose = |dir: &Path| use_data(dir, |d| choose_data_dir_from(d, p.env())).map(drop);
     for dir in [&big, &empty, &big.join("not/yet")] {
-        assert!(choose(dir).is_err());
+        let e = choose(dir).unwrap_err();
+        assert!(matches!(&e, NoFolder::Settings(at, _) if at.starts_with(p.root.join("config"))));
         assert_eq!(tree(&p.root), before);
         assert!(!big.join("Open-R63").exists() && !big.join("not").exists());
         assert!(empty.is_dir(), "it was the player's");
@@ -866,6 +898,9 @@ fn no_game_folder_and_no_pack_gets_the_players_data() {
             let e = use_data(&dir, |d| choose_data_dir_from(d, p.env()))
                 .map(drop)
                 .unwrap_err();
+            let NoFolder::Picked(_, e) = e else {
+                panic!("{e:?}")
+            };
             assert!(e.contains("inside a game folder"), "{e}");
             assert!(
                 !e.contains("RS3_DATA_DIR"),
@@ -1318,6 +1353,29 @@ fn a_profile_is_ticked_when_all_of_it_is_copied() {
             "Shared by all profiles"
         ]
     );
+}
+
+#[test]
+fn a_refresh_that_is_half_done_is_not_said_to_have_changed_nothing() {
+    for half_refreshed in [false, true] {
+        let mut d = setup_state("setup-modded", Input::Pad);
+        d.act(Act::Activate);
+        d.did(Did::Copied(Err(SetupError {
+            text: "a file is in use".into(),
+            half_refreshed,
+            ..SetupError::default()
+        })));
+        let v = d.state.setup().view();
+        assert_eq!(
+            v.box_text.contains("half done"),
+            half_refreshed,
+            "{}",
+            v.box_text
+        );
+        if half_refreshed {
+            assert!(!v.box_text.contains("changed nothing"), "{}", v.box_text);
+        }
+    }
 }
 
 #[test]

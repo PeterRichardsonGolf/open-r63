@@ -24,7 +24,7 @@ use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
 use crate::folder_pick::{Listing, Picked};
 use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
-use crate::setup_flow::{Did, Job, PageAt, Stage};
+use crate::setup_flow::{Did, Job, NoFolder, PageAt, Stage};
 use crate::setup_work::{self, Worker};
 use crate::single::First;
 use crate::state::{Effect, Input, State};
@@ -307,9 +307,13 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         launcher.state.borrow().facts().game_dir.clone(),
     );
     slint::Timer::single_shot(Duration::ZERO, move || {
-        on_window(|l| {
+        let (tidying, tidied) = std::sync::mpsc::channel::<()>();
+        on_window(move |l| {
             let data = l.data.borrow().clone();
-            let tidy = std::thread::spawn(move || profiles::purge_old(&data, SystemTime::now()));
+            let tidy = std::thread::spawn(move || {
+                let _until_done = tidying;
+                profiles::purge_old(&data, SystemTime::now());
+            });
             l.tidying.replace(Some(tidy));
             l.open_pads();
         });
@@ -319,6 +323,9 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
             }
         });
         std::thread::spawn(move || {
+            // It also finishes what was cut short, and until then profiles may seem damaged. Nothing is
+            // sent: this waits for the end of the thread.
+            let _ = tidied.recv();
             let facts = Facts::load(&data);
             on_window(|l| l.change(|s| s.set_facts(facts)));
         });
@@ -432,7 +439,7 @@ impl Launcher {
             Job::UseData(dir) => {
                 std::thread::spawn(move || {
                     let used = guarded(|| setup_work::use_data(&dir, choose_data_dir))
-                        .unwrap_or_else(|| Err(FAULT.into()));
+                        .unwrap_or_else(|| Err(NoFolder::Present(FAULT.into())));
                     let facts = used.as_ref().ok().map(|(data, _)| Facts::load(data));
                     on_window(move |l| {
                         let used = used.map(|(data, first)| l.use_data(data, first));

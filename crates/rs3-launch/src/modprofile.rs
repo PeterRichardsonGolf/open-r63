@@ -90,7 +90,6 @@ impl ModProfile {
     /// Writes the profile only when no file of that name exists yet (created exclusively, so
     /// another profile's file is never replaced). Returns whether it wrote.
     pub fn save_new(&self, data: &Path) -> std::io::Result<bool> {
-        use std::io::Write;
         valid_name(&self.name)
             .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
@@ -99,17 +98,7 @@ impl ModProfile {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        if let Err(e) = f.write_all(text.as_bytes()) {
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            return Err(e);
-        }
-        Ok(true)
+        crate::setup::copy::write_new_whole(&path, text.as_bytes())
     }
 
     pub fn list(data: &Path) -> Vec<String> {

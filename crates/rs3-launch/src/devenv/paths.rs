@@ -38,8 +38,16 @@ fn is_set_by_hand(env: impl Fn(&str) -> Option<OsString>) -> bool {
 
 /// From now on the data folder is `dir`, for the launcher and for `rs3`. What is in the old one
 /// stays there. `RS3_DATA_DIR` has the last word, so with it this is refused.
-pub fn choose_data_dir(dir: &Path) -> io::Result<()> {
+pub fn choose_data_dir(dir: &Path) -> Result<(), NotChosen> {
     choose_data_dir_from(dir, |k| std::env::var_os(k))
+}
+
+/// Why another data folder could not be chosen.
+#[derive(Debug)]
+pub struct NotChosen {
+    /// The folder of settings that the choice is kept in, when that is what could not be written.
+    pub settings: Option<PathBuf>,
+    pub error: io::Error,
 }
 
 /// Whether [`choose_data_dir`] can be used.
@@ -49,15 +57,18 @@ pub fn can_choose_data_dir() -> bool {
 }
 
 /// [`choose_data_dir`] of an environment.
-pub fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<()> {
+pub fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) -> Result<(), NotChosen> {
+    let no = |why: &str| NotChosen { settings: None, error: io::Error::other(why) };
     if is_set_by_hand(&env) {
-        return Err(io::Error::other("RS3_DATA_DIR names the folder"));
+        return Err(no("RS3_DATA_DIR names the folder"));
     }
     let name = dir.to_str().filter(|n| dir.is_absolute() && !n.contains('\n'));
-    let name = name.ok_or_else(|| io::Error::other("the folder's name cannot be written down"))?;
-    let file = choice_file(&env).ok_or_else(|| io::Error::other("there is no home folder to write it down in"))?;
-    std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
-    crate::setup::copy::write_whole(&file, name.as_bytes())
+    let name = name.ok_or_else(|| no("the folder's name cannot be written down"))?;
+    let file = choice_file(&env).ok_or_else(|| no("there is no home folder to write it down in"))?;
+    let folder = file.parent().unwrap_or(&file);
+    std::fs::create_dir_all(folder)
+        .and_then(|()| crate::setup::copy::write_whole(&file, name.as_bytes()))
+        .map_err(|error| NotChosen { settings: Some(folder.to_path_buf()), error })
 }
 
 /// The data folder of an environment, without what the player chose.

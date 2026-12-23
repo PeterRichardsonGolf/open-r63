@@ -30,11 +30,12 @@ use serde::{Deserialize, Serialize};
 
 use super::GameLock;
 use crate::modimport::{
-    ImportPlan, ImportReport, PlannedLayer, import_plan, layer_dir, restore_interrupted,
+    ImportPlan, ImportReport, PlannedLayer, copy_save, import_plan, layer_dir, restore_interrupted,
 };
 use crate::modprofile::{ModProfile, valid_name};
 use crate::setup::copy::{
-    FileId, Meter, Progress, check_copy, child_ci, copy_missing, same_bytes, write_whole,
+    CopyReport, FileId, Meter, Progress, check_copy, child_ci, copy_missing, same_bytes,
+    write_whole,
 };
 use crate::setup::run::{STEAM_PREFIX, layers_named};
 use crate::setup::state::{SetupState, strip_verbatim};
@@ -129,10 +130,16 @@ pub(crate) fn begin(data: &Path) -> Result<GameLock, String> {
 /// error when the files of mod profiles are still half changed.
 pub fn finish_interrupted(data: &Path) -> Result<(), String> {
     settle(data);
-    if exists(&data.join(REFRESHING)) {
+    if is_half_refreshed(data) {
         return Err(HALF_REFRESHED.into());
     }
     Ok(())
+}
+
+/// The files of mod profiles are half changed: the next start, or the next change of the profiles,
+/// finishes it.
+pub(crate) fn is_half_refreshed(data: &Path) -> bool {
+    exists(&data.join(REFRESHING))
 }
 
 const HALF_REFRESHED: &str = "An update of the mod files was cut short and cannot be finished yet. \
@@ -1634,7 +1641,8 @@ pub fn newer_in(data: &Path, plan: &ImportPlan) -> Result<Vec<String>, String> {
 /// No layer or profile that is there is changed: a layer with the pack's files is used as it is
 /// (and [`repair`] looks for its source in this pack from now on), and one with other files gets
 /// a second one beside it. In the report, `layers` and `profiles` are the ones made, `kept` and
-/// `kept_profiles` the ones that were there.
+/// `kept_profiles` the ones that were there. A new profile gets the saves and key binds of the
+/// pack before its file is written; one that replaces another gets those of the old one.
 pub fn import_choosing(
     mut plan: ImportPlan,
     data: &Path,
@@ -1647,11 +1655,13 @@ pub fn import_choosing(
     }
     let Found { records, profiles } = find(data, &plan)?;
 
-    // The profiles to make, each with whether it replaces the one of its name.
-    let mut make: Vec<(ModProfile, bool)> = Vec::new();
+    // The profiles to make: each with the folders of its saves, or `None` when it replaces the one
+    // of its name.
+    let mut make: Vec<(ModProfile, Option<Vec<PathBuf>>)> = Vec::new();
     let mut kept_profiles = Vec::new();
     let planned: Vec<String> = plan.profiles.iter().map(|p| p.name.clone()).collect();
     for (mut p, have) in std::mem::take(&mut plan.profiles).into_iter().zip(profiles) {
+        let saves = plan.saves_of(&p).to_vec();
         let replaces = match have {
             Have::Nothing => false,
             Have::Unreadable => {
@@ -1684,7 +1694,7 @@ pub fn import_choosing(
                 }
             },
         };
-        make.push((p, replaces));
+        make.push((p, (!replaces).then_some(saves)));
     }
 
     // The layers they need: one that is there with the pack's files, else a new one.
@@ -1734,17 +1744,16 @@ pub fn import_choosing(
     let all_layers: Vec<String> = names.into_values().collect();
     plan.layers = new_layers;
     let result = import_plan(plan, data, &|_| false, &|_| false).and_then(|mut report| {
-        for (p, replaces) in make {
-            if replaces {
-                replace(data, &p, &all_layers)?;
-            } else if !p
-                .save_new(data)
-                .map_err(|e| format!("profile {}: {e}", p.name))?
-            {
+        for (p, saves) in make {
+            let made = match saves {
+                None => replace(data, &p, &all_layers).map(|()| true),
+                Some(saves) => make_with_saves(data, &p, &saves, &mut report.saves),
+            };
+            if made? {
+                report.profiles.push(p.name);
+            } else {
                 kept_profiles.push(p.name);
-                continue;
             }
-            report.profiles.push(p.name);
         }
         Ok(ImportReport {
             kept,
@@ -1760,11 +1769,44 @@ pub fn import_choosing(
             used.as_ref()
                 .is_some_and(|u| !u.contains(&l.to_lowercase()))
         }) {
-            let _ = std::fs::remove_dir_all(mods.join(l));
-            let _ = std::fs::remove_file(SourceRecord::path(&mods, l));
+            remove_layer(&mods, l);
         }
     }
     result
+}
+
+/// Removes a layer that no profile uses, and its source record.
+pub(crate) fn remove_layer(mods: &Path, name: &str) {
+    let _ = std::fs::remove_dir_all(mods.join(name));
+    let _ = std::fs::remove_file(SourceRecord::path(mods, name));
+}
+
+/// Fills the overlay of a new profile, then writes its file. Returns whether it did: not when a
+/// profile of the name is there.
+fn make_with_saves(
+    data: &Path,
+    p: &ModProfile,
+    saves: &[PathBuf],
+    copies: &mut CopyReport,
+) -> Result<bool, String> {
+    if ModProfile::list(data).iter().any(|n| same_name(n, &p.name)) {
+        return Ok(false);
+    }
+    let overlay = p.overlay_dir(data);
+    let new = !exists(&overlay);
+    let mut always = |_: Progress<'_>| true;
+    let mut meter = Meter::new(&mut always);
+    let made = (|| {
+        for from in saves {
+            copies.extend(copy_save(from, &overlay, data, &mut meter)?);
+        }
+        p.save_new(data)
+            .map_err(|e| format!("profile {}: {e}", p.name))
+    })();
+    if new && !matches!(made, Ok(true)) {
+        let _ = std::fs::remove_dir_all(&overlay);
+    }
+    made
 }
 
 /// Puts `new` in the place of the profile of its name, which goes to the removed ones; `new`
@@ -3172,6 +3214,23 @@ mod tests {
             fs::read(f.data.join(ZOMBIES_U)).unwrap(),
             package(2, 5, 412, 300)
         );
+    }
+
+    #[test]
+    fn new_profiles_get_the_packs_key_binds_and_a_replaced_one_keeps_its_own() {
+        let f = packs();
+        let ini = |name: &str| {
+            let file = format!("overlays/{name}/Save/Profiles/user.ini");
+            fs::read_to_string(f.data.join(file)).unwrap()
+        };
+        put(&f.pack, "Save/Profiles/user.ini", "the pack's");
+        import(&f, &not_asked).unwrap();
+        assert_eq!((&*ini("zombies"), &*ini("merc")), ("the pack's", "the pack's"));
+        put(&f.data, "overlays/zombies/Save/Profiles/user.ini", "mine");
+        put(&f.pack, "Save/Profiles/user.ini", "newer");
+        newer_zombies(&f);
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(ini("zombies"), "mine");
     }
 
     #[test]

@@ -10,12 +10,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
-use super::copy::{CopyReport, Meter, child_ci, copy_missing, free_space};
+use super::copy::{CopyReport, Meter, child_ci, free_space};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
-use crate::launcher::profiles::{Refresh, SourceRecord, begin};
+use crate::launcher::profiles::{Refresh, SourceRecord, begin, is_half_refreshed, remove_layer};
 use crate::modimport::{
-    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, StockListRef, copy_layer, ext_skipped, import_metered, import_plan, layer_dir,
+    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, import_plan, layer_dir,
     pack_guard, plan_checked, plan_import_with, restore_interrupted,
 };
 use crate::modprofile::ModProfile;
@@ -82,6 +82,8 @@ pub struct SetupError {
     pub unread: Vec<PathBuf>,
     /// The mod profiles that this run made before.
     pub made: Vec<String>,
+    /// The files of mod profiles are half refreshed. The next start puts them right.
+    pub half_refreshed: bool,
 }
 
 impl std::fmt::Display for SetupError {
@@ -352,6 +354,7 @@ pub fn run_setup(
             layer: Some(meter.at().to_string()).filter(|l| !l.is_empty()),
             unread: std::mem::take(&mut meter.unread),
             made,
+            half_refreshed: is_half_refreshed(data),
         }
     })
 }
@@ -499,7 +502,9 @@ fn run_metered(
     // fill the gaps in vanilla's; files already in an overlay win. A mod profile gets the saves
     // and binds of the folder its mods came from (a pack's, then the game folder's), not
     // vanilla's: those binds went with those mods.
-    let mut copies = CopyReport::default();
+    // The new mod profiles got theirs before their files were written, so this is for vanilla and for
+    // what an earlier run did not finish.
+    let mut copies = std::mem::take(&mut done.copies);
     let saves = copy_saves(data, legacy, game_save.as_deref(), &state.save_sources, &mut copies, meter);
     if let Some(e) = trouble {
         return Err(e);
@@ -623,10 +628,10 @@ fn copy_saves(
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
     let mut copy = |from: &Path, overlay: &Path| -> Result<(), String> {
-        let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
-        let r = copy_missing(from, &to, data)
-            .inspect_err(|e| meter.write_failed(e))
-            .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;
+        let mut r = copy_save(from, overlay, data, meter)?;
+        // This run knows it already.
+        r.already_there.retain(|p| !copies.copied.contains(p) && !copies.already_there.contains(p));
+        r.skipped_existing.retain(|p| !copies.skipped_existing.contains(p));
         copies.extend(r);
         Ok(())
     };
@@ -865,6 +870,8 @@ struct Done {
     made: Vec<(String, Vec<PathBuf>)>,
     refreshed: Vec<String>,
     bytes: u64,
+    /// The saves of the profiles made.
+    copies: CopyReport,
     on_kept_layers: Vec<(String, Vec<String>)>,
     /// Every layer a setup import wrote, earlier runs' and this run's (lowercase).
     setup_layers: BTreeSet<String>,
@@ -925,7 +932,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
                 layer.add(&game.join(rel), Path::new(rel), &mut skipped);
             }
         }
-        ImportPlan { layers: vec![layer], profiles: Vec::new(), skipped, vanilla_dropped: 0, changed_ini: Vec::new() }
+        ImportPlan { layers: vec![layer], profiles: Vec::new(), skipped, vanilla_dropped: 0, changed_ini: Vec::new(), saves: Vec::new(), with_ect: false }
     };
     if plan.layers.first().is_none_or(|l| l.files.is_empty()) {
         return Ok(None);
@@ -935,7 +942,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
 }
 
 /// Installs an import plan as setup does. A profile that does not exist yet is made (marked as
-/// setup's) and its overlay is later filled from `saves`, unless an earlier setup made it: then the
+/// setup's), its overlay filled from `saves` first, unless an earlier setup made it: then the
 /// player renamed or removed it. One made earlier in this run (from
 /// another source) is kept without a question. One setup made in an earlier run is refreshed
 /// only when the player agrees, keeping the layers the player added to it (after the new ones;
@@ -953,6 +960,7 @@ fn install_plan(
     meter: &mut Meter<'_>,
 ) -> Result<(), String> {
     let data = keep.data;
+    plan.saves.clone_from(&saves);
     // Existing profiles by lowercase name: their spelling on disk and what loads of them.
     let existing: HashMap<String, (String, Loaded)> = ModProfile::list(data)
         .into_iter()
@@ -1018,10 +1026,26 @@ fn install_plan(
     };
     let replace_profile = |name: &str| agreed.contains(&name.to_ascii_lowercase());
     let mods = data.join("mods");
+    // A layer that a refresh added and was killed after: it is there, for no profile.
+    let left_over = |layer: &str| {
+        let uses = |layers: &[String]| layers.iter().any(|l| l.eq_ignore_ascii_case(layer));
+        let nobody = existing.values().all(|(_, p)| match p {
+            Ok(p) => !uses(&p.layers),
+            Err(layers) => layers.as_ref().is_some_and(|l| !uses(l)),
+        });
+        nobody
+            && plan.profiles.iter().any(|p| replace_profile(&p.name) && uses(&p.layers))
+            && layer_dir(&mods, layer).is_some()
+            && SourceRecord::path(&mods, layer).is_file()
+    };
     let mut refreshed = Vec::new();
+    let mut to_refresh = Vec::new();
     for l in &plan.layers {
         restore_interrupted(&mods, &l.name)?;
-        if layer_dir(&mods, &l.name).is_none() || refresh(&l.name) {
+        if refresh(&l.name) || left_over(&l.name) {
+            to_refresh.push(l.name.clone());
+        }
+        if layer_dir(&mods, &l.name).is_none() || to_refresh.contains(&l.name) {
             meter.expect(l.files.len(), l.bytes());
         }
     }
@@ -1033,28 +1057,35 @@ fn install_plan(
             keep.save(done, &to_come).inspect_err(|e| meter.write_failed(e)).map_err(|e| state_error(data, &e))?;
         }
         if !agreed.is_empty() {
-            // First the layers that are new for these profiles: nobody uses them yet.
             let again: Vec<&ModProfile> = plan.profiles.iter().filter(|p| replace_profile(&p.name)).collect();
-            let mut bytes = 0;
             std::fs::create_dir_all(&mods)
                 .inspect_err(|e| meter.write_failed(e))
                 .map_err(|e| format!("{}: {e}", mods.display()))?;
-            for l in &plan.layers {
-                let used = again.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name)));
-                if used && layer_dir(&mods, &l.name).is_none() {
-                    copy_layer(l, &mods, meter)?;
-                    bytes += l.bytes();
-                    refreshed.push(l.name.clone());
+            let mut added = Vec::new();
+            let r = (|| {
+                // First the layers that are new for these profiles: nobody uses them yet.
+                let mut bytes = 0;
+                for l in &plan.layers {
+                    let used = again.iter().any(|p| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name)));
+                    if used && layer_dir(&mods, &l.name).is_none() {
+                        added.push(l.name.clone());
+                        copy_layer(l, &mods, meter)?;
+                        bytes += l.bytes();
+                    }
                 }
+                let mut all = Refresh::new(data)?;
+                for l in plan.layers.iter().filter(|l| to_refresh.contains(&l.name)) {
+                    all.layer(l, meter)?;
+                }
+                again.iter().try_for_each(|p| all.profile(p, meter))?;
+                done.bytes += bytes + all.bytes;
+                all.finish(meter)
+            })();
+            if r.is_err() && !is_half_refreshed(data) {
+                added.iter().for_each(|l| remove_layer(&mods, l));
             }
-            let mut all = Refresh::new(data)?;
-            for l in plan.layers.iter().filter(|l| refresh(&l.name)) {
-                all.layer(l, meter)?;
-                refreshed.push(l.name.clone());
-            }
-            again.iter().try_for_each(|p| all.profile(p, meter))?;
-            done.bytes += bytes + all.bytes;
-            all.finish(meter)?;
+            r?;
+            refreshed.extend(added.into_iter().chain(to_refresh));
         }
         import_metered(plan, data, &|_| false, &|_| false, meter, &mut |p| {
             // From here on the profile is the player's to rename or remove.
@@ -1092,6 +1123,7 @@ fn install_plan(
         }
     }
     done.bytes += r.bytes_copied;
+    done.copies.extend(r.saves);
     Ok(())
 }
 
@@ -1613,7 +1645,9 @@ mod tests {
         r.unwrap();
         f.data = killed;
         assert_eq!(ModProfile::list(&f.data), ["vanilla", "merc"]);
-        assert!(!f.data.join("overlays/merc").exists());
+        assert_eq!(read(f.data.join("overlays/merc/Save/Profiles/user.ini")), "theirs", "before its profile");
+        // As an earlier version left it: the profile without its saves.
+        fs::remove_dir_all(f.data.join("overlays/merc")).unwrap();
         let s = SetupState::load(&f.data).unwrap();
         assert!(s.unfinished && !s.vanilla_ready && s.setup_layers.contains("steam-merc"));
         assert_eq!(s.made_layers.iter().collect::<Vec<_>>(), ["steam-merc"], "zombies is still to be made");
@@ -1624,6 +1658,78 @@ mod tests {
         for name in ["merc", "zombies"] {
             assert_eq!(read(f.data.join(format!("overlays/{name}/Save/Profiles/user.ini"))), "theirs", "{name}");
         }
+    }
+
+    #[test]
+    fn a_pack_copy_that_is_killed_leaves_the_packs_binds_with_the_profile_that_is_there() {
+        let mut f = fixture();
+        add_mod(&f.game, "Zombies", "zombies");
+        part(&f, Part::Folder, &mut |_| false).unwrap();
+        assert!(!SetupState::load(&f.data).unwrap().unfinished);
+        let pack = folder_with(&f.lib, "CE", &["System/R6ModernMenus.u"]);
+        add_mod(&pack, "Merc", "m");
+        add_mod(&pack, "Ops", "ops");
+        write(&pack, "Save/Profiles/user.ini", b"the pack's");
+        write(&pack, "Save/Plan/Peaks/Mission/Pack.pln", b"the pack's plan");
+        let killed = f.lib.join("killed");
+        let r = part(&f, Part::Pack(&pack), &mut |p| {
+            if p.layer == "ops" && !killed.exists() {
+                as_killed_now(&f.data, &killed);
+            }
+            false
+        });
+        r.unwrap();
+        f.data = killed;
+        assert_eq!(ModProfile::list(&f.data), ["vanilla", "merc", "zombies"]);
+        // The player starts it at once.
+        let r = ModProfile::load(&f.data, "merc").unwrap().resolve(&f.data).unwrap();
+        assert_eq!(read(r.overlay.join("Save/Profiles/user.ini")), "the pack's");
+        assert_eq!(read(r.overlay.join("Save/Plan/Peaks/Mission/Pack.pln")), "the pack's plan");
+        let before = tree(&r.overlay, true);
+        let made = part(&f, Part::Pack(&pack), &mut |_| false).unwrap();
+        assert_eq!(made.profiles_made, ["ops"]);
+        assert_eq!(tree(&r.overlay, true), before);
+    }
+
+    /// A profile of one mod, and then a game folder where that mod builds on another one, new here.
+    fn to_refresh_with_a_new_layer() -> Fix {
+        let f = fixture();
+        add_mod(&f.game, "Zombies", "zombies");
+        run(&f, &mut yes);
+        add_mod(&f.game, "Zombies", "zombies, version 2");
+        write(&f.game, "Mods/Zombies.mod", b"m_szKeyword=Zombies\nm_aExtraModMaps=Ops\n");
+        add_mod(&f.game, "Ops", "ops");
+        f
+    }
+
+    #[test]
+    fn a_stopped_refresh_takes_the_layers_that_it_added_away_again() {
+        let f = to_refresh_with_a_new_layer();
+        let before = mod_files(&f.data);
+        let r = part(&f, Part::Folder, &mut |p| p.layer == "steam-zombies");
+        assert!(r.unwrap_err().stopped);
+        assert_eq!(mod_files(&f.data), before);
+        part(&f, Part::Folder, &mut |_| false).unwrap();
+        assert_eq!(read(f.data.join("mods/steam-ops/Mods/Ops/System/Ops.u")), "ops");
+    }
+
+    #[test]
+    fn a_layer_that_a_killed_refresh_added_is_brought_up_to_date_by_the_next() {
+        let mut f = to_refresh_with_a_new_layer();
+        let killed = f.lib.join("killed");
+        let r = part(&f, Part::Folder, &mut |p| {
+            if p.layer == "steam-zombies" && !killed.exists() {
+                as_killed_now(&f.data, &killed);
+            }
+            false
+        });
+        r.unwrap();
+        f.data = killed;
+        assert!(f.data.join("mods/steam-ops").is_dir());
+        add_mod(&f.game, "Ops", "ops, version 2");
+        part(&f, Part::Folder, &mut |_| false).unwrap();
+        assert_eq!(read(f.data.join("mods/steam-ops/Mods/Ops/System/Ops.u")), "ops, version 2");
+        assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "zombies, version 2");
     }
 
     /// The profiles and their mod files; and what a refresh works with, which must be gone.

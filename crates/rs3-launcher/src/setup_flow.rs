@@ -104,7 +104,7 @@ pub enum Did {
     Pack(Result<Preview, String>),
     Picked(Picked),
     Listed(Listing),
-    Data(Result<PathBuf, String>),
+    Data(Result<PathBuf, NoFolder>),
 }
 
 /// Where Setup goes when it is left.
@@ -269,6 +269,17 @@ enum Spot {
     },
 }
 
+/// The folder that stands in the way of the player's data, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoFolder {
+    /// The Open-R63 folder that is used now.
+    Present(String),
+    /// The one that the player picked in its place.
+    Picked(PathBuf, String),
+    /// The folder of settings, where the launcher keeps which one was picked.
+    Settings(PathBuf, String),
+}
+
 /// How Setup's page lies in its window, in the window's own lengths.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PageAt {
@@ -349,7 +360,7 @@ pub struct Flow {
     selected: usize,
     game: PathBuf,
     wrong: Option<CheckError>,
-    no_data: String,
+    no_data: NoFolder,
     look: Preview,
     pack: PathBuf,
     pack_look: Preview,
@@ -390,7 +401,7 @@ impl Default for Flow {
             selected: 0,
             game: PathBuf::new(),
             wrong: None,
-            no_data: String::new(),
+            no_data: NoFolder::Present(String::new()),
             look: Preview::default(),
             pack: PathBuf::new(),
             pack_look: Preview::default(),
@@ -657,7 +668,7 @@ impl Flow {
                 self.look = look;
                 self.again = None;
                 if let Some(why) = no_data {
-                    self.no_data = why;
+                    self.no_data = NoFolder::Present(why);
                     self.go(Stage::NoData);
                 } else if self.has_new() || self.has_other() || self.short().is_some() {
                     self.go(Stage::Ready);
@@ -1946,14 +1957,38 @@ impl Flow {
 
     fn fill_no_data(&self, v: &mut ui::SetupView) {
         v.title = "YOUR OPEN-R63 FOLDER".into();
-        v.lead = "The launcher can't write in your Open-R63 folder.".into();
+        let (lead, folder, why) = match &self.no_data {
+            NoFolder::Present(why) => (
+                "The launcher can't write in your Open-R63 folder.",
+                &self.around.data,
+                why,
+            ),
+            NoFolder::Picked(dir, why) => {
+                ("The launcher can't use the folder you picked.", dir, why)
+            }
+            NoFolder::Settings(dir, why) => {
+                ("The launcher can't write in its settings folder.", dir, why)
+            }
+        };
+        v.lead = lead.into();
         v.pairs = pairs([
-            ("FOLDER", short_path(&shown(&self.around.data))),
-            ("WHY", capital(&self.no_data)),
+            ("FOLDER", short_path(&shown(folder))),
+            ("WHY", capital(why)),
         ]);
         v.todo = "WHAT TO DO".into();
         let mut bullets = vec!["Connect its drive if it is not connected, then press Check again."];
-        if self.around.can_move_data {
+        if let NoFolder::Settings(..) = self.no_data {
+            bullets = vec![
+                "Make sure that you may write in it: the launcher keeps there which folder you \
+                 picked.",
+                "Then choose the folder again.",
+            ];
+        } else if let NoFolder::Picked(..) = self.no_data {
+            bullets = vec![
+                "Choose another folder. Copies, saves and settings go there then.",
+                "Check again looks at the folder you had before.",
+            ];
+        } else if self.around.can_move_data {
             bullets.push("Or choose another folder. Copies, saves and settings go there then.");
             if self.around.has_files {
                 bullets.push(STAYS);
@@ -2248,9 +2283,14 @@ impl Flow {
             [one] => format!(" {one} is copied and kept."),
             more => format!(" {} are copied and kept.", listed(more)),
         };
-        let kept = match self.refresh && self.stage == Stage::Failed && self.has_other() {
-            true => kept + " A refresh that did not finish changed nothing.",
-            false => kept,
+        let refresh = self.refresh && self.stage == Stage::Failed && self.has_other();
+        let kept = if e.half_refreshed {
+            kept + " The refresh of your mod profiles is only half done; the next start of the \
+                    launcher puts them right."
+        } else if refresh {
+            kept + " A refresh that did not finish changed nothing."
+        } else {
+            kept
         };
         let gone = [&self.game, &self.pack]
             .into_iter()
