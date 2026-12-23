@@ -602,11 +602,11 @@ impl Launcher {
         // Each time that the disk is another one: when the profiles are settled, and at the end.
         let (tell, changed) = std::sync::mpsc::channel::<()>();
         let from = data.clone();
+        self.change(State::set_looking);
         let tidy = std::thread::spawn(move || {
             let rest = guarded(|| (work.tidy)(&from)).flatten();
-            if rest.is_some() {
-                on_window(|l| l.change(|s| s.set_tidying(true)));
-            }
+            let more = rest.is_some();
+            on_window(move |l| l.change(|s| s.set_tidying(more)));
             let _ = tell.send(());
             if let Some(rest) = rest {
                 let _ = guarded(rest);
@@ -1378,6 +1378,8 @@ mod tests {
         };
         let l = launcher(tidies, d.path());
         l.read_disk();
+        // Before anything is known of it: a game now would wait with no window.
+        assert!(l.state.borrow().waits_for().is_some(), "PLAY waits at once");
         answer_of(events, "the tidying");
         answer_of(events, "the facts");
         assert_eq!(

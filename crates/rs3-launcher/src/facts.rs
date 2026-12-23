@@ -11,7 +11,7 @@ use rs3_launch::launcher::{LastRun, last_played, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::{child_ci, free_space};
-use rs3_launch::setup::run::Amount;
+use rs3_launch::setup::run::{Amount, stock_changed_since};
 use rs3_launch::setup::state::{SetupState, scan_folder};
 use rs3_launch::setup::stocklist::StockList;
 
@@ -234,6 +234,7 @@ impl Facts {
         if f.game_missing {
             return f;
         }
+        let stock = StockList::load_builtin();
         if let Ok(now) = scan_folder(&state.game_dir) {
             f.folder_changed = now != state.scan;
             let old: BTreeSet<String> = state.scan.keys().map(|k| k.to_lowercase()).collect();
@@ -242,9 +243,12 @@ impl Facts {
                 .filter(|k| !old.contains(&k.to_lowercase()))
                 .filter_map(|k| mod_name(k))
                 .collect();
+            // Vanilla reads the game folder itself.
+            let changed = stock_changed_since(&state, &now, &stock);
+            f.vanilla_ready &= changed.is_empty();
         }
         if !f.vanilla_ready
-            && let Ok(report) = classify(&state.game_dir, &StockList::load_builtin())
+            && let Ok(report) = classify(&state.game_dir, &stock)
         {
             f.changed_files = report.changed;
         }
@@ -500,6 +504,18 @@ mod tests {
         let smart = f.profiles.iter().find(|p| p.name == "smart").unwrap();
         assert_eq!(smart.what, "Raven Shield with our squad orders");
         assert!(smart.layers.is_empty(), "{:?}", smart.layers);
+    }
+
+    /// Vanilla plays from the game folder, so it is not ready any more.
+    #[test]
+    fn a_stock_file_that_a_mod_changed_after_setup() {
+        let d = data();
+        put(d.path(), "game/Mods/Merc2.mod", "");
+        assert!(Facts::load(d.path()).vanilla_ready, "nothing of Steam's");
+        put(d.path(), "game/System/Core.u", "changed by a mod");
+        let f = Facts::load(d.path());
+        assert!(!f.vanilla_ready);
+        assert_eq!(f.changed_files, ["System/Core.u"]);
     }
 
     #[test]

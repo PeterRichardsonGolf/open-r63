@@ -205,8 +205,8 @@ pub struct Mods {
     /// Its old and new name, until that is done.
     renamed: Option<(String, String)>,
     asked: Option<Asked>,
-    /// The launcher deletes files that are not needed any more, and has the lock for it.
-    pub(crate) held: bool,
+    /// What the launcher does with the player's folder at its start, with the lock for it.
+    pub(crate) held: Option<&'static str>,
     /// The profiles changed since the pack folder was looked at.
     stale: bool,
     /// What is being done to the profiles, and what the player reads when it is done.
@@ -264,9 +264,7 @@ impl Mods {
             return Some("Mods is importing a pack...");
         }
         let doing = self.doing.as_ref().map(|(what, _)| *what);
-        doing.or(self
-            .held
-            .then_some("Deleting files that are not needed any more..."))
+        doing.or(self.held)
     }
 
     /// Goes to this profile.
@@ -1027,6 +1025,9 @@ impl Mods {
         };
         let beside = beside.unwrap_or(name);
         let last = self.open_questions().count() == 1;
+        // With SKIP here nothing is left to import.
+        let only = matches!(&self.stage, Stage::Ready(p)
+            if p.look.mods.iter().filter(|m| !self.is_skipped(m)).count() == 1);
         self.out.dialog = Some(Dialog {
             title: format!("{} HAS OTHER FILES IN THIS PACK", name.to_uppercase()),
             text: format!(
@@ -1050,7 +1051,9 @@ impl Mods {
                     "Leaves the import. Nothing is copied or changed.".into(),
                 ),
             ],
-            tail: if last {
+            tail: if last && only {
+                "KEEP BOTH or REPLACE starts the import.".into()
+            } else if last {
                 "The import starts after this answer.".into()
             } else {
                 String::new()
@@ -1420,8 +1423,8 @@ impl Mods {
             importing: self.import,
             detail,
             help: self.help(f).into(),
-            said: match &self.doing {
-                Some((what, _)) => (*what).into(),
+            said: match self.under_way() {
+                Some(what) => what.into(),
                 None => {
                     let note = self.note.clone().or_else(|| self.unused(f, true));
                     note.unwrap_or_default().into()
@@ -1430,19 +1433,27 @@ impl Mods {
         }
     }
 
+    /// Why the buttons are off. An import shows how far it is on its own page.
+    fn under_way(&self) -> Option<&'static str> {
+        self.waits_for().filter(|_| !self.is_copying())
+    }
+
     /// The mod files that no profile uses, while the list has the focus. They may be the player's own,
     /// so nothing here deletes them.
     fn unused(&self, f: &Facts, short: bool) -> Option<String> {
         let (layers, bytes) = f.unused;
         let here = !self.import && matches!(self.spot, Spot::Row | Spot::Import | Spot::Return);
         (layers > 0 && here).then(|| {
-            let place = if short {
-                ""
+            let (place, ways) = if short {
+                ("", "An import or Setup may use them.")
             } else {
-                ", in your Open-R63 folder"
+                (
+                    ", in your Open-R63 folder",
+                    "Importing their pack or running Setup again may use them.",
+                )
             };
             format!(
-                "No profile uses {} of mod files, {}{place}. Import their pack again to use them.",
+                "No profile uses {} of mod files, {}{place}. {ways}",
                 count(layers, "layer"),
                 size_text(bytes)
             )
@@ -1450,8 +1461,8 @@ impl Mods {
     }
 
     fn help(&self, f: &Facts) -> String {
-        if let Some((what, _)) = &self.doing {
-            return what.to_string();
+        if let Some(what) = self.under_way() {
+            return what.into();
         }
         if let Some(note) = &self.note {
             return note.clone();

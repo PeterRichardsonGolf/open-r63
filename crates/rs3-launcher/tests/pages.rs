@@ -133,9 +133,15 @@ fn play_and_changes_wait_for_the_tidying() {
     let v = d.state.home();
     assert!(v.waits);
     assert!(v.help.head.starts_with("Deleting files"), "{}", v.help.head);
+    let text = &v.help.text;
+    assert!(!text.contains("same files"), "nobody needs them: {text}");
     d.page(Screen::Mods);
     let off: Vec<_> = mods(&d).detail.off.iter().collect();
     assert_eq!(off, [true, false, true]);
+    // Beside buttons that are off the page says why.
+    let v = mods(&d);
+    assert!(v.help.starts_with("Deleting files"), "{}", v.help);
+    assert!(v.said.starts_with("Deleting files"), "{}", v.said);
     d.state.set_tidying(false);
     d.page(Screen::Home);
     d.act(Act::Activate);
@@ -151,8 +157,9 @@ fn mod_files_that_no_profile_uses_are_named() {
         "{}",
         v.help
     );
-    let short =
-        "No profile uses 3 layers of mod files, 9.8 GB. Import their pack again to use them.";
+    let ways = "Importing their pack or running Setup again may use them.";
+    assert!(v.help.ends_with(ways), "{}", v.help);
+    let short = "No profile uses 3 layers of mod files, 9.8 GB. An import or Setup may use them.";
     assert_eq!(v.said, short, "for the one-column layout");
     d.act(Act::Right);
     assert!(mods(&d).help.starts_with("Remove asks first"));
@@ -690,7 +697,10 @@ fn a_mod_with_other_files_is_asked_about() {
     let mut d = on_page(Screen::Mods, Input::Pad);
     looked(&mut d, l, 9000);
     d.asks();
-    d.acts(&[Act::Activate, Act::Back]);
+    d.act(Act::Activate);
+    let tail = d.state.dialog_view().tail;
+    assert_eq!(tail, "KEEP BOTH or REPLACE starts the import.");
+    d.act(Act::Back);
     assert_eq!(d.asks(), []);
     assert!(mods(&d).help.contains("every mod was skipped"));
 }

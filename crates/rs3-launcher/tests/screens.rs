@@ -169,9 +169,10 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 18] = [
+const HOME: [&str; 20] = [
     "home",
     "home-reading",
+    "home-tidying",
     "home-mouse",
     "home-vanilla-only",
     "home-vanilla-blocked",
@@ -183,6 +184,7 @@ const HOME: [&str; 18] = [
     "error-profile-wont-start",
     "error-repair-source-gone",
     "crashed",
+    "crashed-looking",
     "already-running",
     "could-not-start",
     "changed-files",
@@ -258,6 +260,15 @@ fn state(name: &str) -> State {
         }
         "error-repair-source-gone" => s.repaired("Iron Wrath", f, Err(RepairError::SourceGone)),
         "crashed" => s.ended(name_of, crash),
+        "crashed-looking" => {
+            let crash = Ended::Crashed {
+                report: Some("crash.txt".into()),
+                reached_menu: false,
+            };
+            s.ended("Iron Wrath", crash);
+            s.act(Act::Back, Input::Pad);
+        }
+        "home-tidying" => s.set_tidying(true),
         "already-running" => {
             // The pads are the game's while it runs.
             s.pad_unplugged();

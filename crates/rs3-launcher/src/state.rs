@@ -525,9 +525,19 @@ impl State {
             .or(self.mods.waits_for())
     }
 
-    /// Files are being deleted that the game must wait for.
+    /// Files are being deleted, and the game must wait for the lock of that.
     pub fn set_tidying(&mut self, on: bool) {
-        self.mods.held = on;
+        self.set_held(on.then_some("Deleting files that are not needed any more..."));
+    }
+
+    /// The launcher looks for work that was cut short. It takes no time, but a game that is started
+    /// now would wait for it with no window.
+    pub fn set_looking(&mut self) {
+        self.set_held(Some("Looking at your Open-R63 folder..."));
+    }
+
+    fn set_held(&mut self, what: Option<&'static str>) {
+        self.mods.held = what;
         self.mods.settle(&self.facts);
     }
 
@@ -1015,7 +1025,7 @@ impl State {
                 self.busy = Some("Looking at the game folder...");
                 return vec![Effect::CheckAgain];
             }
-            Action::Repair if self.busy.is_none() && !self.mods.held => {
+            Action::Repair if self.busy.is_none() && self.mods.held.is_none() => {
                 self.busy = Some("Repairing the profile...");
                 return vec![Effect::Repair(name)];
             }
@@ -1542,7 +1552,12 @@ impl State {
             amber = false;
             (
                 what.to_string(),
-                "PLAY waits for it: the game needs the same files.".to_string(),
+                if self.mods.held == Some(what) {
+                    "PLAY waits until that is done."
+                } else {
+                    "PLAY waits for it: the game needs the same files."
+                }
+                .to_string(),
             )
         } else if f.game_missing {
             short = Some("Raven Shield's game folder is missing.".to_string());

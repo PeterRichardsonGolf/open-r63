@@ -192,7 +192,29 @@ fn from_state(s: SetupState) -> ResolvedGame {
     if let Some(now) = &now {
         hidden.extend(new_natives(&s.scan, now));
     }
-    ResolvedGame { game_dir: s.game_dir, hidden_game_paths: hidden, vanilla_ready: s.vanilla_ready, folder_changed }
+    let changed = |now| !stock_changed_since(&s, now, &StockList::load_builtin()).is_empty();
+    let vanilla_ready = s.vanilla_ready && !now.as_ref().is_some_and(changed);
+    ResolvedGame {
+        game_dir: s.game_dir,
+        hidden_game_paths: hidden,
+        vanilla_ready,
+        folder_changed,
+    }
+}
+
+/// The game's own files that changed since setup and are not as Steam ships them. The files are
+/// read only when one of them has another size or time in `now`, the scan of the folder.
+pub fn stock_changed_since(s: &SetupState, now: &Scan, stock: &StockList) -> Vec<String> {
+    let touched = |rel: &String| s.scan.get(rel) != now.get(rel);
+    // No scan to compare with: nothing can be told changed.
+    if s.scan.is_empty() || !now.keys().any(|k| touched(k) && stock.get(k).is_some()) {
+        return Vec::new();
+    }
+    let mut changed = classify(&s.game_dir, stock)
+        .map(|r| r.changed)
+        .unwrap_or_default();
+    changed.retain(touched);
+    changed
 }
 
 /// The files of `now` that are not in `then` and are native code (`.dll`, `.asi`), or share a
@@ -2237,6 +2259,9 @@ mod tests {
         add_mod(&f.game, "Zombies", "z");
         let r = resolve_game(None, &f.data).unwrap();
         assert!(r.folder_changed && r.vanilla_ready);
+        // A mod that was copied over the game's own files.
+        write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 501));
+        assert!(!resolve_game(None, &f.data).unwrap().vanilla_ready);
     }
 
     #[test]

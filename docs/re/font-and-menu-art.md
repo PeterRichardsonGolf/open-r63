@@ -42,7 +42,7 @@ The data ends exactly there for all 23 fonts in the two packages.
 
 ### Strikes
 "Cap" is the height of H in pixels. "Baseline" is the row under the caps, counted from the top of
-the glyph. The width is the sum of the glyph widths of SETTINGS; add 8 times the tracking.
+the glyph. The width is the sum of the glyph widths of SETTINGS; add 7 times the tracking.
 
 | Package | Object | Line height | Cap | Baseline | SETTINGS | Page sizes |
 |---|---|---|---|---|---|---|
@@ -80,8 +80,8 @@ with Liberation Sans Bold, whose caps are about 0.69 of its size.
 | Sub-screen title (52) | 35 | none at 1x | 26 (`Rainbow42`) |
 
 **Not settled:** no strike is large enough for the 52 px title at 1x. `Rainbow30` at 2x has a cap
-of 34, against 35 for Liberation Sans Bold. Its SETTINGS is 248 wide without tracking, and 256
-with a tracking of 1 pixel on the screen (264 if the tracking is doubled too), against 255. That is
+of 34, against 35 for Liberation Sans Bold. Its SETTINGS is 248 wide without tracking, and 255
+with a tracking of 1 pixel on the screen (262 if the tracking is doubled too), against 255. That is
 a whole-number scale, but the design draws at 1x in windows 720 to 900 high. `Rainbow42` at 1x
 keeps to that and gives a title a quarter smaller.
 

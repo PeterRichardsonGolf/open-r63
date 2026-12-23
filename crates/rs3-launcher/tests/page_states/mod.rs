@@ -18,10 +18,11 @@ use rs3_launcher::setup_flow::Copied;
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
-pub const MODS: [&str; 35] = [
+pub const MODS: [&str; 37] = [
     "mods",
     "mods-reading",
     "mods-unused",
+    "mods-tidying",
     "mods-mouse",
     "mods-button",
     "mods-made-again",
@@ -46,6 +47,7 @@ pub const MODS: [&str; 35] = [
     "import-short",
     "import-nothing-new",
     "import-newer",
+    "import-newer-only",
     "import-copying",
     "import-stop",
     "import-stop-quit",
@@ -441,6 +443,7 @@ fn mods_state(name: &str, from: Input) -> Desk {
     match name {
         "mods" | "mods-reading" | "mods-unused" | "mods-mouse" | "mods-only-copy"
         | "mods-own-build" | "mods-empty" => {}
+        "mods-tidying" => d.state.set_tidying(true),
         "mods-button" => d.acts(&[Act::Down, Act::Right, Act::Right]),
         "mods-made-again" => {
             d.act(Act::Secondary);
@@ -520,6 +523,12 @@ fn mods_state(name: &str, from: Input) -> Desk {
         }
         "import-newer" => {
             looked(&mut d, look(), 212_000);
+            d.act(Act::Activate);
+        }
+        "import-newer-only" => {
+            let mut l = look();
+            l.mods.retain(|m| m.name == "Zombies");
+            looked(&mut d, l, 212_000);
             d.act(Act::Activate);
         }
         "import-copying" => copying(&mut d),
