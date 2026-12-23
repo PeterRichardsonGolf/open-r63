@@ -1496,7 +1496,8 @@ data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes
 Limit: on the Saiga 9 mm the eye point of the side rail is fixed; an offset the player stored for this sight with the
 pack's alignment tool (`R6WeaponAlignment`) is not applied to it.
 The rail is a part of ours (`SmartTargetSideRail`), one mesh per gun and one texture, made by `tools/gen-side-rail.py`
-from the places in `SmartTargetIrons.uc`: run it after a change there (`--check` tells a stale mesh), then `build.sh`.
+from the places in `SmartTargetIrons.uc`: run it after a change there (`--check` names a stale mesh or texture;
+both are the same bytes with Pillow 11.0 to 12.2), then `build.sh`. Its tests: `tools/test_gen_side_rail.py`.
 
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the

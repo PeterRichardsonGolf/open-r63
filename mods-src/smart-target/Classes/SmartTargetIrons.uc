@@ -67,7 +67,9 @@ event Tick(float Delta)
             if (Viewport(P.Player) != None)
             {
                 m_PC = P;
-                // An actor ticks after its owner: a sight chosen in this frame is seen in this frame.
+                // The pack changes the sight in the optic's tick. This actor is older than the controller, so with it
+                // as the owner the engine puts this tick off until after the others: a sight chosen in this frame is
+                // seen in this frame.
                 SetOwner(P);
                 break;
             }
@@ -391,7 +393,6 @@ function FitPanel()
     Panel.WinHeight -= m_RowStep;
 }
 
-// Also called at a level change (SmartTargetInstaller): the menu may outlive this actor.
 function PutBack()
 {
     local UWindowWindow W;

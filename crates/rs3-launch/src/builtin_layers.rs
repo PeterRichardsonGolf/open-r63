@@ -28,7 +28,7 @@ const BY_HAND: &str = "installed by hand\n";
 /// The version of the built-in packages. Raise it whenever a file in `data/prebuilt/` changes, or
 /// players who have the older layer keep it (a test pins it to the files' bytes). 1 stands for the
 /// releases without stamps, 0 in a stamp for a write that was cut short (see [`BuiltIn::ensure`]).
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 const SMART_TARGET_U: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.u");
 const SMART_TARGET_INT: &[u8] = include_bytes!("../../../data/prebuilt/SmartTarget.int");
@@ -315,13 +315,15 @@ impl BuiltIn {
             Due::Nothing => Ok(()),
             Due::All => {
                 std::fs::create_dir_all(&dir)?;
-                // All that is there now is ours, as is what comes. What cannot be read (a link to nothing) has no
-                // fingerprint; it is written over.
+                // All that is there now is ours, as is what comes. A link to nothing has no fingerprint; it is
+                // written over.
                 let mut prints = self.built_in_prints();
                 for ((name, _), prints) in self.files.iter().zip(&mut prints) {
                     let old = self.on_disk_as(&dir, name);
-                    if let Some(Ok(old)) = old.map(std::fs::read) {
-                        prints.push(fingerprint(&old));
+                    match old.map(std::fs::read) {
+                        Some(Ok(old)) => prints.push(fingerprint(&old)),
+                        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                        _ => {}
                     }
                 }
                 let half = Stamp { version: 0, prints };
@@ -1179,6 +1181,27 @@ mod tests {
         }
     }
 
+    /// A file that is there and cannot be read now is left for the next start, with the stamp as it was: written
+    /// over without its fingerprint, it could later pass for the player's.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_for_the_next_start() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = older(b, d.path());
+            fs::write(dir.join(STAMP_FILE), "version 0\n").unwrap();
+            let package = dir.join("system").join(b.package);
+            fs::remove_file(&package).unwrap();
+            std::os::unix::fs::symlink(&package, &package).unwrap();
+            assert!(b.ensure(d.path()).is_err(), "{}: written over", b.layer);
+            let stamp = fs::read_to_string(dir.join(STAMP_FILE)).unwrap();
+            assert_eq!(stamp, "version 0\n", "{}: stamp changed", b.layer);
+            fs::remove_file(&package).unwrap();
+            b.ensure(d.path()).unwrap();
+            assert!(b.is_current(&dir), "{}: not finished", b.layer);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_dangling_link_for_the_settings_file_is_kept() {
@@ -1371,9 +1394,9 @@ mod tests {
         assert_eq!(
             (VERSION, all),
             (
-                8,
+                9,
                 vec![
-                    0xc593_cc3c_ce87_d0ec,
+                    0xdd0d_bbaf_f16a_a148,
                     0xc553_f7bd_9a60_8da5,
                     0x68e7_7894_467c_c0a0
                 ]

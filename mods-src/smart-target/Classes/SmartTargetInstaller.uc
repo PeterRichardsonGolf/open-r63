@@ -163,17 +163,6 @@ function RestoreNames()
     m_FilmReticule = None;
 }
 
-// The level goes, and its actors with it; this object and the menu may stay.
-event NotifyLevelChange()
-{
-    local SmartTargetIrons Irons;
-
-    if (ViewportOwner == None || ViewportOwner.Actor == None)
-        return;
-    foreach ViewportOwner.Actor.DynamicActors(class'SmartTargetIrons', Irons)
-        Irons.PutBack();
-}
-
 function Tick(float Delta)
 {
     local SmartTargetCA CA;

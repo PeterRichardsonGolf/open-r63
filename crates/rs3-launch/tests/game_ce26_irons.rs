@@ -639,13 +639,18 @@ fn a_magnified_akm_has_the_side_rail_and_another_rifle_keeps_the_packs_places() 
 }
 
 /// The EXPS with a flip magnifier (black and tan) has two sights of its own, so the irons are the third. The
-/// magnifier folds away to where they are, so it stays in line behind them, from the first frame on.
+/// magnifier folds away to where they are, so it stays in line behind them, from the first frame on, and also when the
+/// aim is let go. For the main sight it folds.
 #[test]
 fn a_flip_magnifier_stays_out_of_the_irons_way() {
     const NAME: &str = "ce26-irons-flip";
     const BEFORE: u64 = 170;
     const SECOND: u64 = 460;
     const CANTED: u64 = 560;
+    const MAIN: u64 = 660;
+    const CANTED_AGAIN: u64 = 850;
+    const LET_GO: u64 = 860;
+    const END: u64 = 920;
     let Some((layers, keyword)) = pack(NAME) else {
         return;
     };
@@ -670,22 +675,27 @@ fn a_flip_magnifier_stays_out_of_the_irons_way() {
             set(10, "OpticsBackupMemory PrimarySight 1"),
             set(90, "OpticsBase bBackupChoiceApplied False"),
             set(180, "OpticsBase bPendingBackupChoice True"),
-            press(320, 'Z', 300),
+            press(320, 'Z', LET_GO - 320),
             press(390, 'V', 25),
             press(SECOND + 10, 'V', 25),
-            format!("{} quit\n", FIRST + CANTED + 20),
+            press(CANTED + 10, 'V', 25),
+            press(MAIN + 10, 'V', 25),
+            press(MAIN + 100, 'V', 25),
+            format!("{} quit\n", FIRST + END + 20),
         ]
         .concat();
         // The move from the magnifier to the irons, for a reader.
         for f in SECOND + 14..SECOND + 28 {
             script += &format!("{} shot move-{}\n", FIRST + f, f - SECOND);
         }
-        script += &format!("{} shot canted\n", FIRST + CANTED);
+        for (f, what) in [(CANTED, "canted"), (MAIN, "main"), (END, "hip")] {
+            script += &format!("{} shot {what}\n", FIRST + f);
+        }
         let seen: Arc<Mutex<Frames>> = Arc::default();
         let out = seen.clone();
         let probe = FrameProbe::new(move |frame, m| {
             let f = frame.wrapping_sub(FIRST);
-            if [BEFORE, 310].contains(&f) || (SECOND..=CANTED).contains(&f) {
+            if [BEFORE, 310].contains(&f) || (SECOND..=END).contains(&f) {
                 let r = Reflect::probe(m).expect("the object table");
                 let guns = Eyes { r, m: &mut *m }.guns();
                 out.lock().unwrap().insert(f, guns);
@@ -710,14 +720,19 @@ fn a_flip_magnifier_stays_out_of_the_irons_way() {
         );
         let seen = seen.lock().unwrap().clone();
         let at = |f: u64| seen[&f][0].clone();
-        for f in [BEFORE, 310, SECOND, CANTED] {
+        for f in [BEFORE, 310, SECOND, CANTED, MAIN, CANTED_AGAIN, END] {
             eprintln!("{optic} frame {f}: {:?}", at(f));
         }
         let moved: Vec<_> = seen
             .range(SECOND + 1..)
             .map(|(f, g)| (*f, g[0].sight, g[0].angle, g[0].mesh.clone()))
             .collect();
-        eprintln!("{optic}: {:?}", &moved[..40]);
+        let mut last = None;
+        for m in &moved {
+            if last.replace((m.1, m.2, &m.3)) != Some((m.1, m.2, &m.3)) {
+                eprintln!("{optic} from frame {}: {:?}", m.0, (m.1, m.2, &m.3));
+            }
+        }
         let g = at(310);
         assert_eq!(
             (g.eyes.len(), &g.still[..], &g.canted[..]),
@@ -761,6 +776,26 @@ fn a_flip_magnifier_stays_out_of_the_irons_way() {
         assert!(
             folded.is_empty(),
             "{optic}: the magnifier flips on the way to the irons: {folded:?}"
+        );
+        // The way back: to the main sight with the magnifier folded, and off the irons with it in line.
+        let main = at(MAIN);
+        assert!(
+            main.in_pos && main.sight == 0 && main.angle == 0 && held(&main, before.eyes[0]),
+            "{optic} main again: {main:?}"
+        );
+        let down = format!("{}_1st_sm", up.replace("up", "down"));
+        let in_line: Vec<_> = moved
+            .iter()
+            .filter(|(f, sight, _, mesh)| *f > CANTED && *sight == 0 && *mesh != down)
+            .collect();
+        assert!(
+            in_line.is_empty(),
+            "{optic}: the magnifier is in front of the main sight: {in_line:?}"
+        );
+        let (again, end) = (at(CANTED_AGAIN), at(END));
+        assert!(
+            again.in_pos && again.sight == 2 && !end.in_pos,
+            "{optic}: the aim is not let go on the irons: {again:?}, {end:?}"
         );
     }
 }

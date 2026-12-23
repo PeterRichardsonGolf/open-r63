@@ -2,8 +2,8 @@
 """Generate the 45 degree side rail of the backup irons for SmartTarget: one mesh per gun and their texture.
 
 Our own work, drawn from numbers: a slotted accessory rail that runs under the arms of the rear and the front
-sight, with a clamp to the gun's top rail and a bolt. The lengths come from the sights' places in
-SmartTargetIrons.uc, so the two cannot drift apart; `--check` says whether the meshes on disk fit them.
+sight, with a bolt at each. The lengths come from the sights' places in SmartTargetIrons.uc, so the two cannot drift
+apart; `--check` says whether the meshes and the texture on disk are what this script makes from them.
 
 Axes and units are the sight bone's: X to the muzzle, Y right, Z up, the origin where the rear sight is put. In the
 rail's own cross-section `w` runs across the rail (right and down) and `u` up out of it (right and up).
@@ -26,9 +26,8 @@ S = math.sqrt(0.5)
 # Where the sights' arms stand on the rail, from each sight's own place.
 REAR_ARM = (-9.2, -6.85)
 FRONT_ARM = (1.1, 3.1)
-# Mesh name, the gun in SmartTargetIrons.uc, and the middle of the clamp from the rear sight: just ahead of an
-# EXPS, where both guns still have their top rail.
-GUNS = [("SideRailAKM", "R6AKM.", 1.75), ("SideRailSaiga", "R6AKSU.", 2.1)]
+# Mesh name and the gun in SmartTargetIrons.uc.
+GUNS = [("SideRailAKM", "R6AKM."), ("SideRailSaiga", "R6AKSU.")]
 
 # The rail's cross-section: its middle, top and bottom, half widths of the toothed head and of the body.
 MID, TOP, BOTTOM = 4.32, -0.18, -0.82
@@ -37,8 +36,9 @@ PITCH, SLOT, DEPTH = 0.855, 0.45, 0.15
 BEVEL = 0.11
 
 SIZE = 256
-# Texels of the texture's rows: the teeth and top, the sides with their pockets, the clamp, bolt heads and ends.
-ROWS = {"top": (0, 64), "side": (64, 128), "clamp": (128, 192), "bolt": (192, 256)}
+# Texels of the texture's rows: the teeth and top, the sides with their pockets, the plain bottom, bolt heads
+# and ends.
+ROWS = {"top": (0, 64), "side": (64, 128), "plain": (128, 192), "bolt": (192, 256)}
 # The rows repeat along the rail every six teeth.
 REPEAT = 6 * PITCH
 
@@ -91,7 +91,7 @@ def flat(mesh, points, uv, out):
     mesh.face(points, uv, 1 + mesh.ways.index(way))
 
 
-def prism(mesh, outline, x0, x1, bands, caps=(True, True), cap_row="bolt", to=place):
+def prism(mesh, outline, x0, x1, bands, cap_row="bolt"):
     """An outline extruded along X. `bands`: for each edge its texture row and the places of its two ends in it, or
     None for no face. The outline runs counterclockwise with `w` to the right and `u` up."""
     n = len(outline)
@@ -100,18 +100,16 @@ def prism(mesh, outline, x0, x1, bands, caps=(True, True), cap_row="bolt", to=pl
             continue
         name, va, vb = bands[i]
         a, b = outline[i], outline[(i + 1) % n]
-        points = [to(x0, *a), to(x1, *a), to(x1, *b), to(x0, *b)]
+        points = [place(x0, *a), place(x1, *a), place(x1, *b), place(x0, *b)]
         t0, t1 = (x0 - mesh.first) / REPEAT, (x1 - mesh.first) / REPEAT
         uv = [(t0, row(name, va)), (t1, row(name, va)), (t1, row(name, vb)), (t0, row(name, vb))]
-        out = sub(to(0, b[1] - a[1], a[0] - b[0]), to(0, 0, 0))
+        out = place(0, b[1] - a[1], a[0] - b[0])
         flat(mesh, points, uv, out)
     ws, us = [p[0] for p in outline], [p[1] for p in outline]
     size = max(max(ws) - min(ws), max(us) - min(us))
-    for x, wanted, side in ((x0, caps[0], -1), (x1, caps[1], 1)):
-        if wanted:
-            points = [to(x, *p) for p in outline]
-            uv = [(0.5 + (p[0] - min(ws)) / size * 0.2, row(cap_row, 0.1 + 0.8 * (p[1] - min(us)) / size)) for p in outline]
-            flat(mesh, points, uv, (side, 0, 0))
+    uv = [(0.5 + (p[0] - min(ws)) / size * 0.2, row(cap_row, 0.1 + 0.8 * (p[1] - min(us)) / size)) for p in outline]
+    for x, side in ((x0, -1), (x1, 1)):
+        flat(mesh, [place(x, *p) for p in outline], uv, (side, 0, 0))
 
 
 def bolt(mesh, x, w, u, radius, height):
@@ -136,7 +134,7 @@ def bolt(mesh, x, w, u, radius, height):
         flat(mesh, [foot[i], foot[j], top[j], top[i]], uv, out)
 
 
-def rail(rear, front, clamp_at):
+def rail(rear, front):
     """The rail for a gun with its sights at these places."""
     m = Mesh()
     start = REAR_ARM[0] + 0.3
@@ -151,7 +149,7 @@ def rail(rear, front, clamp_at):
         (MID + HEAD, neck - 0.10), (MID + HEAD, neck), (MID - HEAD, neck), (MID - HEAD, neck - 0.10), (left, neck - 0.28),
     ]
     side = [
-        ("side", 0.98, 0.94), ("clamp", 0.2, 0.8), ("side", 0.94, 0.98), ("side", 0.94, 0.30), ("side", 0.24, 0.06),
+        ("side", 0.98, 0.94), ("plain", 0.2, 0.8), ("side", 0.94, 0.98), ("side", 0.94, 0.30), ("side", 0.24, 0.06),
         ("side", 0.06, 0.0), ("top", 0.70, 0.98), ("side", 0.0, 0.06), ("side", 0.06, 0.24), ("side", 0.30, 0.94),
     ]
     prism(m, outline, start, end, side)
@@ -167,15 +165,8 @@ def rail(rear, front, clamp_at):
         ]
         prism(m, tooth, x, x + PITCH - SLOT, bands, cap_row="top")
         x += PITCH
-    # The clamp: a jaw on the right edge of the gun's top rail, an arm out to the rail's body.
-    bone = lambda x, y, z: (x, y, z)
-    jaw = [(0.62, -4.16), (1.25, -4.24), (2.15, -4.38), (2.84, -3.95), (2.52, -3.62),
-           (2.22, -3.30), (0.98, -3.42), (0.94, -3.74), (0.62, -4.03)]
-    bands = [("clamp", 0.9, 0.8), ("clamp", 0.8, 0.6), ("clamp", 0.6, 0.35), None, None,
-             ("clamp", 0.05, 0.35), ("clamp", 0.35, 0.45), ("clamp", 0.45, 0.55), ("clamp", 0.55, 0.6)]
-    prism(m, jaw, clamp_at - 0.48, clamp_at + 0.48, bands, cap_row="clamp", to=bone)
-    # Bolts: two through the rail's side into the clamp, one at each end where the sights' arms stand.
-    for bx in (clamp_at - 0.22, clamp_at + 0.22, start + 3.2, end - 2.9):
+    # Bolts through the rail's side, one at each end where the sights' arms stand.
+    for bx in (start + 3.2, end - 2.9):
         bolt(m, bx, MID + BODY, BOTTOM + 0.17, 0.13, 0.07)
     return m
 
@@ -281,8 +272,8 @@ GREY = 43
 
 
 def packed(im):
-    """DXT5 for a grey picture without holes. Its ends are true greys: a common encoder rounds red, green and blue each its own
-    way, which shows as green and blue spots on metal as dark as this."""
+    """DXT5 for a grey picture without holes. Its ends are true greys: a common encoder rounds red, green and blue
+    each its own way, which shows as green and blue spots on metal as dark as this."""
     w, h = im.size
     p, out = im.tobytes(), bytearray()
     for y in range(0, h, 4):
@@ -330,22 +321,20 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--check"]
     root = Path(args[0]) if args else ROOT
     places = sights((root / "Classes/SmartTargetIrons.uc").read_text())
-    stale = False
-    for name, gun, clamp_at in GUNS:
-        mesh = rail(*places[gun], clamp_at)
-        data, path = ase(mesh, name), root / "StaticMeshes" / f"{name}.ase"
-        if "--check" in sys.argv:
-            if not path.is_file() or path.read_bytes() != data:
-                print(f"stale: {path.name}")
-                stale = True
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        print(f"{path}: {mesh.triangles()} triangles")
+    made = []
+    for name, gun in GUNS:
+        mesh = rail(*places[gun])
+        made.append((root / f"StaticMeshes/{name}.ase", ase(mesh, name), f"{mesh.triangles()} triangles"))
+    made.append((root / "Textures/SideRailSkin.dds", dds(skin()), f"{SIZE} x {SIZE}"))
     if "--check" not in sys.argv:
-        path = root / "Textures/SideRailSkin.dds"
-        path.write_bytes(dds(skin()))
-        print(path)
+        for path, data, what in made:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            print(f"{path}: {what}")
+        return 0
+    stale = [path.name for path, data, _ in made if not path.is_file() or path.read_bytes() != data]
+    for name in stale:
+        print(f"stale: {name}")
     return 1 if stale else 0
 
 
