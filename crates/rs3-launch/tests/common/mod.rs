@@ -4,7 +4,7 @@
 //! The layer is a folder with `rs3-smart-target.txt` and `system/SmartTarget.u`, named by
 //! `RS3_SMART_TARGET_LAYER`. Without it (or with `RS3_SKIP_GAME_TESTS=1`) a test is skipped with a
 //! loud `SKIPPED:` line on stderr; set `RS3_REQUIRE_SMARTTARGET=1` to make a missing layer a
-//! failure, so a green run can be told from a silent skip.
+//! failure, or `RS3_REQUIRE_GAME=1` for anything missing, so a green run can be told from a silent skip.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -33,8 +33,12 @@ pub fn skip_reason(gpu: bool) -> Option<String> {
     None
 }
 
-/// Prints the skip line a reader of the test output can grep for.
+/// Prints the skip line a reader of the test output can grep for. With `RS3_REQUIRE_GAME=1` the test
+/// fails instead, and says what is missing. Every test that skips should do it through here.
 pub fn skipped(test: &str, why: &str) {
+    if std::env::var("RS3_REQUIRE_GAME").as_deref() == Ok("1") {
+        panic!("RS3_REQUIRE_GAME=1 but {test} cannot run: {why}");
+    }
     eprintln!("SKIPPED: {test}: {why}");
 }
 

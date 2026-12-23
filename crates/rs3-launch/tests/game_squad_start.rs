@@ -4,10 +4,12 @@
 //! Needs the game, the Community Edition layers and the map `DisgruntledCustomers2012`
 //! (`RS3_MOD_DATA_DIR`, profile `RS3_MOD_PROFILE`, default `overhaul`); skipped without them.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use rs3_launch::modprofile::ModProfile;
-use rs3_launch::{Backend, PlayConfig, RendererKind, Script, play, runaway};
+use rs3_launch::{Backend, PlayConfig, PlayOutcome, RendererKind, Script, play, runaway};
 use rs3_plan::{Operative, Plan, Team};
 
 const MAP: &str = "DisgruntledCustomers2012";
@@ -18,26 +20,27 @@ fn root() -> PathBuf {
 
 /// The game, the profile's layers and its mod keyword, or `None` (skipped, said why).
 fn setup() -> Option<(PathBuf, Vec<PathBuf>, String)> {
+    let skipped = |why: &str| common::skipped("game_squad_start", why);
     if std::env::var("RS3_SKIP_GAME_TESTS").as_deref() == Ok("1") {
-        eprintln!("SKIPPED: RS3_SKIP_GAME_TESTS=1");
+        skipped("RS3_SKIP_GAME_TESTS=1");
         return None;
     }
     let game = std::env::var_os("RS3_GAME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("game"));
     if !game.join("system").is_dir() {
-        eprintln!("SKIPPED: no game");
+        skipped("no game folder (RS3_GAME_DIR)");
         return None;
     }
     let Some(data) = std::env::var_os("RS3_MOD_DATA_DIR").map(PathBuf::from) else {
-        eprintln!("SKIPPED: RS3_MOD_DATA_DIR is not set");
+        skipped("RS3_MOD_DATA_DIR is not set");
         return None;
     };
     let name = std::env::var("RS3_MOD_PROFILE").unwrap_or_else(|_| "overhaul".into());
     let profile = ModProfile::load(&data, &name).expect("the launch profile");
     let layers = profile.resolve_layers(&data).expect("its layers");
     if !layers.iter().any(|l| has_map(l)) {
-        eprintln!("SKIPPED: no layer has the map {MAP}");
+        skipped(&format!("no layer has the map {MAP}"));
         return None;
     }
     Some((game, layers, profile.mod_keyword))
@@ -86,12 +89,20 @@ fn plan() -> Plan {
     }
 }
 
-#[test]
-fn twelve_men_without_waypoints_start_on_a_big_map() {
-    let Some((game, layers, keyword)) = setup() else {
-        return;
-    };
-    let base = root().join(".run/tests/squad-start");
+/// Plays the start under `.run/tests/<name>` with `RS3_RUNAWAY_LIMIT` as `limit` says.
+fn start(
+    name: &str,
+    limit: Option<&str>,
+    (game, layers, keyword): (PathBuf, Vec<PathBuf>, String),
+) -> (PathBuf, PlayOutcome) {
+    // SAFETY: this file has one test, and it runs one game after the other.
+    unsafe {
+        match limit {
+            Some(v) => std::env::set_var("RS3_RUNAWAY_LIMIT", v),
+            None => std::env::remove_var("RS3_RUNAWAY_LIMIT"),
+        }
+    }
+    let base = root().join(".run/tests").join(name);
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let file = base.join("twelve.pln");
@@ -112,6 +123,22 @@ fn twelve_men_without_waypoints_start_on_a_big_map() {
     cfg.max_frames = Some(script.last_frame() + 10);
     cfg.add_script(&script);
     let out = play(cfg);
+    (base, out)
+}
+
+/// With 1.60's limit first: the start must need more jumps than that, or the second run shows nothing.
+#[test]
+fn twelve_men_without_waypoints_start_on_a_big_map() {
+    let Some(what) = setup() else {
+        return;
+    };
+    let (_, stock) = start("squad-start-stock", Some("0"), what.clone());
+    let e = stock.exit.expect_err("1.60's limit stops it").to_string();
+    assert!(
+        e.contains("Runaway loop detected (over 1000000 iterations)"),
+        "{e}"
+    );
+    let (base, out) = start("squad-start", None, what);
     assert!(out.exit.is_ok(), "{:?}", out.exit);
     let log = std::fs::read(base.join("overlay/system/RavenShield.log")).unwrap();
     let log = String::from_utf8_lossy(&log);

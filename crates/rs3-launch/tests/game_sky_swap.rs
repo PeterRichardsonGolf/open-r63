@@ -90,7 +90,7 @@ fn the_packs_swapped_sky_survives_two_restarts() {
             staticbatch::stats(m),
         );
     });
-    let _ = common::run_mod_probe_at(
+    let run = common::run_mod_probe_at(
         "sky-swap",
         include_str!("scripts/sky_swap.txt"),
         false,
@@ -100,6 +100,9 @@ fn the_packs_swapped_sky_survives_two_restarts() {
         &start_mod,
         probe,
     );
+    // The game says so at the first start too.
+    let resets = run.lines("Resetting Level (total=");
+    assert_eq!(resets.len(), 3, "the start and two restarts: {resets:?}");
     let (mesh, batches, frames, stats) = seen.lock().unwrap().clone();
     eprintln!("sky mesh {mesh}, {batches} batch entries, {frames} frames at the sky, {stats:?}");
     assert_eq!(mesh, "skyext_deco_sm", "the pack's sky is in place");
@@ -149,8 +152,8 @@ struct Stock {
     swapped: (u32, u32, u32, Option<u32>),
     /// The actor whose batched skin was replaced: itself, its entries before the collection and after.
     reskinned: (u32, u32, Option<u32>),
-    /// How many actors had entries before all that, and at the end.
-    batched: (usize, usize),
+    /// Each other actor that had entries before all that: itself, and its batches then and at the end.
+    others: Vec<(u32, Vec<u32>, Vec<u32>)>,
     stats: Option<staticbatch::Stats>,
 }
 
@@ -196,7 +199,10 @@ fn only_the_actors_with_stale_entries_lose_them() {
                 with_a_batched_skin(m, &all).expect("an actor with a batched skin");
             let one = |a: &&u32| **a != skinned && word(m, **a + BATCHES + 4) == 1;
             let small = *all.iter().find(one).expect("an actor with one section");
-            s.batched.0 = all.len();
+            let others = all.iter().filter(|&&a| a != small && a != skinned);
+            s.others = others
+                .map(|&a| (a, heads(m, a + BATCHES, ENTRY), Vec::new()))
+                .collect();
             s.swapped = (small, 1, word(m, mesh + SECTIONS + 4), None);
             s.reskinned = (skinned, word(m, skinned + BATCHES + 4), None);
             let engine = m.module_handle(Some("engine.dll")).unwrap();
@@ -219,13 +225,19 @@ fn only_the_actors_with_stale_entries_lose_them() {
         }
         if frame == 980 {
             s.swapped.3 = Some(word(m, s.swapped.0 + BATCHES + 4));
-            s.batched.1 = batched(m, &r).len();
+            for (a, _, after) in &mut s.others {
+                *after = heads(m, *a + BATCHES, ENTRY);
+            }
             s.stats = staticbatch::stats(m);
         }
     }));
     let out = play(cfg);
     let s = seen.lock().unwrap().clone();
-    eprintln!("{s:x?}");
+    let (swapped, reskinned, others) = (s.swapped, s.reskinned, s.others.len());
+    eprintln!(
+        "{swapped:x?} {reskinned:x?}, {others} others, {:?}",
+        s.stats
+    );
     assert!(out.exit.is_ok(), "{:?}", out.exit);
     let (_, before, sections, after) = s.swapped;
     assert!(
@@ -243,11 +255,10 @@ fn only_the_actors_with_stale_entries_lose_them() {
         Some(0),
         "entries with the lost skin after a collection"
     );
-    // The engine itself empties those of an actor a dynamic light reaches.
+    let changed: Vec<_> = s.others.iter().filter(|(_, a, b)| a != b).collect();
     assert!(
-        (2..5).contains(&(s.batched.0 - s.batched.1)),
-        "other actors keep theirs: {:?}",
-        s.batched
+        others > 100 && changed.is_empty(),
+        "every other actor keeps its own entries: {changed:x?}"
     );
     let stats = s.stats.expect("the fix is on");
     assert_eq!((stats.mesh_swaps, stats.lost_materials), (1, 1));
