@@ -63,18 +63,20 @@ pub(crate) fn teardown(virtual_tsc: bool) {
 /// after the instruction.
 ///
 /// # Safety
-/// `uc` is the kernel's `ucontext_t` for this SIGSEGV; the interrupted RIP points at mapped code.
+/// `uc` is the kernel's `ucontext_t` for this SIGSEGV.
 pub(crate) unsafe fn emulate(uc: *mut libc::ucontext_t) -> bool {
+    // SAFETY: caller contract.
+    let Some(op) = (unsafe { super::signals::trapped_0f(libc::SIGSEGV, uc) }) else {
+        return false;
+    };
     // SAFETY: caller contract.
     let g = unsafe { &mut (*uc).uc_mcontext.gregs };
     let cs = g[libc::REG_CSGSFS as usize] as u64 & 0xFFFF;
     let rip = g[libc::REG_RIP as usize] as u64;
-    // SAFETY: RIP is the instruction that trapped; its first two bytes are mapped.
-    let op = unsafe { std::ptr::read_unaligned(rip as *const [u8; 2]) };
     let len = match op {
-        [0x0F, 0x31] => 2,
-        // SAFETY: a `0F 01` instruction is at least three bytes long.
-        [0x0F, 0x01] if unsafe { *((rip + 2) as *const u8) } == 0xF9 => 3,
+        0x31 => 2,
+        // SAFETY: a `0F 01` instruction is at least three bytes long, and this one was decoded.
+        0x01 if unsafe { *((rip + 2) as *const u8) } == 0xF9 => 3,
         _ => return false,
     };
     let guest = cs == u64::from(super::stubs::USER32_CS);

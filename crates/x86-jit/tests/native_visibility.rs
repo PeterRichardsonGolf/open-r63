@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
-use x86_jit::Machine;
-use x86_jit::native;
+use x86_jit::native::{self, CpuidMode, NativeOptions};
+use x86_jit::{ExecError, Machine};
 
 const CODE: u32 = 0x0040_0000;
 const DATA: u32 = 0x0041_0000;
@@ -64,6 +64,89 @@ fn fault_context_keeps_the_guest_registers() {
     assert_eq!(ctx.signal, libc::SIGSEGV);
     assert_eq!(ctx.gpr[5], 0x1234_5678, "EBP");
     assert_eq!(ctx.eip, CODE + 5, "the faulting load");
+}
+
+/// An address nothing is mapped at (what a call through a freed object's vtable jumped to).
+const UNMAPPED: u32 = 0x0069_0074;
+
+fn jumps_to_unmapped(opts: NativeOptions) {
+    let mut mem = GuestMemory::new_identity().unwrap();
+    mem.map(CODE, 0x1_0000, Prot::RX).unwrap();
+    let mut a = CodeAssembler::new(32).unwrap();
+    a.mov(ecx, 0x1234_5678).unwrap();
+    a.mov(eax, UNMAPPED).unwrap();
+    a.call(eax).unwrap();
+    a.ret().unwrap();
+    mem.write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    let mut m = Machine::new_native_with(mem, opts).unwrap();
+    let err = m.call(CODE, &[]).unwrap_err();
+    assert!(
+        matches!(err, ExecError::PageFault { eip: UNMAPPED, addr: UNMAPPED, write: false }),
+        "{err:?}"
+    );
+    let ctx = m.native_last_context().expect("the context for the crash bundle");
+    assert_eq!((ctx.signal, ctx.eip, ctx.gpr[1]), (libc::SIGSEGV, UNMAPPED, 0x1234_5678));
+    let ret = m.mem().read_u32(ctx.gpr[4]).unwrap();
+    assert_eq!(ret, CODE + 12, "the return address on the stack names the caller");
+}
+
+#[test]
+fn a_jump_to_an_unmapped_address_is_a_guest_fault() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for cpuid in [None, Some(CpuidMode::Patched), Some(CpuidMode::Real)] {
+        jumps_to_unmapped(NativeOptions { cpuid, ..Default::default() });
+    }
+}
+
+#[test]
+fn a_jump_to_an_unmapped_address_is_a_guest_fault_with_a_virtual_tsc() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    jumps_to_unmapped(NativeOptions { virtual_tsc: true, ..Default::default() });
+}
+
+#[test]
+fn a_one_byte_trap_at_the_end_of_the_mapped_code_is_a_guest_fault() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut mem = GuestMemory::new_identity().unwrap();
+    mem.map(CODE, 0x1_0000, Prot::RX).unwrap();
+    // `hlt` raises general protection, as a trapped `cpuid` does; the page after it is unmapped.
+    let last = CODE + 0xFFFF;
+    mem.write_bytes(last, &[0xF4]).unwrap();
+    let mut m = Machine::new_native(mem).unwrap();
+    assert!(m.call(last, &[]).is_err());
+    let ctx = m.native_last_context().unwrap();
+    assert_eq!((ctx.signal, ctx.eip), (libc::SIGSEGV, last));
+}
+
+/// Runs `xor eax, eax` and the two-byte `instruction` as the last bytes before an unmapped page. The
+/// instruction is answered: the fault is the fetch after it. Returns EBX there.
+fn ends_the_mapped_code(instruction: [u8; 2], opts: NativeOptions) -> u32 {
+    let mut mem = GuestMemory::new_identity().unwrap();
+    mem.map(CODE, 0x1_0000, Prot::RX).unwrap();
+    let end = CODE + 0x1_0000;
+    mem.write_bytes(end - 4, &[0x31, 0xC0, instruction[0], instruction[1]]).unwrap();
+    let mut m = Machine::new_native_with(mem, opts).unwrap();
+    if m.native_cpuid_mode() == Some(CpuidMode::Patched) {
+        native::patch_cpuid_range(&mut m, end - 0x100, 0x100).unwrap();
+    }
+    let err = m.call(end - 4, &[]).unwrap_err();
+    assert!(matches!(err, ExecError::PageFault { eip, .. } if eip == end), "{err:?}");
+    m.native_last_context().unwrap().gpr[3]
+}
+
+#[test]
+fn a_trapped_cpuid_at_the_end_of_the_mapped_code_is_answered() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let vendor = ends_the_mapped_code([0x0F, 0xA2], NativeOptions::default());
+    assert_eq!(vendor, x86_jit::cpuid_table(0)[1], "from the table");
+}
+
+#[test]
+fn a_trapped_rdtsc_at_the_end_of_the_mapped_code_is_answered() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The clock's first read calibrates it with `cpuid`: not inside the trap.
+    x86_jit::guest_ns_peek();
+    ends_the_mapped_code([0x0F, 0x31], NativeOptions { virtual_tsc: true, ..Default::default() });
 }
 
 #[test]

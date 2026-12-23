@@ -196,6 +196,36 @@ fn a_crash_keeps_the_log_tail_the_guest_never_flushed() {
     assert!(file.trim_end().ends_with(last.trim_end()));
 }
 
+/// A guest jump to an address nothing is mapped at (a call through a freed object's vtable) ends
+/// the run with a crash bundle, not the process.
+#[test]
+fn a_jump_to_an_unmapped_address_leaves_a_crash_bundle() {
+    const UNMAPPED: u32 = 0x0069_0074;
+    let Some(game) = game() else { return };
+    let base = root().join(".run/tests/devenv-wildjump");
+    let _ = std::fs::remove_dir_all(&base);
+    let mut cfg = PlayConfig::new(game, base.join("overlay"));
+    cfg.backend = Backend::Headless(640, 480);
+    cfg.renderer = RendererKind::Null;
+    cfg.audio = false;
+    cfg.data_dir = Some(base.join("data"));
+    cfg.max_frames = Some(120);
+    cfg.frame_probe = Some(rs3_launch::FrameProbe::new(|frame, m| {
+        if frame == 60 {
+            let engine = m.module_handle(Some("engine.dll")).expect("Engine.dll");
+            let tick = m.get_proc_address(engine, "?Tick@UGameEngine@@UAEXM@Z").expect("the engine's tick");
+            // push UNMAPPED; ret
+            let [a, b, c, d] = UNMAPPED.to_le_bytes();
+            m.mem_mut().write_bytes(tick, &[0x68, a, b, c, d, 0xC3]).unwrap();
+            m.forget_translations();
+        }
+    }));
+    let out = play(cfg);
+    assert!(out.exit.is_err(), "{:?}", out.exit);
+    let crash = std::fs::read_to_string(out.session.expect("a session").join("crash.txt")).expect("a crash bundle");
+    assert!(crash.contains("00690074"), "{crash}");
+}
+
 fn seed_of(out: &rs3_launch::PlayOutcome) -> u32 {
     let dir = out.session.as_ref().expect("a session");
     std::fs::read_to_string(dir.join("seed.txt")).expect("seed.txt").trim().parse().unwrap()
