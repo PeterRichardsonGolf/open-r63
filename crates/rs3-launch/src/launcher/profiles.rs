@@ -1055,7 +1055,7 @@ pub fn purge_old(data: &Path, now: SystemTime) {
                 Some(seen) if seen > today => e.old_since = None,
                 Some(seen) if today - seen >= DAY => {
                     if let Err(why) = delete_entry(data, &dir) {
-                        eprintln!("[launcher] {}, removed long ago, is still there: {why}", e.name);
+                        super::log::say(format_args!("[launcher] {}, removed long ago, is still there: {why}", e.name));
                     }
                     continue;
                 }
@@ -1065,7 +1065,7 @@ pub fn purge_old(data: &Path, now: SystemTime) {
         if (e.when, e.old_since) != before
             && let Err(why) = write_json(&dir.join(ENTRY), &e)
         {
-            eprintln!("[launcher] {}: {why}", dir.join(ENTRY).display());
+            super::log::say(format_args!("[launcher] {}: {why}", dir.join(ENTRY).display()));
         }
     }
 }

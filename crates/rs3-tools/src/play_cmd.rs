@@ -87,6 +87,9 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         }
     };
     let mut last = LastRun::begin(o.profile.as_deref());
+    if let Err(e) = LastRun::forget(&data) {
+        eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());
+    }
     // Only mod files can be half changed, so Vanilla runs all the same.
     let mods = o.profile.as_deref().is_some_and(|p| p != "vanilla");
     let settled = match lock {

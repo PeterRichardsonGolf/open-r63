@@ -4,6 +4,8 @@
 use std::ffi::OsStr;
 use std::process::{Command, Stdio};
 
+use rs3_launch::launcher::log;
+
 /// The game's page in the player's Steam library, where Verify is.
 pub const STEAM_PAGE: &str = "steam://nav/games/details/19830";
 
@@ -25,7 +27,7 @@ pub fn open(what: &OsStr) {
     match child {
         // Waited for, so that no dead process is left while the launcher is open.
         Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-        Err(e) => eprintln!("[launcher] {program} {}: {e}", what.display()),
+        Err(e) => log::say(format_args!("[launcher] {program} {}: {e}", what.display())),
     }
 }
 

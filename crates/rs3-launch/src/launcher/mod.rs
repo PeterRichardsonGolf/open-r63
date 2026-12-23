@@ -1,9 +1,10 @@
 //! What a launcher needs around a game: starting `rs3 play` as its own process, waiting for it
 //! and telling how it ended ([`run`]), the lock that keeps it to one game at a time ([`lock`]),
-//! the changes to mod profiles ([`profiles`]), and those to the player's settings file
-//! ([`settings_edit`]).
+//! the launcher's own log ([`log`]), the changes to mod profiles ([`profiles`]), and those to the
+//! player's settings file ([`settings_edit`]).
 
 pub mod lock;
+pub mod log;
 pub mod profiles;
 pub mod run;
 pub mod settings_edit;

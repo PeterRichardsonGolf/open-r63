@@ -16,6 +16,18 @@ use crate::mapper::PadState;
 use crate::menu::{PadKind, PadNow};
 use crate::trackpad::Touch;
 
+/// Where [`MenuPads`] says which pads there are; the terminal when nothing else is set.
+static SAY: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Has [`MenuPads`] say it with this, from the first pad on.
+pub fn say_with(say: fn(&str)) {
+    let _ = SAY.set(say);
+}
+
+fn say(line: &str) {
+    SAY.get().map_or_else(|| eprintln!("{line}"), |say| say(line));
+}
+
 pub struct SdlPad {
     // Keeps SDL initialised for the pad's lifetime.
     _sdl: sdl3::Sdl,
@@ -431,7 +443,7 @@ impl MenuPads {
         let pad = match self.gamepads.open(id) {
             Ok(pad) => pad,
             Err(e) => {
-                eprintln!("[pad] a pad cannot be opened: {e}");
+                say(&format!("[pad] a pad cannot be opened: {e}"));
                 return;
             }
         };
@@ -444,11 +456,11 @@ impl MenuPads {
             pad.product_id().unwrap_or_default(),
         );
         let now = PadNow::new(vendor, product, shapes);
-        eprintln!(
+        say(&format!(
             "[pad] {} ({vendor:04x}:{product:04x}), {:?}",
             pad.name().unwrap_or_default(),
             now.kind
-        );
+        ));
         // A Steam Controller is opened when the menus are in front.
         let open = (now.kind != PadKind::SteamController).then(|| OpenPad::new(pad));
         self.pads.push(MenuPad { id, now, open });

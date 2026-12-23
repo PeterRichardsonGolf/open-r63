@@ -9,6 +9,8 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
+use rs3_launch::launcher::log;
+
 /// What the second start says, and the answer.
 const SHOW: &[u8; 14] = b"open-r63 show\n";
 const SHOWN: &[u8; 15] = b"open-r63 shown\n";
@@ -38,24 +40,28 @@ pub fn claim(data: &Path) -> Option<First> {
             Ok(()) => Some(file),
             Err(TryLockError::WouldBlock) => {
                 if !ask_to_show(data) {
-                    eprintln!(
+                    log::say(format_args!(
                         "[launcher] Another Open-R63 launcher is open, but it does not answer."
-                    );
+                    ));
                 }
                 return None;
             }
             Err(TryLockError::Error(e)) => {
-                eprintln!("[launcher] launcher.lock: {e}");
+                log::say(format_args!("[launcher] launcher.lock: {e}"));
                 None
             }
         },
         Err(e) => {
-            eprintln!("[launcher] {}: {e}", data.display());
+            log::say(format_args!("[launcher] {}: {e}", data.display()));
             None
         }
     };
     let listener = listen(data)
-        .inspect_err(|e| eprintln!("[launcher] a second start cannot show this window: {e}"))
+        .inspect_err(|e| {
+            log::say(format_args!(
+                "[launcher] a second start cannot show this window: {e}"
+            ))
+        })
         .ok();
     Some(First {
         _lock: lock,

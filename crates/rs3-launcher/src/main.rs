@@ -5,16 +5,28 @@
 
 use std::process::{Command, ExitCode};
 
+use rs3_launch::launcher::log;
 use rs3_launch::setup::state::SetupState;
-use rs3_launcher::{app, fallback, single, system};
+use rs3_launcher::{app, fallback, news, single, system};
 
 fn main() -> ExitCode {
     let data = rs3_launch::devenv::data_dir();
+    log::open(&data);
+    log_panics();
+    #[cfg(feature = "steam-controller")]
+    rs3_pad::sdl::say_with(|line| log::say(line));
     let Some(mut first) = single::claim(&data) else {
         return ExitCode::SUCCESS;
     };
     let variable = std::env::var(fallback::VARIABLE).ok();
     let attempt = fallback::attempt(variable.as_deref());
+    log::note(format_args!(
+        "[launcher] Open-R63 {}, {} {}, the {} renderer",
+        news::VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        attempt.renderer.name()
+    ));
     let result = match attempt.fail {
         Some(why) => Err(why.to_string()),
         None => app::run(&data, attempt.renderer, &mut first).map_err(|e| e.to_string()),
@@ -22,10 +34,10 @@ fn main() -> ExitCode {
     let Err(why) = result else {
         return ExitCode::SUCCESS;
     };
-    eprintln!(
+    log::say(format_args!(
         "[launcher] no window with the {} renderer: {why}",
         attempt.renderer.name()
-    );
+    ));
     if let Some(next) = attempt.next {
         // The next process is the launcher now.
         drop(first);
@@ -33,13 +45,22 @@ fn main() -> ExitCode {
             .and_then(|exe| again(Command::new(exe).env(fallback::VARIABLE, next)))
         {
             Ok(code) => return code,
-            Err(e) => eprintln!("[launcher] {e}"),
+            Err(e) => log::say(format_args!("[launcher] {e}")),
         }
     }
     let last = SetupState::load(&data).and_then(|s| s.last_profile);
     let text = fallback::no_window(&why, &app::beside("rs3"), last.as_deref());
     system::message("Open-R63", &text);
     ExitCode::FAILURE
+}
+
+/// Has a panic written in the log as well as on the terminal.
+fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        usual(info);
+        log::note(format_args!("[launcher] {info}"));
+    }));
 }
 
 /// Runs this program anew in the place of this process.

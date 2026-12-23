@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use rs3_launch::launcher::log;
 use rs3_launch::setup::copy::child_ci;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use ue_package::{Font, ObjRef, Package, Rgba, read_font};
@@ -58,7 +59,7 @@ impl Strikes {
             let pkg = packages.entry(file).or_insert_with(|| {
                 let path = child_ci(&child_ci(game, "textures")?, file)?;
                 Package::open(&path)
-                    .inspect_err(|e| eprintln!("[launcher] {file}: {e}"))
+                    .inspect_err(|e| log::say(format_args!("[launcher] {file}: {e}")))
                     .ok()
             });
             if let Some(font) = pkg.as_ref().and_then(|p| find_font(p, name)) {
@@ -181,7 +182,7 @@ fn find_font(pkg: &Package, name: &str) -> Option<Font> {
         .map(ObjRef::Export)
         .position(|o| pkg.class_name(o) == "Font" && pkg.object_name(o) == name)?;
     read_font(pkg, export)
-        .inspect_err(|e| eprintln!("[launcher] {name}: {e}"))
+        .inspect_err(|e| log::say(format_args!("[launcher] {name}: {e}")))
         .ok()
 }
 

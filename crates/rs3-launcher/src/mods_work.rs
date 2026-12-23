@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rs3_launch::launcher::log;
 use rs3_launch::launcher::profiles::{self, Answer, Newer, PackLook};
 use rs3_launch::modimport::ImportPlan;
 use rs3_launch::setup::check::classify;
@@ -113,7 +114,9 @@ pub fn check_releases(
         last.newest = newest.unwrap_or(crate::news::VERSION).into();
     }
     if let Err(e) = last.save(data) {
-        eprintln!("[launcher] the release check cannot be remembered: {e}");
+        log::say(format_args!(
+            "[launcher] the release check cannot be remembered: {e}"
+        ));
     }
     (result, last)
 }

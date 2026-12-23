@@ -19,7 +19,8 @@ folder (`$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`, on Windows `%LOCALAPPD
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
 | `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`), but never our own two script mods, which every mod profile plays with. Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
 | `kept/<layer>/` | Mod files that a repair or a setup refresh replaced. Nothing deletes them. |
-| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, so a killed game leaves the file of the run before it: compare `run`. |
+| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, and the one before is taken away at the start: a killed game leaves none. |
+| `launcher.log` | The launcher's messages and panics, with UTC times. At 256 KiB it becomes `launcher.log.old`. The home folder and the user's name in a path are replaced (`<home>`, `<user>`). |
 | `settings.toml` | The client settings (see Client settings). Optional. |
 | `cache/jit-<hash>.txt` | The translation list of the last run of a mod set (see Hitches). |
 | `profiles/` | `rs3 play --cpu-profile` output. |

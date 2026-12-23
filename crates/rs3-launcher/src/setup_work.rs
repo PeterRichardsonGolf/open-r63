@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use rs3_launch::devenv::NotChosen;
+use rs3_launch::launcher::log;
 use rs3_launch::setup::check::{CheckError, check_game};
 use rs3_launch::setup::copy::free_space;
 use rs3_launch::setup::run::{
@@ -93,7 +94,7 @@ impl Worker {
             }
             Job::Decline(pack) => {
                 if let Err(e) = decline_pack(&self.data, &pack) {
-                    eprintln!("[launcher] {e}");
+                    log::say(format_args!("[launcher] {e}"));
                 }
             }
             Job::AskSystem { title, start } => {

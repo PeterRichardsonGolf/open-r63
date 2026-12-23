@@ -6,6 +6,7 @@
 use std::ops::Range;
 use std::path::Path;
 
+use rs3_launch::launcher::log;
 use rs3_launch::setup::copy::child_ci;
 use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use ue_package::{Rgba, read_tga};
@@ -453,7 +454,7 @@ fn px(v: f32) -> usize {
 fn picture(path: &Path) -> Option<Pic> {
     let bytes = std::fs::read(path).ok()?;
     let p: Rgba = read_tga(&bytes)
-        .inspect_err(|e| eprintln!("[launcher] {}: {e}", path.display()))
+        .inspect_err(|e| log::say(format_args!("[launcher] {}: {e}", path.display())))
         .ok()?;
     let (w, h) = (p.w as usize, p.h as usize);
     (w == W + 2 * BORDER && h == H + 2 * BORDER).then(|| {

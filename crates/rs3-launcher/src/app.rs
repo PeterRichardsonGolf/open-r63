@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rs3_launch::devenv::choose_data_dir;
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
-use rs3_launch::launcher::{self, Ended, PlayRequest, profiles, settings_edit};
+use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::releases::{LastCheck, fetch_releases};
 use rs3_launch::setup::run::{SetupError, check_again};
@@ -232,7 +232,7 @@ fn set_update_check(data: &Path, on: bool) -> Result<(), String> {
 fn repair_profile(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
     let report = profiles::repair(data, name)?;
     // The last run said that the profile does not start. That is over.
-    let _ = std::fs::remove_file(launcher::LastRun::path(data));
+    let _ = launcher::LastRun::forget(data);
     Ok(report)
 }
 
@@ -339,6 +339,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         launcher.state.borrow().facts().game_dir.clone(),
     );
     slint::Timer::single_shot(Duration::ZERO, move || {
+        log::note("[launcher] the window is open");
         let (tidying, tidied) = std::sync::mpsc::channel::<()>();
         on_window(move |l| {
             let data = l.data.borrow().clone();
@@ -539,6 +540,7 @@ impl Launcher {
     /// The player's data is here from now on.
     fn use_data(self: &Rc<Self>, data: PathBuf, mut first: First) -> PathBuf {
         first.on_second(|| on_window(|l| l.second_start()));
+        log::open(&data);
         self.claimed.replace(Some(first));
         self.setup.borrow_mut().data.clone_from(&data);
         self.data.replace(data.clone());
@@ -737,11 +739,13 @@ impl Launcher {
         let data = self.data.borrow().clone();
         let last = Some(req.profile.clone());
         if let Err(e) = SetupState::update(&data, |s| s.last_profile = last) {
-            eprintln!("[launcher] the last played profile is not remembered: {e}");
+            log::say(format_args!(
+                "[launcher] the last played profile is not remembered: {e}"
+            ));
         }
         self.close_pads();
         if let Err(e) = self.view.app.hide() {
-            eprintln!("[launcher] the window stays: {e}");
+            log::say(format_args!("[launcher] the window stays: {e}"));
         }
         let work = self.work;
         let tidying = self.tidying.take();
@@ -790,7 +794,9 @@ impl Launcher {
         let _ = app.hide();
         app.window().set_minimized(false);
         if let Err(e) = app.show() {
-            eprintln!("[launcher] the window does not come back: {e}");
+            log::say(format_args!(
+                "[launcher] the window does not come back: {e}"
+            ));
             let _ = slint::quit_event_loop();
         }
     }

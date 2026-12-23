@@ -1,6 +1,7 @@
 //! Starts `rs3 play` as its own process, waits for it and tells how it ended.
 //!
-//! A windowed `rs3 play` writes `<data>/last-run.json` ([`LastRun`]) as the last thing it does.
+//! A windowed `rs3 play` writes `<data>/last-run.json` ([`LastRun`]) as the last thing it does, and
+//! takes the one before away when it starts: after a crash that writes nothing there is none.
 //! The launcher gives each run a name of its own (`RS3_RUN_ID`), which the file repeats, so a file
 //! another run left is never taken for this one's.
 
@@ -106,6 +107,14 @@ impl LastRun {
             .inspect_err(|_| {
                 let _ = std::fs::remove_file(&part);
             })
+    }
+
+    /// Takes away what the last run wrote.
+    pub fn forget(data: &Path) -> io::Result<()> {
+        match std::fs::remove_file(Self::path(data)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// What the last run wrote.

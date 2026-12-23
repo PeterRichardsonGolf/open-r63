@@ -1,6 +1,8 @@
 //! From the keyboard and the pads to an [`Act`]. What the act does is up to
 //! [`State`](crate::state::State).
 
+#[cfg(feature = "steam-controller")]
+use rs3_launch::launcher::log;
 use rs3_pad::mapper::PadState;
 use rs3_pad::menu::PadMenu;
 use slint::platform::Key;
@@ -67,7 +69,7 @@ pub fn open_pads() -> Option<Box<dyn PadReader>> {
     match rs3_pad::sdl::MenuPads::open() {
         Ok(pads) => Some(Box::new(pads)),
         Err(e) => {
-            eprintln!("[launcher] no pads: {e}");
+            log::say(format_args!("[launcher] no pads: {e}"));
             None
         }
     }

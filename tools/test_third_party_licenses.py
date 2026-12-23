@@ -130,6 +130,19 @@ class ThirdPartyLicenses(unittest.TestCase):
             self.assertIn(part, str(e.exception))
         self.assertNotIn("choice", str(e.exception))
 
+    def test_slint_is_used_under_the_gpl(self):
+        choice = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+        self.crate("slint", choice, files={
+            "LICENSES/GPL-3.0-only.txt": "GPL text", "LICENSES/LicenseRef-Slint-Software-3.0.md": "paid text",
+        })
+        self.crate("other", "MIT OR GPL-3.0-only", files={"LICENSE-MIT": "MIT text", "LICENSE-GPL": "GPL 3"})
+        self.dep("rs3-tools", "slint")
+        self.dep("rs3-tools", "other")
+        out = self.render("slint", "other")
+        self.assertIn("slint 1.0.0 (GPL-3.0-only): text 3\n", out)
+        self.assertIn("other 1.0.0 (MIT OR GPL-3.0-only): text 1, 2\n", out)
+        self.assertNotIn("paid text", out)
+
     def test_ported_code_in_our_crates_is_listed(self):
         self.crate("d3d8", own=True, files={"src/gpu/SMAA-LICENSE.txt": "SMAA text"})
         self.dep("rs3-tools", "d3d8")
