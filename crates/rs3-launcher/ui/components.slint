@@ -1,7 +1,7 @@
 import { Caps, Line, Native, Para, Theme } from "theme.slint";
 
 /// The parts of a screen that can have the focus.
-export enum Area { list, add, preview, play, quit, dialog, field, clear, key }
+export enum Area { list, add, preview, play, quit, dialog, field, clear, key, table, less, more }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
@@ -18,6 +18,8 @@ export struct Row {
     saves: string,
 }
 
+export struct Pair { key: string, value: string }
+
 export struct DialogView {
     open: bool,
     title: string,
@@ -29,6 +31,15 @@ export struct DialogView {
     lines: [string],
     /// The first of them that is shown.
     scroll: int,
+    /// What the buttons do.
+    pairs: [Pair],
+    /// Amber, with the warning mark.
+    note: string,
+    /// A box to tick.
+    check: string,
+    checked: bool,
+    /// The last line.
+    tail: string,
     buttons: [string],
     /// The button drawn as the main one; -1 for none.
     primary: int,
@@ -567,6 +578,8 @@ export component HelpBox inherits Rectangle {
     in property <string> head;
     in property <string> text;
     in property <bool> amber;
+    /// The head is no headline.
+    in property <bool> plain;
     property <length> room: root.width - 2 * Theme.px(16);
     property <bool> one: measure.preferred-width <= root.room;
     background: #080C14B0;
@@ -578,17 +591,17 @@ export component HelpBox inherits Rectangle {
         visible: false;
         text: root.head;
         size: 17;
-        font-weight: 700;
+        font-weight: root.plain ? 400 : 700;
     }
     Para {
         x: Theme.px(16);
-        y: root.one && root.text == "" ? (root.height - self.height) / 2 : Theme.px(17) - Theme.px(21) / 2;
+        y: (root.one || root.plain) && root.text == "" ? Theme.snap((root.height - self.height) / 2) : Theme.px(17) - Theme.px(21) / 2;
         width: root.room;
         height: self.preferred-height;
         text: root.head;
         size: 17;
         pitch: 21;
-        font-weight: 700;
+        font-weight: root.plain ? 400 : 700;
         max-lines: root.one ? 1 : 2;
     }
     if root.one && root.text != "": Line {
@@ -686,6 +699,21 @@ export component PathText inherits Para {
     color: Theme.label;
 }
 
+/// A box to tick.
+export component TickBox inherits Rectangle {
+    in property <bool> on;
+    width: Theme.px(18);
+    height: Theme.px(18);
+    background: #080C14E6;
+    border-width: Theme.line(2);
+    border-color: Theme.frame;
+    if root.on: Rectangle {
+        width: parent.width - 2 * Theme.px(5);
+        height: self.width;
+        background: Theme.white;
+    }
+}
+
 /// Under a dialog: all but the hint row steps back, and nothing below can be reached.
 export component Veil inherits Rectangle {
     Hit { }
@@ -774,6 +802,93 @@ export component Dialog inherits Rectangle {
                         size: 16;
                         color: Theme.label;
                     }
+                }
+            }
+            if root.view.pairs.length > 0: VerticalLayout {
+                padding-top: Theme.px(12);
+                spacing: Theme.px(10);
+                for pair in root.view.pairs: HorizontalLayout {
+                    VerticalLayout {
+                        width: Theme.px(Theme.stacked ? 108 : 120);
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: start;
+                            Caps {
+                                height: Theme.px(23);
+                                width: self.preferred-width;
+                                text: pair.key;
+                                size: 16;
+                                colour: Theme.muted;
+                            }
+                        }
+                    }
+                    Para {
+                        horizontal-stretch: 1;
+                        text: pair.value;
+                        size: 17;
+                        pitch: 22;
+                    }
+                }
+            }
+            if root.view.note != "": VerticalLayout {
+                padding-top: Theme.px(10);
+                Rectangle {
+                    background: Theme.amber-fill;
+                    border-width: Theme.line(1);
+                    border-color: Theme.amber;
+                    HorizontalLayout {
+                        padding: Theme.px(6);
+                        padding-right: Theme.px(10);
+                        spacing: Theme.px(6);
+                        VerticalLayout {
+                            padding-top: Theme.px(3);
+                            alignment: start;
+                            Icon { size: 16; source: @image-url("icons/warning.svg"); colour: Theme.amber; }
+                        }
+                        Para {
+                            horizontal-stretch: 1;
+                            text: root.view.note;
+                            size: 17;
+                            pitch: 22;
+                            font-weight: 700;
+                            color: Theme.amber-text;
+                        }
+                    }
+                }
+            }
+            if root.view.check != "": VerticalLayout {
+                padding-top: Theme.px(14);
+                Rectangle {
+                    accessible-role: AccessibleRole.checkbox;
+                    accessible-label: root.view.check;
+                    accessible-checkable: true;
+                    accessible-checked: root.view.checked;
+                    accessible-action-default => { Logic.click(Area.field, 0); }
+                    tick := Hit { clicked => { Logic.click(Area.field, 0); } }
+                    HorizontalLayout {
+                        spacing: Theme.px(14);
+                        VerticalLayout {
+                            padding-top: Theme.px(3);
+                            alignment: start;
+                            TickBox { on: root.view.checked; }
+                        }
+                        Para {
+                            horizontal-stretch: 1;
+                            text: root.view.check;
+                            size: 18;
+                            pitch: 24;
+                            color: tick.has-hover ? Theme.cyan : Theme.white;
+                        }
+                    }
+                }
+            }
+            if root.view.tail != "": VerticalLayout {
+                padding-top: Theme.px(12);
+                Para {
+                    text: root.view.tail;
+                    size: 17;
+                    pitch: 22;
+                    color: Theme.label;
                 }
             }
         }

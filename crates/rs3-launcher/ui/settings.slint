@@ -1,0 +1,391 @@
+// The settings: their sections, the settings of one, and what the focused one is for.
+
+import { Area, Button, FocusFrame, Hit, Logic, Panel, PathText, TickBox } from "components.slint";
+import { Focus } from "home.slint";
+import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
+import { Caps, Line, Para, Theme } from "theme.slint";
+
+export enum SettingKind { choice, number, check }
+export struct SettingRow {
+    label: string,
+    kind: SettingKind,
+    /// A check's.
+    on: bool,
+    value: string,
+    /// Where a number is between its least and its most.
+    share: float,
+    first: bool,
+    last: bool,
+}
+export struct SettingsView {
+    sections: [string],
+    section: int,
+    title: string,
+    rows: [SettingRow],
+    /// The label of the strip below them; empty for none.
+    restore: string,
+    /// The player's data folder, in the last section.
+    folder: string,
+    uses: string,
+    free: string,
+    about: SheetView,
+    help: string,
+    said: string,
+    amber: bool,
+}
+
+component Sections inherits Panel {
+    in property <SettingsView> view;
+    in property <Focus> focus-on;
+    callback reveal(top: length, high: length);
+    title: @tr("SECTIONS");
+    accessible-role: AccessibleRole.list;
+    property <length> row-h: Theme.px(46);
+    out property <length> wanted: root.strip-height + root.view.sections.length * root.row-h + 2 * Theme.px(8);
+    property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.list;
+    property <length> sel-top: root.strip-height + Theme.px(8) + root.view.section * root.row-h;
+    function show() {
+        if (root.focused) {
+            root.reveal(root.absolute-position.y + root.sel-top, root.row-h);
+        }
+    }
+    changed focused => { root.show(); }
+    changed sel-top => { root.show(); }
+    for name[i] in root.view.sections: row := Rectangle {
+        property <bool> selected: i == root.view.section;
+        property <bool> focused: self.selected && root.focused;
+        x: Theme.px(8);
+        y: root.strip-height + Theme.px(8) + i * root.row-h + Theme.px(3);
+        width: root.width - 2 * Theme.px(8);
+        height: root.row-h - 2 * Theme.px(3);
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: name;
+        accessible-item-selected: self.selected;
+        accessible-action-default => { Logic.click(Area.list, i); }
+        FocusFrame { focused: row.focused; selected: row.selected; }
+        hit := Hit { clicked => { Logic.click(Area.list, i); } }
+        Line {
+            x: Theme.px(12);
+            width: parent.width - 2 * Theme.px(12);
+            height: 100%;
+            text: name;
+            size: 20 * (row.focused ? 1.08 : 1);
+            font-weight: 700;
+            color: row.focused || hit.has-hover ? Theme.cyan : row.selected ? Theme.white : Theme.rest;
+        }
+    }
+}
+
+component Arrow inherits Rectangle {
+    in property <bool> left;
+    in property <bool> down;
+    in property <bool> off;
+    callback clicked();
+    width: Theme.px(26);
+    height: Theme.px(26);
+    background: #0E1420D2;
+    border-width: Theme.line(1);
+    border-color: #A8B6CA;
+    Path {
+        width: Theme.px(root.down ? 11 : 8);
+        height: Theme.px(root.down ? 8 : 11);
+        fill: root.off ? #566276 : hit.has-hover ? Theme.cyan : Theme.frame;
+        commands: root.down ? "M0 0 L11 0 L5.5 8 Z" : root.left ? "M8 0 L8 11 L0 5.5 Z" : "M0 0 L8 5.5 L0 11 Z";
+        viewbox-width: root.down ? 11 : 8;
+        viewbox-height: root.down ? 8 : 11;
+    }
+    hit := Hit {
+        enabled: !root.off;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Setting inherits Rectangle {
+    in property <SettingRow> entry;
+    in property <int> index;
+    in property <bool> focused;
+    in property <bool> narrow;
+    callback reveal(top: length, high: length);
+    property <bool> check: root.entry.kind == SettingKind.check;
+    property <length> control-w: root.check ? Theme.px(18) : Theme.px(250);
+    property <length> x0: Theme.px(12);
+    /// The control stands under the label.
+    property <bool> below: root.narrow && !root.check;
+    init => {
+        if (root.focused) {
+            root.reveal(self.absolute-position.y, self.height);
+        }
+    }
+    height: root.below ? Theme.px(68) : max(Theme.px(36), label.preferred-height + Theme.px(14));
+    if root.check: Rectangle {
+        accessible-role: AccessibleRole.checkbox;
+        accessible-label: root.entry.label;
+        accessible-checkable: true;
+        accessible-checked: root.entry.on;
+        accessible-action-default => { Logic.click(Area.more, root.index); }
+    }
+    if root.entry.kind == SettingKind.choice: Rectangle {
+        accessible-role: AccessibleRole.combobox;
+        accessible-label: root.entry.label;
+        accessible-value: root.entry.value;
+        accessible-action-default => { Logic.click(Area.more, root.index); }
+    }
+    if root.entry.kind == SettingKind.number: Rectangle {
+        accessible-role: AccessibleRole.slider;
+        accessible-label: root.entry.label;
+        accessible-value: root.entry.value;
+        accessible-action-increment => { Logic.click(Area.more, root.index); }
+        accessible-action-decrement => { Logic.click(Area.less, root.index); }
+    }
+    FocusFrame { focused: root.focused; }
+    hit := Hit {
+        clicked => { Logic.click(root.check ? Area.more : Area.table, root.index); }
+    }
+    label := Para {
+        x: root.x0;
+        y: root.below ? Theme.px(6) : Theme.snap((root.height - self.height) / 2);
+        width: root.width - 2 * root.x0 - (root.below ? 0px : root.control-w + Theme.px(16));
+        height: self.preferred-height;
+        text: root.entry.label;
+        size: 19;
+        pitch: 22;
+        max-lines: 2;
+        color: root.focused || hit.has-hover ? Theme.cyan : Theme.label;
+    }
+    control := Rectangle {
+        x: root.below ? root.x0 : root.width - root.x0 - root.control-w;
+        y: root.below ? root.height - Theme.px(32) : Theme.snap((root.height - self.height) / 2);
+        width: root.below ? root.width - 2 * root.x0 : root.control-w;
+        height: root.check ? Theme.px(18) : Theme.px(26);
+        if root.check: TickBox { on: root.entry.on; }
+        if root.entry.kind == SettingKind.choice: Rectangle {
+            background: #080C14E6;
+            border-width: Theme.line(1);
+            border-color: root.focused ? Theme.cyan : #A8B6CA;
+            Hit { clicked => { Logic.click(Area.more, root.index); } }
+            Line {
+                x: Theme.px(10);
+                width: parent.width - Theme.px(26) - 2 * Theme.px(10);
+                height: 100%;
+                text: root.entry.value;
+                size: 17;
+            }
+            Arrow {
+                x: parent.width - self.width;
+                down: true;
+                clicked => { Logic.click(Area.more, root.index); }
+            }
+        }
+        if root.entry.kind == SettingKind.number: number := Rectangle {
+            property <length> value-w: Theme.px(62);
+            less := Arrow {
+                x: 0;
+                left: true;
+                off: root.entry.first;
+                clicked => { Logic.click(Area.less, root.index); }
+            }
+            track := Rectangle {
+                x: less.width + Theme.px(4);
+                width: number.width - number.value-w - 2 * (less.width + Theme.px(4));
+                background: #080C14E6;
+                border-width: Theme.line(1);
+                border-color: root.focused ? Theme.cyan : #A8B6CA;
+                Rectangle {
+                    property <length> inset: Theme.px(3);
+                    width: Theme.px(22);
+                    height: parent.height - 2 * self.inset;
+                    x: self.inset + (parent.width - 2 * self.inset - self.width) * root.entry.share;
+                    background: Theme.white;
+                }
+            }
+            Arrow {
+                x: track.x + track.width + Theme.px(4);
+                off: root.entry.last;
+                clicked => { Logic.click(Area.more, root.index); }
+            }
+            Line {
+                x: number.width - self.width;
+                width: number.value-w - Theme.px(4);
+                height: 100%;
+                horizontal-alignment: right;
+                text: root.entry.value;
+                size: 17;
+            }
+        }
+    }
+}
+
+component Rows inherits Panel {
+    in property <SettingsView> view;
+    in property <Focus> focus-on;
+    callback reveal(top: length, high: length);
+    title: root.view.title;
+    notch: true;
+    property <bool> has-strip: root.view.restore != "";
+    property <length> strip-h: root.has-strip ? Theme.px(32) : 0px;
+    property <length> pad: Theme.px(20);
+    out property <length> wanted: root.strip-height + Theme.px(6) + rows.preferred-height
+        + (root.has-strip ? Theme.px(8) + root.strip-h : place.preferred-height + root.pad);
+    function show(top: length, high: length) {
+        if (top < list.absolute-position.y + Theme.px(6)) {
+            list.content-y += list.absolute-position.y + Theme.px(6) - top;
+        } else if (top + high + Theme.px(6) > list.absolute-position.y + list.height) {
+            list.content-y -= top + high + Theme.px(6) - list.absolute-position.y - list.height;
+        }
+        root.reveal(top, high);
+    }
+    property <int> section: root.view.section;
+    changed section => { list.content-y = 0px; }
+    list := Flickable {
+        x: 0;
+        y: root.strip-height;
+        width: root.width;
+        height: root.height - root.strip-height - root.strip-h - (root.has-strip ? 0px : Theme.line(1));
+        content-height: max(self.height, rows.y + rows.preferred-height + (root.has-strip ? Theme.px(6) : place.preferred-height + root.pad));
+        rows := VerticalLayout {
+            x: Theme.px(8);
+            y: Theme.px(6) + Theme.px(2);
+            width: root.width - 2 * Theme.px(8);
+            height: self.preferred-height;
+            spacing: 2 * Theme.px(2);
+            for row[i] in root.view.rows: Setting {
+                entry: row;
+                index: i;
+                narrow: root.width < Theme.px(480);
+                focused: root.focus-on.shown && root.focus-on.area == Area.table && i == root.focus-on.index;
+                reveal(t, h) => { root.show(t, h); }
+            }
+        }
+        place := VerticalLayout {
+            visible: !root.has-strip;
+            x: root.pad;
+            y: rows.y + rows.preferred-height;
+            width: root.width - 2 * root.pad;
+            height: self.preferred-height;
+            padding-top: Theme.px(18);
+            Rectangle { height: 1phx; background: Theme.rule; }
+            HorizontalLayout {
+                padding-top: Theme.px(12);
+                alignment: start;
+                Caps { height: Theme.px(26); width: self.preferred-width; text: @tr("OPEN-R63 FOLDER"); size: 16; colour: Theme.muted; }
+            }
+            PathText { text: root.view.folder; size: 17; pitch: 22; color: Theme.white; }
+            for pair in [{ key: @tr("USES"), value: root.view.uses }, { key: @tr("FREE SPACE"), value: root.view.free }]: HorizontalLayout {
+                padding-top: Theme.px(8);
+                VerticalLayout {
+                    width: Theme.stacked ? Theme.px(120) : Theme.px(190);
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: start;
+                        Caps { height: Theme.px(22); width: self.preferred-width; text: pair.key; size: 16; colour: Theme.muted; }
+                    }
+                }
+                Para { horizontal-stretch: 1; text: pair.value; size: 17; pitch: 22; }
+            }
+            HorizontalLayout {
+                padding-top: Theme.px(14);
+                alignment: start;
+                open := Button {
+                    property <bool> on: !root.has-strip && root.focus-on.shown && root.focus-on.area == Area.preview;
+                    changed on => {
+                        if (self.on) {
+                            root.show(self.absolute-position.y, self.height);
+                        }
+                    }
+                    width: self.wanted;
+                    height: Theme.px(34);
+                    text: @tr("OPEN FOLDER");
+                    focused: self.on;
+                    clicked => { Logic.click(Area.preview, 0); }
+                }
+            }
+        }
+    }
+    if root.has-strip: strip := Rectangle {
+        property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.add;
+        x: Theme.line(1);
+        y: root.height - self.height;
+        width: root.width - 2 * Theme.line(1);
+        height: root.strip-h;
+        background: #3C546E96;
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.view.restore;
+        accessible-action-default => { Logic.click(Area.add, 0); }
+        changed focused => {
+            if (self.focused) {
+                root.reveal(self.absolute-position.y, self.height);
+            }
+        }
+        FocusFrame { focused: strip.focused; outset: 2; }
+        Rectangle { y: 0; height: Theme.line(1); background: Theme.frame; }
+        hit := Hit { clicked => { Logic.click(Area.add, 0); } }
+        Caps {
+            text: root.view.restore;
+            size: 16;
+            colour: strip.focused || hit.has-hover ? Theme.cyan : Theme.white;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <SettingsView> view;
+    in property <Focus> focus-on;
+    in property <bool> pad;
+    in property <bool> shadow;
+    /// As on the Mods page.
+    out property <[length]> lie: Theme.stacked
+        ? [all.scrolled, all.beyond, all.height, 0px, 0px]
+        : [about.scrolled, about.beyond, about.seen, 0px, 0px];
+    public function scroll-to(to: length) {
+        if (Theme.stacked) {
+            all.go-to(to);
+        } else {
+            about.scroll-to(to);
+        }
+    }
+
+    frame := PageFrame {
+        tab: 2;
+        title: @tr("SETTINGS");
+        pad: root.pad;
+        shadow: root.shadow;
+        focus-on: root.focus-on;
+        help: root.view.help;
+        said: root.view.said;
+        amber: root.view.amber;
+        all := Panels {
+            x: 0;
+            y: frame.top - Theme.px(8);
+            width: root.width;
+            height: frame.room + 2 * Theme.px(8);
+            wanted: about.y + about.height + Theme.px(8);
+            sections := Sections {
+                x: frame.m;
+                y: Theme.px(8);
+                width: Theme.stacked ? root.width - 2 * frame.m : Theme.px(220);
+                height: Theme.stacked ? self.wanted : frame.room;
+                view: root.view;
+                focus-on: root.focus-on;
+                reveal(t, h) => { all.show(t, h); }
+            }
+            rows := Rows {
+                x: Theme.stacked ? frame.m : frame.m + Theme.px(240);
+                y: Theme.stacked ? sections.y + sections.height + Theme.px(12) : sections.y;
+                width: Theme.stacked ? root.width - 2 * frame.m : Theme.px(600);
+                height: Theme.stacked ? self.wanted : frame.room;
+                view: root.view;
+                focus-on: root.focus-on;
+                reveal(t, h) => { all.show(t, h); }
+            }
+            about := Sheet {
+                x: Theme.stacked ? frame.m : frame.m + Theme.px(860);
+                y: Theme.stacked ? rows.y + rows.height + Theme.px(12) : rows.y;
+                width: root.width - frame.m - self.x;
+                height: Theme.stacked ? self.wanted : frame.room;
+                padding-h: 18;
+                view: root.view.about;
+            }
+        }
+    }
+}

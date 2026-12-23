@@ -1,0 +1,184 @@
+// The mod profiles, and beside them the selected one, the removed ones or an import.
+
+import { Area, Button, FocusFrame, Hit, Logic, Panel, ProfileRow, Row } from "components.slint";
+import { Focus } from "home.slint";
+import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
+import { Line, Para, Theme } from "theme.slint";
+
+export struct ModsView {
+    rows: [Row],
+    /// Also the one after the last: the removed profiles. -1 for none.
+    selected: int,
+    /// How many removed ones there are; empty for none.
+    removed: string,
+    /// The import is beside the list.
+    importing: bool,
+    detail: SheetView,
+    help: string,
+    said: string,
+}
+
+component List inherits Panel {
+    in property <ModsView> view;
+    in property <Focus> focus-on;
+    callback reveal(top: length, high: length);
+    title: @tr("MOD PROFILES");
+    accessible-role: AccessibleRole.list;
+    property <int> n: root.view.rows.length;
+    property <length> row-h: Theme.px(46);
+    property <length> rows-end: Theme.px(8) + (root.n > 0 ? root.n * root.row-h : Theme.px(40));
+    property <length> gone-h: root.view.removed != "" ? Theme.px(52) : 0px;
+    property <length> foot-h: Theme.px(64);
+    out property <length> wanted: root.strip-height + root.rows-end + root.gone-h + Theme.px(8) + root.foot-h;
+    property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.list;
+    /// The selected row, in the list.
+    property <length> sel-top: root.view.selected < 0 ? 0px : root.view.selected < root.n
+        ? Theme.px(8) + root.view.selected * root.row-h : root.rows-end + Theme.px(12);
+    function show() {
+        if (root.sel-top < -rows.content-y) {
+            rows.content-y = -max(0px, root.sel-top - Theme.px(8));
+        } else if (root.sel-top + root.row-h > rows.height - rows.content-y) {
+            rows.content-y = rows.height - root.sel-top - root.row-h;
+        }
+        if (root.focused) {
+            root.reveal(rows.absolute-position.y + rows.content-y + root.sel-top, root.row-h);
+        }
+    }
+    changed sel-top => { root.show(); }
+    changed focused => { root.show(); }
+    changed height => { root.show(); }
+
+    rows := Flickable {
+        x: 0;
+        y: root.strip-height;
+        width: root.width;
+        height: root.height - root.strip-height - root.foot-h;
+        content-height: max(self.height, root.rows-end + root.gone-h);
+        if root.n == 0: Line {
+            x: Theme.px(20);
+            y: Theme.px(8);
+            width: root.width - 2 * Theme.px(20);
+            height: Theme.px(40);
+            text: @tr("No mod profiles yet");
+            color: Theme.muted;
+        }
+        for row[i] in root.view.rows: ProfileRow {
+            x: Theme.px(8);
+            y: Theme.px(8) + i * root.row-h + Theme.px(3);
+            width: root.width - 2 * Theme.px(8);
+            height: root.row-h - 2 * Theme.px(3);
+            entry: row;
+            selected: i == root.view.selected;
+            focused: root.focused && self.selected;
+            clicked => { Logic.click(Area.list, i); }
+        }
+        if root.view.removed != "": Rectangle {
+            x: Theme.px(14);
+            y: root.rows-end + Theme.px(6);
+            width: root.width - 2 * Theme.px(14);
+            height: 1phx;
+            background: Theme.rule;
+        }
+        if root.view.removed != "": gone := Rectangle {
+            property <bool> chosen: root.view.selected == root.n;
+            property <bool> focused: root.focused && self.chosen;
+            x: Theme.px(8);
+            y: root.rows-end + Theme.px(12) + Theme.px(3);
+            width: root.width - 2 * Theme.px(8);
+            height: Theme.px(40) - 2 * Theme.px(3);
+            accessible-role: AccessibleRole.list-item;
+            accessible-label: @tr("Removed profiles") + ", " + root.view.removed;
+            accessible-item-selected: self.chosen;
+            accessible-action-default => { Logic.click(Area.list, root.n); }
+            FocusFrame { focused: gone.focused; selected: gone.chosen; }
+            hit := Hit { clicked => { Logic.click(Area.list, root.n); } }
+            Line {
+                x: Theme.px(12);
+                width: parent.width - tag.width - 3 * Theme.px(12);
+                height: 100%;
+                text: @tr("Removed profiles");
+                size: 18;
+                color: gone.focused || hit.has-hover ? Theme.cyan : gone.chosen ? Theme.white : Theme.label;
+            }
+            tag := Line {
+                x: parent.width - Theme.px(12) - self.width;
+                width: self.preferred-width;
+                height: 100%;
+                text: root.view.removed;
+                size: 16;
+                color: Theme.muted;
+            }
+        }
+    }
+    property <bool> add-focused: root.focus-on.shown && root.focus-on.area == Area.add;
+    changed add-focused => {
+        if (root.add-focused) {
+            root.reveal(add.absolute-position.y, add.height);
+        }
+    }
+    add := Button {
+        x: Theme.px(16);
+        y: root.height - Theme.px(56);
+        width: root.width - 2 * Theme.px(16);
+        height: Theme.px(38);
+        text: @tr("IMPORT A PACK FOLDER");
+        size: 17;
+        focused: root.add-focused;
+        clicked => { Logic.click(Area.add, 0); }
+    }
+}
+
+export component ModsPage inherits Rectangle {
+    in property <ModsView> view;
+    in property <Focus> focus-on;
+    in property <bool> pad;
+    in property <bool> shadow;
+    /// How the page lies: how far its long part is scrolled, how far it can be, how much of it is
+    /// seen, and where the part beside the list and its buttons begin.
+    out property <[length]> lie: Theme.stacked
+        ? [all.scrolled, all.beyond, all.height, detail.y, detail.y + detail.buttons-y]
+        : [detail.scrolled, detail.beyond, detail.seen, 0px, 0px];
+    public function scroll-to(to: length) {
+        if (Theme.stacked) {
+            all.go-to(to);
+        } else {
+            detail.scroll-to(to);
+        }
+    }
+
+    frame := PageFrame {
+        tab: 1;
+        title: @tr("MODS");
+        pad: root.pad;
+        shadow: root.shadow;
+        focus-on: root.focus-on;
+        help: root.view.help;
+        said: root.view.said;
+        all := Panels {
+            x: 0;
+            y: frame.top - Theme.px(8);
+            width: root.width;
+            height: frame.room + 2 * Theme.px(8);
+            wanted: detail.y + detail.height + Theme.px(8);
+            list := List {
+                x: frame.m;
+                y: Theme.px(8);
+                width: Theme.stacked ? root.width - 2 * frame.m : Theme.px(392);
+                height: Theme.stacked ? self.wanted : frame.room;
+                view: root.view;
+                focus-on: root.focus-on;
+                reveal(t, h) => { all.show(t, h); }
+            }
+            detail := Sheet {
+                x: Theme.stacked ? frame.m : frame.m + Theme.px(412);
+                y: Theme.stacked ? list.y + list.height + Theme.px(12) : list.y;
+                width: root.width - frame.m - self.x;
+                height: Theme.stacked ? self.wanted : frame.room;
+                notch: true;
+                view: root.view.detail;
+                focus-on: root.focus-on;
+                reveal(t, h) => { all.show(t, h); }
+            }
+        }
+    }
+}

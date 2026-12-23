@@ -1,0 +1,633 @@
+//! Every state of the Mods, Settings and News pages by name, from made-up answers: no window, no
+//! request. The numbers are the ones of the design's pictures.
+
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rs3_launch::launcher::profiles::{self, ModHave, PackLook, PackMod, Removed};
+use rs3_launch::modimport::{ImportReport, Renamed};
+use rs3_launch::modprofile::ModProfile;
+use rs3_launch::setup::releases::{LastCheck, Look, Release};
+use rs3_launch::setup::run::{Amount, SetupError};
+use rs3_launcher::facts::{Facts, Layer, Profile, Source, VANILLA};
+use rs3_launcher::folder_pick::{Folder, Listing};
+use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::setup_flow::Copied;
+use rs3_launcher::state::{Act, Effect, Input, Screen, State};
+use rs3_launcher::ui::Area;
+
+pub const MODS: [&str; 33] = [
+    "mods",
+    "mods-mouse",
+    "mods-button",
+    "mods-made-again",
+    "mods-only-copy",
+    "mods-own-build",
+    "mods-empty",
+    "mods-rename",
+    "mods-rename-taken",
+    "mods-rename-taken-mouse",
+    "mods-remove",
+    "mods-remove-only-copy",
+    "mods-removed",
+    "mods-delete-now",
+    "mods-plans-left",
+    "mods-not-renamed",
+    "import-folders",
+    "import-folders-denied",
+    "import-system-window",
+    "import-looking",
+    "import-cannot",
+    "import-preview",
+    "import-short",
+    "import-nothing-new",
+    "import-newer",
+    "import-copying",
+    "import-stop",
+    "import-stop-quit",
+    "import-stopping",
+    "import-done",
+    "import-done-renamed",
+    "import-stopped",
+    "import-full",
+];
+
+pub const SETTINGS: [&str; 11] = [
+    "settings",
+    "settings-mouse",
+    "settings-row",
+    "settings-saved",
+    "settings-gameplay",
+    "settings-controls",
+    "settings-launcher",
+    "settings-restore",
+    "settings-unreadable",
+    "settings-unreadable-dialog",
+    "settings-not-saved",
+];
+
+pub const NEWS: [&str; 7] = [
+    "news-checking",
+    "news-newer",
+    "news-uptodate",
+    "news-uptodate-unknown",
+    "news-check-off",
+    "news-offline",
+    "news-not-saved",
+];
+
+pub const DATA: &str = "/data/player/open-r63";
+pub const PACK: &str = "/data/player/Games/Rainbow Six 3 Community Edition 2.6";
+const MB: u64 = 1_000_000;
+const MINE: &str = env!("CARGO_PKG_VERSION");
+
+/// A state, and the number that the next answer for the Mods page needs.
+pub struct Desk {
+    pub state: State,
+    turn: u64,
+    /// All that was asked of the launcher and not looked at.
+    pub asked: Vec<Effect>,
+    pub from: Input,
+}
+
+impl Desk {
+    pub fn new(facts: Facts, from: Input) -> Self {
+        let mut state = State::new(facts);
+        state.input = from;
+        let mut d = Self {
+            state,
+            turn: 0,
+            asked: Vec::new(),
+            from,
+        };
+        let begun = d.state.begin();
+        d.hear(begun);
+        d
+    }
+
+    pub fn hear(&mut self, effects: Vec<Effect>) {
+        for e in effects {
+            if let Effect::Mods(turn, _) = &e {
+                self.turn = *turn;
+            }
+            self.asked.push(e);
+        }
+    }
+
+    /// What was asked since the last call, and only that.
+    pub fn asks(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.asked)
+    }
+
+    /// The jobs of the Mods page in that.
+    pub fn jobs(&mut self) -> Vec<Job> {
+        let job = |e| match e {
+            Effect::Mods(_, job) => job,
+            e => panic!("{e:?}"),
+        };
+        self.asks().into_iter().map(job).collect()
+    }
+
+    pub fn act(&mut self, act: Act) {
+        let next = self.state.act(act, self.from);
+        self.hear(next);
+    }
+
+    pub fn acts(&mut self, acts: &[Act]) {
+        for a in acts {
+            self.act(*a);
+        }
+    }
+
+    pub fn click(&mut self, area: Area, i: usize) {
+        let next = self.state.click(area, i);
+        self.hear(next);
+    }
+
+    pub fn did(&mut self, did: Did) {
+        let next = self.state.mods_did(self.turn, did);
+        self.hear(next);
+    }
+
+    /// To this page, with its tab.
+    pub fn page(&mut self, page: Screen) {
+        let i = [Screen::Home, Screen::Mods, Screen::Settings, Screen::News];
+        let i = i.iter().position(|p| *p == page).unwrap();
+        self.act(Act::Tab(i));
+    }
+
+    pub fn focus(&self) -> (Area, usize) {
+        let f = self.state.focus();
+        (f.area, f.index.max(0) as usize)
+    }
+
+    /// Presses the button with this label in the dialog.
+    pub fn answer(&mut self, label: &str) {
+        use slint::Model;
+        let buttons = self.state.dialog_view().buttons;
+        let i = buttons.iter().position(|b| b == label);
+        let i = i.unwrap_or_else(|| panic!("no {label} in {:?}", self.state.dialog_view().title));
+        self.click(Area::Dialog, i);
+        self.state.input = self.from;
+    }
+}
+
+/// Noon of a day in December 2026.
+fn december(day: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs((20_787 + day) * 86_400 + 43_200)
+}
+
+pub fn facts() -> Facts {
+    let layer = |title: &str, files, mb: u64, from| Layer {
+        title: title.into(),
+        files,
+        bytes: mb * MB,
+        from,
+    };
+    let base = || layer("Community Edition base", 1180, 2100, Source::Game);
+    let profile = |name: &str, plans, layers: Vec<Layer>| Profile {
+        name: name.into(),
+        what: "a mod".into(),
+        source: "your Steam folder".into(),
+        plans,
+        key_binds: true,
+        layers,
+        saves: Amount {
+            files: 41,
+            bytes: 3 * MB,
+        },
+        from: Source::Game,
+        made_on: Some(december(14)),
+        folder: format!("{DATA}/overlays/{}", name.to_lowercase()).into(),
+        ..Profile::default()
+    };
+    let game = |title: &str, files, mb| layer(title, files, mb, Source::Game);
+    let pack = |title: &str, files, mb| layer(title, files, mb, Source::Pack);
+    let mut profiles = vec![
+        profile(VANILLA, 31, Vec::new()),
+        profile(
+            "Community Edition",
+            34,
+            vec![base(), game("Overhaul", 96, 300)],
+        ),
+        profile(
+            "Elite Counter-Terror",
+            31,
+            vec![game("Elite Counter-Terror", 38, 61)],
+        ),
+        profile("Iron Wrath", 31, vec![game("Iron Wrath", 230, 1100)]),
+        profile("SupplyDrop", 33, vec![base(), pack("SupplyDrop", 22, 40)]),
+        profile("Zombies", 31, vec![base(), pack("Zombies", 57, 180)]),
+    ];
+    profiles[4].from = Source::Pack;
+    profiles[5].from = Source::Pack;
+    Facts {
+        set_up: true,
+        data: DATA.into(),
+        game_dir: "/data/player/Steam/steamapps/common/Rainbow Six 3 Gold".into(),
+        profiles,
+        last_profile: Some("Community Edition".into()),
+        vanilla_ready: true,
+        update_check: true,
+        used: 4_600 * MB,
+        free: Some(212_000 * MB),
+        ..Facts::default()
+    }
+}
+
+/// A profile that was removed a week ago. Only the library can make one.
+pub fn removed(names: &[&str]) -> Vec<Removed> {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path();
+    let week = Duration::from_secs(7 * 86_400);
+    for name in names {
+        let layer = format!("steam-{}", name.to_lowercase().replace(' ', "-"));
+        let put = |rel: String, len: usize| {
+            let p = data.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![b'x'; len]).unwrap();
+        };
+        put(format!("mods/{layer}/System/A.u"), 40_000);
+        let p = ModProfile {
+            name: (*name).into(),
+            layers: vec![layer],
+            ..ModProfile::vanilla()
+        };
+        p.save(data).unwrap();
+        let overlay = p.overlay_dir(data).strip_prefix(data).unwrap().to_owned();
+        for i in 0..3 {
+            put(format!("{}/Save/Plan/A/{i}.pln", overlay.display()), 100);
+        }
+        profiles::remove(data, name, false, SystemTime::now() - week).unwrap();
+    }
+    let all = profiles::removed(data);
+    assert_eq!(all.len(), names.len());
+    all
+}
+
+/// A pack with three new mods, one that the player has and one with other files.
+pub fn look() -> PackLook {
+    let one = |name: &str, have, files, mb: u64| PackMod {
+        name: name.into(),
+        have,
+        layers: vec![name.to_lowercase()],
+        amount: Amount {
+            files,
+            bytes: mb * MB,
+        },
+    };
+    PackLook {
+        mods: vec![
+            one("Merc2", ModHave::Nothing, 120, 420),
+            one("PMCCommand", ModHave::Nothing, 88, 310),
+            one("RandomOps", ModHave::Nothing, 64, 95),
+            one("SupplyDrop", ModHave::Same("SupplyDrop".into()), 22, 40),
+            one("Zombies", ModHave::Other("Zombies".into()), 61, 190),
+        ],
+        to_copy: Amount {
+            files: 401,
+            bytes: 1315 * MB,
+        },
+    }
+}
+
+pub fn releases(newer: bool, own: bool) -> Look {
+    let one = |tag: String, notes: &str| Release {
+        url: format!(
+            "https://github.com/{}/releases/tag/{tag}",
+            rs3_launch::setup::releases::REPO
+        ),
+        name: tag.clone(),
+        tag,
+        published: "2026-12-15T08:00:00Z".into(),
+        notes: notes.into(),
+        prerelease: false,
+    };
+    Look {
+        newer: newer.then(|| {
+            let notes = "Faster loading:\r\n- Maps start in about half the time.\r\n- The first \
+                         start of a mod no longer waits for its sounds.\r\n\r\nFixed:\r\n- The team \
+                         stays behind you on stairs.\r\n- A pack folder on another drive is found \
+                         again.";
+            one("v99.5.0".into(), notes)
+        }),
+        own: own.then(|| {
+            let notes = "The launcher:\n- Makes a mod profile of each mod in your Steam folder.\n- \
+                         Vanilla stays as shipped.\n\nIn the game:\n- Smoother frame rates in \
+                         large rooms.";
+            one(format!("v{MINE}"), notes)
+        }),
+    }
+}
+
+pub fn last(failed: bool) -> LastCheck {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = now.as_secs();
+    LastCheck {
+        tried: Some(now),
+        failed,
+        answered: Some(now - if failed { 86_400 } else { 0 }),
+        newest: MINE.into(),
+    }
+}
+
+pub const OFFLINE: &str = "Could not reach the server: failed to look up address information";
+
+pub fn on(layer: &str, mb: u64) -> Did {
+    Did::Progress(Copied {
+        layer: layer.into(),
+        files_done: 150,
+        files: 401,
+        bytes_done: mb * MB,
+        bytes: 1315 * MB,
+        elapsed: Duration::from_secs(20),
+    })
+}
+
+pub fn folder(names: &[&str]) -> Listing {
+    let folder = |n: &&str| Folder {
+        name: n.to_string(),
+        path: format!("/data/player/Games/{n}").into(),
+    };
+    Listing {
+        dir: Some("/data/player/Games".into()),
+        folders: names.iter().map(folder).collect(),
+        ..Listing::default()
+    }
+}
+
+/// The places to start from; one of them is the folder that [`folder`] lists.
+pub fn drives() -> Listing {
+    let folders = ["Games", "Media"].map(|n| Folder {
+        name: n.into(),
+        path: format!("/data/player/{n}").into(),
+    });
+    Listing {
+        folders: folders.into(),
+        ..Listing::default()
+    }
+}
+
+/// To the import of the pack, looked at already.
+pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
+    d.click(Area::Add, 0);
+    d.did(Did::Picked(rs3_launcher::folder_pick::Picked::Folder(
+        PACK.into(),
+    )));
+    d.did(Did::Looked(Ok((look, Some(free * MB)))));
+    d.state.input = d.from;
+}
+
+pub fn page_state(name: &str, from: Input) -> Desk {
+    match name {
+        _ if MODS.contains(&name) => mods_state(name, from),
+        _ if SETTINGS.contains(&name) => settings_state(name, from),
+        _ => news_state(name, from),
+    }
+}
+
+fn mods_state(name: &str, from: Input) -> Desk {
+    let mut f = facts();
+    match name {
+        "mods-only-copy" | "mods-remove-only-copy" => f.profiles[1].only_copy = true,
+        "mods-own-build" => f.own_build = true,
+        "mods-empty" => f.profiles.truncate(1),
+        "mods-removed" | "mods-delete-now" => {
+            f.removed = removed(&["Merc2", "Athena Sword"]);
+        }
+        _ => {}
+    }
+    let mouse = name.ends_with("mouse") || name == "import-system-window";
+    let from = if mouse { Input::Mouse } else { from };
+    let mut d = Desk::new(f.clone(), from);
+    d.page(Screen::Mods);
+    d.state.input = from;
+    let copying = |d: &mut Desk| {
+        looked(d, look(), 212_000);
+        d.act(Act::Activate);
+        d.answer("KEEP BOTH");
+        d.did(on("merc2", 0));
+        d.did(on("pmccommand", 420));
+    };
+    match name {
+        "mods" | "mods-mouse" | "mods-only-copy" | "mods-own-build" | "mods-empty" => {}
+        "mods-button" => d.acts(&[Act::Down, Act::Right, Act::Right]),
+        "mods-made-again" => {
+            d.act(Act::Secondary);
+            d.state.typed("Overhaul");
+            d.act(Act::Done);
+            f.profiles[1].name = "Overhaul".into();
+            d.state.set_facts(f);
+            d.did(Did::Renamed(Ok("Overhaul".into())));
+        }
+        "mods-rename" => {
+            d.act(Act::Secondary);
+            d.state.typed("Community Edition De");
+        }
+        "mods-rename-taken" | "mods-rename-taken-mouse" => {
+            d.act(Act::Secondary);
+            d.state.typed("zombies");
+        }
+        "mods-remove" | "mods-remove-only-copy" => {
+            d.click(Area::Preview, 2);
+        }
+        "mods-removed" | "mods-delete-now" => {
+            d.click(Area::List, 5);
+            d.click(Area::Table, 0);
+            if name == "mods-delete-now" {
+                d.click(Area::Preview, 1);
+            }
+        }
+        "mods-plans-left" => {
+            d.click(Area::Preview, 2);
+            d.answer("REMOVE");
+            d.did(Did::Removed(Ok(vec!["Peaks/Mine.pln".into()])));
+        }
+        "mods-not-renamed" => {
+            d.act(Act::Secondary);
+            d.state.typed("Overhaul");
+            d.act(Act::Done);
+            let why = format!("{DATA}/mod-profiles: Permission denied");
+            d.did(Did::Renamed(Err(profiles::RenameError::Io(why))));
+        }
+        "import-folders" | "import-folders-denied" => {
+            d.from = Input::Pad;
+            d.state.input = Input::Pad;
+            d.act(Act::Up);
+            d.acts(&[Act::NextArea, Act::Activate]);
+            d.did(Did::Listed(drives()));
+            d.act(Act::Activate);
+            let mut l = folder(&[
+                "Backups",
+                "Rainbow Six 3 Community Edition 2.6",
+                "Screenshots",
+            ]);
+            if name == "import-folders-denied" {
+                l.folders.clear();
+                l.error = Some("This folder cannot be opened: Permission denied".into());
+            }
+            d.did(Did::Listed(l));
+            d.act(Act::Down);
+        }
+        "import-system-window" => d.click(Area::Add, 0),
+        "import-looking" | "import-cannot" => {
+            d.click(Area::Add, 0);
+            d.did(Did::Picked(rs3_launcher::folder_pick::Picked::Folder(
+                PACK.into(),
+            )));
+            if name == "import-cannot" {
+                let why = "There is no Mods folder with mods in it, and no System folder.";
+                d.did(Did::Looked(Err(why.into())));
+            }
+        }
+        "import-preview" => looked(&mut d, look(), 212_000),
+        "import-short" => looked(&mut d, look(), 600),
+        "import-nothing-new" => {
+            let mut l = look();
+            l.mods.retain(|m| matches!(m.have, ModHave::Same(_)));
+            l.to_copy = Amount::default();
+            looked(&mut d, l, 212_000);
+        }
+        "import-newer" => {
+            looked(&mut d, look(), 212_000);
+            d.act(Act::Activate);
+        }
+        "import-copying" => copying(&mut d),
+        "import-stop" => {
+            copying(&mut d);
+            d.act(Act::Back);
+        }
+        "import-stop-quit" => {
+            copying(&mut d);
+            assert!(!d.state.may_close());
+        }
+        "import-stopping" => {
+            copying(&mut d);
+            d.act(Act::Back);
+            d.answer("STOP");
+        }
+        "import-done" | "import-done-renamed" => {
+            copying(&mut d);
+            let renamed = ["smart-target", "ect-fix"].map(|from| Renamed {
+                from: from.into(),
+                to: format!("{from}-2"),
+            });
+            d.did(Did::Imported(Ok(ImportReport {
+                profiles: ["Merc2", "PMCCommand", "RandomOps", "Zombies (pack)"]
+                    .map(String::from)
+                    .into(),
+                kept_profiles: vec!["SupplyDrop".into()],
+                bytes_copied: 1315 * MB,
+                renamed: if name == "import-done" {
+                    Vec::new()
+                } else {
+                    renamed.into()
+                },
+                ..ImportReport::default()
+            })));
+        }
+        "import-stopped" | "import-full" => {
+            copying(&mut d);
+            let full = name == "import-full";
+            d.did(Did::Imported(Err(SetupError {
+                text: format!("writing {DATA}/mods/pmccommand/Maps/A.rsm: No space left on device"),
+                stopped: !full,
+                full,
+                layer: Some("pmccommand".into()),
+                made: vec!["Merc2".into()],
+                ..SetupError::default()
+            })));
+        }
+        _ => panic!("no state {name}"),
+    }
+    d.state.input = d.from;
+    d
+}
+
+/// A file of the player's, with some settings of their own.
+pub const TOML: &str = "# mine\nfov = 90\nsmaa = true\nfps_limit = 75\n";
+
+fn settings_state(name: &str, from: Input) -> Desk {
+    let mut f = facts();
+    f.settings = Ok(TOML.into());
+    if name.starts_with("settings-unreadable") {
+        f.settings = Err(format!("{DATA}/settings.toml is not UTF-8 text"));
+    }
+    let from = if name.ends_with("mouse") {
+        Input::Mouse
+    } else {
+        from
+    };
+    let mut d = Desk::new(f, from);
+    d.state.set_last_check(last(false));
+    d.page(Screen::Settings);
+    match name {
+        "settings" | "settings-mouse" | "settings-unreadable" => {}
+        "settings-row" => {
+            d.act(Act::Right);
+            d.acts(&[Act::Down; 3]);
+        }
+        "settings-saved" | "settings-not-saved" => {
+            d.act(Act::Right);
+            d.acts(&[Act::Down; 3]);
+            d.act(Act::Right);
+            d.state.settings_saved(if name == "settings-saved" {
+                Ok(TOML.replace("90", "95"))
+            } else {
+                Err(format!("{DATA}/settings.toml: Permission denied"))
+            });
+        }
+        "settings-gameplay" => d.acts(&[Act::Down, Act::Right]),
+        "settings-controls" => {
+            d.acts(&[Act::Down; 2]);
+            d.act(Act::Right);
+            d.acts(&[Act::Down; 3]);
+        }
+        "settings-launcher" => {
+            d.acts(&[Act::Down; 3]);
+            d.act(Act::Right);
+        }
+        "settings-restore" => d.act(Act::Secondary),
+        "settings-unreadable-dialog" => d.acts(&[Act::Right, Act::Right]),
+        _ => panic!("no state {name}"),
+    }
+    d.state.input = from;
+    d
+}
+
+fn news_state(name: &str, from: Input) -> Desk {
+    let mut f = facts();
+    f.update_check = name != "news-check-off" && name != "news-not-saved";
+    let mut d = Desk::new(f, from);
+    d.state.set_last_check(last(false));
+    d.page(Screen::News);
+    match name {
+        "news-checking" | "news-check-off" => {}
+        "news-newer" => d
+            .state
+            .releases_checked(Ok(releases(true, true)), last(false)),
+        "news-uptodate" => d
+            .state
+            .releases_checked(Ok(releases(false, true)), last(false)),
+        "news-uptodate-unknown" => {
+            d.state
+                .releases_checked(Ok(releases(false, false)), last(false));
+        }
+        "news-offline" => d.state.releases_checked(Err(OFFLINE.into()), last(true)),
+        "news-not-saved" => {
+            let why = format!("{DATA}/setup.json could not be written: Permission denied");
+            let next = d.state.update_check_saved(true, Err(why));
+            d.hear(next);
+        }
+        _ => panic!("no state {name}"),
+    }
+    d.state.input = from;
+    d
+}
+
+/// The folder of a file in the player's data.
+pub fn in_data(rel: &str) -> PathBuf {
+    PathBuf::from(DATA).join(rel)
+}

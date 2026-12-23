@@ -97,15 +97,7 @@ impl Worker {
                 }
             }
             Job::AskSystem { title, start } => {
-                let asked = Instant::now();
-                tell(Did::Picked(
-                    match folder_pick::system_window(title, start.as_deref()) {
-                        Some(dir) => Picked::Folder(dir),
-                        // Nobody closes a window that fast: there was none.
-                        None if asked.elapsed() < Duration::from_secs(1) => Picked::NoWindow,
-                        None => Picked::Cancelled,
-                    },
-                ));
+                tell(Did::Picked(ask_system(title, start.as_deref())));
             }
             Job::List(dir) => tell(Did::Listed(folder_pick::list(dir.as_deref()))),
             // The window does these itself.
@@ -124,25 +116,7 @@ impl Worker {
         refresh: bool,
         tell: &mut impl FnMut(Did),
     ) -> Result<run::SetupReport, run::SetupError> {
-        let started = Instant::now();
-        let mut told: Option<(Instant, String)> = None;
-        let mut progress = |p: Progress<'_>| {
-            let news = told
-                .as_ref()
-                .is_none_or(|(when, layer)| when.elapsed() >= EVERY || layer != p.layer);
-            if news {
-                told = Some((Instant::now(), p.layer.to_string()));
-                tell(Did::Progress(Copied {
-                    layer: p.layer.into(),
-                    files_done: p.files_done,
-                    files: p.files,
-                    bytes_done: p.bytes_done,
-                    bytes: p.bytes,
-                    elapsed: started.elapsed(),
-                }));
-            }
-            !self.stop.load(Relaxed)
-        };
+        let mut progress = progress(&self.stop, |c| tell(Did::Progress(c)));
         let mut answer = |ask: &Ask| match ask {
             Ask::ImportPack(_) => true,
             // Setup's next screen is about it.
@@ -158,6 +132,43 @@ impl Worker {
             &mut answer,
             &mut progress,
         )
+    }
+}
+
+/// Opens the system's own window for picking a folder.
+pub fn ask_system(title: &str, start: Option<&Path>) -> Picked {
+    let asked = Instant::now();
+    match folder_pick::system_window(title, start) {
+        Some(dir) => Picked::Folder(dir),
+        // Nobody closes a window that fast: there was none.
+        None if asked.elapsed() < Duration::from_secs(1) => Picked::NoWindow,
+        None => Picked::Cancelled,
+    }
+}
+
+/// Tells the window how far a copy is, now and then, until `stop` is set.
+pub fn progress(
+    stop: &AtomicBool,
+    mut tell: impl FnMut(Copied),
+) -> impl FnMut(Progress<'_>) -> bool {
+    let started = Instant::now();
+    let mut told: Option<(Instant, String)> = None;
+    move |p: Progress<'_>| {
+        let news = told
+            .as_ref()
+            .is_none_or(|(when, layer)| when.elapsed() >= EVERY || layer != p.layer);
+        if news {
+            told = Some((Instant::now(), p.layer.to_string()));
+            tell(Copied {
+                layer: p.layer.into(),
+                files_done: p.files_done,
+                files: p.files,
+                bytes_done: p.bytes_done,
+                bytes: p.bytes,
+                elapsed: started.elapsed(),
+            });
+        }
+        !stop.load(Relaxed)
     }
 }
 

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rs3_launch::modimport::Renamed;
 use rs3_launch::setup::check::{CheckError, FolderReport};
 use rs3_launch::setup::copy::CopyReport;
 use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview, SetupError, SetupReport};
@@ -15,7 +16,7 @@ use rs3_launcher::setup_flow::{Copied, Did, Do, Found, Job};
 use rs3_launcher::state::{Act, Effect, Input, State};
 
 /// Every state and dialog of Setup.
-pub const SETUP: [&str; 39] = [
+pub const SETUP: [&str; 40] = [
     "setup-finding",
     "setup-find",
     "setup-find-none",
@@ -55,6 +56,7 @@ pub const SETUP: [&str; 39] = [
     "setup-pack-error",
     "setup-done",
     "setup-done-vanilla-only",
+    "setup-done-renamed",
 ];
 
 const GAME: &str = "/data/player/Steam/steamapps/common/Rainbow Six 3 Gold";
@@ -503,16 +505,25 @@ pub fn setup_state(name: &str, from: Input) -> Desk {
                 })));
             }
         }
-        "done" | "done-vanilla-only" => {
-            let mods = name == "done";
+        "done" | "done-vanilla-only" | "done-renamed" => {
+            let mods = name != "done-vanilla-only";
             checked(&mut d, Ok(clean()));
             d.state.set_facts(if mods {
                 all_of(true)
             } else {
                 facts(&[VANILLA], true)
             });
+            let renamed = ["smart-target", "ect-fix"].map(|from| Renamed {
+                from: from.into(),
+                to: format!("{from}-2"),
+            });
             d.did(Did::Copied(Ok(SetupReport {
                 vanilla_ready: true,
+                renamed: if name == "done-renamed" {
+                    renamed.into()
+                } else {
+                    Vec::new()
+                },
                 ..SetupReport::default()
             })));
         }

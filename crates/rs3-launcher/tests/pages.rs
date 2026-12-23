@@ -1,0 +1,1142 @@
+//! What the Mods, Settings and News pages do and say, from made-up answers: no window, no files
+//! and no request.
+
+use rs3_launch::launcher::profiles::{ModHave, Newer, RenameError};
+use rs3_launch::modimport::ImportReport;
+use rs3_launch::setup::run::SetupError;
+use rs3_launcher::folder_pick::{Listing, Picked};
+use rs3_launcher::input::act_of_key;
+use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::state::{Act, Effect, Input, Lie, Screen};
+use rs3_launcher::ui::{self, Area};
+use slint::{Model, ModelRc, SharedString};
+
+mod page_states;
+use page_states::{Desk, PACK, facts, last, look, looked, on, page_state, releases, removed};
+
+fn texts(m: &ModelRc<SharedString>) -> Vec<String> {
+    m.iter().map(|t| t.to_string()).collect()
+}
+
+fn pair(m: &ModelRc<ui::Pair>, key: &str) -> String {
+    let found = m.iter().find(|p| p.key == key);
+    found.map_or(String::new(), |p| p.value.to_string())
+}
+
+fn mods(d: &Desk) -> ui::ModsView {
+    d.state.mods_view()
+}
+
+fn settings(d: &Desk) -> ui::SettingsView {
+    d.state.settings_view()
+}
+
+fn news(d: &Desk) -> ui::NewsView {
+    d.state.news_view()
+}
+
+/// The words of a table: each row's name and its last cell.
+fn table(v: &ui::SheetView) -> Vec<(String, String)> {
+    let last = |r: &ui::SheetRow| r.cells.iter().last().unwrap_or_default().to_string();
+    v.rows
+        .iter()
+        .map(|r| (r.name.to_string(), last(&r)))
+        .collect()
+}
+
+fn hints(d: &Desk) -> Vec<String> {
+    d.state.hints().iter().map(|h| h.text.to_string()).collect()
+}
+
+/// On the page, with nothing asked yet.
+fn on_page(page: Screen, from: Input) -> Desk {
+    let mut d = Desk::new(facts(), from);
+    d.page(page);
+    d.asks();
+    d
+}
+
+// ---- Mods
+
+#[test]
+fn a_profile_shows_its_layers_and_three_buttons() {
+    for from in [Input::Pad, Input::Keys, Input::Mouse] {
+        let v = mods(&page_state("mods", from));
+        let names: Vec<_> = v.rows.iter().map(|r| r.name.to_string()).collect();
+        let want = [
+            "Community Edition",
+            "Elite Counter-Terror",
+            "Iron Wrath",
+            "SupplyDrop",
+            "Zombies",
+        ];
+        assert_eq!(names, want, "all but Vanilla");
+        assert_eq!((v.selected, v.removed.as_str()), (0, ""));
+        let buttons = ["RENAME", "OPEN FOLDER", "REMOVE PROFILE"];
+        assert_eq!(texts(&v.detail.buttons), buttons);
+        assert_eq!(v.detail.heading, "Community Edition");
+        let layers = [
+            "Community Edition base",
+            "Overhaul",
+            "Your saves and key binds",
+        ];
+        let rows: Vec<_> = table(&v.detail).into_iter().map(|r| r.0).collect();
+        assert_eq!(rows, layers);
+        assert_eq!(pair(&v.detail.pairs, "ONLY COPY"), "");
+        assert!(v.help.contains("files that the mod no longer has stay"));
+    }
+}
+
+/// The input table's rows for Mods, with the pad's and the keys' way to each.
+#[test]
+fn the_ways_through_the_mods_page() {
+    use Act::{Activate, Back, Down, Left, NextArea, PrevArea, Right, Up};
+    let button = |i| (Area::Preview, i);
+    for from in [Input::Pad, Input::Keys] {
+        let ways: [(&[Act], (Area, usize)); 14] = [
+            (&[], (Area::List, 0)),
+            (&[Up], (Area::List, 0)),
+            (&[Down], (Area::List, 1)),
+            (&[Down; 4], (Area::List, 4)),
+            (&[Down; 5], (Area::Add, 0)),
+            (&[Down; 6], (Area::Quit, 0)),
+            (&[Right], button(0)),
+            (&[Activate], button(0)),
+            (&[Down, Right, Right, Right, Right], button(2)),
+            (&[Down, Right, Right, Left, Left], (Area::List, 1)),
+            (&[Down, Right, Back], (Area::List, 1)),
+            (&[NextArea], (Area::Add, 0)),
+            (&[NextArea, NextArea, NextArea], (Area::Quit, 0)),
+            (&[PrevArea, PrevArea], button(0)),
+        ];
+        for (way, want) in ways {
+            let mut d = on_page(Screen::Mods, from);
+            d.acts(way);
+            assert_eq!(d.focus(), want, "{way:?}");
+            assert_eq!(d.state.screen, Screen::Mods);
+            assert_eq!(d.asks(), []);
+        }
+        let mut d = on_page(Screen::Mods, from);
+        d.act(Back);
+        assert_eq!(d.state.screen, Screen::Home);
+        let mut d = on_page(Screen::Mods, from);
+        d.acts(&[PrevArea, Activate]);
+        assert_eq!(d.state.screen, Screen::Home, "RETURN");
+    }
+}
+
+#[test]
+fn the_hints_of_the_mods_page() {
+    let all = [
+        ("mods", &["Select", "Rename", "Move", "Pages", "Back"][..]),
+        (
+            "mods-button",
+            &["Select", "Rename", "Move", "Pages", "Back to list"],
+        ),
+        ("mods-remove", &["Select", "Keep plans on/off", "Cancel"]),
+        ("mods-removed", &["Select", "Move", "Pages", "Back to list"]),
+        (
+            "import-folders",
+            &[
+                "Open the folder",
+                "Use this folder",
+                "Page",
+                "Close the import",
+            ],
+        ),
+        ("import-newer", &["Select", "Skip"]),
+        ("import-copying", &["Stop import (asks first)"]),
+    ];
+    for (name, want) in all {
+        assert_eq!(hints(&page_state(name, Input::Pad)), want, "{name}");
+    }
+}
+
+#[test]
+fn home_leads_to_the_mods_page() {
+    let mut d = Desk::new(facts(), Input::Pad);
+    d.asks();
+    d.click(Area::List, 3);
+    d.click(Area::Preview, 0);
+    assert_eq!(d.asks(), []);
+    assert_eq!(d.state.screen, Screen::Mods);
+    assert_eq!(d.focus(), (Area::List, 2), "Iron Wrath");
+}
+
+#[test]
+fn a_new_name_is_checked_while_it_is_written() {
+    for from in [Input::Pad, Input::Keys] {
+        let mut d = on_page(Screen::Mods, from);
+        d.act(Act::Secondary);
+        let v = d.state.entry_view();
+        assert_eq!(v.title, "RENAME MOD PROFILE");
+        assert_eq!(
+            (v.text.as_str(), v.problem.as_str()),
+            ("Community Edition", "")
+        );
+        assert_eq!(
+            v.keys.row_count() > 0,
+            from == Input::Pad,
+            "the pad's own keyboard"
+        );
+        for (name, problem) in [
+            ("zombies ", "Zombies already uses that name."),
+            ("Vanilla", "vanilla already uses that name."),
+            ("a/b", "/"),
+            ("CON", "Windows"),
+        ] {
+            d.state.typed(name);
+            let v = d.state.entry_view();
+            assert!(v.problem.contains(problem), "{name}: {}", v.problem);
+            assert!(!v.can_save, "{name}");
+            d.act(Act::Done);
+            assert!(d.state.entry_view().open, "{name} is not saved");
+            assert_eq!(d.asks(), []);
+        }
+        // Nothing is said of no name, but there is nothing to save.
+        d.state.typed("  ");
+        let v = d.state.entry_view();
+        assert_eq!((v.problem.as_str(), v.can_save), ("", false));
+        // Its own name in other letters is free.
+        d.state.typed("community EDITION");
+        let v = d.state.entry_view();
+        assert_eq!((v.problem.as_str(), v.can_save), ("", true));
+        d.act(Act::Done);
+        let want = Job::Rename {
+            from: "Community Edition".into(),
+            to: "community EDITION".into(),
+        };
+        assert_eq!(d.jobs(), [want]);
+        assert_eq!(d.state.waits_for(), Some("Renaming a profile..."));
+        let mut f = facts();
+        f.profiles[1].name = "community EDITION".into();
+        d.state.set_facts(f);
+        d.did(Did::Renamed(Ok("community EDITION".into())));
+        assert_eq!(d.state.waits_for(), None);
+        assert_eq!(mods(&d).detail.heading, "community EDITION");
+        assert_eq!(
+            mods(&d).help,
+            "The profile is called community EDITION now."
+        );
+    }
+}
+
+#[test]
+fn the_same_name_and_a_cancelled_one_change_nothing() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.acts(&[Act::Secondary, Act::Done]);
+    assert!(!d.state.entry_view().open);
+    d.act(Act::Secondary);
+    d.state.typed("Other");
+    d.act(Act::Back);
+    assert!(!d.state.entry_view().open);
+    assert_eq!(d.state.screen, Screen::Mods, "one level");
+    assert_eq!(d.asks(), []);
+    // A name that was taken meanwhile.
+    d.act(Act::Secondary);
+    d.state.typed("Other");
+    d.act(Act::Done);
+    d.did(Did::Renamed(Err(RenameError::NameTaken)));
+    let v = d.state.dialog_view();
+    assert_eq!(v.title, "THE PROFILE WAS NOT RENAMED");
+    assert_eq!(v.text, "Another profile already uses that name.");
+}
+
+/// What the player reads before a removal depends on where the mod files came from.
+#[test]
+fn a_removal_says_when_it_is_the_only_copy() {
+    use rs3_launcher::facts::Source;
+    let ask = |from, only_copy, ready| {
+        let mut f = facts();
+        f.vanilla_ready = ready;
+        f.profiles[1].from = from;
+        f.profiles[1].only_copy = only_copy;
+        let mut d = Desk::new(f, Input::Pad);
+        d.page(Screen::Mods);
+        d.asks();
+        d.acts(&[Act::Right, Act::Right, Act::Right, Act::Activate]);
+        d
+    };
+    let d = ask(Source::Game, false, true);
+    let v = d.state.dialog_view();
+    assert_eq!(v.title, "REMOVE COMMUNITY EDITION?");
+    assert!(v.text.contains("2 layers, 2.4 GB"), "{}", v.text);
+    assert!(v.text.contains("for 30 days"));
+    assert_eq!(v.note, "");
+    assert_eq!(texts(&v.buttons), ["REMOVE", "CANCEL"]);
+    assert_eq!(d.focus(), (Area::Dialog, 1), "CANCEL");
+    let only = "This is the only copy of these mod files.";
+    for (from, ready, why) in [
+        (Source::Game, true, "Your Steam folder no longer has them."),
+        (
+            Source::Game,
+            false,
+            "Steam's Verify takes them out of your Steam folder.",
+        ),
+        (
+            Source::Pack,
+            true,
+            "The folder they came from is not there any more.",
+        ),
+        (
+            Source::Unknown,
+            true,
+            "It is not known where they came from.",
+        ),
+    ] {
+        let v = ask(from, true, ready).state.dialog_view();
+        assert_eq!(v.note, format!("{only} {why}"));
+    }
+}
+
+#[test]
+fn a_removal_keeps_the_plans_when_the_box_is_ticked() {
+    for (by, keep_plans) in [("nothing", true), ("X", false), ("a click", false)] {
+        let mut d = page_state("mods-remove", Input::Pad);
+        d.asks();
+        let v = d.state.dialog_view();
+        assert_eq!(v.check, "Keep its 34 plans: copy them into Vanilla");
+        assert!(v.checked);
+        match by {
+            "X" => d.act(Act::Secondary),
+            "a click" => d.click(Area::Field, 0),
+            _ => {}
+        }
+        assert_eq!(d.state.dialog_view().checked, keep_plans, "{by}");
+        d.answer("REMOVE");
+        let name = "Community Edition".to_string();
+        assert_eq!(d.jobs(), [Job::Remove { name, keep_plans }]);
+        let mut f = facts();
+        f.profiles.remove(1);
+        f.removed = removed(&["Community Edition"]);
+        d.state.set_facts(f);
+        d.did(Did::Removed(Ok(Vec::new())));
+        let v = mods(&d);
+        assert_eq!(v.removed, "1, kept 30 days");
+        assert!(
+            v.help
+                .starts_with("Community Edition is in Removed profiles")
+        );
+        assert_eq!(v.rows.row_count(), 4);
+        assert!(!d.state.dialog_view().open);
+    }
+    let mut d = page_state("mods-remove", Input::Pad);
+    d.asks();
+    d.act(Act::Back);
+    assert_eq!(d.asks(), [], "CANCEL");
+    assert_eq!(d.focus(), (Area::Preview, 2), "the button that asked");
+}
+
+#[test]
+fn a_removed_profile_is_restored_or_deleted() {
+    let mut d = page_state("mods-removed", Input::Pad);
+    d.asks();
+    let gone = d.state.facts().removed.clone();
+    let v = mods(&d);
+    assert_eq!(texts(&v.detail.buttons), ["RESTORE", "DELETE NOW"]);
+    let rows = table(&v.detail);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(d.focus(), (Area::Table, 0));
+    assert_eq!(pair(&v.detail.pairs, "ITS PLANS"), "3 plans");
+    assert!(pair(&v.detail.pairs, "USES").ends_with("for 23 more days"));
+    d.acts(&[Act::Down, Act::Right, Act::Activate]);
+    assert_eq!(d.jobs(), [Job::Restore(gone[1].clone())]);
+    let mut f = facts();
+    f.removed = vec![gone[0].clone()];
+    f.profiles[2].name = gone[1].name.clone();
+    d.state.set_facts(f);
+    d.did(Did::Restored(Ok(gone[1].name.clone())));
+    assert_eq!(mods(&d).detail.heading, gone[1].name, "it is selected");
+
+    let mut d = page_state("mods-delete-now", Input::Pad);
+    d.asks();
+    assert_eq!(d.focus(), (Area::Dialog, 1), "CANCEL");
+    assert!(d.state.dialog_view().text.contains("cannot be undone"));
+    d.act(Act::Back);
+    assert_eq!(d.asks(), []);
+    d.acts(&[Act::Activate, Act::Left, Act::Activate]);
+    assert_eq!(
+        d.jobs(),
+        [Job::DeleteNow(d.state.facts().removed[0].clone())]
+    );
+    let mut f = facts();
+    f.removed.clear();
+    d.state.set_facts(f);
+    d.did(Did::Deleted(Ok(())));
+    assert_eq!(mods(&d).removed, "");
+}
+
+#[test]
+fn open_folder_opens_the_profiles_own_folder() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.click(Area::Preview, 1);
+    let dir = page_states::in_data("overlays/community edition");
+    assert_eq!(d.asks(), [Effect::OpenFile(dir)]);
+}
+
+/// A build of the squad orders that the player put in is said to be in use, where it is.
+#[test]
+fn the_players_own_build_of_the_squad_orders_is_named() {
+    const LINE: &str = "Your own build of the squad orders is in use.";
+    assert_eq!(
+        mods(&page_state("mods-own-build", Input::Pad)).detail.foot,
+        LINE
+    );
+    assert_eq!(mods(&page_state("mods", Input::Pad)).detail.foot, "");
+    let mut f = facts();
+    f.own_build = true;
+    f.settings = Ok("squad_orders = false\n".into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    assert_eq!(mods(&d).detail.foot, "", "they are off");
+}
+
+#[test]
+fn a_pad_picks_the_pack_from_a_list_and_the_mouse_from_the_systems_window() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.acts(&[Act::NextArea, Act::Activate]);
+    assert_eq!(d.jobs(), [Job::List(None)]);
+    let dir = std::path::PathBuf::from("/data/player/Games");
+    d.did(Did::Listed(page_states::drives()));
+    d.act(Act::Secondary);
+    assert_eq!(d.jobs(), [], "the drives are no pack");
+    d.act(Act::Activate);
+    assert_eq!(d.jobs(), [Job::List(Some(dir.clone()))]);
+    d.did(Did::Listed(page_states::folder(&["Packs"])));
+    d.act(Act::Secondary);
+    assert_eq!(d.jobs(), [Job::Look(dir)], "X");
+
+    let mut d = on_page(Screen::Mods, Input::Mouse);
+    d.click(Area::Add, 0);
+    assert_eq!(d.jobs(), [Job::AskSystem { start: None }]);
+    assert!(d.state.dialog_view().open);
+    d.did(Did::Picked(Picked::NoWindow));
+    assert_eq!(d.jobs(), [Job::List(None)], "without such a window");
+    assert!(!d.state.dialog_view().open);
+
+    let mut d = on_page(Screen::Mods, Input::Mouse);
+    d.click(Area::Add, 0);
+    d.asks();
+    d.did(Did::Picked(Picked::Cancelled));
+    assert_eq!(d.focus(), (Area::List, 0));
+    // From Home too, which asks for a pack when there is only Vanilla.
+    let mut f = facts();
+    f.profiles.truncate(1);
+    let mut d = Desk::new(f, Input::Pad);
+    d.asks();
+    d.click(Area::Add, 0);
+    assert_eq!(d.state.screen, Screen::Mods);
+    assert_eq!(d.jobs(), [Job::AskSystem { start: None }]);
+}
+
+/// The folder list has the letters and the shoulder buttons, and comes back from a folder that
+/// cannot be read.
+#[test]
+fn the_list_of_folders_works_with_every_input() {
+    let mut d = page_state("import-folders", Input::Pad);
+    d.act(Act::NextTab);
+    assert_eq!(d.state.screen, Screen::Mods, "RB is a page of the list");
+    assert!(d.state.letter("b"));
+    let v = mods(&d).detail;
+    assert_eq!(
+        v.rows.row_data(v.selected as usize).unwrap().name,
+        "Backups"
+    );
+    d.asks();
+    d.act(Act::Right);
+    assert_eq!(
+        d.jobs(),
+        [Job::List(Some("/data/player/Games/Backups".into()))]
+    );
+    d.did(Did::Listed(Listing {
+        dir: Some("/data/player/Games/Backups".into()),
+        error: Some("no".into()),
+        ..Listing::default()
+    }));
+    let v = mods(&d).detail;
+    assert_eq!(v.text, "no");
+    assert_eq!(v.off.row_data(0), Some(true), "USE THIS FOLDER");
+    d.act(Act::Back);
+    assert_eq!(d.focus().0, Area::List, "one level");
+    assert_eq!(d.state.screen, Screen::Mods);
+}
+
+#[test]
+fn an_import_shows_what_is_new_and_what_the_player_has() {
+    let d = page_state("import-preview", Input::Pad);
+    let v = mods(&d).detail;
+    assert_eq!(v.heading, "3 new mods in this pack");
+    let want = [
+        ("Merc2", "new"),
+        ("PMCCommand", "new"),
+        ("RandomOps", "new"),
+        ("SupplyDrop", "you have it"),
+        ("Zombies", "other files in this pack"),
+    ];
+    let want: Vec<_> = want.map(|(a, b)| (a.to_string(), b.to_string())).into();
+    assert_eq!(table(&v), want);
+    assert_eq!(texts(&v.buttons), ["MAKE 4 PROFILES", "CANCEL"]);
+    assert!(v.foot.starts_with("Copies up to 1.3 GB"), "{}", v.foot);
+    let v = mods(&page_state("import-short", Input::Pad)).detail;
+    assert!(v.foot_amber && v.foot.ends_with("That is not enough."));
+    assert_eq!(v.off.row_data(0), Some(true));
+    let v = mods(&page_state("import-nothing-new", Input::Pad)).detail;
+    assert_eq!(v.heading, "You have every mod of this pack");
+    assert_eq!(texts(&v.buttons), ["PICK ANOTHER FOLDER", "CLOSE"]);
+}
+
+/// Every mod with other files is asked about, the safe answer has the focus, and nothing says which
+/// is newer: that is not known.
+#[test]
+fn a_mod_with_other_files_is_asked_about() {
+    let two = || {
+        let mut l = look();
+        l.mods[3].have = ModHave::Other("SupplyDrop".into());
+        let mut d = on_page(Screen::Mods, Input::Pad);
+        looked(&mut d, l, 9000);
+        d.asks();
+        d.act(Act::Activate);
+        d
+    };
+    let mut d = two();
+    let v = d.state.dialog_view();
+    assert_eq!(v.title, "SUPPLYDROP HAS OTHER FILES IN THIS PACK");
+    let all = format!("{} {}", v.title, v.text) + &pair(&v.pairs, "KEEP BOTH");
+    assert!(!all.to_lowercase().contains("newer"));
+    assert_eq!(texts(&v.buttons), ["REPLACE", "SKIP", "KEEP BOTH"]);
+    assert_eq!(d.focus(), (Area::Dialog, 2), "KEEP BOTH");
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [], "the other one is asked first");
+    assert_eq!(
+        d.state.dialog_view().title,
+        "ZOMBIES HAS OTHER FILES IN THIS PACK"
+    );
+    d.answer("REPLACE");
+    let answers = vec![
+        ("SupplyDrop".to_string(), Newer::KeepBoth),
+        ("Zombies".to_string(), Newer::Replace),
+    ];
+    let pack = PACK.into();
+    assert_eq!(d.jobs(), [Job::Import { pack, answers }]);
+
+    // B skips.
+    let mut d = two();
+    d.acts(&[Act::Back, Act::Back]);
+    let [Job::Import { answers, .. }] = &d.jobs()[..] else {
+        panic!("no import");
+    };
+    assert!(answers.iter().all(|a| a.1 == Newer::Skip));
+
+    // With nothing left to do, nothing is started.
+    let mut l = look();
+    l.mods.retain(|m| m.name == "Zombies");
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    looked(&mut d, l, 9000);
+    d.asks();
+    d.acts(&[Act::Activate, Act::Back]);
+    assert_eq!(d.asks(), []);
+    assert!(mods(&d).help.contains("every mod was skipped"));
+}
+
+#[test]
+fn an_import_goes_on_behind_the_other_pages_and_holds_the_game_back() {
+    let mut d = page_state("import-copying", Input::Pad);
+    d.asks();
+    let v = mods(&d).detail;
+    assert!(v.status.contains("420 MB of 1.3 GB"), "{}", v.status);
+    let marks: Vec<_> = v.rows.iter().map(|r| r.mark).collect();
+    assert_eq!(marks[..2], [ui::Mark::Tick, ui::Mark::None]);
+    assert_eq!(table(&v)[1].1, "copying");
+    assert_eq!(table(&v)[3].1, "skipped");
+    assert_eq!(d.state.waits_for(), Some("Mods is importing a pack..."));
+    d.page(Screen::Home);
+    d.asks();
+    d.click(Area::Play, 0);
+    assert_eq!(d.asks(), [], "PLAY waits");
+    d.page(Screen::Mods);
+    d.did(on("randomops", 900));
+    assert_eq!(table(&mods(&d).detail)[1].1, "", "ticked");
+    // IMPORT and another profile do not lose it.
+    d.click(Area::List, 2);
+    assert_eq!(mods(&d).detail.heading, "Iron Wrath");
+    let off = mods(&d).detail.off;
+    assert_eq!(off.row_data(0), Some(true), "RENAME waits as well");
+    d.click(Area::Add, 0);
+    assert_eq!(d.asks(), []);
+    assert!(mods(&d).detail.bar > 0.0);
+}
+
+#[test]
+fn an_import_is_stopped_only_after_a_question() {
+    // By B, by the button and by closing the window.
+    for way in 0..3 {
+        let mut d = page_state("import-copying", Input::Pad);
+        d.asks();
+        let ask = |d: &mut Desk| match way {
+            0 => d.act(Act::Back),
+            1 => d.act(Act::Activate),
+            _ => assert!(!d.state.may_close()),
+        };
+        ask(&mut d);
+        assert!(d.state.dialog_view().open);
+        assert_eq!(d.focus(), (Area::Dialog, 1), "KEEP IMPORTING");
+        d.act(Act::Back);
+        assert_eq!(d.asks(), [], "it goes on");
+        ask(&mut d);
+        d.answer(if way == 2 { "STOP AND QUIT" } else { "STOP" });
+        assert_eq!(d.jobs(), [Job::StopImport]);
+        d.did(Did::Imported(Err(SetupError {
+            stopped: true,
+            made: vec!["Merc2".into()],
+            ..SetupError::default()
+        })));
+        let quits: &[Effect] = if way == 2 { &[Effect::Quit] } else { &[] };
+        assert_eq!(d.asks(), quits, "when it has stopped");
+        let v = mods(&d).detail;
+        assert_eq!(v.heading, "The import was stopped");
+        assert!(pair(&v.pairs, "FINISHED").starts_with("Merc2."));
+        assert!(d.state.may_close());
+    }
+}
+
+#[test]
+fn an_import_ends_with_the_names_and_shows_the_new_profile() {
+    let mut d = page_state("import-done", Input::Pad);
+    let v = mods(&d).detail;
+    assert_eq!(v.heading, "4 mod profiles made");
+    assert_eq!(pair(&v.pairs, "AS THEY WERE"), "SupplyDrop");
+    let mut f = facts();
+    f.profiles[2].name = "Merc2".into();
+    d.state.set_facts(f);
+    d.act(Act::Activate);
+    assert_eq!(mods(&d).detail.heading, "Merc2");
+    let v = mods(&page_state("import-done-renamed", Input::Pad)).detail;
+    let lines = pair(&v.pairs, "OTHER NAME");
+    assert!(lines.contains("smart-target-2") && lines.contains("ect-fix-2"));
+    // An import that found nothing to do.
+    let mut d = page_state("import-copying", Input::Pad);
+    d.did(Did::Imported(Ok(ImportReport::default())));
+    assert_eq!(mods(&d).detail.heading, "Nothing was imported");
+}
+
+/// The answer to a folder that is not looked at any more counts for nothing.
+#[test]
+fn a_late_answer_does_not_bring_the_import_back() {
+    let mut d = page_state("import-looking", Input::Pad);
+    d.act(Act::Back);
+    assert_eq!(mods(&d).selected, 0);
+    d.did(Did::Looked(Ok((look(), None))));
+    assert_eq!(mods(&d).selected, 0);
+    assert_eq!(mods(&d).detail.heading, "Community Edition");
+}
+
+/// In the one-column layout the text between the list and the buttons is read on the way.
+#[test]
+fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.state.set_stacked(true);
+    d.acts(&[Act::Down; 5]);
+    assert_eq!(d.focus(), (Area::Add, 0));
+    d.state.set_lie(Lie {
+        at: 0.0,
+        beyond: 500.0,
+        seen: 400.0,
+        detail: 300.0,
+        buttons: 850.0,
+    });
+    d.act(Act::Down);
+    assert_eq!(d.asks(), [Effect::ScrollPage(280.0)]);
+    assert_eq!(d.focus(), (Area::Add, 0));
+    d.state.set_lie(Lie {
+        at: 500.0,
+        beyond: 500.0,
+        seen: 400.0,
+        detail: 300.0,
+        buttons: 850.0,
+    });
+    d.act(Act::Down);
+    assert_eq!((d.asks(), d.focus()), (vec![], (Area::Preview, 0)));
+}
+
+// ---- Settings
+
+/// Each row's label, what it shows, and the file's key.
+const ROWS: [(usize, &str, &str, &str, &str); 18] = [
+    // Section, label, default, a line of the file, what is shown then.
+    (
+        0,
+        "Display mode",
+        "Borderless",
+        "display_mode = \"windowed\"",
+        "Window",
+    ),
+    (
+        0,
+        "Resolution",
+        "Game's own",
+        "render_size = \"native\"",
+        "Size of the screen",
+    ),
+    (0, "Frame-rate cap", "Off", "fps_limit = 60", "60 fps"),
+    (0, "Field of view", "Game's", "fov = 95", "95\u{b0}"),
+    (0, "Skip intro videos", "Off", "skip_intros = true", "On"),
+    (0, "Brightness", "100%", "brightness = 120", "120%"),
+    (0, "Contrast", "100%", "contrast = 90", "90%"),
+    (0, "Saturation", "100%", "saturation = 50", "50%"),
+    (0, "Edge smoothing (SMAA)", "Off", "smaa = true", "On"),
+    (0, "Multisampling (MSAA)", "Off", "msaa = 4", "4x"),
+    (
+        0,
+        "Shadow detail",
+        "Game's own",
+        "shadow_resolution = 512",
+        "512 x 512",
+    ),
+    (0, "HUD size", "100%", "hud_scale = 1.25", "125%"),
+    (1, "Squad orders", "On", "squad_orders = false", "Off"),
+    (2, "Game pad", "Auto", "pad = \"off\"", "Off"),
+    (2, "Gyro aiming", "Off", "gyro = \"always\"", "Always"),
+    (
+        2,
+        "Command rose",
+        "Hold to open",
+        "rose_mode = \"toggle\"",
+        "Press to open",
+    ),
+    (2, "Aim assist", "Low", "aim_assist = 2", "Medium"),
+    (
+        3,
+        "Check for a new release when the launcher starts",
+        "On",
+        "",
+        "",
+    ),
+];
+
+fn shown(d: &Desk, label: &str) -> (usize, String) {
+    let v = settings(d);
+    let i = v.rows.iter().position(|r| r.label == label);
+    let i = i.unwrap_or_else(|| panic!("no {label}"));
+    (i, v.rows.row_data(i).unwrap().value.to_string())
+}
+
+#[test]
+fn each_setting_shows_the_files_value_or_the_default() {
+    let mut seen = 0;
+    for (section, label, default, line, set) in ROWS {
+        for (text, want) in [("", default), (line, set)] {
+            if want.is_empty() {
+                continue;
+            }
+            let mut f = facts();
+            f.settings = Ok(text.into());
+            let mut d = Desk::new(f, Input::Pad);
+            d.page(Screen::Settings);
+            d.click(Area::List, section);
+            assert_eq!(shown(&d, label).1, want, "{label} with {text:?}");
+        }
+        seen += 1;
+    }
+    let mut d = on_page(Screen::Settings, Input::Pad);
+    let mut rows = 0;
+    for i in 0..4 {
+        d.click(Area::List, i);
+        rows += settings(&d).rows.row_count();
+    }
+    assert_eq!(rows, seen, "every row of the page is in the table");
+}
+
+/// What is saved is what the game reads: after each step the page shows the new value of the file.
+#[test]
+fn every_step_of_every_setting_is_saved_and_read_back() {
+    for (section, label, default, ..) in ROWS {
+        if section == 3 {
+            continue;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let mut f = facts();
+        f.data = data.into();
+        let mut d = Desk::new(f, Input::Pad);
+        d.page(Screen::Settings);
+        d.click(Area::List, section);
+        let row = shown(&d, label).0;
+        d.act(Act::Right);
+        d.acts(&vec![Act::Down; row]);
+        d.asks();
+        let save = |d: &mut Desk| {
+            let mut done = false;
+            for e in d.asks() {
+                let Effect::SaveSettings(all) = e else {
+                    panic!("{e:?}");
+                };
+                let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+                let saved = rs3_launch::launcher::settings_edit::change(data, &all);
+                let text = saved.clone().unwrap();
+                let bad = rs3_launch::settings::parse(&text).1;
+                assert!(bad.is_empty(), "{label}: {text} {bad:?}");
+                d.state.settings_saved(saved);
+                done = true;
+            }
+            done
+        };
+        // To the first, then through all of them.
+        let is_check = matches!(shown(&d, label).1.as_str(), "On" | "Off") && {
+            let v = settings(&d);
+            v.rows.row_data(row).unwrap().kind == ui::SettingKind::Check
+        };
+        if is_check {
+            for _ in 0..2 {
+                let before = shown(&d, label).1;
+                d.act(Act::Activate);
+                assert!(save(&mut d));
+                assert_ne!(shown(&d, label).1, before, "{label}");
+            }
+        } else {
+            for _ in 0..60 {
+                d.act(Act::Left);
+                if !save(&mut d) {
+                    break;
+                }
+            }
+            let mut all = vec![shown(&d, label).1];
+            loop {
+                d.act(Act::Right);
+                if !save(&mut d) {
+                    break;
+                }
+                let now = shown(&d, label).1;
+                assert!(!all.contains(&now), "{label}: {now} twice");
+                all.push(now);
+            }
+            assert!(all.len() >= 2, "{label}: {all:?}");
+            assert!(all.iter().any(|a| a == default), "{label}: {all:?}");
+        }
+        assert_eq!(settings(&d).help, settings(&d).said);
+        assert!(settings(&d).help.starts_with("Saved: "));
+    }
+}
+
+#[test]
+fn squad_orders_are_under_gameplay() {
+    let mut d = on_page(Screen::Settings, Input::Pad);
+    d.acts(&[Act::Down, Act::Activate]);
+    let v = settings(&d);
+    assert_eq!((v.title.as_str(), v.rows.row_count()), ("GAMEPLAY", 1));
+    assert_eq!(v.restore, "RESTORE GAMEPLAY DEFAULTS");
+    d.act(Act::Activate);
+    let off = Effect::SaveSettings(vec![("squad_orders", Some("false".into()))]);
+    assert_eq!(d.asks(), [off]);
+    d.state.settings_saved(Ok("squad_orders = false\n".into()));
+    assert!(!settings(&d).rows.row_data(0).unwrap().on);
+    assert!(settings(&d).help.starts_with("Saved: squad orders off."));
+}
+
+/// A number that the player wrote into the file stays among the choices until another is picked.
+#[test]
+fn a_value_of_the_players_own_is_shown_and_can_be_left() {
+    let mut f = facts();
+    f.settings = Ok("fps_limit = 75\n".into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Settings);
+    assert_eq!(shown(&d, "Frame-rate cap").1, "75 fps");
+    d.asks();
+    d.acts(&[Act::Right, Act::Down, Act::Down, Act::Left]);
+    let to = |v: &str| Effect::SaveSettings(vec![("fps_limit", Some(v.into()))]);
+    assert_eq!(d.asks(), [to("60")]);
+    d.act(Act::Right);
+    assert_eq!(d.asks(), [to("90")]);
+}
+
+#[test]
+fn defaults_are_restored_after_a_question_and_for_one_section() {
+    let mut d = page_state("settings-restore", Input::Pad);
+    d.asks();
+    let v = d.state.dialog_view();
+    assert_eq!(v.title, "RESTORE DISPLAY DEFAULTS?");
+    assert!(v.text.contains("12 Display settings"), "{}", v.text);
+    assert!(
+        v.tail
+            .starts_with("Gameplay, Controls and Launcher are not changed")
+    );
+    assert_eq!(d.focus(), (Area::Dialog, 1), "CANCEL");
+    d.act(Act::Back);
+    assert_eq!(d.asks(), []);
+    d.act(Act::Secondary);
+    d.answer("RESTORE");
+    let [Effect::SaveSettings(keys)] = &d.asks()[..] else {
+        panic!("nothing is saved");
+    };
+    assert_eq!(keys.len(), 12);
+    assert!(keys.iter().all(|k| k.1.is_none()), "the lines go");
+    // Launcher has no such strip.
+    d.click(Area::List, 3);
+    assert_eq!(settings(&d).restore, "");
+    d.act(Act::Secondary);
+    assert!(!d.state.dialog_view().open);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_never_written() {
+    let mut d = page_state("settings-unreadable", Input::Pad);
+    d.asks();
+    assert!(settings(&d).amber && settings(&d).help.contains("cannot be read"));
+    for act in [Act::Right, Act::Activate, Act::Left, Act::Secondary] {
+        d.act(act);
+        if act == Act::Right {
+            continue;
+        }
+        assert_eq!(d.state.dialog_view().title, "YOUR SETTINGS CANNOT BE READ");
+        d.act(Act::Back);
+        assert_eq!(d.asks(), [], "{act:?}");
+    }
+    // The page reads it again when it is opened.
+    d.page(Screen::Home);
+    d.asks();
+    d.page(Screen::Settings);
+    assert_eq!(d.asks(), [Effect::ReadSettings]);
+}
+
+#[test]
+fn a_change_that_is_not_saved_says_why() {
+    let v = settings(&page_state("settings-not-saved", Input::Pad));
+    assert!(v.amber && v.help.starts_with("Not saved. "), "{}", v.help);
+    let row = v.rows.row_data(3).unwrap();
+    assert_eq!(row.value, "90\u{b0}", "as it is in the file");
+}
+
+#[test]
+fn the_ways_through_settings() {
+    use Act::{Activate, Back, Down, NextArea, PrevArea, Right, Up};
+    for from in [Input::Pad, Input::Keys] {
+        let ways: [(&[Act], (Area, usize)); 9] = [
+            (&[], (Area::List, 0)),
+            (&[Down, Down], (Area::List, 2)),
+            (&[Right], (Area::Table, 0)),
+            (&[Activate, Down], (Area::Table, 1)),
+            (&[Right, Up], (Area::Table, 0)),
+            (&[Right, Down, Back], (Area::List, 0)),
+            (&[NextArea, NextArea], (Area::Add, 0)),
+            (&[PrevArea], (Area::Quit, 0)),
+            (&[Down, Down, Down, Right, Down], (Area::Preview, 0)),
+        ];
+        for (way, want) in ways {
+            let mut d = on_page(Screen::Settings, from);
+            d.acts(way);
+            assert_eq!(d.focus(), want, "{way:?}");
+            assert_eq!(d.asks(), [], "{way:?}");
+        }
+        let mut d = on_page(Screen::Settings, from);
+        d.act(Back);
+        assert_eq!(d.state.screen, Screen::Home);
+        // The folder of the player's data, in the last section.
+        let mut d = page_state("settings-launcher", from);
+        d.asks();
+        d.acts(&[Down, Activate]);
+        assert_eq!(d.asks(), [Effect::OpenFile(page_states::DATA.into())]);
+    }
+}
+
+/// The mouse has an arrow at each side of a number and the whole of the others.
+#[test]
+fn settings_are_changed_with_the_mouse() {
+    let mut d = on_page(Screen::Settings, Input::Mouse);
+    let one = |d: &mut Desk| match &d.asks()[..] {
+        [Effect::SaveSettings(all)] => all[0].clone(),
+        e => panic!("{e:?}"),
+    };
+    d.click(Area::Less, 5);
+    assert_eq!(one(&mut d), ("brightness", Some("95".into())));
+    d.click(Area::More, 5);
+    assert_eq!(one(&mut d), ("brightness", Some("105".into())));
+    // A choice goes round.
+    d.state
+        .settings_saved(Ok("display_mode = \"windowed\"\n".into()));
+    d.click(Area::More, 0);
+    assert_eq!(one(&mut d), ("display_mode", Some("borderless".into())));
+    d.click(Area::More, 4);
+    assert_eq!(one(&mut d), ("skip_intros", Some("true".into())));
+    d.click(Area::Table, 2);
+    assert_eq!(
+        (d.asks(), d.focus()),
+        (vec![], (Area::Table, 2)),
+        "it is only selected"
+    );
+}
+
+#[test]
+fn aim_assist_says_that_it_never_lowers_the_games_own() {
+    let d = page_state("settings-controls", Input::Pad);
+    let v = settings(&d).about;
+    assert_eq!(v.panel, "AIM ASSIST");
+    assert!(v.text.contains("never lowers it") && v.text.contains("Auto Aim"));
+}
+
+// ---- News
+
+#[test]
+fn nothing_is_asked_with_the_check_off() {
+    let mut f = facts();
+    f.update_check = false;
+    let mut d = Desk::new(f, Input::Pad);
+    assert_eq!(d.asks(), [], "at the start");
+    d.page(Screen::News);
+    assert_eq!(d.asks(), [], "on the page");
+    d.act(Act::Refresh);
+    assert_eq!(d.asks(), [], "Y");
+    let v = news(&d);
+    assert_eq!(v.main.heading, "The release check is off");
+    assert_eq!(
+        texts(&v.main.buttons),
+        ["TURN THE CHECK ON", "OPEN RELEASES PAGE"]
+    );
+    assert_eq!(
+        (v.side.heading.as_str(), v.side.buttons.row_count()),
+        ("Off", 0)
+    );
+    // On again, it looks at once, when that is saved.
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::SetUpdateCheck(true)]);
+    let next = d.state.update_check_saved(true, Ok(()));
+    assert_eq!(next, [Effect::CheckReleases]);
+    // Before Setup nothing is asked either.
+    let mut f = facts();
+    f.set_up = false;
+    let mut d = Desk::new(f, Input::Pad);
+    assert!(!d.asks().contains(&Effect::CheckReleases));
+}
+
+#[test]
+fn the_check_is_made_once_at_the_start() {
+    let mut d = Desk::new(facts(), Input::Pad);
+    assert_eq!(d.asks(), [Effect::CheckReleases]);
+    d.page(Screen::News);
+    assert_eq!(d.asks(), [], "it is under way");
+    assert_eq!(news(&d).main.heading, "Looking for new releases...");
+    d.state
+        .releases_checked(Ok(releases(true, true)), last(false));
+    d.page(Screen::Home);
+    let note = d.state.facts().release.clone().expect("Home's note");
+    assert_eq!(
+        (note.version.as_str(), note.date.as_str()),
+        ("99.5.0", "15 Dec 2026")
+    );
+    d.page(Screen::News);
+    assert_eq!(d.asks(), []);
+    // The facts are read again after a game; the note stays.
+    d.state.set_facts(facts());
+    assert!(d.state.facts().release.is_some());
+}
+
+#[test]
+fn offline_says_could_not_check() {
+    let mut d = page_state("news-offline", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert_eq!(v.main.heading, "Could not check for new releases");
+    assert!(v.main.tag.starts_with("NO ANSWER AT ") && v.main.tag_amber);
+    assert_eq!(v.main.notes, page_states::OFFLINE);
+    assert_eq!(texts(&v.main.buttons), ["TRY AGAIN", "OPEN RELEASES PAGE"]);
+    assert!(pair(&v.side.pairs, "LAST TRY").contains("no answer"));
+    assert!(pair(&v.side.pairs, "LAST ANSWER").contains("was the newest"));
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::CheckReleases]);
+    d.acts(&[Act::Activate, Act::Refresh]);
+    assert!(!d.asks().contains(&Effect::CheckReleases), "one at a time");
+}
+
+#[test]
+fn the_release_page_opens_when_a_release_is_shown() {
+    let page = |name: &str| {
+        let mut d = page_state(name, Input::Pad);
+        d.asks();
+        let label = texts(&news(&d).main.buttons)[0].clone();
+        d.act(Act::Activate);
+        match &d.asks()[..] {
+            [Effect::OpenPage(url)] => (label, url.clone()),
+            e => panic!("{e:?}"),
+        }
+    };
+    let (label, url) = page("news-newer");
+    assert_eq!(label, "OPEN RELEASE PAGE");
+    assert!(url.ends_with("/releases/tag/v99.5.0"), "{url}");
+    let (label, url) = page("news-uptodate");
+    assert_eq!(label, "OPEN RELEASE PAGE");
+    assert!(url.contains("/releases/tag/v"), "{url}");
+    let (label, url) = page("news-uptodate-unknown");
+    assert_eq!(label, "OPEN RELEASES PAGE");
+    assert!(url.ends_with("/releases"), "{url}");
+    // An answer that names another place opens the project's own page.
+    let mut d = page_state("news-newer", Input::Pad);
+    let mut other = releases(true, true);
+    other.newer.as_mut().unwrap().url = "https://example.org/x".into();
+    d.state.releases_checked(Ok(other), last(false));
+    d.asks();
+    d.act(Act::Activate);
+    let [Effect::OpenPage(url)] = &d.asks()[..] else {
+        panic!("nothing opens");
+    };
+    assert!(url.starts_with("https://github.com/"), "{url}");
+}
+
+#[test]
+fn the_notes_are_plain_text() {
+    let v = news(&page_state("news-newer", Input::Pad)).main;
+    assert!(v.heading.ends_with("99.5.0"));
+    assert_eq!(v.tag, "NEW");
+    assert!(
+        v.tag_text.contains("Released 15 Dec 2026."),
+        "{}",
+        v.tag_text
+    );
+    assert!(v.notes.starts_with("Faster loading:\n- Maps start"));
+    let v = news(&page_state("news-uptodate", Input::Pad)).main;
+    assert_eq!(v.tag, "NEWEST BUILD");
+    assert_eq!(v.heading, concat!("Open-R63 ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn turning_the_check_off_ends_the_note_and_the_page_says_so() {
+    let mut d = page_state("news-newer", Input::Pad);
+    d.asks();
+    d.acts(&[Act::Right, Act::Activate]);
+    assert_eq!(d.asks(), [Effect::SetUpdateCheck(false)]);
+    assert_eq!(d.state.update_check_saved(false, Ok(())), []);
+    assert!(d.state.facts().release.is_none());
+    assert_eq!(news(&d).main.heading, "The release check is off");
+    // From Settings it is the same check, and it asks nothing there.
+    d.page(Screen::Settings);
+    d.asks();
+    d.click(Area::List, 3);
+    assert_eq!(
+        pair(&settings(&d).about.pairs, "LAST CHECKED"),
+        "Not checked (off)"
+    );
+    d.click(Area::More, 0);
+    assert_eq!(d.asks(), [Effect::SetUpdateCheck(true)]);
+    assert_eq!(d.state.update_check_saved(true, Ok(())), []);
+    assert!(settings(&d).rows.row_data(0).unwrap().on);
+}
+
+/// Every page is left with the same keys, by pad and by keyboard.
+#[test]
+fn escape_and_the_tabs_work_on_every_page() {
+    for page in [Screen::Mods, Screen::Settings, Screen::News] {
+        let mut d = on_page(page, Input::Keys);
+        let esc = act_of_key(
+            &SharedString::from(slint::platform::Key::Escape),
+            false,
+            false,
+            false,
+        );
+        d.act(esc.expect("Esc"));
+        assert_eq!(d.state.screen, Screen::Home, "{page:?}");
+        let mut d = on_page(page, Input::Pad);
+        d.act(Act::NextTab);
+        assert_ne!(d.state.screen, page);
+        d.act(Act::PrevTab);
+        assert_eq!(d.state.screen, page);
+        d.click(Area::Quit, 0);
+        assert_eq!(d.state.screen, Screen::Home);
+    }
+}

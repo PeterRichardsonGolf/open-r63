@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rs3_launch::builtin_layers::is_built_in;
+use rs3_launch::builtin_layers::{is_built_in, own_build};
 use rs3_launch::devenv::{can_choose_data_dir, local_date};
-use rs3_launch::launcher::{LastRun, last_played, profiles};
+use rs3_launch::launcher::profiles::Removed;
+use rs3_launch::launcher::{LastRun, last_played, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::setup::check::classify;
-use rs3_launch::setup::copy::child_ci;
+use rs3_launch::setup::copy::{child_ci, free_space};
+use rs3_launch::setup::run::Amount;
 use rs3_launch::setup::state::{SetupState, scan_folder};
 use rs3_launch::setup::stocklist::StockList;
 
@@ -28,8 +30,36 @@ pub struct Profile {
     pub plans: usize,
     pub key_binds: bool,
     pub last_played: Option<SystemTime>,
-    /// Each layer and how many files it has.
-    pub layers: Vec<(String, usize)>,
+    pub layers: Vec<Layer>,
+    /// Its saves, key binds and what else it wrote.
+    pub saves: Amount,
+    /// Where its own mod files came from, and when.
+    pub from: Source,
+    pub made_on: Option<SystemTime>,
+    /// Nothing else is known to have its mod files.
+    pub only_copy: bool,
+    /// The folder with its saves; the player's data folder when it has none yet.
+    pub folder: PathBuf,
+}
+
+/// Mod files that are laid over the game.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layer {
+    pub title: String,
+    pub files: usize,
+    pub bytes: u64,
+    pub from: Source,
+}
+
+/// Where mod files came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Source {
+    /// The game's own folder.
+    Game,
+    /// The folder of a mod pack.
+    Pack,
+    #[default]
+    Unknown,
 }
 
 impl Profile {
@@ -62,7 +92,7 @@ pub struct NewRelease {
     pub date: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     /// Setup has run to its end.
     pub set_up: bool,
@@ -85,9 +115,54 @@ pub struct Facts {
     /// The last run's profile, when it ended before the main menu.
     pub trouble: Option<(String, Trouble)>,
     pub release: Option<NewRelease>,
+    /// The removed profiles that can be restored.
+    pub removed: Vec<Removed>,
+    /// The player put in a build of the squad orders of their own.
+    pub own_build: bool,
+    /// The size of the player's data folder, and the free space on its drive.
+    pub used: u64,
+    pub free: Option<u64>,
+    /// The text of `settings.toml`, or why it cannot be read.
+    pub settings: Result<String, String>,
+    /// Look for a newer release at each start.
+    pub update_check: bool,
+}
+
+/// Before anything was read.
+impl Default for Facts {
+    fn default() -> Self {
+        Self {
+            set_up: false,
+            data: PathBuf::new(),
+            can_move_data: false,
+            has_files: false,
+            game_dir: PathBuf::new(),
+            game_missing: false,
+            profiles: Vec::new(),
+            last_profile: None,
+            vanilla_ready: false,
+            changed_files: Vec::new(),
+            folder_changed: false,
+            new_mods: Vec::new(),
+            trouble: None,
+            release: None,
+            removed: Vec::new(),
+            own_build: false,
+            used: 0,
+            free: None,
+            settings: Ok(String::new()),
+            update_check: false,
+        }
+    }
 }
 
 impl Facts {
+    /// The mod profiles: all but Vanilla.
+    pub fn mods(&self) -> Vec<&Profile> {
+        let all = self.profiles.iter();
+        all.filter(|p| p.name != VANILLA).collect()
+    }
+
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
         let names = ModProfile::list(data);
@@ -98,6 +173,7 @@ impl Facts {
             data: data.to_path_buf(),
             can_move_data: no_mods && can_choose_data_dir(),
             has_files: save.is_some() || data.join("settings.toml").is_file(),
+            settings: settings_edit::read(data),
             ..Self::default()
         };
         let Some(state) = SetupState::load(data) else {
@@ -114,6 +190,7 @@ impl Facts {
             profiles: names.into_iter().map(profile).collect(),
             last_profile: state.last_profile,
             vanilla_ready: state.vanilla_ready,
+            update_check: state.update_check,
             ..facts
         }
     }
@@ -126,6 +203,10 @@ impl Facts {
         };
         f.profiles = f.profiles.iter().map(|p| profile(data, &p.name)).collect();
         f.trouble = last_trouble(data);
+        f.removed = profiles::removed(data);
+        f.own_build = own_build(data);
+        f.used = profiles::amount_in(data).bytes;
+        f.free = free_space(data);
         if f.game_missing {
             return f;
         }
@@ -226,7 +307,11 @@ fn profile(data: &Path, name: &str) -> Profile {
             names.join(" + ")
         }
     };
-    let files = |l: &String| count_files(&data.join("mods").join(l), &|_| true);
+    let source_of = |o: &Option<profiles::Origin>| match o {
+        Some(o) if o.is_game => Source::Game,
+        Some(_) => Source::Pack,
+        None => Source::Unknown,
+    };
     Profile {
         name: name.into(),
         what,
@@ -235,10 +320,24 @@ fn profile(data: &Path, name: &str) -> Profile {
         plans: plans.map_or(0, |d| count_files(&d, &is_plan)),
         key_binds: binds.is_some_and(|f| f.is_file()),
         last_played: last_played(&overlay),
-        layers: layers
+        layers: profiles::parts(data, &p)
             .into_iter()
-            .map(|l| (layer_title(l), files(l)))
+            .map(|l| Layer {
+                title: layer_title(&l.layer),
+                files: l.amount.files,
+                bytes: l.amount.bytes,
+                from: source_of(&l.from),
+            })
             .collect(),
+        saves: profiles::amount_in(&overlay),
+        from: source_of(&from),
+        made_on: from.map(|o| o.when),
+        only_copy: name != VANILLA && profiles::is_only_copy(data, name),
+        folder: if overlay.is_dir() {
+            overlay
+        } else {
+            data.to_path_buf()
+        },
     }
 }
 
@@ -262,7 +361,7 @@ fn count_files(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> usize {
 }
 
 /// A layer's folder name in the player's words.
-fn layer_title(layer: &str) -> String {
+pub(crate) fn layer_title(layer: &str) -> String {
     let name = layer.strip_prefix("steam-").unwrap_or(layer);
     match name {
         "ce-base" => "Community Edition base".into(),
@@ -328,7 +427,17 @@ mod tests {
         assert_eq!((v.title(), v.plans, v.key_binds), ("Vanilla", 1, false));
         assert_eq!((z.title(), z.plans, z.key_binds), ("zombies", 0, true));
         assert_eq!(z.what, "Community Edition base + Zombies");
-        assert_eq!(z.layers[1], ("Zombies".into(), 2));
+        let l = &z.layers[1];
+        assert_eq!(
+            (&*l.title, l.files, l.from),
+            ("Zombies", 2, Source::Unknown)
+        );
+        // Where they came from is not known, so they may be nowhere else.
+        assert!(z.only_copy && !v.only_copy);
+        assert_eq!((z.saves.files, v.saves.files), (1, 2));
+        assert_eq!(z.folder, d.path().join("overlays/zombies"));
+        assert!(f.used > 0 && f.update_check && f.settings == Ok(String::new()));
+        assert_eq!(f.mods(), [z]);
         assert_eq!((&z.made, z.last_played), (&None, None));
         assert_eq!(f.trouble, None);
         let names = |f: &Facts| {

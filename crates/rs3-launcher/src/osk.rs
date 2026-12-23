@@ -1,6 +1,7 @@
 //! A line of text that the player writes, and the on-screen keyboard for those who have a pad.
 //! No window here: `ui/osk.slint` draws it.
 
+use rs3_launch::launcher::profiles::check_name;
 use rs3_pad::menu::Act;
 
 /// What the player is asked to write.
@@ -13,6 +14,8 @@ pub struct TextAsk {
     pub text: String,
     /// The most characters it takes.
     pub limit: usize,
+    /// The names that others have.
+    pub taken: Vec<String>,
 }
 
 impl Default for TextAsk {
@@ -23,6 +26,7 @@ impl Default for TextAsk {
             text: String::new(),
             // Enough for a name. With none it would take no letter at all.
             limit: 40,
+            taken: Vec::new(),
         }
     }
 }
@@ -122,6 +126,7 @@ pub struct Entry {
     pub note: String,
     pub text: String,
     limit: usize,
+    taken: Vec<String>,
     /// The on-screen keyboard is there. It comes with the first input of a pad and stays.
     pub grid: bool,
     pub at: Place,
@@ -136,6 +141,7 @@ impl Entry {
             note: ask.note,
             text: ask.text,
             limit: ask.limit,
+            taken: ask.taken,
             grid: false,
             at: Place::Field,
             shift: false,
@@ -158,7 +164,20 @@ impl Entry {
     }
 
     pub fn can_save(&self) -> bool {
-        !self.text.trim().is_empty()
+        !self.text.trim().is_empty() && self.problem().is_none()
+    }
+
+    /// Why the text cannot be a name. Nothing is said while there is none.
+    pub fn problem(&self) -> Option<String> {
+        let name = self.text.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let same = |t: &&String| t.to_lowercase() == name.to_lowercase();
+        match self.taken.iter().find(same) {
+            Some(t) => Some(format!("{t} already uses that name.")),
+            None => check_name(name).err(),
+        }
     }
 
     fn write(&mut self, c: char) {

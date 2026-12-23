@@ -1,0 +1,75 @@
+// The newest release, and beside it the check for it.
+
+import { Focus } from "home.slint";
+import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
+import { Theme } from "theme.slint";
+
+export struct NewsView {
+    main: SheetView,
+    side: SheetView,
+    /// The page was just opened: it shows its beginning.
+    still: bool,
+    help: string,
+}
+
+export component NewsPage inherits Rectangle {
+    in property <NewsView> view;
+    in property <Focus> focus-on;
+    in property <bool> pad;
+    in property <bool> shadow;
+    /// As on the Mods page.
+    out property <[length]> lie: Theme.stacked
+        ? [all.scrolled, all.beyond, all.height, 0px, main.y + main.buttons-y]
+        : [main.scrolled, main.beyond, main.seen, 0px, 0px];
+    public function scroll-to(to: length) {
+        if (Theme.stacked) {
+            all.go-to(to);
+        } else {
+            main.scroll-to(to);
+        }
+    }
+    property <bool> still: root.view.still;
+    changed still => {
+        if (root.still) {
+            all.go-to(0px);
+            main.scroll-to(0px);
+        }
+    }
+
+    frame := PageFrame {
+        tab: 3;
+        title: @tr("NEWS");
+        pad: root.pad;
+        shadow: root.shadow;
+        focus-on: root.focus-on;
+        help: root.view.help;
+        all := Panels {
+            x: 0;
+            y: frame.top - Theme.px(8);
+            width: root.width;
+            height: frame.room + 2 * Theme.px(8);
+            wanted: side.y + side.height + Theme.px(8);
+            main := Sheet {
+                x: frame.m;
+                y: Theme.px(8);
+                width: Theme.stacked ? root.width - 2 * frame.m : Theme.px(780);
+                height: Theme.stacked ? self.wanted : frame.room;
+                padding-h: Theme.stacked ? 20 : 22;
+                notch: true;
+                view: root.view.main;
+                focus-on: root.focus-on;
+                still: root.view.still;
+                reveal(t, h) => { all.show(t, h); }
+            }
+            side := Sheet {
+                x: Theme.stacked ? frame.m : frame.m + Theme.px(800);
+                y: Theme.stacked ? main.y + main.height + Theme.px(12) : main.y;
+                width: root.width - frame.m - self.x;
+                height: Theme.stacked ? self.wanted : frame.room;
+                view: root.view.side;
+                focus-on: root.focus-on;
+                reveal(t, h) => { all.show(t, h); }
+            }
+        }
+    }
+}

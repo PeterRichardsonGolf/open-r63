@@ -1,0 +1,475 @@
+// What the Mods, Settings and News pages are made of: the page around them, and a panel with a
+// heading, texts, a table and buttons.
+
+import {
+    Area, ButtonFlow, CapsItem, FocusFrame, HelpBox, Hit, Icon, Logic, Pair, Panel, PathText, Tabs, Tag,
+} from "components.slint";
+import { Focus } from "home.slint";
+import { Caps, Line, Para, Theme } from "theme.slint";
+
+export enum Mark { none, tick, warn }
+export struct Column { title: string, width: float, left: bool }
+export struct SheetRow {
+    /// Muted, before the name.
+    lead: string,
+    name: string,
+    cells: [string],
+    /// In its last cell.
+    mark: Mark,
+    /// It steps back.
+    quiet: bool,
+    strong: bool,
+}
+
+/// A panel's content, from the top. What is empty is left out.
+export struct SheetView {
+    panel: string,
+    heading: string,
+    heading-size: float,
+    tag: string,
+    tag-amber: bool,
+    tag-text: string,
+    text: string,
+    text-size: float,
+    path-key: string,
+    path: string,
+    /// How much is done; below 0 for no bar.
+    bar: float,
+    status: string,
+    lead: string,
+    first-column: string,
+    columns: [Column],
+    rows: [SheetRow],
+    row-height: float,
+    /// The rows can have the focus, and one is selected.
+    selectable: bool,
+    selected: int,
+    foot: string,
+    foot-amber: bool,
+    pairs: [Pair],
+    /// The values are below their keys.
+    stacked: bool,
+    caption: string,
+    notes: string,
+    buttons: [string],
+    off: [bool],
+    primary: int,
+    /// The number of its first button on the page.
+    first: int,
+    /// The buttons stand right under the text.
+    under: bool,
+}
+
+component SheetTable inherits VerticalLayout {
+    in property <SheetView> view;
+    /// The row with the focus.
+    in property <int> focus-at: -1;
+    callback reveal(top: length, high: length);
+    property <length> lead-w: root.view.lead != "" ? Theme.px(30) : 0px;
+    property <length> gap: Theme.px(12);
+    if root.view.columns.length > 0: HorizontalLayout {
+        height: Theme.px(26);
+        if root.view.lead != "": HorizontalLayout {
+            width: root.lead-w;
+            alignment: start;
+            Caps { width: self.preferred-width; text: root.view.lead; size: 16; colour: Theme.muted; }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            Caps { width: self.preferred-width; text: root.view.first-column; size: 16; colour: Theme.muted; }
+        }
+        for c in root.view.columns: HorizontalLayout {
+            width: Theme.px(c.width);
+            alignment: c.left ? start : end;
+            if c.width > 0: Caps { width: self.preferred-width; text: c.title; size: 16; colour: Theme.muted; }
+        }
+    }
+    Rectangle { height: 1phx; background: #96A4BA; }
+    for row[i] in root.view.rows: line := Rectangle {
+        property <bool> focused: i == root.focus-at;
+        property <color> ink: self.focused || hit.has-hover ? Theme.cyan : row.quiet ? Theme.muted : Theme.white;
+        height: Theme.px(root.view.row-height);
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: row.name + (row.cells.length > 0 ? ", " + row.cells[0] : "")
+            + (row.cells.length > 1 ? ", " + row.cells[1] : "") + (row.cells.length > 2 ? ", " + row.cells[2] : "")
+            + (row.mark == Mark.tick ? @tr(", done") : "");
+        accessible-item-selected: root.view.selectable && i == root.view.selected;
+        accessible-action-default => { Logic.click(Area.table, i); }
+        init => {
+            if (self.focused) {
+                root.reveal(self.absolute-position.y, self.height);
+            }
+        }
+        if root.view.selectable: FocusFrame {
+            x: -Theme.px(8);
+            y: Theme.px(3);
+            width: parent.width + 2 * Theme.px(8);
+            height: parent.height - 2 * Theme.px(3);
+            focused: line.focused;
+            selected: i == root.view.selected;
+        }
+        hit := Hit {
+            enabled: root.view.selectable;
+            clicked => { Logic.click(Area.table, i); }
+            // Over the list of folders the wheel goes through it.
+            scroll-event(e) => {
+                if (root.view.columns.length > 0) {
+                    return reject;
+                }
+                Logic.scroll(e.delta-y > 0 ? -3 : 3);
+                return accept;
+            }
+        }
+        HorizontalLayout {
+            if root.view.lead != "": Line {
+                width: root.lead-w;
+                text: row.lead;
+                size: 17;
+                color: Theme.muted;
+            }
+            Line {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: row.name;
+                size: row.strong ? 18 : 17;
+                font-weight: row.strong ? 700 : 400;
+                color: line.ink;
+            }
+            for c[n] in root.view.columns: cell := Rectangle {
+                property <bool> last: n + 1 == root.view.columns.length;
+                property <Mark> mark: self.last ? row.mark : Mark.none;
+                width: Theme.px(c.width);
+                if c.width > 0 && cell.mark == Mark.tick: Icon {
+                    x: parent.width - self.width;
+                    size: 14;
+                    source: @image-url("icons/tick.svg");
+                }
+                if c.width > 0 && cell.mark != Mark.tick && n < row.cells.length: words := Line {
+                    x: c.left ? 0px : parent.width - self.width;
+                    width: min(self.preferred-width, parent.width - (c.left ? root.gap : cell.mark == Mark.warn ? Theme.px(20) : 0px));
+                    height: 100%;
+                    text: row.cells[n];
+                    size: cell.last && row.mark != Mark.none ? 16 : 17;
+                    color: cell.mark == Mark.warn ? Theme.amber : c.left ? Theme.label : line.ink;
+                    if cell.mark == Mark.warn: Icon {
+                        x: -self.width - Theme.px(5);
+                        size: 14;
+                        source: @image-url("icons/warning.svg");
+                        colour: Theme.amber;
+                    }
+                }
+            }
+        }
+        Rectangle { y: parent.height - 1phx; height: 1phx; background: Theme.rule; }
+    }
+}
+
+export component Sheet inherits Panel {
+    in property <SheetView> view;
+    in property <Focus> focus-on;
+    /// The page shows its beginning: what has the focus may be below.
+    in property <bool> still;
+    in property <float> padding-h: 20;
+    /// Something got the focus: here, in the window.
+    callback reveal(top: length, high: length);
+    title: root.view.panel;
+
+    property <length> pad: Theme.px(root.padding-h);
+    property <bool> has-buttons: root.view.buttons.length > 0;
+    property <length> foot-h: root.has-buttons ? flow.height + Theme.px(root.view.under ? 30 : 18) + root.pad : 0px;
+    property <length> end: words.y + words.preferred-height;
+    /// The height that shows everything.
+    out property <length> wanted: root.strip-height + root.end + (root.has-buttons ? root.foot-h : root.pad);
+    /// How the text lies in the panel.
+    out property <length> scrolled: -list.content-y;
+    out property <length> beyond: list.content-height - list.height;
+    out property <length> seen: list.height;
+    out property <length> buttons-y: flow.y;
+    public function scroll-to(to: length) {
+        list.content-y = -clamp(to, 0px, root.beyond);
+    }
+    function show(top: length, high: length) {
+        if (top - list.absolute-position.y < 0px) {
+            root.scroll-to(root.scrolled + top - list.absolute-position.y - Theme.px(8));
+        } else if (top + high > list.absolute-position.y + list.height) {
+            root.scroll-to(root.scrolled + top + high - list.absolute-position.y - list.height + Theme.px(8));
+        }
+        root.reveal(top, high);
+    }
+    // Another text starts at its beginning.
+    property <string> what: root.view.panel + root.view.heading;
+    changed what => { list.content-y = 0px; }
+    changed height => { root.scroll-to(root.scrolled); }
+
+    property <int> button: root.focus-on.shown && root.focus-on.area == Area.preview
+        && root.focus-on.index >= root.view.first && root.focus-on.index < root.view.first + root.view.buttons.length
+        ? root.focus-on.index - root.view.first : -1;
+    property <int> to-reveal: root.still ? -1 : root.button;
+    changed to-reveal => {
+        if (root.to-reveal >= 0) {
+            root.reveal(flow.absolute-position.y + flow.focus-y, Theme.px(38));
+        }
+    }
+    // The text above it grew or shrank.
+    property <length> button-y: flow.y + flow.focus-y;
+    changed button-y => {
+        if (root.to-reveal >= 0) {
+            root.reveal(flow.absolute-position.y + flow.focus-y, Theme.px(38));
+        }
+    }
+
+    list := Flickable {
+        x: 0;
+        y: root.strip-height;
+        width: root.width;
+        height: max(0px, root.height - root.strip-height - root.foot-h - (root.has-buttons ? 0px : Theme.line(1)));
+        content-height: max(self.height, root.end + (root.has-buttons ? 0px : root.pad));
+
+        words := VerticalLayout {
+            x: root.pad;
+            y: root.pad - Theme.px(4);
+            width: root.width - 2 * root.pad;
+            height: self.preferred-height;
+            if root.view.heading != "": Para {
+                text: root.view.heading;
+                size: root.view.heading-size;
+                pitch: root.view.heading-size + 4;
+                font-weight: 700;
+                max-lines: 2;
+            }
+            if root.view.tag != "": HorizontalLayout {
+                padding-top: Theme.px(6);
+                padding-bottom: Theme.px(6);
+                spacing: Theme.px(12);
+                VerticalLayout {
+                    alignment: start;
+                    Tag { text: root.view.tag; amber: root.view.tag-amber; }
+                }
+                Para {
+                    horizontal-stretch: 1;
+                    text: root.view.tag-text;
+                    size: 17;
+                    pitch: 24;
+                    color: Theme.label;
+                }
+            }
+            if root.view.text != "": VerticalLayout {
+                padding-top: root.view.heading != "" ? Theme.px(4) : 0px;
+                HorizontalLayout {
+                    alignment: start;
+                    Para {
+                        width: min(words.width, Theme.px(root.view.text-size == 19 ? 640 : 900));
+                        text: root.view.text;
+                        size: root.view.text-size;
+                        pitch: root.view.text-size == 19 ? 26 : root.view.text-size == 18 ? 24 : 22;
+                        color: root.view.text-size == 17 && !root.view.stacked ? Theme.label : Theme.white;
+                    }
+                }
+            }
+            if root.view.path != "": HorizontalLayout {
+                padding-top: Theme.px(6);
+                VerticalLayout {
+                    width: Theme.px(90);
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: start;
+                        Caps { height: Theme.px(21); width: self.preferred-width; text: root.view.path-key; size: 16; colour: Theme.muted; }
+                    }
+                }
+                PathText { horizontal-stretch: 1; text: root.view.path; }
+            }
+            if root.view.bar >= 0: VerticalLayout {
+                padding-top: Theme.px(10);
+                bar := Rectangle {
+                    height: Theme.px(16);
+                    background: #080C14E6;
+                    border-width: Theme.line(1);
+                    border-color: Theme.frame;
+                    accessible-role: AccessibleRole.progress-indicator;
+                    accessible-value: round(root.view.bar * 100) + "%";
+                    Rectangle {
+                        x: Theme.line(1) + Theme.line(2);
+                        width: (bar.width - 2 * self.x) * root.view.bar;
+                        height: bar.height - 2 * self.x;
+                        background: Theme.frame;
+                    }
+                }
+            }
+            if root.view.status != "": VerticalLayout {
+                padding-top: Theme.px(8);
+                Para { text: root.view.status; size: 16; pitch: 21; color: Theme.label; }
+            }
+            if root.view.rows.length > 0: VerticalLayout {
+                padding-top: Theme.px(8);
+                SheetTable {
+                    view: root.view;
+                    focus-at: root.focus-on.shown && root.focus-on.area == Area.table ? root.focus-on.index : -1;
+                    reveal(t, h) => { root.show(t, h); }
+                }
+            }
+            if root.view.foot != "": HorizontalLayout {
+                padding-top: Theme.px(12);
+                spacing: Theme.px(8);
+                if root.view.foot-amber: VerticalLayout {
+                    padding-top: Theme.px(3);
+                    alignment: start;
+                    Icon { size: 16; source: @image-url("icons/warning.svg"); colour: Theme.amber; }
+                }
+                Para {
+                    horizontal-stretch: 1;
+                    text: root.view.foot;
+                    size: 17;
+                    pitch: 22;
+                    color: root.view.foot-amber ? Theme.amber : Theme.label;
+                }
+            }
+            if root.view.pairs.length > 0 && !root.view.stacked: VerticalLayout {
+                padding-top: Theme.px(12);
+                spacing: Theme.px(7);
+                for pair in root.view.pairs: HorizontalLayout {
+                    VerticalLayout {
+                        width: Theme.px(130);
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: start;
+                            Caps { height: Theme.px(23); width: self.preferred-width; text: pair.key; size: 16; colour: Theme.muted; }
+                        }
+                    }
+                    Para { horizontal-stretch: 1; text: pair.value; size: 18; pitch: 23; }
+                }
+            }
+            if root.view.pairs.length > 0 && root.view.stacked: VerticalLayout {
+                padding-top: Theme.px(4);
+                for pair in root.view.pairs: VerticalLayout {
+                    padding-top: Theme.px(10);
+                    HorizontalLayout {
+                        alignment: start;
+                        Caps { height: Theme.px(24); width: self.preferred-width; text: pair.key; size: 16; colour: Theme.muted; }
+                    }
+                    Para { text: pair.value; size: 18; pitch: 24; }
+                }
+            }
+            if root.view.caption != "": VerticalLayout {
+                padding-top: Theme.px(10);
+                Rectangle { height: 1phx; background: Theme.rule; }
+                Rectangle { height: Theme.px(10); }
+                HorizontalLayout {
+                    alignment: start;
+                    Caps { height: Theme.px(28); width: self.preferred-width; text: root.view.caption; size: 16; colour: Theme.muted; }
+                }
+            }
+            if root.view.notes != "": HorizontalLayout {
+                alignment: start;
+                Para {
+                    width: min(words.width, Theme.px(640));
+                    text: root.view.notes;
+                    size: 19;
+                    pitch: 26;
+                }
+            }
+        }
+    }
+    flow := ButtonFlow {
+        visible: root.has-buttons;
+        x: root.pad;
+        // Under the text, but never below the panel's end.
+        y: min(root.height - root.pad - self.height,
+            root.view.under ? list.y + root.end + Theme.px(30) : root.height);
+        width: root.width - 2 * root.pad;
+        height: self.wanted;
+        high: root.view.under ? 40 : 38;
+        labels: root.view.buttons;
+        off: root.view.off;
+        primary-at: root.view.primary;
+        first: root.view.first;
+        focus-at: root.button;
+    }
+}
+
+/// The panels of a page. In the one-column layout they stand one under the other and scroll.
+export component Panels inherits Flickable {
+    /// How high the panels are together.
+    in property <length> wanted;
+    property <length> to;
+    out property <length> scrolled: -self.content-y;
+    out property <length> beyond: self.content-height - self.height;
+    content-width: self.width;
+    content-height: max(self.height, Theme.stacked ? root.wanted : 0px);
+    public function go-to(to: length) {
+        self.content-y = -clamp(to, 0px, root.beyond);
+    }
+    /// Brings a part into view: where it is in the window.
+    public function show(top: length, high: length) {
+        if (top - root.absolute-position.y < Theme.px(8)) {
+            // With the title above it, when it is the first.
+            root.to = root.scrolled + top - root.absolute-position.y - Theme.px(8);
+            root.go-to(root.to < Theme.px(48) ? 0px : root.to);
+        } else if (top + high + Theme.px(8) > root.absolute-position.y + root.height) {
+            root.go-to(root.scrolled + top + high + Theme.px(8) - root.absolute-position.y - root.height);
+        }
+    }
+    changed height => { root.go-to(root.scrolled); }
+}
+
+/// The page around them: its title, the tabs, RETURN and the help box.
+export component PageFrame inherits Rectangle {
+    in property <int> tab;
+    in property <string> title;
+    in property <bool> pad;
+    in property <bool> shadow;
+    in property <Focus> focus-on;
+    in property <string> help;
+    /// What the one-column layout has room for: news of what was just done.
+    in property <string> said;
+    in property <bool> amber;
+    out property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
+    /// Where the panels are.
+    out property <length> top: Theme.stacked ? Theme.px(134) : Theme.px(132);
+    out property <length> room: root.height - self.top - (!Theme.stacked ? Theme.px(124) : root.said != "" ? Theme.px(156) : Theme.px(96));
+    // The stripes are as high as the ground's picture makes them.
+    property <float> s: root.height / 474px;
+
+    Caps {
+        x: root.width - root.m / 40 * 14 * root.s / (Theme.k / Theme.sf) - self.width;
+        y: 25px * root.s - self.height / 2;
+        width: self.preferred-width;
+        text: root.title;
+        size: 52;
+        shadow: root.shadow;
+    }
+    Tabs {
+        x: root.m;
+        y: (Theme.stacked ? Theme.px(112) : Theme.px(102)) - Theme.px(18);
+        width: root.width - 2 * root.m;
+        current: root.tab;
+        pad: root.pad;
+    }
+    CapsItem {
+        x: root.m;
+        y: root.height - Theme.px(Theme.stacked ? 62 : 79) - self.height / 2;
+        width: self.preferred-width;
+        text: @tr("RETURN");
+        focused: root.focus-on.shown && root.focus-on.area == Area.quit;
+        clicked => { Logic.click(Area.quit, 0); }
+    }
+    if !Theme.stacked: HelpBox {
+        x: root.m + Theme.px(150);
+        y: root.height - Theme.px(106);
+        width: root.width - root.m - self.x;
+        height: Theme.px(54);
+        head: root.help;
+        plain: true;
+        amber: root.amber;
+    }
+    if Theme.stacked && root.said != "": HelpBox {
+        x: root.m;
+        y: root.height - Theme.px(146);
+        width: root.width - 2 * root.m;
+        height: Theme.px(54);
+        head: root.said;
+        plain: true;
+        amber: root.amber;
+    }
+    @children
+}

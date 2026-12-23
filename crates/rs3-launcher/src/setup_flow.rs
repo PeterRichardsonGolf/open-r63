@@ -2673,12 +2673,12 @@ fn pairs<'a>(all: impl IntoIterator<Item = (&'a str, String)>) -> slint::ModelRc
     model(all.into_iter().map(pair).collect())
 }
 
-fn percent(done: u64, of: u64) -> u64 {
+pub(crate) fn percent(done: u64, of: u64) -> u64 {
     (done.min(of) * 100).checked_div(of).unwrap_or(0)
 }
 
 /// A size for a column.
-fn short_size(bytes: u64) -> String {
+pub(crate) fn short_size(bytes: u64) -> String {
     match bytes {
         0 => "-".into(),
         1..1_000_000 => "< 1 MB".into(),
@@ -2687,7 +2687,7 @@ fn short_size(bytes: u64) -> String {
 }
 
 /// What is left to copy at the speed so far.
-fn time_left(c: &Copied) -> String {
+pub(crate) fn time_left(c: &Copied) -> String {
     let secs = c.elapsed.as_secs_f64();
     if secs < 3.0 || c.bytes_done == 0 || c.bytes_done >= c.bytes {
         return String::new();
@@ -2702,7 +2702,7 @@ fn time_left(c: &Copied) -> String {
 }
 
 /// `A, B and C`.
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -2711,7 +2711,7 @@ fn listed(names: &[String]) -> String {
 }
 
 /// A path as the player knows it, without the `\\?\` that Windows may put before it.
-fn shown(p: &Path) -> String {
+pub(crate) fn shown(p: &Path) -> String {
     let s = p.to_string_lossy();
     match s.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => rest.into(),

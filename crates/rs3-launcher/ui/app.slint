@@ -1,6 +1,10 @@
-import { Area, CapsItem, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Row, Tabs } from "components.slint";
-import { Focus, Help, HomePage, HomeView, Layer, Pair, Preview } from "home.slint";
+import { Area, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Pair, Row } from "components.slint";
+import { Focus, Help, HomePage, HomeView, Layer, Preview } from "home.slint";
 import { SetupPage, SetupView } from "setup.slint";
+import { ModsPage, ModsView } from "mods.slint";
+import { NewsPage, NewsView } from "news.slint";
+import { SettingKind, SettingRow, SettingsPage, SettingsView } from "settings.slint";
+import { Column, Mark, SheetRow, SheetView } from "sheet.slint";
 import { EntryView, GridKeyView, TextDialog } from "osk.slint";
 import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
 
@@ -14,6 +18,9 @@ export global Shown {
     in property <GroundKind> ground: GroundKind.neutral;
     in property <HomeView> home;
     in property <SetupView> setup;
+    in property <ModsView> mods;
+    in property <SettingsView> settings;
+    in property <NewsView> news;
     in property <DialogView> dialog;
     in property <EntryView> entry;
     in property <Focus> focus;
@@ -31,41 +38,6 @@ component Scale {
     in property <float> sf <=> Theme.sf;
     in property <bool> stacked <=> Theme.stacked;
     in property <bool> plain <=> Theme.plain;
-}
-
-/// A page that has only its name yet.
-component EmptyPage inherits Rectangle {
-    in property <int> tab;
-    in property <string> title;
-    in property <bool> pad;
-    in property <bool> focused;
-    property <length> m: Theme.stacked ? Theme.px(14) : Theme.px(40);
-    // The stripes are as high as the ground's picture makes them.
-    property <float> s: root.height / 474px;
-
-    Caps {
-        x: root.width - root.m / 40 * 14 * root.s / (Theme.k / Theme.sf) - self.width;
-        y: 25px * root.s - self.height / 2;
-        width: self.preferred-width;
-        text: root.title;
-        size: 52;
-        shadow: Shown.ground != GroundKind.neutral;
-    }
-    Tabs {
-        x: root.m;
-        y: (Theme.stacked ? Theme.px(112) : Theme.px(102)) - Theme.px(18);
-        width: root.width - 2 * root.m;
-        current: root.tab;
-        pad: root.pad;
-    }
-    CapsItem {
-        x: root.m;
-        y: root.height - Theme.px(79) - self.height / 2;
-        width: self.preferred-width;
-        text: @tr("RETURN");
-        focused: root.focused;
-        clicked => { Logic.click(Area.quit, 0); }
-    }
 }
 
 export component App inherits Window {
@@ -121,6 +93,24 @@ export component App inherits Window {
     ];
     public function scroll-setup(to: length) { setup.scroll-to(to); }
 
+    /// How the open page lies; see the Mods page.
+    out property <[length]> lie: Shown.page == Page.mods ? mods.lie : Shown.page == Page.settings ? settings.lie : news.lie;
+    public function scroll-page(to: length) {
+        if (Shown.page == Page.mods) {
+            mods.scroll-to(to);
+        } else if (Shown.page == Page.settings) {
+            settings.scroll-to(to);
+        } else {
+            news.scroll-to(to);
+        }
+    }
+    /// Nothing under a dialog has the focus.
+    property <Focus> page-focus: {
+        shown: Shown.focus.shown && !Shown.dialog.open && !Shown.entry.open,
+        area: Shown.focus.area,
+        index: Shown.focus.index,
+    };
+
     Image {
         x: 0;
         y: 0;
@@ -159,11 +149,26 @@ export component App inherits Window {
             focus-on: Shown.focus;
             covered: Shown.dialog.open || Shown.entry.open;
         }
-        if Shown.page != Page.home && Shown.page != Page.setup: EmptyPage {
-            tab: Shown.page == Page.mods ? 1 : Shown.page == Page.settings ? 2 : 3;
-            title: Shown.page == Page.mods ? @tr("MODS") : Shown.page == Page.settings ? @tr("SETTINGS") : @tr("NEWS");
+        mods := ModsPage {
+            visible: Shown.page == Page.mods;
+            view: Shown.mods;
+            focus-on: root.page-focus;
             pad: Shown.pad;
-            focused: Shown.focus.shown && !Shown.dialog.open && !Shown.entry.open;
+            shadow: Shown.ground != GroundKind.neutral;
+        }
+        settings := SettingsPage {
+            visible: Shown.page == Page.settings;
+            view: Shown.settings;
+            focus-on: root.page-focus;
+            pad: Shown.pad;
+            shadow: Shown.ground != GroundKind.neutral;
+        }
+        news := NewsPage {
+            visible: Shown.page == Page.news;
+            view: Shown.news;
+            focus-on: root.page-focus;
+            pad: Shown.pad;
+            shadow: Shown.ground != GroundKind.neutral;
         }
         if Shown.entry.open: TextDialog {
             view: Shown.entry;

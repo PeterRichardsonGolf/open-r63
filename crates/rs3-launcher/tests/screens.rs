@@ -12,8 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::RepairError;
 use rs3_launcher::app::{Pictures, Screen, View};
-use rs3_launcher::facts::{Facts, NewRelease, Profile, Trouble, VANILLA};
-use rs3_launcher::osk::TextAsk;
+use rs3_launcher::facts::{Facts, Layer, NewRelease, Profile, Trouble, VANILLA};
 use rs3_launcher::setup_flow::Stage;
 use rs3_launcher::state::{Act, Input, PadKind, PadNow, State};
 use rs3_launcher::ui;
@@ -22,7 +21,9 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel};
 use ue_package::Rgba;
 
+mod page_states;
 mod setup_states;
+use page_states::{MODS, NEWS, SETTINGS, page_state};
 use setup_states::{SETUP, setup_state};
 
 struct NoDisplay(Rc<MinimalSoftwareWindow>);
@@ -75,6 +76,22 @@ fn setup_shot(name: &str, from: Input, w: u32, h: u32) -> Rgba {
     shot(Screen::Setup, &mut setup_state(name, from).state, w, h)
 }
 
+/// Every state of the Mods, Settings and News pages.
+fn pages() -> impl Iterator<Item = &'static str> {
+    MODS.into_iter().chain(SETTINGS).chain(NEWS)
+}
+
+fn page_shot(name: &str, w: u32, h: u32) -> Rgba {
+    page_opened(&mut page_state(name, Input::Pad), w, h)
+}
+
+/// A page as it is a moment after it opened.
+fn page_opened(d: &mut page_states::Desk, w: u32, h: u32) -> Rgba {
+    bench().view.app.invoke_scroll_page(0.0);
+    draw(d.state.screen, &mut d.state, w, h);
+    draw(d.state.screen, &mut d.state, w, h)
+}
+
 fn draw(screen: Screen, state: &mut State, w: u32, h: u32) -> Rgba {
     let b = bench();
     state.screen = screen;
@@ -109,7 +126,7 @@ fn facts() -> Facts {
         plans,
         key_binds: true,
         last_played: last.map(december),
-        layers: Vec::new(),
+        ..Profile::default()
     };
     let base = "Community Edition base";
     let mut profiles = vec![
@@ -131,7 +148,12 @@ fn facts() -> Facts {
         profile("SupplyDrop", &format!("{base} + SupplyDrop"), 33, Some(15)),
     ];
     profiles[0].made = Some("Your Steam folder (read in place)".into());
-    profiles[1].layers = vec![(base.into(), 316), ("Overhaul".into(), 96)];
+    let layer = |title: &str, files| Layer {
+        title: title.into(),
+        files,
+        ..Layer::default()
+    };
+    profiles[1].layers = vec![layer(base, 316), layer("Overhaul", 96)];
     Facts {
         set_up: true,
         game_dir: "/mnt/games/SteamLibrary/steamapps/common/Rainbow Six 3 Gold".into(),
@@ -254,14 +276,6 @@ fn state(name: &str) -> State {
             s.act(Act::Activate, Input::Pad);
         }
         _ if WRITING.contains(&name) => {
-            let ask = TextAsk {
-                title: "RENAME MOD PROFILE".into(),
-                note:
-                    "Each profile needs its own name. Files, saves and key binds stay as they are."
-                        .into(),
-                text: "Community Edition De".into(),
-                limit: 40,
-            };
             if name == "keyboard-shapes" {
                 s.pad_used(PadNow {
                     kind: PadKind::PlayStation,
@@ -271,7 +285,12 @@ fn state(name: &str) -> State {
             if name == "name-without-keyboard" {
                 s.input = Input::Keys;
             }
-            s.ask_text(ask);
+            s.screen = Screen::Mods;
+            s.act(Act::Secondary, s.input);
+            s.typed("Community Edition De");
+            if name != "keyboard-keys" && name != "name-without-keyboard" {
+                s.input = Input::Pad;
+            }
             if name == "keyboard-done" {
                 // On DONE, in either layout. With no text it does nothing there.
                 let text = s.typed("").to_string() + "Community Edition De";
@@ -401,12 +420,10 @@ fn the_brackets_are_around_what_has_the_focus() {
     assert!(!near(at(&p, x, y), CYAN, 40), "none for the pointer");
     let p = shot(Screen::Home, &mut state("home-quit-confirm"), 1280, 720);
     assert!(!near(at(&p, x, y), CYAN, 40), "none under a dialog");
-    // RETURN, on the other pages.
+    // The list's selected row, on the Mods page.
     let has_brackets = |name: &str| {
         let p = shot(Screen::Mods, &mut state(name), 1280, 720);
-        (0..720 - 44).any(|y| {
-            (0..40).any(|x| at(&p, x, y)[2] > 90 && at(&p, x, y)[2] - 45 > at(&p, x, y)[0])
-        })
+        (0..720 - 44).any(|y| (40..59).any(|x| near(at(&p, x, y), CYAN, 12)))
     };
     let open = |name: &str| (has_brackets(name), name.to_string());
     assert_eq!(open("home"), (true, "home".into()));
@@ -616,6 +633,20 @@ fn every_state_is_drawn_at_every_size() {
             assert!(!same, "{name} at {w}x{h} looks like another");
             seen.push(p);
         }
+        let mut same = Vec::new();
+        for name in pages() {
+            // What is told apart by a line further down the one column.
+            let below = ["mods-only-copy", "mods-own-build"].contains(&name);
+            if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
+                continue;
+            }
+            let p = page_shot(name, w, h).px;
+            if seen.contains(&p) {
+                same.push(format!("{name} at {w}x{h}"));
+            }
+            seen.push(p);
+        }
+        assert_eq!(same, [""; 0], "they look like others");
     }
 }
 
@@ -710,6 +741,121 @@ fn all_of_a_page_of_setup_is_read_with_the_arrows_alone() {
             }
             let end = page.beyond + page.seen;
             assert!(to + slack >= end, "{what}: {to} to {end} is never seen");
+        }
+    }
+}
+
+/// Gives a page an input, and scrolls it as the launcher does. The picture, when that changed
+/// something.
+fn go(d: &mut page_states::Desk, act: Act, w: u32, h: u32) -> Option<Rgba> {
+    let b = bench();
+    d.state.set_lie(b.view.lie());
+    d.asks();
+    let before = d.focus();
+    d.act(act);
+    let mut changed = d.focus() != before;
+    for e in d.asks() {
+        if let rs3_launcher::state::Effect::ScrollPage(to) = e {
+            b.view.app.invoke_scroll_page(to);
+            changed = true;
+        }
+    }
+    changed.then(|| shot(d.state.screen, &mut d.state, w, h))
+}
+
+/// What has the focus on the other pages is all in view, wherever the player goes.
+#[test]
+fn what_has_the_focus_on_a_page_is_all_in_view() {
+    for (w, h) in [(1280, 720), (390, 844), (390, 640), (1000, 700)] {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        for name in pages() {
+            let mut d = page_state(name, Input::Pad);
+            if d.state.dialog_view().open || d.state.entry_view().open {
+                continue;
+            }
+            d.from = Input::Pad;
+            d.state.input = Input::Pad;
+            let first = page_opened(&mut d, w, h);
+            // Down the page and up again, then through its areas.
+            let walk = [Act::Down; 24].into_iter().chain([Act::Up; 24]);
+            let walk = walk.chain([Act::NextArea; 5]).chain([Act::Right; 4]);
+            // The News page opens with its text, and its button may be below that.
+            let opened = (d.state.screen != Screen::News).then_some((None, Some(first)));
+            let mut walk = walk.map(|act| (Some(act), None));
+            for (act, p) in opened.into_iter().chain(&mut walk) {
+                let p = match act {
+                    Some(act) => go(&mut d, act, w, h),
+                    None => p,
+                };
+                let Some(p) = p else {
+                    continue;
+                };
+                let f = d.state.focus();
+                let page = lie();
+                // Text that is read can take what has the focus out of view.
+                let reads = matches!(act, Some(Act::Down | Act::Up)) && page.beyond > 1.0;
+                if f.area == ui::Area::Quit || reads {
+                    continue;
+                }
+                let n = p.px.as_chunks::<4>().0.iter();
+                let n = n.filter(|c| near([c[0], c[1], c[2]], CYAN, 6)).count() as f32;
+                let want = 4.0 * (12.0 * 3.0 * 2.0 - 9.0) * u * u;
+                assert!(
+                    n > want * 0.93,
+                    "{name} at {w}x{h} after {act:?}: {:?} {} shows {n} of {want}",
+                    f.area,
+                    f.index
+                );
+            }
+        }
+    }
+}
+
+fn lie() -> rs3_launcher::state::Lie {
+    bench().view.lie()
+}
+
+/// All of the one column is seen with the arrows alone, and in the wide layout the text beside a
+/// list with the arrows from its buttons.
+#[test]
+fn all_of_a_page_is_read_with_the_arrows_alone() {
+    for (w, h) in [(390, 844), (390, 640), (1280, 720), (1000, 700)] {
+        for name in pages() {
+            let what = format!("{name} at {w}x{h}");
+            let mut d = page_state(name, Input::Pad);
+            if d.state.dialog_view().open || d.state.entry_view().open {
+                continue;
+            }
+            d.from = Input::Pad;
+            d.state.input = Input::Pad;
+            shot(d.state.screen, &mut d.state, w, h);
+            let stacked = rs3_launcher::scale::stacked(w as f32, h as f32);
+            if !stacked && lie().beyond < 1.0 {
+                continue;
+            }
+            if !stacked && d.state.screen == Screen::Mods {
+                go(&mut d, Act::Right, w, h);
+            }
+            // Up to the top first.
+            for _ in 0..40 {
+                go(&mut d, Act::Up, w, h);
+            }
+            let first = lie();
+            assert!(first.at < 40.0, "{what}: {first:?}");
+            let mut to = first.at + first.seen;
+            for _ in 0..60 {
+                go(&mut d, Act::Down, w, h);
+                let l = lie();
+                assert!(l.at <= to + 1.0, "{what}: {to} to {} is never seen", l.at);
+                to = to.max(l.at + l.seen);
+            }
+            // The way down goes through the list, so this is the last profile's text.
+            let last = lie();
+            let end = last.beyond + last.seen;
+            assert!(
+                to + end * 0.03 >= end,
+                "{what}: {to} to {end} is never seen"
+            );
         }
     }
 }
@@ -821,11 +967,8 @@ fn write_the_pictures() {
                 setup_shot(name, Input::Pad, w, h),
             );
         }
-        for screen in [Screen::Mods, Screen::Settings, Screen::News] {
-            write(
-                format!("{screen:?}-{w}x{h}"),
-                shot(screen, &mut state("home"), w, h),
-            );
+        for name in pages() {
+            write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
     }
 }
