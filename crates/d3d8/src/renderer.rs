@@ -241,20 +241,26 @@ pub trait Renderer {
         let img = self.read_back()?;
         crop(&img, rect)
     }
-    /// A host panel drawn over the game's image in the window, top-left, at one window pixel
-    /// per image pixel, until replaced or cleared (`None`). Never part of `read_back`.
+    /// A host panel (the dev overlay) drawn over the game's image in the window, centred at the
+    /// top, at one window pixel per image pixel, until replaced or cleared (`None`). Never part of
+    /// `read_back`. The host's panels are drawn in this order: the overlay, the FPS counter
+    /// ([`Renderer::set_counter`]), the wheel ([`Renderer::set_wheel`]), the card
+    /// ([`Renderer::set_card`]).
     /// Renderers without a window ignore it.
     fn set_overlay(&mut self, _img: Option<&Image>) {}
     /// The game's gamma ramp (`SetGammaRamp`): red, green and blue tables of 256 16-bit
     /// entries, applied when the frame is shown; `None` is the straight ramp. Screenshots
     /// ([`Renderer::read_back`]) are not affected. Renderers without a window ignore it.
     fn set_gamma_ramp(&mut self, _ramp: Option<Box<[u16; 768]>>) {}
-    /// A second host panel (the pad's command wheel) with its top-left corner at window pixel
-    /// (`x`, `y`), drawn over the overlay; `None` clears it. Never part of `read_back`.
+    /// The host panel of the pad's command wheel with its top-left corner at window pixel (`x`,
+    /// `y`), drawn over the overlay and the counter; `None` clears it. Never part of `read_back`.
     fn set_wheel(&mut self, _img: Option<&Image>, _x: u32, _y: u32) {}
-    /// A third host panel (the test card of a TEST RUN) with its top-left corner at window pixel
-    /// (`x`, `y`), drawn over the other two; `None` clears it. Never part of `read_back`.
+    /// The host panel of a TEST RUN's card with its top-left corner at window pixel (`x`, `y`),
+    /// drawn over all the others; `None` clears it. Never part of `read_back`.
     fn set_card(&mut self, _img: Option<&Image>, _x: u32, _y: u32) {}
+    /// The small FPS counter with its top-left corner at window pixel (`x`, `y`), drawn over the
+    /// overlay and under the wheel and the card; `None` clears it. Never part of `read_back`.
+    fn set_counter(&mut self, _img: Option<&Image>, _x: u32, _y: u32) {}
     /// Where draws and clears go from now on: a texture's level (`D3DUSAGE_RENDERTARGET`
     /// textures, through `GetSurfaceLevel` + `SetRenderTarget`), or `None` for the back buffer.
     fn set_target(&mut self, _target: Option<(u32, u32)>) {}
@@ -341,6 +347,7 @@ pub struct NullLog {
     pub overlay_sets: u32,
     pub wheel_sets: u32,
     pub card_sets: u32,
+    pub counter_sets: u32,
 }
 
 /// Records everything and draws nothing.
@@ -430,6 +437,9 @@ impl Renderer for NullRenderer {
     }
     fn set_card(&mut self, _img: Option<&Image>, _x: u32, _y: u32) {
         self.log.borrow_mut().card_sets += 1;
+    }
+    fn set_counter(&mut self, _img: Option<&Image>, _x: u32, _y: u32) {
+        self.log.borrow_mut().counter_sets += 1;
     }
     fn set_gamma_ramp(&mut self, ramp: Option<Box<[u16; 768]>>) {
         let mut l = self.log.borrow_mut();

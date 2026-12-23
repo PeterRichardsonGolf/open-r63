@@ -724,6 +724,301 @@ fn held_f12_and_f10_count_once_per_press() {
     assert_eq!(frame(&mut m, &[f12u, f10u, f12, f10]), (true, true), "a new press");
 }
 
+const LSHIFT: u16 = 0x2A;
+const RSHIFT: u16 = 0x36;
+
+/// (the F10 panel's toggle, the FPS counter's toggle) after one pump of `evs`.
+fn f10_toggles(m: &mut Machine, evs: &[HostEvent]) -> (bool, bool) {
+    for e in evs {
+        win_api::window::push_event(m, *e);
+    }
+    win_api::window::pump_input(m);
+    (
+        win_api::window::take_overlay_toggle(m),
+        win_api::window::take_counter_toggle(m),
+    )
+}
+
+#[test]
+fn shift_f10_toggles_the_fps_counter_and_not_the_panel() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    let (f10, f10_up) = (key(0x79, 0x44, true), key(0x79, 0x44, false));
+    for shift in [LSHIFT, RSHIFT] {
+        let (down, up) = (key(0x10, shift, true), key(0x10, shift, false));
+        assert_eq!(
+            f10_toggles(&mut m, &[down, f10]),
+            (false, true),
+            "Shift {shift:#x}"
+        );
+        assert_eq!(
+            f10_toggles(&mut m, &[f10, down, f10]),
+            (false, false),
+            "held: one toggle"
+        );
+        assert_eq!(
+            f10_toggles(&mut m, &[f10_up, f10]),
+            (false, true),
+            "Shift kept down, F10 again"
+        );
+        // Shift goes up first: F10 is still held, so it is no press of the panel's key.
+        assert_eq!(f10_toggles(&mut m, &[up, f10]), (false, false));
+        assert_eq!(f10_toggles(&mut m, &[f10_up]), (false, false));
+        assert_eq!(
+            f10_toggles(&mut m, &[f10, f10_up]),
+            (true, false),
+            "F10 alone is the panel's"
+        );
+    }
+    // The game got each Shift press and release, and no F10.
+    let want: Vec<(u32, u32)> = [LSHIFT, RSHIFT]
+        .iter()
+        .flat_map(|_| [(WM_KEYDOWN, 0x10), (WM_KEYDOWN, 0x10), (0x101, 0x10)])
+        .collect();
+    assert_eq!(guest_keys(&mut m), want);
+    assert_eq!(
+        u32c(&mut m, "GetAsyncKeyState", &[0x10]) & 0x8000,
+        0,
+        "Shift is not stuck"
+    );
+    assert_eq!(u32c(&mut m, "GetAsyncKeyState", &[0x79]) & 0x8000, 0);
+}
+
+#[test]
+fn either_shift_counts_while_the_other_is_released() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    let f10 = key(0x79, 0x44, true);
+    let evs = [
+        key(0x10, LSHIFT, true),
+        key(0x10, RSHIFT, true),
+        key(0x10, LSHIFT, false),
+        f10,
+    ];
+    assert_eq!(f10_toggles(&mut m, &evs), (false, true));
+}
+
+/// The window system may keep the releases of keys held while another window takes the focus.
+#[test]
+fn a_shift_held_when_the_focus_went_does_not_count_afterwards() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    let (f10, f10_up) = (key(0x79, 0x44, true), key(0x79, 0x44, false));
+    assert_eq!(
+        f10_toggles(&mut m, &[key(0x10, LSHIFT, true), f10, f10_up]),
+        (false, true)
+    );
+    let evs = [HostEvent::Focus(false), HostEvent::Focus(true), f10];
+    assert_eq!(
+        f10_toggles(&mut m, &evs),
+        (true, false),
+        "a new press, without Shift"
+    );
+}
+
+/// F10 and F12 kept down while the focus goes and comes back repeat; that is no new press.
+#[test]
+fn a_key_held_over_a_change_of_focus_is_no_new_press() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    let (f10, f10_up, f12) = (
+        key(0x79, 0x44, true),
+        key(0x79, 0x44, false),
+        key(0x7B, 0x58, true),
+    );
+    assert_eq!(f10_toggles(&mut m, &[f10, f12]), (true, false));
+    assert!(win_api::window::take_screenshot_request(&mut m));
+    assert_eq!(
+        f10_toggles(&mut m, &[HostEvent::Focus(false)]),
+        (false, false)
+    );
+    assert_eq!(
+        f10_toggles(&mut m, &[HostEvent::Focus(true), f10, f12, f10]),
+        (false, false),
+        "still the first press"
+    );
+    assert!(
+        !win_api::window::take_screenshot_request(&mut m),
+        "one screenshot"
+    );
+    assert_eq!(f10_toggles(&mut m, &[f10_up, f10]), (true, false));
+}
+
+/// A host window whose events the test gives.
+struct Typed(
+    std::rc::Rc<std::cell::RefCell<Vec<HostEvent>>>,
+    HeadlessBackend,
+);
+
+impl win_api::window::WindowBackend for Typed {
+    fn create(&mut self, title: &str, w: u32, h: u32, borderless: bool) -> Result<(), String> {
+        self.1.create(title, w, h, borderless)
+    }
+    fn pump(&mut self) -> Vec<HostEvent> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+    fn client_size(&self) -> (u32, u32) {
+        self.1.client_size()
+    }
+    fn set_size(&mut self, w: u32, h: u32) {
+        self.1.set_size(w, h);
+    }
+    fn set_title(&mut self, title: &str) {
+        self.1.set_title(title);
+    }
+    fn window_handle(&self) -> Option<raw_window_handle::RawWindowHandle> {
+        None
+    }
+    fn display_handle(&self) -> Option<raw_window_handle::RawDisplayHandle> {
+        None
+    }
+}
+
+/// All the game holds of the window's keys and buttons is released before the game hears that the
+/// focus is gone, each once; what a pad or a script holds stays held.
+#[test]
+fn keys_held_when_the_focus_goes_are_released_for_the_game() {
+    let (_d, mut m, class) = setup();
+    let typed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    win_api::install_window(
+        &mut m,
+        Box::new(Typed(typed.clone(), HeadlessBackend::new(800, 600))),
+    );
+    create(&mut m, class);
+    win_api::window::set_input_log(&mut m, true);
+    let button = |button, down| HostEvent::MouseButton { button, down };
+    let pressed = [
+        key(0x10, LSHIFT, true),
+        key(0x10, RSHIFT, true),
+        key(0x57, 0x11, true),
+        key(0x57, 0x11, true),
+        key(0x41, 0x1E, true),
+        key(0x41, 0x1E, false),
+        button(1, true),
+    ];
+    typed.borrow_mut().extend(pressed);
+    // The pad holds S.
+    win_api::window::push_event(&mut m, key(0x53, 0x1F, true));
+    win_api::window::pump_input(&mut m);
+    while peek(&mut m).is_some() {}
+    win_api::window::take_input_log(&mut m);
+    assert_ne!(u32c(&mut m, "GetAsyncKeyState", &[0x10]) & 0x8000, 0);
+
+    typed.borrow_mut().push(HostEvent::Focus(false));
+    win_api::window::pump_input(&mut m);
+    let got: Vec<(u32, u32)> = std::iter::from_fn(|| peek(&mut m))
+        .map(|g| (g.1, g.2))
+        .filter(|g| g.0 >= 0x100 || g.0 == 0x08)
+        .collect();
+    let (up, r_up) = (0x101, 0x205);
+    assert_eq!(
+        got,
+        [(up, 0x10), (up, 0x10), (up, 0x57), (r_up, 0), (0x08, 0)],
+        "Shift twice, W, the right button, then the focus"
+    );
+    for vk in [0x10, 0x57, 0x41] {
+        assert_eq!(
+            u32c(&mut m, "GetAsyncKeyState", &[vk]) & 0x8000,
+            0,
+            "{vk:#x} is stuck"
+        );
+    }
+    assert_ne!(
+        u32c(&mut m, "GetAsyncKeyState", &[0x53]) & 0x8000,
+        0,
+        "the pad still holds S"
+    );
+    // The record has what the game got, so a replay releases them too.
+    assert_eq!(
+        win_api::window::take_input_log(&mut m),
+        [
+            key(0x10, LSHIFT, false),
+            key(0x10, RSHIFT, false),
+            key(0x57, 0x11, false),
+            button(1, false),
+            HostEvent::Focus(false)
+        ]
+    );
+    typed
+        .borrow_mut()
+        .extend([HostEvent::Focus(true), HostEvent::Focus(false)]);
+    win_api::window::pump_input(&mut m);
+    assert_eq!(
+        win_api::window::take_input_log(&mut m),
+        [HostEvent::Focus(true), HostEvent::Focus(false)],
+        "released once"
+    );
+}
+
+/// A key the host took is released for the host when the focus goes, and stays unknown to the game.
+#[test]
+fn claimed_keys_held_when_the_focus_goes_are_released_for_the_host() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    win_api::window::set_claimed_keys(&mut m, &[0x67]);
+    for e in [key(0x67, 0x47, true), HostEvent::Focus(false)] {
+        win_api::window::push_event(&mut m, e);
+    }
+    assert!(guest_keys(&mut m).is_empty());
+    assert_eq!(
+        win_api::window::take_claimed(&mut m),
+        [key(0x67, 0x47, true), key(0x67, 0x47, false)]
+    );
+}
+
+/// A text box of the host takes Shift, but Shift+F10 still works.
+#[test]
+fn shift_f10_works_while_the_host_takes_the_keys() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    win_api::window::set_text_capture(&mut m, true);
+    let evs = [key(0x10, LSHIFT, true), key(0x79, 0x44, true)];
+    assert_eq!(f10_toggles(&mut m, &evs), (false, true));
+    assert!(guest_keys(&mut m).is_empty());
+}
+
+/// The recorded input leaves out what the host took, but a Shift+F10 must replay as one.
+#[test]
+fn a_recorded_shift_f10_replays_as_one_when_the_host_took_the_shift() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    win_api::window::set_text_capture(&mut m, true);
+    win_api::window::set_input_log(&mut m, true);
+    let (f10, f10_up) = (key(0x79, 0x44, true), key(0x79, 0x44, false));
+    let evs = [
+        key(0x10, RSHIFT, true),
+        key(0x41, 0x1E, true),
+        key(0x41, 0x1E, false),
+        f10,
+        f10_up,
+        key(0x10, RSHIFT, false),
+        f10,
+        f10_up,
+    ];
+    assert_eq!(f10_toggles(&mut m, &evs), (true, true));
+    let log = win_api::window::take_input_log(&mut m);
+    assert_eq!(
+        log,
+        [
+            key(0x10, RSHIFT, true),
+            f10,
+            key(0x10, RSHIFT, false),
+            f10_up,
+            f10,
+            f10_up
+        ],
+        "no text"
+    );
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    assert_eq!(
+        f10_toggles(&mut m, &log[..4]),
+        (false, true),
+        "the counter, not the panel"
+    );
+    assert_eq!(f10_toggles(&mut m, &log[4..]), (true, false));
+}
+
 #[test]
 fn class_long_and_top_window_for_a_video_player() {
     let (_d, mut m, class) = setup();

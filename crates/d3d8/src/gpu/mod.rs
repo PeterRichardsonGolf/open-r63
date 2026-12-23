@@ -3,6 +3,8 @@
 //! one) and `read_back` reads it. Draws and clears are recorded and flushed in one command
 //! encoder at `present`, `read_back` and before texture writes, so GPU order matches D3D order.
 
+#[cfg(test)]
+mod counter_cost;
 mod pipeline;
 mod shader;
 mod smaa;
@@ -175,9 +177,8 @@ struct Window {
     /// The same copy through the gamma ramp and colour grade (used when either is in force).
     graded: wgpu::RenderPipeline,
     graded_layout: wgpu::BindGroupLayout,
-    /// The same copy, alpha-blended: the host overlay.
-    overlay_blit: wgpu::RenderPipeline,
-    overlay_layout: wgpu::BindGroupLayout,
+    /// The same copy, alpha-blended: the host's panels.
+    panels: PanelBlit,
     sampler: wgpu::Sampler,
 }
 
@@ -215,6 +216,106 @@ impl Copied {
         drop(data);
         buf.unmap();
         Some(Image { w, h, rgba })
+    }
+}
+
+/// What draws the host's panels into one kind of target.
+struct PanelBlit {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl PanelBlit {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sampler: &wgpu::Sampler) -> Self {
+        let (pipeline, layout) =
+            pipeline::blit(device, format, Some(wgpu::BlendState::ALPHA_BLENDING));
+        Self {
+            pipeline,
+            layout,
+            sampler: sampler.clone(),
+        }
+    }
+}
+
+/// A host panel: its texture and size, and its top-left corner in the window.
+struct Panel {
+    tex: wgpu::Texture,
+    w: u32,
+    h: u32,
+    at: (u32, u32),
+    /// Made when the panel is first drawn and kept with the texture.
+    bind: Option<wgpu::BindGroup>,
+}
+
+/// The host's panels, in the order they are drawn.
+#[derive(Default)]
+struct Panels {
+    /// The F10 dev panel ([`Renderer::set_overlay`]), always centred at the top.
+    overlay: Option<Panel>,
+    counter: Option<Panel>,
+    wheel: Option<Panel>,
+    card: Option<Panel>,
+}
+
+impl Panels {
+    fn each(&mut self) -> impl Iterator<Item = &mut Panel> {
+        [
+            &mut self.overlay,
+            &mut self.counter,
+            &mut self.wheel,
+            &mut self.card,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The panels are to be drawn by another [`PanelBlit`] from now on.
+    fn unbind(&mut self) {
+        self.each().for_each(|p| p.bind = None);
+    }
+
+    /// Draws them over a window of `w` x `h` pixels.
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        blit: &PanelBlit,
+        pass: &mut wgpu::RenderPass<'_>,
+        (w, h): (u32, u32),
+    ) {
+        // The dev panel sits centred at the top, clear of the game's top-left and top-right HUD.
+        if let Some(p) = &mut self.overlay {
+            p.at = (overlay_x(w, p.w), 0);
+        }
+        for p in self.each() {
+            let bind = p.bind.get_or_insert_with(|| {
+                let view = p.tex.create_view(&Default::default());
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("overlay"),
+                    layout: &blit.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                        },
+                    ],
+                })
+            });
+            // One window pixel per panel pixel, cut to the window.
+            let (px, py) = (
+                p.at.0.min(w.saturating_sub(1)),
+                p.at.1.min(h.saturating_sub(1)),
+            );
+            let (pw, ph) = (p.w.min(w - px), p.h.min(h - py));
+            pass.set_pipeline(&blit.pipeline);
+            pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
+            pass.set_bind_group(0, &*bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -272,14 +373,8 @@ pub struct WgpuRenderer {
     target_depth: HashMap<(u32, u32), wgpu::TextureView>,
     /// The target the last flush ended on (the next frame's ops continue there).
     flushed_target: Option<(u32, u32)>,
-    /// The host overlay panel and its size ([`Renderer::set_overlay`]).
-    overlay: Option<(wgpu::Texture, u32, u32)>,
-    /// The command wheel panel, its size, and its top-left corner in the window.
-    wheel: Option<(wgpu::Texture, u32, u32)>,
-    wheel_at: (u32, u32),
-    /// The test card panel, its size, and its top-left corner in the window.
-    card: Option<(wgpu::Texture, u32, u32)>,
-    card_at: (u32, u32),
+    /// What the host draws over the image in the window.
+    panels: Panels,
     /// SMAA's passes and textures, made the first time it runs.
     smaa: Option<smaa::Smaa>,
     /// The target draws are being recorded into (`None`: the back buffer).
@@ -622,11 +717,7 @@ impl WgpuRenderer {
             grade_params,
             target_depth: HashMap::default(),
             flushed_target: None,
-            overlay: None,
-            wheel: None,
-            wheel_at: (0, 0),
-            card: None,
-            card_at: (0, 0),
+            panels: Panels::default(),
             smaa: None,
             samples,
             ms_targets: ms,
@@ -1390,17 +1481,14 @@ impl WgpuRenderer {
         surface.configure(&self.device, &config);
         let (blit, blit_layout) = pipeline::blit(&self.device, config.format, None);
         let (graded, graded_layout) = pipeline::blit_graded(&self.device, config.format);
-        let (overlay_blit, overlay_layout) = pipeline::blit(
-            &self.device,
-            config.format,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-        );
         // Linear: the back buffer is scaled up into the host window.
         let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let format = config.format;
+        self.panels.unbind();
         self.window = Some(Window {
             surface,
             config,
@@ -1408,8 +1496,7 @@ impl WgpuRenderer {
             blit_layout,
             graded,
             graded_layout,
-            overlay_blit,
-            overlay_layout,
+            panels: PanelBlit::new(&self.device, format, &sampler),
             sampler,
         });
         Ok(())
@@ -1487,8 +1574,8 @@ impl WgpuRenderer {
         })
     }
 
-    /// The image the window shows: the back buffer through the gamma ramp and colour grade
-    /// (what [`Renderer::read_back`] leaves out). For tests.
+    /// The image a window of the back buffer's size shows: the back buffer through the gamma ramp
+    /// and colour grade, and the host's panels (what [`Renderer::read_back`] leaves out). For tests.
     pub fn shown_image(&mut self) -> Option<Image> {
         self.flush();
         let (w, h) = self.size;
@@ -1521,6 +1608,8 @@ impl WgpuRenderer {
             &src,
             &sampler,
         );
+        let panel_blit = PanelBlit::new(&self.device, COLOR, &sampler);
+        self.panels.unbind();
         let view = target.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
@@ -1543,7 +1632,10 @@ impl WgpuRenderer {
             pass.set_pipeline(&graded);
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
+            self.panels
+                .draw(&self.device, &panel_blit, &mut pass, (w, h));
         }
+        self.panels.unbind();
         self.queue.submit([enc.finish()]);
         self.read_texture(&target, w, h)
     }
@@ -1617,35 +1709,8 @@ impl WgpuRenderer {
             pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
-            // The dev panel sits centred at the top, clear of the game's top-left and top-right HUD.
-            let overlay_at = (self.overlay.as_ref().map_or(0, |(_, ow, _)| overlay_x(w, *ow)), 0);
-            for (panel, (px, py)) in [(&self.overlay, overlay_at), (&self.wheel, self.wheel_at), (&self.card, self.card_at)] {
-                let Some((tex, ow, oh)) = panel else {
-                    continue;
-                };
-                let ov = tex.create_view(&Default::default());
-                let obg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("overlay"),
-                    layout: &win.overlay_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&ov),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&win.sampler),
-                        },
-                    ],
-                });
-                // One window pixel per panel pixel, cut to the window.
-                let (px, py) = (px.min(w.saturating_sub(1)), py.min(h.saturating_sub(1)));
-                let (ow, oh) = ((*ow).min(w - px), (*oh).min(h - py));
-                pass.set_pipeline(&win.overlay_blit);
-                pass.set_viewport(px as f32, py as f32, ow as f32, oh as f32, 0.0, 1.0);
-                pass.set_bind_group(0, &obg, &[]);
-                pass.draw(0..3, 0..1);
-            }
+            self.panels
+                .draw(&self.device, &win.panels, &mut pass, (w, h));
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
@@ -1653,21 +1718,22 @@ impl WgpuRenderer {
 }
 
 impl WgpuRenderer {
-    /// Puts `img` into a host panel slot (a texture of its size, made when the size changes);
-    /// `None` clears the slot.
-    fn upload_panel(&self, slot: &mut Option<(wgpu::Texture, u32, u32)>, img: Option<&Image>) {
+    /// Puts `img` into a host panel at window pixel `at` (a texture of its size, made when the
+    /// size changes); `None` clears the panel.
+    fn put_panel(&self, slot: &mut Option<Panel>, img: Option<&Image>, at: (u32, u32)) {
         let Some(img) = img.filter(|i| i.w > 0 && i.h > 0) else {
             *slot = None;
             return;
         };
-        if !slot.as_ref().is_some_and(|(_, w, h)| (*w, *h) == (img.w, img.h)) {
+        let size = wgpu::Extent3d {
+            width: img.w,
+            height: img.h,
+            depth_or_array_layers: 1,
+        };
+        if slot.as_ref().is_none_or(|p| (p.w, p.h) != (img.w, img.h)) {
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("overlay"),
-                size: wgpu::Extent3d {
-                    width: img.w,
-                    height: img.h,
-                    depth_or_array_layers: 1,
-                },
+                size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1675,22 +1741,25 @@ impl WgpuRenderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            *slot = Some((tex, img.w, img.h));
+            *slot = Some(Panel {
+                tex,
+                w: img.w,
+                h: img.h,
+                at,
+                bind: None,
+            });
         }
-        if let Some((tex, w, h)) = slot {
+        if let Some(p) = slot {
+            p.at = at;
             self.queue.write_texture(
-                tex.as_image_copy(),
+                p.tex.as_image_copy(),
                 &img.rgba,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(4 * *w),
-                    rows_per_image: Some(*h),
+                    bytes_per_row: Some(4 * img.w),
+                    rows_per_image: Some(img.h),
                 },
-                wgpu::Extent3d {
-                    width: *w,
-                    height: *h,
-                    depth_or_array_layers: 1,
-                },
+                size,
             );
         }
     }
@@ -1698,23 +1767,27 @@ impl WgpuRenderer {
 
 impl Renderer for WgpuRenderer {
     fn set_overlay(&mut self, img: Option<&Image>) {
-        let mut slot = self.overlay.take();
-        self.upload_panel(&mut slot, img);
-        self.overlay = slot;
+        let mut slot = self.panels.overlay.take();
+        self.put_panel(&mut slot, img, (0, 0));
+        self.panels.overlay = slot;
+    }
+
+    fn set_counter(&mut self, img: Option<&Image>, x: u32, y: u32) {
+        let mut slot = self.panels.counter.take();
+        self.put_panel(&mut slot, img, (x, y));
+        self.panels.counter = slot;
     }
 
     fn set_wheel(&mut self, img: Option<&Image>, x: u32, y: u32) {
-        let mut slot = self.wheel.take();
-        self.upload_panel(&mut slot, img);
-        self.wheel = slot;
-        self.wheel_at = (x, y);
+        let mut slot = self.panels.wheel.take();
+        self.put_panel(&mut slot, img, (x, y));
+        self.panels.wheel = slot;
     }
 
     fn set_card(&mut self, img: Option<&Image>, x: u32, y: u32) {
-        let mut slot = self.card.take();
-        self.upload_panel(&mut slot, img);
-        self.card = slot;
-        self.card_at = (x, y);
+        let mut slot = self.panels.card.take();
+        self.put_panel(&mut slot, img, (x, y));
+        self.panels.card = slot;
     }
 
     fn set_output_size(&mut self, w: u32, h: u32) {

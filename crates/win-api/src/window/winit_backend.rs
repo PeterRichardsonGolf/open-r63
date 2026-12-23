@@ -238,6 +238,13 @@ impl ApplicationHandler for App {
                 self.modifiers = m.state();
                 return;
             }
+            // X11 and Windows make up releases when the window loses the focus. `WindowSys` does
+            // that itself on every system, and a made-up release would end an F10 still held.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } if event.state == ElementState::Released => return,
             WindowEvent::KeyboardInput { event, .. } => {
                 let Some((vk, scan)) = keys::win32_key(event.physical_key, &event.logical_key)
                 else {

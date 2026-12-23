@@ -6,6 +6,7 @@ pub mod casualty;
 pub mod crash;
 pub mod engine_stats;
 pub mod features;
+pub mod fps_counter;
 pub mod frames;
 pub mod guest_reflect;
 pub mod hitch;

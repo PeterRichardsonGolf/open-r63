@@ -660,3 +660,24 @@ fn auto_without_a_rate_is_off() {
     assert_eq!(cap, 0);
     assert!(warning.is_some_and(|w| w.contains("refresh")));
 }
+
+#[test]
+fn the_fps_counter_is_off_unless_asked_for() {
+    assert!(!Settings::default().fps_counter);
+    let (s, w) = parse("fps_counter = on\n");
+    assert!(s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = off\n");
+    assert!(!s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = small\n");
+    assert!(!s.fps_counter && w.len() == 1, "{w:?}");
+    let on = Settings::default()
+        .with_env(|k| (k == "RS3_FPS_COUNTER").then(|| "1".to_owned()))
+        .0;
+    assert!(on.fps_counter);
+    assert!(
+        on.summary().contains("fps_counter=true"),
+        "{}",
+        on.summary()
+    );
+    assert_eq!(on.to_json()["fps_counter"], true);
+}

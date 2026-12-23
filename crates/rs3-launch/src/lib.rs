@@ -2300,6 +2300,7 @@ fn run(
     let mut debounce = devenv::mark::Debounce::new(std::time::Duration::from_millis(500));
     let mut overlay_on = false;
     let mut last_overlay: Option<Instant> = None;
+    let mut fps_counter = devenv::fps_counter::FpsCounter::new(cfg.settings.fps_counter);
     let mut input = devenv::InputRecorder::new(session);
     if input.is_on() {
         let (w, h) = win_api::window::host_size(m);
@@ -3615,6 +3616,27 @@ fn run(
             }
             let scale = devenv::overlay::scale_for(&lines, win_api::window::host_size(m));
             d3d8::set_overlay(m, Some(&devenv::overlay::render(&lines, scale)));
+        }
+        if win_api::window::take_counter_toggle(m) && !fps_counter.toggle() {
+            d3d8::set_counter(m, None, 0, 0);
+        }
+        if fps_counter.is_on()
+            && let Some(back) = d3d8::back_buffer_size(m)
+        {
+            let screen = devenv::fps_counter::Screen {
+                back,
+                host: win_api::window::host_size(m),
+                wide: hudwide::stats(m)
+                    .map(|_| (cfg.settings.hud_scale(), cfg.settings.hud_max_aspect())),
+            };
+            if let Some(c) = fps_counter.frame(
+                t5 - started,
+                &frame_log,
+                win_api::window::is_minimized(m),
+                screen,
+            ) {
+                d3d8::set_counter(m, Some(&c.img), c.x, c.y);
+            }
         }
         // The pad's command wheel, redrawn when what it shows changes.
         let view = pad.wheel_view().filter(|v| v.visible);

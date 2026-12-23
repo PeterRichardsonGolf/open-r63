@@ -601,6 +601,68 @@ fn overlay_is_accepted_without_a_window_and_never_read_back() {
     r.present(true);
 }
 
+/// The host's panels as the window shows them: each at its place, pixel for pixel and blended by
+/// its alpha, the counter over the dev panel and neither moving the other.
+#[test]
+fn the_counter_and_the_dev_panel_are_shown_together_and_never_read_back() {
+    let Some(mut r) = gpu() else { return };
+    let panel = |w: u32, h: u32, px: [u8; 4]| d3d8::Image {
+        w,
+        h,
+        rgba: px.repeat((w * h) as usize),
+    };
+    let at = |i: &d3d8::Image, x: u32, y: u32| -> [u8; 4] {
+        let o = ((y * i.w + x) * 4) as usize;
+        i.rgba[o..o + 4].try_into().unwrap()
+    };
+    let (blue, white, red) = ([0, 0, 255, 255], [255; 4], [255, 0, 0, 255]);
+    r.clear(1, 0xFF00_00FF, 1.0, 0);
+    // The dev panel, 32 wide, sits centred in the 64-pixel window: x 16 to 47.
+    r.set_overlay(Some(&panel(32, 8, white)));
+    r.set_counter(Some(&panel(20, 4, red)), 40, 6);
+    let shown = r.shown_image().unwrap();
+    for (x, y, want) in [
+        (15, 1, blue),
+        (16, 1, white),
+        (47, 1, white),
+        (48, 1, blue), // the dev panel's row
+        (39, 6, white),
+        (40, 6, red),
+        (59, 9, red),
+        (60, 9, blue),
+        (59, 10, blue),
+        (40, 5, white),
+    ] {
+        assert!(
+            near(at(&shown, x, y), want, 2),
+            "{x},{y}: {:?}",
+            at(&shown, x, y)
+        );
+    }
+    assert!(
+        near(pixel(&mut r, 50, 7), blue, 2),
+        "the game's image has no counter"
+    );
+    // A new text of the same size replaces the old one; half its alpha lets the image through.
+    r.set_counter(Some(&panel(20, 4, [255, 0, 0, 128])), 40, 20);
+    let shown = r.shown_image().unwrap();
+    assert!(
+        near(at(&shown, 45, 21), [128, 0, 127, 255], 3),
+        "{:?}",
+        at(&shown, 45, 21)
+    );
+    assert!(near(at(&shown, 55, 8), blue, 2), "gone from its old place");
+    r.set_counter(None, 0, 0);
+    let shown = r.shown_image().unwrap();
+    assert!(
+        near(at(&shown, 45, 21), blue, 2) && near(at(&shown, 20, 1), white, 2),
+        "only the counter went"
+    );
+    // Partly outside the window: cut, no error.
+    r.set_counter(Some(&panel(20, 4, red)), 60, 62);
+    assert!(near(at(&r.shown_image().unwrap(), 63, 63), red, 2));
+}
+
 #[test]
 fn a_texture_can_be_rendered_into_and_then_sampled() {
     let Some(mut r) = gpu() else { return };
