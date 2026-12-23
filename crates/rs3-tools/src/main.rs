@@ -292,7 +292,8 @@ enum ModsCommand {
         as_name: Option<String>,
     },
     /// Copy a Community Edition pack (and optionally ECT) into mod layers and write one
-    /// launch profile per mod.
+    /// launch profile per mod. Your profiles stay as they are: a mod that you have with other
+    /// files gets a second profile, such as `zombies (pack)`.
     Import {
         /// The extracted pack folder.
         pack: PathBuf,
@@ -303,6 +304,10 @@ enum ModsCommand {
         /// `rs3 setup` remembered, else `./game`).
         #[arg(long)]
         game: Option<PathBuf>,
+        /// Put the pack's copy of a mod in the place of yours when the files differ. Yours is kept
+        /// under Removed profiles for 30 days, and its plans and key binds go into the new one.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -427,8 +432,8 @@ fn main() -> ExitCode {
         Command::Mods { command: ModsCommand::SmartTarget { profile, package, as_name } } => {
             play_cmd::mods_smart_target(&profile, &package, as_name.as_deref()).map_err(Into::into)
         }
-        Command::Mods { command: ModsCommand::Import { pack, ect, game } } => {
-            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref()).map_err(Into::into)
+        Command::Mods { command: ModsCommand::Import { pack, ect, game, replace } } => {
+            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref(), replace).map_err(Into::into)
         }
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },

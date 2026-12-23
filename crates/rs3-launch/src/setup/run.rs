@@ -13,9 +13,11 @@ use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
 use super::copy::{CopyReport, Meter, child_ci, free_space};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
-use crate::launcher::profiles::{Refresh, SourceRecord, begin, is_half_refreshed, remove_layer};
+use crate::launcher::profiles::{
+    Newer, Refresh, SourceRecord, begin, import_watched, is_half_refreshed, remove_layer,
+};
 use crate::modimport::{
-    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, import_plan, layer_dir,
+    GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer, copy_save, ext_skipped, import_metered, layer_dir,
     pack_guard, plan_checked, plan_import_with, restore_interrupted,
 };
 use crate::modprofile::ModProfile;
@@ -321,21 +323,22 @@ pub fn plan_pack(
 }
 
 /// `rs3 mods import`: imports the pack folder `pack` (and ECT, `ect`) into the data folder `data`
-/// with the same reference rule as setup ([`plan_pack`]). Layers and profiles already there are
-/// replaced. It is refused while the game is running.
+/// with the same reference rule as setup ([`plan_pack`]). Nothing that is there is changed, as in the
+/// launcher ([`import_watched`]); `choose` is asked about each mod that the player has with other
+/// files. It is refused while the game is running.
 pub fn import_pack_folder(
     pack: &Path,
     game: &Path,
     data: &Path,
     stock: &StockList,
     ect: Option<&Path>,
+    choose: &dyn Fn(&str) -> Newer,
 ) -> Result<ImportReport, String> {
     guard_data(data, game, &[pack.to_path_buf()])?;
     pack_guard(pack, game)?;
-    let _lock = begin(data)?;
     let clean = classify(game, stock)?.is_clean();
     let plan = plan_pack(pack, game, clean, stock, ect)?;
-    import_plan(plan, data, &|_| true, &|_| true)
+    import_watched(plan, data, &|n| choose(n).into(), &mut |_| true).map_err(|e| e.text)
 }
 
 /// Runs setup for the game folder `game` with the player data folder `data`. `answer` gets each
@@ -1312,6 +1315,8 @@ mod tests {
         r
     }
 
+    const BOTH: &dyn Fn(&str) -> Newer = &|_| Newer::KeepBoth;
+
     fn yes(_: &Ask) -> bool {
         true
     }
@@ -1544,7 +1549,7 @@ mod tests {
         run(&f, &mut yes);
         crate::launcher::profiles::remove(&f.data, "zombies", false, std::time::SystemTime::now()).unwrap();
         assert!(run(&f, &mut yes).profiles_made.is_empty());
-        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap();
+        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
         assert!(ModProfile::list(&f.data).contains(&"zombies".to_string()));
     }
 
@@ -1955,7 +1960,11 @@ mod tests {
         let _game = crate::launcher::GameLock::take(&f.data).unwrap().unwrap();
         assert!(run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err().contains("running"));
         let pack = make_pack(&f.lib, "CE");
-        assert!(import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap_err().contains("running"));
+        assert!(
+            import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH)
+                .unwrap_err()
+                .contains("running")
+        );
         assert!(!f.data.join("mods").exists() && !SetupState::path(&f.data).exists());
     }
 
@@ -2411,13 +2420,64 @@ mod tests {
         write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
         let pack = make_pack(&f.lib, "CE");
         write(&pack, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
-        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap();
+        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
         assert_eq!(fs::read(f.data.join("mods/ce-base/Maps/Peaks.rsm")).unwrap(), package(9, 7, 277, 500));
         // A clean game folder: compared byte for byte.
         let g = fixture();
         let pack = make_pack(&g.lib, "CE");
-        import_pack_folder(&pack, &g.game, &g.data, &g.stock, None).unwrap();
+        import_pack_folder(&pack, &g.game, &g.data, &g.stock, None, BOTH).unwrap();
         assert!(!g.data.join("mods/ce-base/Maps/Peaks.rsm").exists());
+    }
+
+    /// The same command twice, with a pack whose mod was changed meanwhile: what the player has stays,
+    /// down to the last byte, also after KEEP BOTH in the launcher.
+    #[test]
+    fn mods_import_changes_nothing_that_is_there() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
+        write(&f.data, "overlays/zombies/Save/Plan/Mine.pln", b"mine");
+        // The records say where a repair looks: the newest pack with these files.
+        let all = || {
+            let mut files = tree(&f.data, true);
+            files.retain(|(path, _)| !path.ends_with(".source.json") && path != "game.lock");
+            files
+        };
+        for (round, body) in ["other files", "others again"].into_iter().enumerate() {
+            let before = all();
+            write(&pack, "Mods/Zombies/System/Zombies.u", body.as_bytes());
+            if round == 0 {
+                // KEEP BOTH in the launcher.
+                let plan = plan_pack(&pack, &f.game, true, &f.stock, None).unwrap();
+                crate::launcher::profiles::import_choosing(plan, &f.data, BOTH).unwrap();
+            } else {
+                import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
+            }
+            let after = all();
+            for file in &before {
+                assert!(
+                    after.contains(file),
+                    "round {round}: {} was changed",
+                    file.0
+                );
+            }
+            assert!(
+                after.len() > before.len(),
+                "round {round}: the new files are there too"
+            );
+            assert_eq!(ModProfile::list(&f.data).len(), 3 + round);
+        }
+        let before = all();
+        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
+        assert_eq!(all(), before, "nothing new in the pack");
+        // Only when the player says so, and then the old one is kept.
+        write(&pack, "Mods/Zombies/System/Zombies.u", b"the last of them");
+        import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, &|_| Newer::Replace).unwrap();
+        let removed = crate::launcher::profiles::removed(&f.data);
+        assert_eq!(
+            (removed.len(), removed[0].name.as_str(), removed[0].plans),
+            (1, "zombies", 1)
+        );
     }
 
     /// A pack with mods of these names, each with a script package of its own.
@@ -2446,7 +2506,7 @@ mod tests {
                 if modded {
                     write(&f.game, "Maps/Peaks.rsm", &package(9, 7, 277, 500));
                 }
-                let r = import_pack_folder(&pack, &f.game, &f.data, &f.stock, None).unwrap();
+                let r = import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH).unwrap();
                 assert_eq!(tree(&mine, true), before, "{layer}, modded: {modded}");
                 assert_eq!(layers_of(&f, layer), ["ce-base", own.as_str()]);
                 assert_eq!(read(f.data.join(format!("mods/{own}/Mods/{name}/System/{name}.u"))), name);
@@ -2525,7 +2585,8 @@ mod tests {
         let pack_before = tree(&pack, false);
         let e = run_setup_in(&f.game, &pack.join("data"), &f.stock, &f.legacy, &mut yes).unwrap_err();
         assert!(e.contains("inside the pack folder"), "{e}");
-        let e = import_pack_folder(&pack, &f.game, &pack.join("data"), &f.stock, None).unwrap_err();
+        let e = import_pack_folder(&pack, &f.game, &pack.join("data"), &f.stock, None, BOTH)
+            .unwrap_err();
         assert!(e.contains("inside the pack folder"), "{e}");
         assert_eq!(tree(&pack, false), pack_before, "nothing written");
         // A game folder that this setup knows nothing of.

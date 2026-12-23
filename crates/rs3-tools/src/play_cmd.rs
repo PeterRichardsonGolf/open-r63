@@ -503,21 +503,65 @@ pub fn mods_ect_fix(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `rs3 mods import`: copy the pack into layers, write profiles, print the report.
+/// `rs3 mods import`: copy the pack into layers, write profiles, print the report. A mod that the
+/// player has with other files gets a second profile, or with `replace` the place of the old one.
 pub fn mods_import(
     pack: &std::path::Path,
     game: Option<&std::path::Path>,
     ect: Option<&std::path::Path>,
+    replace: bool,
 ) -> Result<ExitCode, String> {
+    use rs3_launch::launcher::profiles::Newer;
     let data = rs3_launch::devenv::data_dir();
     let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
     let game = game.as_path();
     // The same reference as setup: the game folder when it is the clean stock game, else the
     // stock list over the pack (a full game folder).
     let stock = rs3_launch::setup::stocklist::StockList::load_builtin();
-    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect)?;
-    println!("layers:   {}", r.layers.join(", "));
-    println!("profiles: {}", r.profiles.join(", "));
+    let others = std::cell::RefCell::new(Vec::new());
+    let choose = |name: &str| {
+        others.borrow_mut().push(name.to_string());
+        if replace {
+            Newer::Replace
+        } else {
+            Newer::KeepBoth
+        }
+    };
+    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect, &choose)?;
+    let list = |names: &[String]| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    };
+    println!("new layers:   {}", list(&r.layers));
+    println!("new profiles: {}", list(&r.profiles));
+    if !r.kept_profiles.is_empty() {
+        println!(
+            "already there, left as they were: {}",
+            r.kept_profiles.join(", ")
+        );
+    }
+    for name in others
+        .borrow()
+        .iter()
+        .filter(|n| !r.not_made.iter().any(|(m, _)| m == *n))
+    {
+        if replace {
+            println!(
+                "{name} was replaced. The old one is under Removed profiles in the launcher for 30 days."
+            );
+        } else {
+            println!(
+                "Your {name} has other files than the pack's, so the pack's is a second profile beside it and \
+                 yours was not changed. `--replace` puts the pack's in its place."
+            );
+        }
+    }
+    for (name, why) in &r.not_made {
+        println!("{name} was not imported: {why}");
+    }
     for renamed in &r.renamed {
         println!("{renamed}");
     }

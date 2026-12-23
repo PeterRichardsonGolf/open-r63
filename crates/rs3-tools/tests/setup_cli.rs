@@ -69,3 +69,42 @@ fn play_says_when_the_remembered_folder_is_gone() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("is gone: run `rs3 setup` again."), "{err}");
 }
+
+/// A pack that has another copy of a mod: the player's own is replaced only when they say so, and
+/// then it is kept with the removed profiles.
+#[test]
+fn mods_import_replaces_only_when_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |rel: &str, text: &str| {
+        let p = dir.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put("game/System/Core.u", "stock");
+    put("pack/System/Core.u", "stock");
+    put("pack/Mods/Zombies.mod", "m_szKeyword=Zombies\n");
+    let data = remembered(dir.path(), &dir.path().join("game"), true);
+    let import = |text: &str, more: &[&str]| {
+        put("pack/Mods/Zombies/System/Zombies.u", text);
+        let mut c = Command::cargo_bin("rs3").unwrap();
+        c.env("RS3_DATA_DIR", &data)
+            .args(["mods", "import"])
+            .arg(dir.path().join("pack"))
+            .args(more);
+        String::from_utf8(c.assert().success().get_output().stdout.clone()).unwrap()
+    };
+    let file = |layer: &str| {
+        std::fs::read_to_string(data.join(format!("mods/{layer}/Mods/Zombies/System/Zombies.u")))
+    };
+    import("one", &[]);
+    let out = import("second", &[]);
+    assert_eq!(file("zombies").unwrap(), "one", "{out}");
+    assert!(out.contains("zombies (pack)"), "{out}");
+    let out = import("three", &["--replace"]);
+    let kept = rs3_launch::launcher::profiles::removed(&data);
+    assert_eq!(
+        kept.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["zombies"],
+        "{out}"
+    );
+}

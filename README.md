@@ -69,7 +69,7 @@ target/release/rs3 play
 
 `rs3 play --game "/path/to/Rainbow Six 3 Gold"` still runs a game folder directly, without setup (the default without setup is `./game`). `rs3 play --help` lists the options, for example `--window 1600x1200`. The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (see [`docs/devenv.md`](docs/devenv.md)). The game folder is never written.
 
-**Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
+**Mods.** `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own **mod profile**. It never changes the profiles you have: a mod that is there with other files gets a second profile, such as `zombies (pack)`. With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 
 ```sh
 rs3 mods import "/path/to/Rainbow Six 3 Community Edition" --game "/path/to/Rainbow Six 3 Gold"
