@@ -9,6 +9,11 @@
 //! profile finishes the rest. What is read back is checked: a name or a path that could leave the
 //! data folder makes the file count as unreadable, and nothing is moved.
 //!
+//! **A refresh** of the profiles that have older files copies the new ones to a place of their own
+//! first. Nothing of a profile changes before all of them are there; then it writes down its
+//! renames and does them. So a profile is wholly the old one or wholly the new one, also when the
+//! rest of the renames has to wait for the next start.
+//!
 //! **Source records** (`<data>/mods/<layer>.source.json`) say which folder a layer was copied
 //! from and what each file was: its path, size and, for a package, GUID.
 //!
@@ -16,6 +21,7 @@
 //! while the game is running.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -42,6 +48,13 @@ const OVERLAY: &str = "overlay";
 /// An entry on its way out has its folder renamed to this first.
 const DELETING: &str = ".deleting-";
 const RENAMING: &str = ".renaming.json";
+/// The renames that end a [`Refresh`].
+const REFRESHING: &str = ".refreshing.json";
+/// Where a refresh keeps its files until then: the new ones under [`NEW`], and those that nobody
+/// needs after it under [`OLD`], both as in the data folder.
+const REFRESH: &str = "mods/.refreshing";
+const NEW: &str = "new";
+const OLD: &str = "old";
 
 const KEEP_DAYS: u64 = 30;
 const DAY: u64 = 24 * 60 * 60;
@@ -108,13 +121,36 @@ pub(crate) fn begin(data: &Path) -> Result<GameLock, String> {
         .ok_or(
             "The game is running, or its files are being changed. Try again when that is done.",
         )?;
-    settle(data);
+    finish_interrupted(data)?;
     Ok(lock)
 }
+
+/// Finishes what an earlier change left undone, for a caller that holds the game lock already. An
+/// error when the files of mod profiles are still half changed.
+pub fn finish_interrupted(data: &Path) -> Result<(), String> {
+    settle(data);
+    if exists(&data.join(REFRESHING)) {
+        return Err(HALF_REFRESHED.into());
+    }
+    Ok(())
+}
+
+const HALF_REFRESHED: &str = "An update of the mod files was cut short and cannot be finished yet. \
+    Close programs that use them and try again.";
 
 /// Finishes the renames that were written down and not done. What cannot be finished now stays
 /// written down for the next time.
 fn settle(data: &Path) {
+    let journal = data.join(REFRESHING);
+    if let Some(swaps) = read_json::<Vec<Swap>>(&journal)
+        && swaps.iter().all(Swap::stays_inside)
+        && swaps.iter().try_for_each(|s| s.swap(data)).is_ok()
+    {
+        let _ = std::fs::remove_file(&journal);
+    }
+    if !exists(&journal) && real_dir(&data.join(REFRESH)) {
+        let _ = std::fs::remove_dir_all(data.join(REFRESH));
+    }
     let journal = data.join(RENAMING);
     if let Some(r) = read_json::<Renaming>(&journal)
         && valid_name(&r.from).and(valid_name(&r.to)).is_ok()
@@ -211,10 +247,12 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    serde_json::to_vec_pretty(value)
-        .map_err(std::io::Error::other)
-        .and_then(|text| write_whole(path, &text))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    write_json_io(path, value).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_json_io(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    let text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    write_whole(path, &text)
 }
 
 /// Something is there: a file, a folder or a link (which is not followed).
@@ -951,7 +989,8 @@ fn half_moved(e: &Entry) -> String {
 /// time, and one a day or more later deletes it if it is still that old. What fails is logged and
 /// tried again by the next purge.
 pub fn purge_old(data: &Path, now: SystemTime) {
-    if !real_dir(&data.join(HOLDING)) && !exists(&data.join(RENAMING)) {
+    let left = [RENAMING, REFRESHING, REFRESH];
+    if !real_dir(&data.join(HOLDING)) && !left.iter().any(|f| exists(&data.join(f))) {
         return;
     }
     let Ok(_lock) = begin(data) else { return };
@@ -1168,8 +1207,8 @@ impl SourceRecord {
         read_json(&Self::path(mods, name))
     }
 
-    pub(crate) fn write(&self, mods: &Path, name: &str) -> Result<(), String> {
-        write_json(&Self::path(mods, name), self)
+    pub(crate) fn write(&self, mods: &Path, name: &str) -> std::io::Result<()> {
+        write_json_io(&Self::path(mods, name), self)
     }
 
     fn by_path(&self) -> BTreeMap<String, &FileId> {
@@ -1208,6 +1247,7 @@ impl SourceRecord {
             Ok(())
         } else {
             new.write(mods, name)
+                .map_err(|e| format!("{}: {e}", Self::path(mods, name).display()))
         }
     }
 }
@@ -1251,18 +1291,7 @@ fn put_file(
     let mut put = || {
         meter.copy(src, &part).map_err(|e| io(src, e))?;
         check_copy(&part, id).map_err(|e| io(dst, e))?;
-        let ext = kept
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
-        let stem = kept
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let kept = std::iter::once(kept.to_path_buf())
-            .chain((2..).map(|n| kept.with_file_name(format!("{stem} ({n}){ext}"))))
-            .find(|k| !exists(k))
-            .expect("the numbers do not run out");
+        let kept = free_file(kept, &exists);
         let moved = move_one(dst, &kept)?;
         std::fs::rename(&part, dst).map_err(|e| {
             let _ = move_one(&kept, dst);
@@ -1273,6 +1302,22 @@ fn put_file(
     put().inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })
+}
+
+/// `p`, or the first of `name (2).ext`, `name (3).ext`... that is not taken.
+fn free_file(p: &Path, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::iter::once(p.to_path_buf())
+        .chain((2..).map(|n| p.with_file_name(format!("{stem} ({n}){ext}"))))
+        .find(|k| !taken(k))
+        .expect("the numbers do not run out")
 }
 
 fn kept_path(data: &Path, layer: &str, rel: &str) -> PathBuf {
@@ -1320,43 +1365,191 @@ pub fn repair(data: &Path, name: &str) -> Result<RepairReport, RepairError> {
     Ok(report)
 }
 
-/// Brings the layer that is there up to the planned one, as a repair does: copies missing and
-/// changed files, moves the ones they replace to `<data>/kept/`, and leaves the rest alone.
-/// Returns the bytes copied.
-pub(crate) fn refresh_layer(
-    data: &Path,
-    layer: &PlannedLayer,
-    meter: &mut Meter<'_>,
-) -> Result<u64, String> {
-    meter.layer(&layer.name);
-    fill_layer(data, layer, meter)
-        .inspect_err(|_| meter.look_at(layer.files.iter().map(|f| f.src.as_path())))
+// ---- Refresh
+
+/// A new file for the place of an old one: three paths relative to the data folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Swap {
+    new: PathBuf,
+    to: PathBuf,
+    /// Where the old one goes.
+    old: PathBuf,
 }
 
-fn fill_layer(data: &Path, layer: &PlannedLayer, meter: &mut Meter<'_>) -> Result<u64, String> {
-    let mods = data.join("mods");
-    let dir = layer_dir(&mods, &layer.name).unwrap_or_else(|| mods.join(&layer.name));
-    let record = SourceRecord::of(layer)?;
-    // First, so that a refresh cut short can be finished by a repair.
-    record.write(&mods, &file_name(&dir))?;
-    let mut bytes = 0;
-    for (f, known) in layer.files.iter().zip(&record.files) {
-        let dst = find_in(&dir, &known.path)?;
-        let there = dst.symlink_metadata().is_ok_and(|m| m.is_file());
-        if there && same_bytes(&f.src, &dst) {
-            meter.skip(known.id.size);
-            continue;
-        }
-        put_file(
-            &f.src,
-            &dst,
-            &known.id,
-            &kept_path(data, &layer.name, &known.path),
-            meter,
-        )?;
-        bytes += known.id.size;
+impl Swap {
+    fn stays_inside(&self) -> bool {
+        stays_inside(&(self.new.clone(), self.to.clone()))
+            && stays_inside(&(self.to.clone(), self.old.clone()))
     }
-    Ok(bytes)
+
+    /// Puts the new file in its place, unless that was done before.
+    fn swap(&self, data: &Path) -> Result<(), String> {
+        let [new, to, old] = [&self.new, &self.to, &self.old].map(|p| data.join(p));
+        if !exists(&new) {
+            return Ok(());
+        }
+        move_one(&to, &old)?;
+        move_one(&new, &to).map(drop)
+    }
+
+    /// Puts the old file back, as far as the swap came.
+    fn undo(&self, data: &Path) -> Result<(), String> {
+        let [new, to, old] = [&self.new, &self.to, &self.old].map(|p| data.join(p));
+        if !exists(&new) {
+            move_one(&to, &new)?;
+        }
+        move_one(&old, &to).map(drop)
+    }
+}
+
+/// Brings layers that are there, and their profiles, up to an import plan. The files that are
+/// missing or changed are copied to a place of their own; [`Refresh::finish`] then puts all of them
+/// in at once. The files they replace go to `<data>/kept/`, and the rest is left alone. Without
+/// `finish` nothing has changed.
+pub(crate) struct Refresh<'a> {
+    data: &'a Path,
+    swaps: Vec<Swap>,
+    /// How much was copied.
+    pub(crate) bytes: u64,
+}
+
+impl<'a> Refresh<'a> {
+    /// The caller holds the game lock.
+    pub(crate) fn new(data: &'a Path) -> Result<Self, String> {
+        // Its files are those of a refresh that is not finished.
+        if exists(&data.join(REFRESHING)) {
+            return Err(HALF_REFRESHED.into());
+        }
+        let dir = data.join(REFRESH);
+        if exists(&dir) {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        Ok(Self {
+            data,
+            swaps: Vec::new(),
+            bytes: 0,
+        })
+    }
+
+    /// The place for the new file of `to`.
+    fn new_file(&self, to: &Path) -> PathBuf {
+        self.data.join(REFRESH).join(NEW).join(to)
+    }
+
+    /// The path of something in the data folder, relative to it.
+    fn inside(&self, p: &Path) -> Result<PathBuf, String> {
+        p.strip_prefix(self.data)
+            .map(Path::to_path_buf)
+            .map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    /// A file that is written again as a whole: nobody needs the old one after this.
+    fn replace(&mut self, to: PathBuf) {
+        self.swaps.push(Swap {
+            new: Path::new(REFRESH).join(NEW).join(&to),
+            old: Path::new(REFRESH).join(OLD).join(&to),
+            to,
+        });
+    }
+
+    /// Copies the files of the layer that are missing or not the plan's.
+    pub(crate) fn layer(
+        &mut self,
+        layer: &PlannedLayer,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), String> {
+        meter.layer(&layer.name);
+        self.copy(layer, meter)
+            .inspect_err(|_| meter.look_at(layer.files.iter().map(|f| f.src.as_path())))
+    }
+
+    fn copy(&mut self, layer: &PlannedLayer, meter: &mut Meter<'_>) -> Result<(), String> {
+        let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        let mods = self.data.join("mods");
+        let dir = layer_dir(&mods, &layer.name).unwrap_or_else(|| mods.join(&layer.name));
+        let record = SourceRecord::of(layer)?;
+        let mut taken = HashSet::new();
+        for (f, known) in layer.files.iter().zip(&record.files) {
+            let to = find_in(&dir, &known.path)?;
+            let there = to.symlink_metadata().is_ok_and(|m| m.is_file());
+            if there && same_bytes(&f.src, &to) {
+                meter.skip(known.id.size);
+                continue;
+            }
+            let to = self.inside(&to)?;
+            let new = self.new_file(&to);
+            let parent = new.parent().unwrap_or(&new);
+            std::fs::create_dir_all(parent)
+                .inspect_err(|e| meter.write_failed(e))
+                .map_err(|e| io(parent, e))?;
+            meter.copy(&f.src, &new).map_err(|e| io(&f.src, e))?;
+            check_copy(&new, &known.id).map_err(|e| io(&f.src, e))?;
+            // The renames may reach the disk before the bytes do.
+            File::options()
+                .write(true)
+                .open(&new)
+                .and_then(|f| f.sync_all())
+                .inspect_err(|e| meter.write_failed(e))
+                .map_err(|e| io(&new, e))?;
+            let kept = kept_path(self.data, &layer.name, &known.path);
+            let old = free_file(&kept, &|p| exists(p) || taken.contains(p));
+            taken.insert(old.clone());
+            self.swaps.push(Swap {
+                new: self.inside(&new)?,
+                old: self.inside(&old)?,
+                to,
+            });
+            self.bytes += known.id.size;
+        }
+        let name = file_name(&dir);
+        let to = self.inside(&SourceRecord::path(&mods, &name))?;
+        let new = self.new_file(&to);
+        let parent = new.parent().unwrap_or(&new);
+        std::fs::create_dir_all(parent)
+            .and_then(|()| write_json_io(&new, &record))
+            .inspect_err(|e| meter.write_failed(e))
+            .map_err(|e| io(&new, e))?;
+        self.replace(to);
+        Ok(())
+    }
+
+    /// The profile's file becomes this one.
+    pub(crate) fn profile(&mut self, p: &ModProfile, meter: &mut Meter<'_>) -> Result<(), String> {
+        p.save(&self.data.join(REFRESH).join(NEW))
+            .inspect_err(|e| meter.write_failed(e))
+            .map_err(|e| format!("profile {}: {e}", p.name))?;
+        self.replace(profile_file(&p.name));
+        Ok(())
+    }
+
+    /// Puts all of it in its place. On an error everything is as it was, or the next start finishes
+    /// it.
+    pub(crate) fn finish(mut self, meter: &mut Meter<'_>) -> Result<(), String> {
+        let swaps = std::mem::take(&mut self.swaps);
+        let journal = self.data.join(REFRESHING);
+        write_json_io(&journal, &swaps)
+            .inspect_err(|e| meter.write_failed(e))
+            .map_err(|e| format!("{}: {e}", journal.display()))?;
+        for (i, s) in swaps.iter().enumerate() {
+            if let Err(e) = s.swap(self.data) {
+                if swaps[..=i].iter().rev().all(|s| s.undo(self.data).is_ok()) {
+                    let _ = std::fs::remove_file(&journal);
+                }
+                return Err(e);
+            }
+        }
+        // While it is there the next start looks at it, and finds all of it done.
+        let _ = std::fs::remove_file(&journal);
+        Ok(())
+    }
+}
+
+impl Drop for Refresh<'_> {
+    fn drop(&mut self) {
+        if !exists(&self.data.join(REFRESHING)) {
+            let _ = std::fs::remove_dir_all(self.data.join(REFRESH));
+        }
+    }
 }
 
 // ---- A pack with another copy of a mod
@@ -1673,6 +1866,128 @@ mod tests {
             );
         }
         d
+    }
+
+    /// Makes `root` what [`tree`] saw.
+    fn plant(root: &Path, tree: &BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for (rel, bytes) in tree {
+            match bytes {
+                Some(b) => put(root, &rel.to_string_lossy(), b),
+                None => fs::create_dir_all(root.join(rel)).unwrap(),
+            }
+        }
+    }
+
+    /// The mod files, records and profile files, and what a refresh leaves beside them.
+    fn files_of(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut t = tree(root);
+        t.retain(|_, bytes| bytes.is_some());
+        t
+    }
+
+    /// A refresh of `zombies` and the base layer with everything copied, not finished: the data
+    /// folder before it, and the refresh.
+    fn copied_refresh(d: &tempfile::TempDir) -> (BTreeMap<PathBuf, Option<Vec<u8>>>, Refresh<'_>) {
+        let before = files_of(d.path());
+        let src = d.path().with_extension("source");
+        let mut r = Refresh::new(d.path()).unwrap();
+        for (layer, rel) in [
+            ("base", "System/Base.u"),
+            ("base", "System/More/New.u"),
+            ("zombies", "Mods/zombies.mod"),
+        ] {
+            let mut l = PlannedLayer::new(layer);
+            put(&src.join(layer), rel, "newer");
+            l.add(&src.join(layer).join(rel), Path::new(rel), &mut Vec::new());
+            r.layer(&l, &mut Meter::new(&mut |_| true)).unwrap();
+            // Two plans for one layer would share its record.
+            if rel == "System/Base.u" {
+                r.swaps.pop();
+            }
+        }
+        fs::remove_dir_all(src).unwrap();
+        r.profile(
+            &profile("zombies", &["base", "zombies", "mine"]),
+            &mut Meter::new(&mut |_| true),
+        )
+        .unwrap();
+        (before, r)
+    }
+
+    #[test]
+    fn a_refresh_cut_short_among_its_renames_is_finished_by_the_next_start() {
+        let d = two_profiles();
+        let (_, r) = copied_refresh(&d);
+        let swaps = r.swaps.clone();
+        std::mem::forget(r);
+        assert_eq!(swaps.len(), 6, "{swaps:?}");
+        write_json(&d.path().join(REFRESHING), &swaps).unwrap();
+        let cut = tree(d.path());
+        let mut ends = Vec::new();
+        // After so many whole renames, and in the middle of the next.
+        for n in 0..=swaps.len() {
+            for half in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let data = d.path();
+                plant(data, &cut);
+                swaps[..n].iter().for_each(|s| s.swap(data).unwrap());
+                if let (true, Some(s)) = (half, swaps.get(n)) {
+                    move_one(&data.join(&s.to), &data.join(&s.old)).unwrap();
+                }
+                purge_old(data, SystemTime::now());
+                assert!(!data.join(REFRESHING).exists() && !data.join(REFRESH).exists());
+                ends.push(files_of(data));
+            }
+        }
+        ends.dedup();
+        assert_eq!(ends.len(), 1, "one end from everywhere");
+        let end = |rel: &str| String::from_utf8(ends[0][Path::new(rel)].clone().unwrap()).unwrap();
+        assert_eq!(end("mods/base/System/Base.u"), "newer");
+        assert_eq!(end("mods/base/System/More/New.u"), "newer");
+        assert_eq!(end("kept/base/System/Base.u"), "base");
+        assert!(end("mod-profiles/zombies.json").contains("mine"));
+    }
+
+    #[test]
+    fn a_refresh_that_cannot_rename_a_file_puts_everything_back() {
+        let d = two_profiles();
+        // The old files cannot go there.
+        put(d.path(), "kept/zombies", "a file");
+        let (before, r) = copied_refresh(&d);
+        assert!(r.finish(&mut Meter::new(&mut |_| true)).is_err());
+        assert_eq!(files_of(d.path()), before);
+        assert!(!d.path().join(REFRESH).exists());
+    }
+
+    #[test]
+    fn a_refresh_that_cannot_be_finished_yet_stays_written_down() {
+        let d = two_profiles();
+        let data = d.path();
+        put(data, "kept/zombies", "a file");
+        let (_, r) = copied_refresh(&d);
+        let swaps = r.swaps.clone();
+        std::mem::forget(r);
+        write_json(&data.join(REFRESHING), &swaps).unwrap();
+        assert!(finish_interrupted(data).is_err());
+        assert!(Refresh::new(data).is_err(), "it would lose the files");
+        assert!(
+            rename(data, "zombies", "Undead").is_err(),
+            "nothing else changes either"
+        );
+        fs::remove_file(data.join("kept/zombies")).unwrap();
+        finish_interrupted(data).unwrap();
+        assert_eq!(read(data.join("mods/zombies/Mods/zombies.mod")), "newer");
+        assert!(!data.join(REFRESH).exists());
+        // Renames that leave the data folder are not done.
+        put(data, "mods/.refreshing/x", "x");
+        let out = Swap {
+            new: "mods/.refreshing/x".into(),
+            to: "../out".into(),
+            old: "o".into(),
+        };
+        write_json(&data.join(REFRESHING), &[out]).unwrap();
+        assert!(finish_interrupted(data).is_err());
+        assert!(data.join("mods/.refreshing/x").exists());
     }
 
     fn at_day(day: u64) -> SystemTime {

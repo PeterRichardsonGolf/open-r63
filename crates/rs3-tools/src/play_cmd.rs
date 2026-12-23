@@ -75,7 +75,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         return play_game(o, &mut LastRun::default());
     }
     let data = rs3_launch::devenv::data_dir();
-    let _lock = match GameLock::take(&data) {
+    let lock = match GameLock::take(&data) {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
             eprintln!("The game is already running.");
@@ -87,7 +87,13 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         }
     };
     let mut last = LastRun::begin(o.profile.as_deref());
-    let result = play_game(o, &mut last);
+    // Only mod files can be half changed, so Vanilla runs all the same.
+    let mods = o.profile.as_deref().is_some_and(|p| p != "vanilla");
+    let settled = match lock {
+        Some(_) => rs3_launch::launcher::profiles::finish_interrupted(&data).or_else(|e| if mods { Err(e) } else { Ok(()) }),
+        None => Ok(()),
+    };
+    let result = settled.and_then(|()| play_game(o, &mut last));
     last.finish(&result);
     if let Err(e) = last.write(&data) {
         eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());

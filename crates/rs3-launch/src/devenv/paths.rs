@@ -11,15 +11,24 @@ pub fn data_dir() -> PathBuf {
     chosen_data_dir(|k| std::env::var_os(k))
 }
 
-/// The file in the usual data folder that names the folder used in its place.
-const CHOSEN: &str = "data-folder.txt";
+/// The file that names the folder used in place of the usual data folder. It is not in the usual
+/// one, which may be one that cannot be written: `XDG_CONFIG_HOME/rs3`, else `LOCALAPPDATA/rs3`
+/// (Windows, where the usual one is in `APPDATA`), else `HOME/.config/rs3`.
+fn choice_file(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |k: &str| env(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let config = set("XDG_CONFIG_HOME")
+        .or_else(|| set("LOCALAPPDATA"))
+        .or_else(|| Some(set("HOME")?.join(".config")))?;
+    Some(config.join("rs3").join("data-folder.txt"))
+}
 
-fn chosen_data_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+/// [`data_dir`] of an environment.
+pub fn chosen_data_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let usual = data_dir_from(&env);
     if is_set_by_hand(&env) {
         return usual;
     }
-    let chosen = std::fs::read_to_string(usual.join(CHOSEN)).ok();
+    let chosen = choice_file(&env).and_then(|f| std::fs::read_to_string(f).ok());
     chosen.map(|t| PathBuf::from(t.trim())).filter(|p| p.is_absolute()).unwrap_or(usual)
 }
 
@@ -35,18 +44,20 @@ pub fn choose_data_dir(dir: &Path) -> io::Result<()> {
 
 /// Whether [`choose_data_dir`] can be used.
 pub fn can_choose_data_dir() -> bool {
-    !is_set_by_hand(|k| std::env::var_os(k))
+    let env = |k: &str| std::env::var_os(k);
+    !is_set_by_hand(env) && choice_file(env).is_some()
 }
 
-fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<()> {
+/// [`choose_data_dir`] of an environment.
+pub fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<()> {
     if is_set_by_hand(&env) {
         return Err(io::Error::other("RS3_DATA_DIR names the folder"));
     }
     let name = dir.to_str().filter(|n| dir.is_absolute() && !n.contains('\n'));
     let name = name.ok_or_else(|| io::Error::other("the folder's name cannot be written down"))?;
-    let usual = data_dir_from(&env);
-    std::fs::create_dir_all(&usual)?;
-    crate::setup::copy::write_whole(&usual.join(CHOSEN), name.as_bytes())
+    let file = choice_file(&env).ok_or_else(|| io::Error::other("there is no home folder to write it down in"))?;
+    std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+    crate::setup::copy::write_whole(&file, name.as_bytes())
 }
 
 /// The data folder of an environment, without what the player chose.
@@ -108,19 +119,34 @@ mod tests {
     fn the_player_can_choose_another_data_folder() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
-        let env = |k: &str| (k == "XDG_DATA_HOME").then(|| home.clone().into_os_string());
-        let other = d.path().join("Big drive/Open-R63");
-        assert_eq!(chosen_data_dir(env), home.join("rs3"));
-        choose_data_dir_from(&other, env).unwrap();
-        assert_eq!(chosen_data_dir(env), other, "also when its drive is not there");
-        assert!(choose_data_dir_from(Path::new("not/absolute"), env).is_err());
-        assert_eq!(chosen_data_dir(env), other);
-        // RS3_DATA_DIR has the last word.
-        let by_hand = |k: &str| if k == "RS3_DATA_DIR" { Some("/by/hand".into()) } else { env(k) };
-        assert_eq!(chosen_data_dir(by_hand), Path::new("/by/hand"));
-        assert!(choose_data_dir_from(&other, by_hand).is_err());
-        // A file that says nothing useful is no choice.
-        std::fs::write(home.join("rs3").join(CHOSEN), "\n").unwrap();
-        assert_eq!(chosen_data_dir(env), home.join("rs3"));
+        // On Linux, with the folders named one by one, and on Windows.
+        type System<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+        let systems: [System<'_>; 3] = [
+            (&[("HOME", "")], ".local/share/rs3", ".config"),
+            (&[("HOME", ""), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "conf")], "data/rs3", "conf"),
+            (&[("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")], "Roaming/rs3", "Local"),
+        ];
+        for (vars, usual, config) in systems {
+            let env = |k: &str| {
+                vars.iter().find(|(n, _)| *n == k).map(|(_, dir)| home.join(dir).into_os_string())
+            };
+            let (usual, other) = (home.join(usual), d.path().join("Big drive/Open-R63"));
+            // The usual folder cannot be made: a file is in its place.
+            std::fs::create_dir_all(usual.parent().unwrap()).unwrap();
+            std::fs::write(&usual, "").unwrap();
+            assert_eq!(chosen_data_dir(env), usual);
+            choose_data_dir_from(&other, env).unwrap();
+            assert_eq!(chosen_data_dir(env), other, "also when its drive is not there");
+            assert!(choose_data_dir_from(Path::new("not/absolute"), env).is_err());
+            assert_eq!(chosen_data_dir(env), other);
+            // RS3_DATA_DIR has the last word.
+            let by_hand = |k: &str| if k == "RS3_DATA_DIR" { Some("/by/hand".into()) } else { env(k) };
+            assert_eq!(chosen_data_dir(by_hand), Path::new("/by/hand"));
+            assert!(choose_data_dir_from(&other, by_hand).is_err());
+            // A file that says nothing useful is no choice.
+            std::fs::write(home.join(config).join("rs3/data-folder.txt"), "\n").unwrap();
+            assert_eq!(chosen_data_dir(env), usual);
+        }
+        assert!(choose_data_dir_from(&home, |_| None).is_err());
     }
 }

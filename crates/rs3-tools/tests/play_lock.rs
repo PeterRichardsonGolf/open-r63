@@ -56,6 +56,26 @@ fn a_missing_profile_says_so_in_last_run() {
     fails_to_start(play(d.path()), d.path(), "nope");
 }
 
+/// Setup was killed while it put refreshed mod files in their places.
+#[test]
+fn a_refresh_that_was_cut_short_is_finished_before_a_profile_plays() {
+    let d = tempfile::tempdir().unwrap();
+    let at = |rel: &str| d.path().join(rel);
+    std::fs::create_dir_all(at("mods/x")).unwrap();
+    std::fs::create_dir_all(at("mods/.refreshing/new")).unwrap();
+    std::fs::write(at("mods/x/a.u"), "old").unwrap();
+    std::fs::write(at("mods/.refreshing/new/a.u"), "new").unwrap();
+    std::fs::write(at("kept"), "a file in the way").unwrap();
+    let swaps = r#"[{"new":"mods/.refreshing/new/a.u","to":"mods/x/a.u","old":"kept/x/a.u"}]"#;
+    std::fs::write(at(".refreshing.json"), swaps).unwrap();
+    fails_to_start(play(d.path()), d.path(), "cut short");
+    std::fs::remove_file(at("kept")).unwrap();
+    // The profile itself is not there, but now that is all.
+    fails_to_start(play(d.path()), d.path(), "nope");
+    assert_eq!(std::fs::read(at("mods/x/a.u")).unwrap(), b"new");
+    assert_eq!(std::fs::read(at("kept/x/a.u")).unwrap(), b"old");
+}
+
 /// Setup's memory of a game folder.
 fn remember(data: &Path, game: &Path, vanilla_ready: bool) {
     let state = serde_json::json!({ "game_dir": game, "vanilla_ready": vanilla_ready });

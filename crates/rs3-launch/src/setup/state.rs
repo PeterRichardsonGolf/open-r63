@@ -89,9 +89,7 @@ impl SetupState {
     pub fn save(&self, data: &Path) -> io::Result<()> {
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let part = data.join(".setup.json.writing");
-        std::fs::write(&part, text)?;
-        std::fs::rename(&part, Self::path(data))
+        super::copy::write_whole(&Self::path(data), text.as_bytes())
     }
 
     /// The game folder's files differ from the last scan (a file added, removed, or with another
