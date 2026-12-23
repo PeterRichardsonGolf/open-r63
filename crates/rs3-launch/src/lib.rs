@@ -30,6 +30,7 @@ pub mod hudfit;
 pub mod center_optics;
 pub mod reticle;
 pub mod reticle_watch;
+pub mod runaway;
 pub mod class_default_fix;
 pub mod gadget_hide;
 pub mod settings;
@@ -1681,6 +1682,8 @@ fn live_now(
     }
     // Reachable's crouch test: tests the fix had to put back (crouchtest.rs).
     v["crouch_test"] = serde_json::json!({ "restored": crouchtest::restored() });
+    // The script loop limit set in Core.dll; null: 1.60's (runaway.rs).
+    v["runaway_limit"] = runaway::limit(m).into();
     // Pawnless terrorist AIs CallVisibleTerrorist skipped instead of crashing (visible_terrorist.rs).
     v["visible_terrorist_skipped"] = visible_terrorist::skipped(m).into();
     let (changes, delivered) = interactions::stats();

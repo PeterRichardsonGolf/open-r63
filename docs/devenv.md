@@ -1699,6 +1699,16 @@ crash. The launcher empties the actor's list of copies then, so it is drawn from
 with a material the actor no longer refers to); `RS3_STATIC_BATCH_FIX=0` keeps 1.60's behaviour; the launch
 prints `[static-batch]`. See `docs/re/static-mesh-batches.md`.
 
+### Script loop limit (`RS3_RUNAWAY_LIMIT`, `runaway.rs`)
+
+1.60 ends the game with "Runaway loop detected" when scripts make more than 1,000,000 jumps in one
+tick. A 12-man squad start on a big custom map with a mod pack goes over that without any endless
+loop. The launcher raises the limit in the loaded `Core.dll` (build 412 only, in memory only) to
+10,000,000, in the test and in the message. `RS3_RUNAWAY_LIMIT=<jumps>` sets another limit (up to
+2147483646) and 0 keeps 1.60's; any other value is named in the log and ignored. The game's own
+`-norunaway` still turns the message off. `live.json` `runaway_limit` is the limit set (null: 1.60's);
+the launch prints `[runaway]`. See `docs/re/runaway-limit.md`.
+
 ### Guest access faults (`live.json` `jit.faults`)
 
 Counts of access faults in translated code since start: `access` (all), `to_seh` (given to a

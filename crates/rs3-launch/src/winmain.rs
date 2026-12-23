@@ -133,6 +133,11 @@ pub fn boot(m: &mut Machine, ucc_bytes: &[u8], cmdline: &str, seed: Option<u32>)
     for dll in ["Window.dll", "Core.dll", "Engine.dll"] {
         m.load_library(dll)?;
     }
+    // Before any script runs: a big map's squad start must not count as an endless loop.
+    if let Some(core) = m.module_handle(Some("core.dll")) {
+        let limit = std::env::var("RS3_RUNAWAY_LIMIT").ok();
+        eprintln!("{}", crate::runaway::apply(m, core, limit.as_deref()));
+    }
     // Before the engine's `Init` seeds the random numbers: note the seed, or give it the replay's.
     let seed_hook = crate::seed::install(m, seed)?;
     // UCC's CRT start-up minus `main`: the exit table, C initializers, then C++ static
