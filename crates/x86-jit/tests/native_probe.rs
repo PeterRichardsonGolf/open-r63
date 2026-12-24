@@ -88,8 +88,8 @@ mod on_windows {
         assert_eq!(m.native_self_test(), Ok(()), "a second time");
     }
 
-    /// Set for the children only.
-    const CHILD: &str = "RS3_TEST_PROBE_CHILD";
+    /// On the command line of the children only: a test name to leave out, which no test has.
+    const CHILD: &str = "this-is-the-child";
 
     /// Whether the processor has shadow stacks: without them Windows ignores the rule.
     fn has_shadow_stacks() -> bool {
@@ -101,7 +101,7 @@ mod on_windows {
     #[ignore = "only as a child of each_forced_rule_is_named"]
     fn child_probe() {
         // With `--include-ignored` it would end the whole test program.
-        if std::env::var_os(CHILD).is_none() {
+        if !std::env::args().any(|a| a == CHILD) {
             return;
         }
         std::process::exit(match native::probe() {
@@ -119,7 +119,9 @@ mod on_windows {
     fn probe_under(rules: [u64; 2]) -> u32 {
         let exe = std::env::current_exe().unwrap();
         let mut line: Vec<u16> =
-            format!("\"{}\" --exact on_windows::child_probe --ignored\0", exe.display()).encode_utf16().collect();
+            format!("\"{}\" --exact on_windows::child_probe --ignored --skip {CHILD}\0", exe.to_str().unwrap())
+                .encode_utf16()
+                .collect();
         let mut size = 0;
         // SAFETY: the first call only asks for the size; the list, the rules and the command line outlive
         // their use, and both handles are closed once.
@@ -159,9 +161,10 @@ mod on_windows {
             let ended = WaitForSingleObject(p.hProcess, 20_000) == WAIT_OBJECT_0;
             let mut code = 0;
             if ended {
-                GetExitCodeProcess(p.hProcess, &mut code);
+                assert_ne!(GetExitCodeProcess(p.hProcess, &mut code), 0, "{}", std::io::Error::last_os_error());
             } else {
                 TerminateProcess(p.hProcess, 1);
+                WaitForSingleObject(p.hProcess, 5_000);
             }
             CloseHandle(p.hThread);
             CloseHandle(p.hProcess);
@@ -176,8 +179,6 @@ mod on_windows {
         const NO_DYNAMIC_CODE: u64 = 1 << 36;
         const CONTROL_FLOW_GUARD: u64 = 1 << 40;
         const SHADOW_STACKS: u64 = 1 << 28; // in the second word
-        // SAFETY: the tests here run one at a time or do not read the environment.
-        unsafe { std::env::set_var(CHILD, "1") };
         assert_eq!(probe_under([0, 0]), 40, "no rule");
         assert_eq!(probe_under([NO_DYNAMIC_CODE, 0]), 43);
         assert_eq!(probe_under([CONTROL_FLOW_GUARD, 0]), 42);

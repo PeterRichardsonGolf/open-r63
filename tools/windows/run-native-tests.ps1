@@ -52,9 +52,10 @@ function Get-GameReason {
         # A process that ends between the samples spoils them all: then measure again.
         $counter = '\GPU Engine(*engtype_3D)\Utilization Percentage'
         $samples = $null
-        for ($try = 1; -not $samples; $try++) {
-            try { $samples = (Get-Counter $counter).CounterSamples } catch { if ($try -ge 4) { throw } }
+        for ($try = 1; $try -le 4 -and -not $samples; $try++) {
+            try { $samples = (Get-Counter $counter).CounterSamples } catch { if ($try -eq 4) { throw } }
         }
+        if (-not $samples) { return 'cannot tell whether a game runs: the graphics card gives no numbers' }
         foreach ($s in $samples) {
             if ($s.InstanceName -match '^pid_(\d+)_') { $load[[int]$Matches[1]] += $s.CookedValue }
         }

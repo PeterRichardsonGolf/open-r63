@@ -60,6 +60,7 @@ pub const EXIT_REDO: u32 = 0xFFFF_FFF2;
 pub const EXIT_ILLEGAL: u32 = 0xFFFF_FFF8;
 /// Not returned by blocks: the hardware-check trampoline's return after a guest access faulted
 /// in hardware (the dispatcher finds the guest instruction from the host one).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // hardware checks are for Linux
 pub const EXIT_HWFAULT: u32 = 0xFFFF_FFF6;
 /// Not returned by blocks: a hosted call run from the dispatch loop failed or panicked; the
 /// error (or panic) waits in the `Machine` for `run` to return (or resume).
@@ -697,6 +698,7 @@ impl Translator {
     }
 
     /// The JIT arena's host address range.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // hardware checks are for Linux
     pub fn arena_range(&self) -> (usize, usize) {
         let b = self.arena.base as usize;
         (b, b + self.arena.size)
@@ -712,6 +714,7 @@ impl Translator {
 
     /// The guest instruction whose memory access is the host instruction at `pc`, and the x87
     /// state the block had not yet written back there.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // hardware checks are for Linux
     pub fn trap_site(&self, pc: usize) -> Option<(u32, crate::cpu::X87Fixup)> {
         self.trap_sites
             .binary_search_by_key(&pc, |&(at, _, _)| at)

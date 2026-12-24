@@ -2864,6 +2864,7 @@ mod tests {
         let plans = data.join("overlays/zombies/Save/Plan");
         put(&plans, "Peaks/Mission/mine.pln", "zombies'");
         put(&plans, "Peaks/Mission/same.pln", "same");
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut want = vec!["Peaks/Mission/Mine.pln".to_string()];
         #[cfg(unix)]
         {

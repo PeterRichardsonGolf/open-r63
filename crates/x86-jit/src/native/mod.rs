@@ -30,7 +30,7 @@ pub enum NativeUnavailable {
     NoFsgsbase,
     /// Something already lives in the low 4 GiB, where guest memory must sit.
     LowMemoryTaken,
-    /// Windows on a processor that is neither Intel's nor AMD's.
+    /// Windows on a processor that only imitates this kind of program (an ARM one).
     Processor,
     /// A rule Windows set for this process forbids what native mode does.
     ProcessRule(&'static str),
@@ -48,7 +48,7 @@ impl fmt::Display for NativeUnavailable {
             Self::LdtDenied => "modify_ldt is unavailable (kernel option or seccomp filter)",
             Self::NoFsgsbase => "the CPU or kernel lacks FSGSBASE",
             Self::LowMemoryTaken => "the low 4 GiB of the address space is already in use",
-            Self::Processor => "the processor is neither an Intel nor an AMD one",
+            Self::Processor => "the processor is not an Intel or AMD kind (x86-64)",
             Self::ProcessRule(rule) => {
                 return write!(f, "Windows set a rule for this program that forbids it: {rule}");
             }

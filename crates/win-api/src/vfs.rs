@@ -763,7 +763,10 @@ mod hidden_tests {
         let file = game.join("System/file.u");
         std::fs::write(&file, b"twelve bytes").unwrap();
         let list = Vfs::new(&game, &overlay).read_dir(r"C:\RS3\System").unwrap();
-        let got = list.iter().find(|e| e.name == "file.u").unwrap().metadata().unwrap();
+        let entry = list.iter().find(|e| e.name == "file.u").unwrap();
+        #[cfg(windows)]
+        assert!(entry.listed.is_some(), "from the listing, without a second look at the disk");
+        let got = entry.metadata().unwrap();
         let want = std::fs::metadata(&file).unwrap();
         assert_eq!((got.len(), got.modified().unwrap()), (12, want.modified().unwrap()));
     }
