@@ -81,13 +81,20 @@ fn ai_value(line: &str) -> Option<&str> {
     (!line.trim_start().starts_with("//") && k.trim().eq_ignore_ascii_case(KEY)).then(|| v.trim())
 }
 
-/// The squad AI class a `.mod` text sets: the last line counts.
+/// The squad AI class a `.mod` text sets: the last line counts, and an empty one sets none.
 fn ai_class(text: &str) -> Option<String> {
-    text.lines().filter_map(ai_value).next_back().map(str::to_string)
+    text.lines().filter_map(ai_value).next_back().filter(|v| !v.is_empty()).map(str::to_string)
 }
 
-/// The `.mod` text with every active `m_DefaultRainbowAI` set to `class`, keeping line endings.
-fn with_class(text: &str, class: &str) -> String {
+/// The `.mod` text with every active `m_DefaultRainbowAI` set to `class`, or one added to its section, or without
+/// one; line endings stay.
+fn with_class(text: &str, class: Option<&str>) -> String {
+    let Some(class) = class else {
+        return text.split_inclusive('\n').filter(|line| ai_value(line).is_none()).collect();
+    };
+    if !text.lines().any(|line| ai_value(line).is_some()) {
+        return crate::ini_seed::set_values(text, "Engine.R6Mod", KEY, &[class.to_string()]);
+    }
     let set = |line: &str| match ai_value(line) {
         Some(_) => format!("{KEY}={class}{}", &line[line.trim_end_matches(['\r', '\n']).len()..]),
         None => line.to_string(),
@@ -102,22 +109,26 @@ pub(crate) struct SquadAi {
     pub wanted: Option<String>,
     /// The overlay's copy of the `.mod` and its text.
     copy: Option<(PathBuf, String)>,
-    /// The class of the `.mod` below the overlay.
-    pack: Option<String>,
+    /// The class that the pack's `.mod`, below the overlay, names (`Some(None)`: it names none). `None` without
+    /// such a file.
+    pack: Option<Option<String>>,
 }
 
-/// Which class counts when the overlay's copy of a `.mod` names `copy`, the pack's own file names `pack`, and
-/// the pack's named `noted` at the last start.
-fn class_that_counts<'a>(copy: &'a str, pack: &'a str, noted: Option<&str>) -> &'a str {
-    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    let players = match noted {
-        // From before the note: our own class, or the one we put back, came from the pack.
-        None => !is_ect(copy),
+/// Whether the class in the overlay's copy of a `.mod` (or that it has none) is the player's choice, and not what
+/// the pack said when the copy was made. `pack` is what the pack's own file names now, `noted` what it named at the
+/// last start, `None` before the first note.
+fn is_the_players(copy: Option<&str>, pack: Option<&str>, noted: Option<Option<&str>>) -> bool {
+    match (copy, noted) {
+        // From before the note: our own class, or the one we put back, came from a pack that still names one.
+        (_, None) => pack.is_none() || !copy.is_some_and(is_ect),
         // Our patch stands for ECT's class, which came from the pack or was the player's.
-        Some(n) if same(copy, FIX_AI) => !is_ect(n),
-        Some(n) => !same(copy, n),
-    };
-    if players { copy } else { pack }
+        (Some(c), Some(n)) if c.eq_ignore_ascii_case(FIX_AI) => !n.is_some_and(is_ect),
+        (_, Some(n)) => !same_class(copy, n),
+    }
+}
+
+fn same_class(a: Option<&str>, b: Option<&str>) -> bool {
+    a.unwrap_or_default().eq_ignore_ascii_case(b.unwrap_or_default())
 }
 
 fn note_file(copy: &Path) -> PathBuf {
@@ -140,41 +151,43 @@ pub(crate) fn squad_ai(vfs: &win_api::Vfs, kw: &str) -> Result<Option<SquadAi>, 
     let own = vfs.layers().iter().rev().find_map(|l| below(l)).or_else(|| {
         (!vfs.hides_game(&format!("mods/{name}"))).then(|| below(vfs.game_dir())).flatten()
     });
-    let pack = own.map(|p| text(&p)).transpose()?.and_then(|t| ai_class(&t));
+    let pack = own.map(|p| text(&p)).transpose()?.map(|t| ai_class(&t));
     let copy = match vfs.resolve_read_origin(&format!(r"C:\RS3\Mods\{name}")) {
         Some((p, win_api::Origin::Overlay)) => Some((p.clone(), text(&p)?)),
         _ => None,
     };
-    let wanted = match &copy {
-        None => pack.clone(),
-        Some((file, t)) => ai_class(t).map(|class| match &pack {
-            Some(pack) => {
-                let noted = read_file(&note_file(file)).ok().map(|b| String::from_utf8_lossy(&b).trim().to_string());
-                class_that_counts(&class, pack, noted.as_deref()).to_string()
-            }
-            None => class,
-        }),
+    let wanted = match (&copy, &pack) {
+        (None, pack) => pack.clone().flatten(),
+        (Some((_, t)), None) => ai_class(t),
+        (Some((file, t)), Some(pack)) => {
+            let class = ai_class(t);
+            let noted = read_file(&note_file(file)).ok().map(|b| String::from_utf8_lossy(&b).trim().to_string());
+            let noted = noted.as_deref().map(|n| (!n.is_empty()).then_some(n));
+            if is_the_players(class.as_deref(), pack.as_deref(), noted) { class } else { pack.clone() }
+        }
     };
     Ok(Some(SquadAi { wanted, copy, pack }))
 }
 
 /// Brings an overlay copy that an older pack left behind up to the pack's squad AI; the rest of the copy, which
-/// may be the player's, stays. Returns the class it wrote.
-pub(crate) fn follow_pack(ai: &SquadAi) -> std::io::Result<Option<&str>> {
-    let (Some((file, text)), Some(wanted)) = (&ai.copy, &ai.wanted) else { return Ok(None) };
-    let now = ai_class(text).unwrap_or_default();
+/// may be the player's, stays. Returns whether it changed the copy.
+pub(crate) fn follow_pack(ai: &SquadAi) -> std::io::Result<bool> {
+    let Some((file, text)) = &ai.copy else { return Ok(false) };
+    let (now, wanted) = (ai_class(text), ai.wanted.as_deref());
     // ECT's class and our patch of it are the ECT-fix layer's to switch.
-    if now.eq_ignore_ascii_case(wanted) || (is_ect(&now) && is_ect(wanted)) {
-        return Ok(None);
+    let both_ect = now.as_deref().is_some_and(is_ect) && wanted.is_some_and(is_ect);
+    if both_ect || same_class(now.as_deref(), wanted) {
+        return Ok(false);
     }
     std::fs::write(file, with_class(text, wanted))?;
-    Ok(Some(wanted))
+    Ok(true)
 }
 
-/// Notes the pack's squad AI beside the overlay's copy of the `.mod`, for [`squad_ai`] at the next start.
+/// Notes the pack's squad AI beside the overlay's copy of the `.mod` (an empty note: it has none), for [`squad_ai`]
+/// at the next start.
 pub(crate) fn note_pack(ai: &SquadAi) -> std::io::Result<()> {
     let (Some((file, _)), Some(pack)) = (&ai.copy, &ai.pack) else { return Ok(()) };
-    let note = note_file(file);
+    let (note, pack) = (note_file(file), pack.as_deref().unwrap_or_default());
     if crate::builtin_layers::read_file(&note).is_ok_and(|b| b == pack.as_bytes()) {
         return Ok(());
     }

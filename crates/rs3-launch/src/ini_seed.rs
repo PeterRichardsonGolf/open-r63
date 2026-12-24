@@ -405,7 +405,7 @@ pub fn changes(a: &str, b: &str) -> Vec<Change> {
 
 /// `text` with every line of `key` in `section` replaced by one line per value (at the first
 /// one's place; at the end of the section, or a new section, when there is none).
-fn set_values(text: &str, section: &str, key: &str, values: &[String]) -> String {
+pub(crate) fn set_values(text: &str, section: &str, key: &str, values: &[String]) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let new_lines = |out: &mut Vec<String>| {
         out.extend(values.iter().map(|v| format!("{key}={v}{eol}")));

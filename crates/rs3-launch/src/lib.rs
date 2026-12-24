@@ -431,8 +431,9 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
 fn follow_pack_squad_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
     let host = |e: String| ExecError::Host(format!("overlay .mod: {e}"));
     let Some(ai) = active_squad_ai(cfg)? else { return Ok(()) };
-    if let Some(class) = ectfix::follow_pack(&ai).map_err(|e| host(e.to_string()))? {
-        eprintln!("launch: the pack's .mod has another squad AI now: {class} is in the overlay's copy too");
+    if ectfix::follow_pack(&ai).map_err(|e| host(e.to_string()))? {
+        let class = ai.wanted.as_deref().unwrap_or("the game's own");
+        eprintln!("launch: the pack's .mod has another squad AI now, and the overlay's copy too: {class}");
     }
     Ok(())
 }
@@ -4230,6 +4231,67 @@ mod start_mod_tests {
         for _ in 0..2 {
             assert_eq!(squad_start(&data, &game, &overlay), with_fix);
             assert_eq!(ai(), ectfix::FIX_AI);
+        }
+    }
+
+    /// The pack drops its squad AI line, and sets one again: our copy follows, also with ECT's, whose place our patch
+    /// had taken. A line that the player set or took out stays as he left it.
+    #[test]
+    fn a_pack_that_drops_or_newly_sets_its_squad_ai_is_followed() {
+        let (game, overlay) = dirs("drop-ai");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: Option<&str>| {
+            let line = ai.map_or("//m_DefaultRainbowAI=Old.Squad\r\n".into(), |a| format!("m_DefaultRainbowAI={a}\r\n"));
+            format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n{line}[Engine.GameEngine]\r\nServerActors=X.Y\r\n")
+        };
+        let packs = |ai: Option<&str>| fs::write(pack.join("SupplyDrop.mod"), text(ai)).unwrap();
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let copys = || fs::read_to_string(&copy).unwrap();
+        let ai = || copys().lines().find_map(|l| l.strip_prefix("m_DefaultRainbowAI=").map(str::to_string));
+        let with_fix = ["pack", "smart-target", "ect-fix"];
+        let start = || squad_start(&data, &game, &overlay);
+        packs(None);
+        assert_eq!(start(), with_fix[..2]);
+        assert_eq!(ai(), None);
+        fs::write(&copy, copys().replace("X.Y\r\n", "X.Y\r\nServerActors=My.Actor\r\n")).unwrap();
+        for (now, wants, layers) in [
+            (Some(ectfix::ECT_AI), Some(ectfix::FIX_AI), &with_fix[..]),
+            (None, None, &with_fix[..2]),
+            (Some("NewAI.Squad"), Some("NewAI.Squad"), &with_fix[..2]),
+            (None, None, &with_fix[..2]),
+        ] {
+            packs(now);
+            for _ in 0..2 {
+                assert_eq!(start(), layers, "{now:?}");
+                assert_eq!(ai().as_deref(), wants, "{now:?}");
+            }
+            let t = copys();
+            assert!(t.contains("ServerActors=My.Actor") && t.contains("//m_DefaultRainbowAI=Old.Squad"), "{t}");
+            let section = &t[..t.find("[Engine.GameEngine]").unwrap()];
+            assert_eq!(section.contains("\nm_DefaultRainbowAI="), wants.is_some(), "in its section: {t}");
+        }
+        // He sets one himself on a pack that has none, then the pack gets one.
+        for his in ["Mine.Squad", ectfix::ECT_AI] {
+            packs(None);
+            fs::write(&copy, text(Some(his))).unwrap();
+            let set = if his == ectfix::ECT_AI { ectfix::FIX_AI } else { his };
+            for now in [None, None, Some("NewAI.Squad"), None] {
+                packs(now);
+                start();
+                assert_eq!(ai().as_deref(), Some(set), "{now:?}");
+            }
+        }
+        // He takes the pack's out.
+        packs(Some("NewAI.Squad"));
+        fs::write(&copy, text(Some("NewAI.Squad"))).unwrap();
+        start();
+        fs::write(&copy, text(None)).unwrap();
+        for now in ["NewAI.Squad", "NewerAI.Squad"] {
+            packs(Some(now));
+            start();
+            assert_eq!(ai(), None, "{now}");
         }
     }
 
