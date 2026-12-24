@@ -1700,3 +1700,19 @@ fn escape_and_the_tabs_work_on_every_page() {
         assert_eq!(d.state.screen, Screen::Home);
     }
 }
+
+/// "No plans" is only for a profile with nothing of the player's.
+#[test]
+fn a_list_says_what_a_profile_without_plans_has() {
+    let mut f = page_states::facts();
+    let has = [(2, true, 5), (0, true, 5), (0, false, 5), (0, false, 0)];
+    for (p, (campaigns, key_binds, files)) in f.profiles[1..].iter_mut().zip(has) {
+        (p.plans, p.campaigns, p.key_binds) = (0, campaigns, key_binds);
+        p.saves.files = files;
+    }
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    let rows = d.state.mods_view().rows;
+    let tags: Vec<String> = rows.iter().map(|r| r.tag.to_string()).collect();
+    assert_eq!(tags[..4], ["2 saves", "Key binds", "Settings", "No plans"]);
+}

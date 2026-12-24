@@ -945,6 +945,13 @@ fn the_other_pages_have_their_title() {
     }
 }
 
+fn write_ppm(to: &Path, p: &Rgba) {
+    let mut ppm = format!("P6 {} {} 255\n", p.w, p.h).into_bytes();
+    let px = p.px.as_chunks::<4>().0;
+    ppm.extend(px.iter().flat_map(|c| [c[0], c[1], c[2]]));
+    std::fs::write(to, ppm).unwrap();
+}
+
 #[test]
 fn write_the_pictures() {
     let Some(out) = std::env::var_os("OPEN_R63_SHOTS").map(PathBuf::from) else {
@@ -954,23 +961,31 @@ fn write_the_pictures() {
     if let Some(game) = std::env::var_os("RS3_GAME_DIR") {
         bench().view.set_pictures(Pictures::load(Path::new(&game)));
     }
-    let write = |name: String, p: Rgba| {
-        let mut ppm = format!("P6 {} {} 255\n", p.w, p.h).into_bytes();
-        ppm.extend(
-            p.px.as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|c| [c[0], c[1], c[2]]),
-        );
-        std::fs::write(out.join(name + ".ppm"), ppm).unwrap();
-    };
+    let write = |name: String, p: Rgba| write_ppm(&out.join(name + ".ppm"), &p);
     for (w, h) in [
         (1280, 720),
         (390, 844),
         (1920, 1080),
         (3440, 1440),
         (1280, 800),
+        (1916, 1007),
+        (3840, 2040),
     ] {
+        for (what, profiles, chosen) in [("home-long", 8, 6), ("home-longer", 12, 10)] {
+            let mut s = State::new(long_facts(profiles, chosen));
+            s.input = Input::Keys;
+            let p = shot(Screen::Home, &mut s, w, h);
+            write(format!("{what}-{w}x{h}"), p);
+            let mut d = page_states::Desk::new(long_facts(profiles, chosen), Input::Keys);
+            d.page(Screen::Mods);
+            d.click(ui::Area::List, chosen - 1);
+            let p = page_opened(&mut d, w, h);
+            write(format!("{what}-mods-{w}x{h}"), p);
+        }
+        // The rest only at the sizes of the design.
+        if [(1916, 1007), (3840, 2040)].contains(&(w, h)) {
+            continue;
+        }
         for name in HOME {
             write(
                 format!("{name}-{w}x{h}"),
@@ -1082,4 +1097,201 @@ fn the_brackets_of_a_name_stay_when_a_row_is_too_narrow() {
         }
     }
     assert!(same.is_empty(), "the same picture: {same:?}");
+}
+
+/// The windows that the layout is measured in: whole screens, a maximised window between a title
+/// bar and a task bar on three of them, and the one column.
+const WINDOWS: [(u32, u32); 10] = [
+    (1280, 720),
+    (1280, 800),
+    (1600, 900),
+    (1916, 1007),
+    (1920, 1080),
+    (2560, 1370),
+    (2560, 1440),
+    (3840, 2040),
+    (3840, 2160),
+    (390, 844),
+];
+
+/// With `OPEN_R63_FAULTS` set to a folder, a picture of each size with a fault is written there.
+/// What is wrong in a picture with the boxes of its texts and buttons: two in one place, or one
+/// that is cut where a list ends.
+fn faults(p: &Rgba) -> Vec<String> {
+    let out = faults_in(p);
+    if let (false, Some(to)) = (out.is_empty(), std::env::var_os("OPEN_R63_FAULTS")) {
+        write_ppm(&Path::new(&to).join(format!("{}x{}.ppm", p.w, p.h)), p);
+    }
+    out
+}
+
+fn faults_in(p: &Rgba) -> Vec<String> {
+    let px = p.px.as_chunks::<4>().0;
+    let w = p.w as usize;
+    let mut out = Vec::new();
+    let twice = |[r, g, b, _]: [u8; 4]| r <= 70 && g >= 185 && b <= 110;
+    // The boxes of two lines may share a row or two of pixels.
+    let mut found = (0..px.len() - 4 * w).filter(|i| {
+        twice(px[*i]) && i % w < w - 4 && (0..9).all(|n| twice(px[i + n % 3 * 2 + n / 3 * 2 * w]))
+    });
+    if let Some(i) = found.next() {
+        out.push(format!("two in one place at {},{}", i % w, i / w));
+    }
+    // The first and the last row of what scrolls are blue under the boxes.
+    let cut = |[r, g, b, _]: &[u8; 4]| *r <= 70 && *g >= 110 && *b >= 110 && g.abs_diff(*b) < 40;
+    for (y, row) in px.chunks(w).enumerate() {
+        if row.iter().filter(|c| cut(c)).count() > 8 {
+            let x = row.iter().position(cut).unwrap_or(0);
+            out.push(format!("cut at {x},{y}"));
+        }
+    }
+    out
+}
+
+/// What a player has after an import: long texts, many plans, a day for everything.
+fn long_facts(profiles: usize, chosen: usize) -> Facts {
+    let mut f = page_states::pack_facts();
+    while f.profiles.len() < profiles {
+        let mut p = f.profiles[f.profiles.len() - 5].clone();
+        p.name = format!("{} (pack)", p.name);
+        f.profiles.push(p);
+    }
+    f.profiles.truncate(profiles);
+    for (i, p) in f.profiles.iter_mut().enumerate() {
+        p.plans = 409;
+        p.last_played = Some(december(23));
+        if i > 0 {
+            p.what = "Community Edition base + Iron Wrath + Athena Sword + Supply Drops".into();
+        }
+    }
+    f.last_profile = Some(f.profiles[chosen].name.clone());
+    f
+}
+
+#[test]
+fn nothing_on_home_overlaps_or_is_cut() {
+    bench().view.app.global::<ui::Theme>().set_measure(true);
+    let mut bad = Vec::new();
+    for (w, h) in WINDOWS {
+        for profiles in [6, 8, 9, 12] {
+            for chosen in [0, profiles / 2, profiles - 2, profiles - 1] {
+                let mut s = State::new(long_facts(profiles, chosen));
+                s.input = Input::Keys;
+                let found = faults(&shot(Screen::Home, &mut s, w, h));
+                let what = format!("{profiles} profiles, {chosen} at {w}x{h}: ");
+                bad.extend(found.into_iter().map(|f| what.clone() + &f));
+            }
+        }
+        for name in HOME.into_iter().filter(|_| w < 1950) {
+            let found = faults(&shot(Screen::Home, &mut state(name), w, h));
+            bad.extend(found.into_iter().map(|f| format!("{name} at {w}x{h}: {f}")));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The facts beside the list are the same ones on every wide window.
+#[test]
+fn home_says_the_same_on_every_screen() {
+    bench().view.app.global::<ui::Theme>().set_measure(true);
+    for (w, h) in WINDOWS.into_iter().filter(|(w, h)| w > h) {
+        let p = shot(Screen::Home, &mut State::new(long_facts(9, 6)), w, h);
+        let boxes: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+        // Just right of where the texts begin, from the panel's top to its end.
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let art = (boxes[3] - 70.0 * u).min((w as f32 - 40.0 * u - boxes[4]) * 0.46);
+        let x = (boxes[4] + 20.0 * u + art + 26.0 * u + 4.0) as u32;
+        let is = |y: &u32| at(&p, x, *y)[1] >= 110;
+        let ys = (boxes[1] + 40.0 * u) as u32..(boxes[1] + boxes[3]) as u32 - 4;
+        let starts = ys.clone().filter(|y| is(y) && !is(&(y - 1))).count();
+        if let (true, Some(to)) = (starts != 7, std::env::var_os("OPEN_R63_FAULTS")) {
+            write_ppm(&Path::new(&to).join("facts.ppm"), &p);
+        }
+        // Its name, its author, four facts and a button.
+        assert_eq!(starts, 7, "at {w}x{h}");
+    }
+}
+
+#[test]
+fn nothing_on_the_other_pages_overlaps_or_is_cut() {
+    bench().view.app.global::<ui::Theme>().set_measure(true);
+    let mut bad = Vec::new();
+    for (w, h) in WINDOWS {
+        let mut look = |what: String, p: &Rgba| {
+            // What is longer than its panel here scrolls, and fades out at the panel's edge.
+            let longer = [
+                "setup-done-renamed",
+                "setup-short-space",
+                "setup-refresh-only",
+            ];
+            let fades = w < h || longer.contains(&what.as_str());
+            let found = faults(p).into_iter();
+            let found = found.filter(|f| !(fades && f.starts_with("cut")));
+            bad.extend(found.map(|f| format!("{what} at {w}x{h}: {f}")));
+        };
+        // Every state in the sizes that differ in shape; the larger ones differ in rounding only.
+        let all = w < 1950 && (w, h) != (1600, 900);
+        let some = [
+            "import-preview",
+            "import-pack-newer",
+            "settings-controls",
+            "settings-launcher",
+            "news-newer",
+            "setup-checking",
+            "setup-changed-files",
+            "setup-pack",
+        ];
+        let wanted = |name: &&str| all || some.contains(name);
+        for name in pages().filter(wanted) {
+            look(name.into(), &page_shot(name, w, h));
+        }
+        for profiles in [8, 12] {
+            for chosen in [0, profiles - 2, profiles - 1, profiles] {
+                let mut f = long_facts(profiles, 1);
+                f.removed = page_states::removed(&["Merc2", "Athena Sword"]);
+                let mut d = page_states::Desk::new(f, Input::Keys);
+                d.page(Screen::Mods);
+                d.click(ui::Area::List, chosen);
+                look(
+                    format!("mods, {chosen} of {profiles}"),
+                    &page_opened(&mut d, w, h),
+                );
+            }
+        }
+        for name in SETUP.into_iter().filter(wanted) {
+            look(name.into(), &setup_shot(name, Input::Pad, w, h));
+        }
+        for name in WRITING.into_iter().filter(|_| all) {
+            look(name.into(), &shot(Screen::Mods, &mut state(name), w, h));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The wheel goes through a long list to its end, and the list shows whole rows wherever it stops.
+#[test]
+fn the_wheel_moves_a_long_list_by_whole_rows() {
+    use slint::LogicalPosition;
+    use slint::platform::WindowEvent;
+    let b = bench();
+    b.view.app.global::<ui::Theme>().set_measure(true);
+    let mut s = State::new(long_facts(12, 0));
+    s.input = Input::Mouse;
+    let first = shot(Screen::Home, &mut s, 1280, 720);
+    let mut seen = vec![first.px];
+    for _ in 0..12 {
+        b.window.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(200.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -30.0,
+        });
+        CLOCK.set(CLOCK.get() + 1000);
+        let p = shot(Screen::Home, &mut s, 1280, 720);
+        assert_eq!(faults(&p), [""; 0]);
+        if !seen.contains(&p.px) {
+            seen.push(p.px);
+        }
+    }
+    // Eight of the twelve rows are seen at a time.
+    assert_eq!(seen.len(), 5);
 }

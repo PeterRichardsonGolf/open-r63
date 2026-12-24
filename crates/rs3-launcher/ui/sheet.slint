@@ -2,10 +2,10 @@
 // heading, texts, a table and buttons.
 
 import {
-    Area, ButtonFlow, CapsItem, FocusFrame, HelpBox, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tabs, Tag,
+    Area, ButtonFlow, CapsItem, Fades, FocusFrame, HelpBox, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tabs, Tag,
 } from "components.slint";
 import { Focus } from "home.slint";
-import { Caps, Line, Para, Theme } from "theme.slint";
+import { Caps, Ends, Line, Para, Theme } from "theme.slint";
 
 export enum Mark { none, tick, warn }
 export struct Column { title: string, width: float, left: bool }
@@ -191,10 +191,10 @@ export component Sheet inherits Panel {
         list.content-y = -clamp(to, 0px, root.beyond);
     }
     function show(top: length, high: length) {
-        if (top - list.absolute-position.y < 0px) {
-            root.scroll-to(root.scrolled + top - list.absolute-position.y - Theme.px(8));
-        } else if (top + high > list.absolute-position.y + list.height) {
-            root.scroll-to(root.scrolled + top + high - list.absolute-position.y - list.height + Theme.px(8));
+        if (top - list.absolute-position.y < Theme.px(18)) {
+            root.scroll-to(root.scrolled + top - list.absolute-position.y - Theme.px(18));
+        } else if (top + high + Theme.px(18) > list.absolute-position.y + list.height) {
+            root.scroll-to(root.scrolled + top + high - list.absolute-position.y - list.height + Theme.px(18));
         }
         root.reveal(top, high);
     }
@@ -220,6 +220,7 @@ export component Sheet inherits Panel {
         }
     }
 
+    if root.beyond >= Theme.px(4): Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
     list := Flickable {
         x: 0;
         y: root.strip-height;
@@ -330,7 +331,7 @@ export component Sheet inherits Panel {
                 spacing: Theme.px(7);
                 for pair in root.view.pairs: HorizontalLayout {
                     VerticalLayout {
-                        width: Theme.px(130);
+                        width: Theme.px(144);
                         alignment: start;
                         HorizontalLayout {
                             alignment: start;
@@ -371,6 +372,7 @@ export component Sheet inherits Panel {
             }
         }
     }
+    Fades { x: list.x + Theme.line(1); y: list.y; width: list.width - 2 * Theme.line(1); height: list.height; at: root.scrolled; beyond: root.beyond; }
     flow := ButtonFlow {
         visible: root.has-buttons;
         x: root.pad;
@@ -433,8 +435,9 @@ export component PageFrame inherits Rectangle {
 
     Caps {
         x: root.width - root.m / 40 * 14 * root.s / (Theme.k / Theme.sf) - self.width;
-        y: 25px * root.s - self.height / 2;
+        y: Theme.snap(25px * root.s - self.height / 2);
         width: self.preferred-width;
+        height: self.preferred-height;
         text: root.title;
         size: 52;
         shadow: root.shadow;

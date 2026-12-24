@@ -28,6 +28,9 @@ export global Theme {
     in property <bool> stacked;
     /// The bundled font for all text: Setup, before the game's own is known to be there.
     in property <bool> plain;
+    /// For the tests: the box of every text and button is drawn over it, so that two in one place
+    /// look different from one.
+    in property <bool> measure;
 
     out property <color> cyan: #81D1EF;
     out property <color> white: #F0F3F6;
@@ -71,6 +74,17 @@ export global Theme {
     }
 }
 
+/// For the tests, see `Theme.measure`.
+export component Box inherits Rectangle {
+    background: #00FF0080;
+}
+
+/// For the tests: the first and the last row of pixels of what scrolls, under it.
+export component Ends inherits Rectangle {
+    if Theme.measure: Rectangle { y: 0; height: 1phx; background: #0000FF; }
+    if Theme.measure: Rectangle { y: parent.height - 1phx; height: 1phx; background: #0000FF; }
+}
+
 /// Running text on one line, its capitals in the middle of the box.
 export component Line inherits Text {
     in property <float> size: 18;
@@ -79,6 +93,7 @@ export component Line inherits Text {
     vertical-alignment: center;
     overflow: elide;
     wrap: no-wrap;
+    if Theme.measure && root.text != "": Box { }
 }
 
 /// Running text over several lines, `pitch` from one to the next.
@@ -91,6 +106,7 @@ export component Para inherits Text {
     color: Theme.white;
     wrap: word-wrap;
     overflow: elide;
+    if Theme.measure && root.text != "": Box { }
 }
 
 /// A caption: in the game's own font when it can be read, else in the bundled one.
@@ -99,6 +115,8 @@ export component Caps inherits Rectangle {
     in property <float> size: 16;
     in property <color> colour: Theme.white;
     in property <bool> shadow;
+    /// It is in a box of its own, which is measured.
+    in property <bool> inside;
     property <image> picture: Native.caps(root.text, root.size, Theme.k, Native.serial);
     property <bool> drawn: root.picture.width > 0 && !Theme.plain;
     property <int> edge: (9 * Theme.k).round();
@@ -138,4 +156,5 @@ export component Caps inherits Rectangle {
         vertical-alignment: center;
         accessible-role: AccessibleRole.none;
     }
+    if Theme.measure && !root.inside && root.text != "": Box { }
 }

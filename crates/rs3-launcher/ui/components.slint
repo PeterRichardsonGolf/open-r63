@@ -1,4 +1,4 @@
-import { Caps, Line, Native, Para, Theme } from "theme.slint";
+import { Box, Caps, Ends, Line, Native, Para, Theme } from "theme.slint";
 
 /// The parts of a screen that can have the focus.
 export enum Area { list, add, preview, play, quit, dialog, field, clear, key, table, less, more,
@@ -206,7 +206,8 @@ export component Button inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { root.clicked(); }
 
-    background: !root.enabled ? #0E121CAA
+    // What is under it is measured too.
+    background: Theme.measure ? transparent : !root.enabled ? #0E121CAA
         : root.primary ? @linear-gradient(180deg, #44607EF5 0%, #283A52F5 100%)
         : #0E1420D2;
     FocusFrame {
@@ -222,12 +223,14 @@ export component Button inherits Rectangle {
         text: root.text;
         size: root.size;
         colour: !root.enabled ? #96A0B0 : root.lit && !root.primary ? Theme.cyan : Theme.white;
+        inside: true;
         accessible-role: AccessibleRole.none;
     }
     hit := Hit {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+    if Theme.measure: Box { }
 }
 
 /// Up to three buttons, side by side while they fit, then in a new row. They stand on the bottom
@@ -544,6 +547,104 @@ export component ProfileRow inherits Rectangle {
     }
 }
 
+/// How far something is scrolled, at its right edge. Not there when all of it is seen.
+export component ScrollMark inherits Rectangle {
+    in property <length> at;
+    in property <length> beyond;
+    property <length> way: root.height - 2 * Theme.px(6);
+    width: Theme.px(3);
+    if root.beyond >= Theme.px(4): Rectangle {
+        height: max(Theme.px(24), root.way * (root.height / (root.height + root.beyond)));
+        y: Theme.px(6) + (root.way - self.height) * clamp(root.at / root.beyond, 0, 1);
+        background: Theme.rule;
+    }
+}
+
+/// Over a text that scrolls: where there is more of it, it fades out, so that no line is cut.
+export component Fades inherits Rectangle {
+    in property <length> at;
+    in property <length> beyond;
+    if root.at >= Theme.px(4) && !Theme.measure: Rectangle {
+        y: 0;
+        height: Theme.px(14);
+        background: @linear-gradient(180deg, #0A0E18 0%, #0A0E1800 100%);
+    }
+    if root.beyond - root.at >= Theme.px(4) && !Theme.measure: Rectangle {
+        y: root.height - self.height;
+        height: Theme.px(14);
+        background: @linear-gradient(180deg, #0A0E1800 0%, #0A0E18 100%);
+    }
+    ScrollMark { x: root.width - Theme.px(6); at: root.at; beyond: root.beyond; }
+}
+
+/// A list that shows whole rows only, however far it is scrolled: `first` is the row at its top.
+/// One of the rows may be higher than the others, and one or two other parts can follow the rows;
+/// they count as rows. What is in it stands at `y-of` and is seen when it `fits`.
+export component WholeRows inherits Flickable {
+    in property <int> n;
+    in property <length> row-h;
+    in property <int> open: -1;
+    in property <length> open-more;
+    in property <length> tail1;
+    in property <length> tail2;
+    property <length> edge: Theme.px(8);
+    // The brackets of the last row need room too.
+    property <length> room: root.height - root.edge - Theme.px(4);
+    property <int> items: root.n + (root.tail1 > 0 ? 1 : 0) + (root.tail2 > 0 ? 1 : 0);
+    /// The height of all of it, without its margins.
+    out property <length> total: root.top(root.items);
+    out property <int> last: root.from(root.total - root.room);
+    out property <int> first: clamp((-root.content-y / root.row-h).round(), 0, root.last);
+    content-height: root.height + root.last * root.row-h;
+
+    pure function top(i: int) -> length {
+        return min(i, root.n) * root.row-h + (root.open >= 0 && i > root.open ? root.open-more : 0px)
+            + (i > root.n ? (root.tail1 > 0 ? root.tail1 : root.tail2) : 0px)
+            + (i > root.n + 1 ? root.tail2 : 0px);
+    }
+    /// The first row that begins at `y` or below.
+    pure function from(y: length) -> int {
+        if (y <= 0px) {
+            return 0;
+        }
+        if ((y / root.row-h - 0.001).ceil() <= (root.open >= 0 ? min(root.open, root.n) : root.n)) {
+            return (y / root.row-h - 0.001).ceil();
+        }
+        if (root.open >= 0 && max(root.open + 1, ((y - root.open-more) / root.row-h - 0.001).ceil()) <= root.n) {
+            return max(root.open + 1, ((y - root.open-more) / root.row-h - 0.001).ceil());
+        }
+        return max(0, root.items - 1);
+    }
+    pure public function y-of(i: int) -> length {
+        return root.edge + root.top(i) - root.top(root.first) - root.content-y;
+    }
+    pure public function fits(i: int) -> bool {
+        return i == root.first || (i > root.first && root.top(i + 1) - root.top(root.first) <= root.room);
+    }
+    /// Is there room under all of it for something this high?
+    pure public function has-room(high: length) -> bool {
+        return root.last == 0 && root.total + high <= root.room;
+    }
+    /// Brings a row into view, with the ones beside it.
+    public function show(i: int) {
+        root.go(min(max(i, 0), max(
+            min(root.first, max(0, i - 1)),
+            root.from(root.top(i < root.n ? min(root.n, i + 2) : i + 1) - root.room))));
+    }
+    function go(i: int) {
+        root.content-y = -clamp(i, 0, root.last) * root.row-h;
+    }
+
+    @children
+    ScrollMark {
+        x: root.width - Theme.px(6);
+        y: -root.content-y;
+        height: root.height;
+        at: root.first * root.row-h;
+        beyond: root.last * root.row-h;
+    }
+}
+
 export component KeyCap inherits Rectangle {
     in property <Key> key;
     property <bool> cap: root.key.kind == KeyKind.cap;
@@ -775,7 +876,7 @@ export component Veil inherits Rectangle {
     Rectangle {
         y: 0;
         height: root.height - Theme.px(44);
-        background: #04060C96;
+        background: Theme.measure ? #000000 : #04060C96;
     }
     Rectangle {
         x: Theme.px(2);

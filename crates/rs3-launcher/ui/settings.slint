@@ -1,9 +1,9 @@
 // The settings: their sections, the settings of one, and what the focused one is for.
 
-import { Area, Button, FocusFrame, Hit, Logic, Panel, PathText, TickBox } from "components.slint";
+import { Area, Button, FocusFrame, Hit, Logic, Panel, PathText, ScrollMark, TickBox } from "components.slint";
 import { Focus } from "home.slint";
 import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
-import { Caps, Line, Para, Theme } from "theme.slint";
+import { Caps, Ends, Line, Para, Theme } from "theme.slint";
 
 export enum SettingKind { choice, number, check }
 export struct SettingRow {
@@ -236,6 +236,7 @@ component Rows inherits Panel {
     }
     property <int> section: root.view.section;
     changed section => { list.content-y = 0px; }
+    Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
     list := Flickable {
         x: 0;
         y: root.strip-height;
@@ -251,6 +252,9 @@ component Rows inherits Panel {
             for row[i] in root.view.rows: Setting {
                 entry: row;
                 index: i;
+                // Whole rows only.
+                visible: rows.y + self.y + list.content-y >= 0px
+                    && rows.y + self.y + self.height + list.content-y <= list.height;
                 narrow: root.width < Theme.px(480);
                 focused: root.focus-on.shown && root.focus-on.area == Area.table && i == root.focus-on.index;
                 reveal(t, h) => { root.show(t, h); }
@@ -301,6 +305,7 @@ component Rows inherits Panel {
             }
         }
     }
+    ScrollMark { x: root.width - Theme.px(6); y: list.y; height: list.height; at: -list.content-y; beyond: list.content-height - list.height; }
     if root.has-strip: strip := Rectangle {
         property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.add;
         x: Theme.line(1);

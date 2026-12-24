@@ -1,9 +1,9 @@
 // Setup: the steps at the left, the step that is on in the big panel. In the one-column layout
 // they stand one under the other and the page scrolls.
 
-import { Area, ButtonFlow, CapsItem, FocusFrame, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tag } from "components.slint";
+import { Area, ButtonFlow, CapsItem, Fades, FocusFrame, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tag } from "components.slint";
 import { Focus } from "home.slint";
-import { Caps, Line, Native, Para, Theme } from "theme.slint";
+import { Caps, Ends, Line, Native, Para, Theme } from "theme.slint";
 
 export struct Step { name: string, now: bool, past: bool, tick: bool, warning: string, note: string }
 export struct SetupRow {
@@ -392,7 +392,7 @@ component Choice inherits Rectangle {
     in property <bool> focused;
     in property <bool> folder;
     callback reveal(top: length, high: length);
-    height: root.folder ? Theme.px(32) : words.preferred-height + 2 * Theme.px(8);
+    height: root.folder ? Theme.px(Theme.stacked ? 32 : 28) : words.preferred-height + 2 * Theme.px(8);
     accessible-role: AccessibleRole.list-item;
     accessible-label: root.entry.name + " " + root.entry.detail + " " + root.entry.right;
     accessible-item-selected: root.entry.selected;
@@ -431,17 +431,22 @@ component Choice inherits Rectangle {
         width: root.width - 2 * Theme.px(14);
         height: self.preferred-height;
         spacing: Theme.px(1);
-        Line {
-            height: Theme.px(23);
-            text: root.entry.name;
-            size: 17;
-            font-weight: 700;
-            color: root.ink;
+        HorizontalLayout {
+            // Its state stands at the right.
+            padding-right: Theme.stacked ? 0px : state.preferred-width + Theme.px(12);
+            Line {
+                height: Theme.px(23);
+                text: root.entry.name;
+                size: 17;
+                font-weight: 700;
+                color: root.ink;
+            }
         }
         if Theme.stacked: State { entry: root.entry; }
         PathText { text: root.entry.detail; }
     }
-    if !Theme.stacked && !root.folder: State {
+    state := State {
+        visible: !Theme.stacked && !root.folder;
         x: root.width - self.width - Theme.px(14);
         y: Theme.px(8);
         width: self.preferred-width;
@@ -747,10 +752,10 @@ export component SetupPage inherits Rectangle {
 
     // Brings a part into view; `top` is where it is in the window.
     function reveal(top: length, high: length) {
-        if (top - Theme.px(10) < flick.absolute-position.y) {
-            flick.content-y = min(0px, flick.content-y + flick.absolute-position.y - top + Theme.px(10));
-        } else if (top + high + Theme.px(10) > flick.absolute-position.y + flick.height) {
-            flick.content-y -= top + high + Theme.px(10) - flick.absolute-position.y - flick.height;
+        if (top - Theme.px(18) < flick.absolute-position.y) {
+            flick.content-y = min(0px, flick.content-y + flick.absolute-position.y - top + Theme.px(18));
+        } else if (top + high + Theme.px(18) > flick.absolute-position.y + flick.height) {
+            flick.content-y -= top + high + Theme.px(18) - flick.absolute-position.y - flick.height;
         }
     }
 
@@ -765,15 +770,17 @@ export component SetupPage inherits Rectangle {
     }
     if !root.view.done: Caps {
         x: root.width - self.width - Theme.px(Theme.stacked ? 12 : 20);
-        y: Theme.px(36) - self.height / 2;
+        y: Theme.snap(Theme.px(36) - self.height / 2);
         width: self.preferred-width;
+        height: self.preferred-height;
         text: @tr("SETUP");
         size: Theme.stacked ? 36 : 44;
     }
     if root.view.done: Caps {
         x: root.m;
-        y: Theme.px(Theme.stacked ? 112 : 40) - self.height / 2;
+        y: Theme.snap(Theme.px(Theme.stacked ? 112 : 40) - self.height / 2);
         width: self.preferred-width;
+        height: self.preferred-height;
         text: @tr("SETUP COMPLETE");
         size: 26;
         shadow: true;
@@ -818,6 +825,7 @@ export component SetupPage inherits Rectangle {
         title: root.view.title;
         notch: true;
     }
+    if !Theme.stacked: Ends { x: flick.x; y: flick.y; width: flick.width; height: flick.height; }
     flick := Flickable {
         x: root.main-x;
         y: Theme.stacked ? (root.view.done ? Theme.px(134) : Theme.px(84)) : panel.y + panel.strip-height;
@@ -888,6 +896,8 @@ export component SetupPage inherits Rectangle {
             lines: root.view.files;
         }
     }
+
+    if !Theme.stacked: Fades { x: flick.x + Theme.line(1); y: flick.y; width: flick.width - 2 * Theme.line(1); height: flick.height; at: root.scrolled; beyond: root.beyond; }
 
     foot := Buttons {
         x: root.main-x + (Theme.stacked ? 0px : root.pad);

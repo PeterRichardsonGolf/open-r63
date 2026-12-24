@@ -1,9 +1,9 @@
 // The mod profiles, and beside them the selected one, the removed ones or an import.
 
-import { Area, Button, FocusFrame, Hit, Logic, Panel, ProfileRow, Row } from "components.slint";
+import { Area, Button, FocusFrame, Hit, Logic, Panel, ProfileRow, Row, WholeRows } from "components.slint";
 import { Focus } from "home.slint";
 import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
-import { Line, Para, Theme } from "theme.slint";
+import { Ends, Line, Para, Theme } from "theme.slint";
 
 export struct ModsView {
     rows: [Row],
@@ -26,34 +26,31 @@ component List inherits Panel {
     accessible-role: AccessibleRole.list;
     property <int> n: root.view.rows.length;
     property <length> row-h: Theme.px(46);
-    property <length> rows-end: Theme.px(8) + (root.n > 0 ? root.n * root.row-h : Theme.px(40));
+    property <length> none-h: root.n > 0 ? 0px : Theme.px(40);
     property <length> gone-h: root.view.removed != "" ? Theme.px(52) : 0px;
     property <length> foot-h: Theme.px(64);
-    out property <length> wanted: root.strip-height + root.rows-end + root.gone-h + Theme.px(8) + root.foot-h;
+    out property <length> wanted: root.strip-height + Theme.px(8) + rows.total + Theme.px(8) + root.foot-h;
     property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.list;
-    /// The selected row, in the list.
-    property <length> sel-top: root.view.selected < 0 ? 0px : root.view.selected < root.n
-        ? Theme.px(8) + root.view.selected * root.row-h : root.rows-end + Theme.px(12);
+    property <int> selected: root.view.selected;
     function show() {
-        if (root.sel-top < -rows.content-y) {
-            rows.content-y = -max(0px, root.sel-top - Theme.px(8));
-        } else if (root.sel-top + root.row-h > rows.height - rows.content-y) {
-            rows.content-y = rows.height - root.sel-top - root.row-h;
-        }
+        rows.show(max(0, root.selected));
         if (root.focused) {
-            root.reveal(rows.absolute-position.y + rows.content-y + root.sel-top, root.row-h);
+            root.reveal(rows.absolute-position.y + rows.content-y + rows.y-of(max(0, root.selected)), root.row-h);
         }
     }
-    changed sel-top => { root.show(); }
+    changed selected => { root.show(); }
     changed focused => { root.show(); }
     changed height => { root.show(); }
 
-    rows := Flickable {
+    Ends { x: rows.x; y: rows.y; width: rows.width; height: rows.height; }
+    rows := WholeRows {
         x: 0;
         y: root.strip-height;
         width: root.width;
         height: root.height - root.strip-height - root.foot-h;
-        content-height: max(self.height, root.rows-end + root.gone-h);
+        n: root.n;
+        row-h: root.row-h;
+        tail1: root.none-h + root.gone-h;
         if root.n == 0: Line {
             x: Theme.px(20);
             y: Theme.px(8);
@@ -64,7 +61,8 @@ component List inherits Panel {
         }
         for row[i] in root.view.rows: ProfileRow {
             x: Theme.px(8);
-            y: Theme.px(8) + i * root.row-h + Theme.px(3);
+            y: rows.y-of(i) + Theme.px(3);
+            visible: rows.fits(i);
             width: root.width - 2 * Theme.px(8);
             height: root.row-h - 2 * Theme.px(3);
             entry: row;
@@ -72,18 +70,20 @@ component List inherits Panel {
             focused: root.focused && self.selected;
             clicked => { Logic.click(Area.list, i); }
         }
-        if root.view.removed != "": Rectangle {
+        property <bool> tail: root.view.removed != "" && self.fits(root.n);
+        property <length> tail-y: self.y-of(root.n) + root.none-h;
+        if rows.tail: Rectangle {
             x: Theme.px(14);
-            y: root.rows-end + Theme.px(6);
+            y: rows.tail-y + Theme.px(6);
             width: root.width - 2 * Theme.px(14);
             height: 1phx;
             background: Theme.rule;
         }
-        if root.view.removed != "": gone := Rectangle {
+        if rows.tail: gone := Rectangle {
             property <bool> chosen: root.view.selected == root.n;
             property <bool> focused: root.focused && self.chosen;
             x: Theme.px(8);
-            y: root.rows-end + Theme.px(12) + Theme.px(3);
+            y: rows.tail-y + Theme.px(12) + Theme.px(3);
             width: root.width - 2 * Theme.px(8);
             height: Theme.px(40) - 2 * Theme.px(3);
             accessible-role: AccessibleRole.list-item;

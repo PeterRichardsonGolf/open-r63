@@ -1,7 +1,8 @@
 import {
     Area, Button, ButtonFlow, CapsItem, HelpBox, Hit, Icon, Logic, NoticeStrip, Pair, Panel, ProfileRow, Ready, Row, Tabs, Tag,
+    WholeRows,
 } from "components.slint";
-import { Caps, Line, Native, Para, Theme } from "theme.slint";
+import { Caps, Ends, Line, Native, Para, Theme } from "theme.slint";
 
 export struct Layer { name: string, files: string }
 export struct Preview {
@@ -46,65 +47,58 @@ component ProfileList inherits Panel {
     in property <HomeView> view;
     in property <Focus> focus-on;
     property <bool> only-vanilla: root.view.rows.length <= 1;
-    property <length> row-h: Theme.stacked ? Theme.px(50) : Theme.px(46);
-    property <length> open-more: Theme.stacked ? Theme.px(118) + Theme.px(21) - self.row-h : 0px;
-    property <length> top: Theme.px(8) + (root.view.notice != "" ? Theme.px(40) : 0px);
-    property <length> rows-end: root.top + root.view.rows.length * root.row-h + root.open-more;
+    property <length> notice-h: root.view.notice != "" ? Theme.px(40) : 0px;
     property <bool> actions: Theme.stacked && root.view.preview.status != "";
     /// The height that shows everything.
-    out property <length> wanted: root.strip-height + root.rows-end + Theme.px(8)
-        + (root.only-vanilla ? add.y + add.height + Theme.px(8) - root.rows-end
-        : root.actions ? flow.wanted + 2 * Theme.px(12) : 0px);
+    out property <length> wanted: root.strip-height + root.notice-h + list.total + 2 * Theme.px(8);
     title: @tr("PROFILES");
     accessible-role: AccessibleRole.list;
 
-    property <length> sel-top: root.top + root.view.selected * root.row-h;
-    /// What of the list has the focus: the row, the button below the rows or one of the preview's.
-    /// -1 when it is elsewhere.
-    property <int> focus-key: root.focus-on.area == Area.list ? 0 : root.focus-on.area == Area.add ? 1
-        : root.focus-on.area == Area.preview && root.actions ? 2 + root.focus-on.index : -1;
-    /// The part to bring into view: that, else the selected row.
-    property <length> want-top: root.focus-key == 1 ? add.y - Theme.px(8)
-        : root.focus-key > 1 ? flow.y + flow.focus-y - Theme.px(8) : root.sel-top - root.top;
-    property <length> want-end: root.focus-key == 1 ? add.y + add.height + Theme.px(8)
-        : root.focus-key > 1 ? flow.y + flow.focus-y + Theme.px(38) + Theme.px(8)
-        : root.sel-top + root.row-h + root.open-more + Theme.px(8);
+    /// What of the list has the focus: the selected row, the button below the rows or the ones of
+    /// the preview. -1 when it is elsewhere.
+    property <int> focus-at: root.focus-on.area == Area.list ? root.view.selected
+        : root.focus-on.area == Area.add ? list.n
+        : root.focus-on.area == Area.preview && root.actions ? list.n + (root.only-vanilla ? 1 : 0) : -1;
+    property <int> selected: root.view.selected;
     function reveal() {
-        if (root.want-top < -list.content-y) {
-            list.content-y = -root.want-top;
-        } else if (root.want-end > list.height - list.content-y) {
-            list.content-y = list.height - root.want-end;
-        }
+        list.show(root.focus-at >= 0 ? root.focus-at : root.view.selected);
     }
-    changed sel-top => { root.reveal(); }
+    changed selected => { root.reveal(); }
     changed height => { root.reveal(); }
     // When the focus leaves the list, the list stays where it is.
-    changed focus-key => {
-        if (root.focus-key >= 0) {
+    changed focus-at => {
+        if (root.focus-at >= 0) {
             root.reveal();
         }
     }
 
-    list := Flickable {
+    if root.view.notice != "": NoticeStrip {
+        x: Theme.px(8);
+        y: root.strip-height + Theme.px(8) + Theme.px(2);
+        width: root.width - 2 * Theme.px(8);
+        text: root.view.notice;
+        amber: root.view.notice-amber;
+    }
+    Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
+    list := WholeRows {
         x: 0;
-        y: root.strip-height;
+        y: root.strip-height + root.notice-h;
         width: root.width;
-        height: root.height - root.strip-height - Theme.line(1);
-        content-height: max(self.height, Theme.stacked || root.only-vanilla ? root.wanted - root.strip-height - Theme.line(1)
-            : root.rows-end + Theme.px(44));
+        height: root.height - self.y - Theme.line(1);
+        n: root.view.rows.length;
+        row-h: Theme.stacked ? Theme.px(50) : Theme.px(46);
+        open: root.view.selected;
+        open-more: Theme.stacked ? Theme.px(118) + Theme.px(21) - self.row-h : 0px;
+        tail1: root.only-vanilla ? Theme.px(21) + empty.height + Theme.px(15) + Theme.px(38) + Theme.px(8) : 0px;
+        tail2: root.actions ? Theme.px(12) + flow.wanted + Theme.px(8) : 0px;
+        property <length> foot-y: self.y-of(self.n);
 
-        if root.view.notice != "": NoticeStrip {
-            x: Theme.px(8);
-            y: Theme.px(8) + Theme.px(2);
-            width: root.width - 2 * Theme.px(8);
-            text: root.view.notice;
-            amber: root.view.notice-amber;
-        }
         for row[i] in root.view.rows: ProfileRow {
             x: Theme.px(8);
-            y: root.top + i * root.row-h + (i > root.view.selected ? root.open-more : 0px) + Theme.px(3);
+            y: list.y-of(i) + Theme.px(3);
+            visible: list.fits(i);
             width: root.width - 2 * Theme.px(8);
-            height: root.row-h + (self.selected ? root.open-more : 0px) - 2 * Theme.px(3);
+            height: list.row-h + (self.selected ? list.open-more : 0px) - 2 * Theme.px(3);
             entry: row;
             selected: i == root.view.selected;
             open: self.selected && Theme.stacked;
@@ -112,16 +106,17 @@ component ProfileList inherits Panel {
             off: root.view.off;
             clicked => { Logic.click(Area.list, i); }
         }
-        if !Theme.stacked || root.only-vanilla: Rectangle {
+        property <bool> hint: !Theme.stacked && !root.only-vanilla && self.has-room(Theme.px(38));
+        if list.hint || (root.only-vanilla && list.fits(list.n)): Rectangle {
             x: Theme.px(14);
-            y: root.rows-end + Theme.px(6);
+            y: list.foot-y + Theme.px(6);
             width: root.width - 2 * Theme.px(14);
             height: 1phx;
             background: Theme.rule;
         }
-        if !Theme.stacked && !root.only-vanilla: Line {
+        if list.hint: Line {
             x: Theme.px(20);
-            y: root.rows-end + Theme.px(28) - self.height / 2;
+            y: list.foot-y + Theme.px(28) - self.height / 2;
             width: root.width - 2 * Theme.px(20);
             height: Theme.px(22);
             text: @tr("Add a mod profile: import a pack in Mods");
@@ -129,9 +124,9 @@ component ProfileList inherits Panel {
             color: Theme.muted;
         }
         empty := Para {
-            visible: root.only-vanilla;
+            visible: root.only-vanilla && list.fits(list.n);
             x: Theme.px(20);
-            y: root.rows-end + Theme.px(32) - Theme.px(11);
+            y: list.foot-y + Theme.px(32) - Theme.px(11);
             width: root.width - 2 * Theme.px(20);
             height: self.preferred-height;
             text: @tr("No mod profiles yet. Import a mod pack folder, or let Setup make profiles from mods in your Steam folder.");
@@ -140,7 +135,7 @@ component ProfileList inherits Panel {
             color: Theme.label;
         }
         add := Button {
-            visible: root.only-vanilla;
+            visible: empty.visible;
             x: Theme.px(20);
             y: empty.y + empty.height + Theme.px(15);
             width: self.wanted;
@@ -150,13 +145,70 @@ component ProfileList inherits Panel {
             clicked => { Logic.click(Area.add, 0); }
         }
         flow := ButtonFlow {
-            visible: root.actions;
+            property <int> at: list.n + (root.only-vanilla ? 1 : 0);
+            visible: root.actions && list.fits(self.at);
             x: Theme.px(20);
-            y: (root.only-vanilla ? add.y + add.height : root.rows-end) + Theme.px(12);
+            y: list.y-of(self.at) + Theme.px(12);
             width: root.width - 2 * Theme.px(20);
             height: self.wanted;
             labels: root.actions ? root.view.preview.buttons : [];
             focus-at: root.focus-on.shown && root.focus-on.area == Area.preview ? root.focus-on.index : -1;
+        }
+    }
+}
+
+/// The words of a profile beside the list.
+component Words inherits VerticalLayout {
+    in property <Preview> view;
+    in property <length> text-w;
+    /// Closer together.
+    in property <bool> tight;
+    /// Where the last of them has to end. What does not fit whole is left out, from the end.
+    in property <length> room;
+    in property <float> name-size;
+    Para {
+        text: root.view.name;
+        size: root.name-size;
+        pitch: 36;
+        font-weight: 700;
+        max-lines: 2;
+        wrap: word-wrap;
+    }
+    if root.view.status != "": HorizontalLayout {
+        height: Theme.px(36);
+        padding-top: Theme.px(6);
+        padding-bottom: Theme.px(6);
+        alignment: start;
+        Tag { text: root.view.status; }
+    }
+    if root.view.status == "": VerticalLayout {
+        height: Theme.px(36);
+        alignment: center;
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.px(14);
+            if root.view.author != "": Line { text: root.view.author; size: 17; }
+            Ready { reading: root.view.reading; }
+        }
+    }
+    for pair[i] in root.view.pairs: VerticalLayout {
+        // One that does not fit whole is left out.
+        visible: self.y + self.preferred-height <= root.room;
+        width: root.text-w;
+        padding-top: i == 0 ? Theme.px(6) : root.tight ? Theme.px(8) : root.view.dense ? Theme.px(10)
+            : root.view.status != "" ? Theme.px(12) : Theme.px(14);
+        Caps {
+            height: Theme.px(23);
+            width: self.preferred-width;
+            text: pair.key;
+            size: 16;
+            colour: Theme.muted;
+        }
+        Para {
+            width: root.text-w;
+            text: pair.value;
+            size: root.tight || root.view.dense ? 17 : 18;
+            pitch: root.tight || root.view.dense ? 22 : 23;
         }
     }
 }
@@ -190,57 +242,36 @@ component PreviewPanel inherits Panel {
         }
     }
 
-    words := VerticalLayout {
+    // A name that is a little too long for one line gets smaller letters.
+    whole := Line {
+        visible: false;
+        text: root.view.name;
+        size: 32;
+        font-weight: 700;
+    }
+    property <float> name-size: whole.preferred-width > root.dw * 0.98 && whole.preferred-width < root.dw * 1.2
+        ? 32 * 0.97 * (root.dw / whole.preferred-width) : 32;
+
+    // On every screen the same words are there: close together when they need it.
+    measure := Words {
+        visible: false;
+        width: root.dw;
+        height: self.preferred-height;
+        view: root.view;
+        text-w: root.text-w;
+        room: words.room;
+        name-size: root.name-size;
+    }
+    words := Words {
         x: root.dx;
         y: root.top - Theme.px(2);
         width: root.dw;
         height: self.preferred-height;
-        property <length> room: root.height - root.pad - buttons.wanted - Theme.px(6) - self.y;
-        Para {
-            text: root.view.name;
-            size: 32;
-            pitch: 36;
-            font-weight: 700;
-            max-lines: 2;
-            wrap: word-wrap;
-        }
-        if root.view.status != "": HorizontalLayout {
-            height: Theme.px(36);
-            padding-top: Theme.px(6);
-            padding-bottom: Theme.px(6);
-            alignment: start;
-            Tag { text: root.view.status; }
-        }
-        if root.view.status == "": VerticalLayout {
-            height: Theme.px(36);
-            alignment: center;
-            HorizontalLayout {
-                alignment: start;
-                spacing: Theme.px(14);
-                if root.view.author != "": Line { text: root.view.author; size: 17; }
-                Ready { reading: root.view.reading; }
-            }
-        }
-        for pair[i] in root.view.pairs: VerticalLayout {
-            // One that does not fit whole is left out.
-            visible: self.y + self.preferred-height - self.padding-top <= words.room;
-            width: root.text-w;
-            padding-top: i == 0 ? Theme.px(6) : root.view.dense ? Theme.px(10)
-                : root.view.status != "" ? Theme.px(12) : Theme.px(14);
-            Caps {
-                height: Theme.px(23);
-                width: self.preferred-width;
-                text: pair.key;
-                size: 16;
-                colour: Theme.muted;
-            }
-            Para {
-                width: root.text-w;
-                text: pair.value;
-                size: root.view.dense ? 17 : 18;
-                pitch: root.view.dense ? 22 : 23;
-            }
-        }
+        view: root.view;
+        text-w: root.text-w;
+        name-size: root.name-size;
+        tight: measure.preferred-height > self.room;
+        room: root.height - root.pad - buttons.wanted - Theme.px(6) - self.y;
     }
 
     buttons := ButtonFlow {
