@@ -5,7 +5,8 @@
 
 mod deadline;
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use guest_mem::{GuestMemory, Prot};
@@ -17,6 +18,12 @@ const CODE: u32 = 0x0040_0000;
 const DATA: u32 = 0x0041_0000;
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// One test at a time, and none of them for ever.
+fn lock() -> (deadline::Deadline, std::sync::MutexGuard<'static, ()>) {
+    let turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (deadline::Deadline::new(), turn)
+}
 
 fn machine(virtual_tsc: bool) -> Machine {
     let mut mem = GuestMemory::new_identity().unwrap();
@@ -42,7 +49,7 @@ fn two_reads(m: &mut Machine) -> (u64, u64) {
 
 #[test]
 fn guest_rdtsc_reads_the_virtual_clock() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(true);
     assert_eq!(m.native_tsc(), Some("virtual"));
     x86_jit::set_virtual_clock(Some(5_000_000));
@@ -53,7 +60,7 @@ fn guest_rdtsc_reads_the_virtual_clock() {
 
 #[test]
 fn rdtsc_is_real_without_the_option() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(false);
     assert_eq!(m.native_tsc(), Some("real"));
     x86_jit::set_virtual_clock(Some(5_000_000));
@@ -64,7 +71,7 @@ fn rdtsc_is_real_without_the_option() {
 
 #[test]
 fn virtual_tsc_is_on_before_the_first_resume() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(true);
     // No virtual clock yet (as during the game's start-up calibration): the guest still reads
     // the guest clock, never the raw TSC.
@@ -99,8 +106,7 @@ fn cpu_offers_cpuid_faulting() -> bool {
 /// does not inherit the first one's virtual clock.
 #[test]
 fn a_second_machine_after_the_first_starts_clean() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _d = deadline::Deadline::new();
+    let _g = lock();
     let vendor = std::arch::x86_64::__cpuid(0).ebx;
     let mut m = machine(true);
     assert_eq!(tsc_access(), libc::PR_TSC_SIGSEGV, "trapped while the machine lives");
@@ -128,27 +134,52 @@ fn a_second_machine_after_the_first_starts_clean() {
     assert_eq!(x86_jit::native::virtual_tsc_reads(), trapped, "no read trapped");
 }
 
+/// A thread that takes the virtual clock away and gives it back all the time, once it is let go.
+/// Dropping it ends the thread: that must happen before the machine, which holds the clock, goes.
+struct ClockChanger {
+    /// 0: wait, 1: change the clock, 2: end.
+    phase: Arc<AtomicU8>,
+    /// How often the clock was given and taken away so far.
+    changes: Arc<AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ClockChanger {
+    /// The thread waits. Started before the machine exists, its own counter is not trapped.
+    fn waiting() -> Self {
+        let (phase, changes) = (Arc::new(AtomicU8::new(0)), Arc::new(AtomicU64::new(0)));
+        let (p, c) = (phase.clone(), changes.clone());
+        let thread = std::thread::spawn(move || {
+            while p.load(SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            while p.load(SeqCst) == 1 {
+                x86_jit::set_virtual_clock(Some(1));
+                x86_jit::set_virtual_clock(None);
+                c.fetch_add(1, SeqCst);
+            }
+        });
+        Self { phase, changes, thread: Some(thread) }
+    }
+}
+
+impl Drop for ClockChanger {
+    fn drop(&mut self) {
+        self.phase.store(2, SeqCst);
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
 /// Another thread may take the virtual clock away, or give it back, while a trapped `rdtsc` is being
 /// answered. The answer comes from one of the two clocks; the handler never reads a trapped counter.
 #[test]
 fn a_clock_that_changes_during_a_trapped_read_is_harmless() {
-    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
     const READS: u32 = 300_000;
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _d = deadline::Deadline::new();
-    // 0: wait, 1: change the clock, 2: end. The thread starts before the machine exists, so its own
-    // counter is not trapped, and stops before the machine (which holds the clock) goes away.
-    static PHASE: AtomicU8 = AtomicU8::new(0);
-    let changer = std::thread::spawn(|| {
-        while PHASE.load(SeqCst) == 0 {
-            std::thread::yield_now();
-        }
-        while PHASE.load(SeqCst) == 1 {
-            x86_jit::set_virtual_clock(Some(1));
-            x86_jit::set_virtual_clock(None);
-        }
-    });
+    let _g = lock();
+    let waiting = ClockChanger::waiting();
     let mut m = machine(true);
+    // Declared after the machine, so dropped before it, also when something below panics.
+    let changer = waiting;
     let mut a = CodeAssembler::new(32).unwrap();
     let mut top = a.create_label();
     a.mov(ecx, READS).unwrap();
@@ -159,14 +190,18 @@ fn a_clock_that_changes_during_a_trapped_read_is_harmless() {
     a.mov(eax, 77).unwrap();
     a.ret().unwrap();
     m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
-    let before = x86_jit::native::virtual_tsc_reads();
-    PHASE.store(1, SeqCst);
-    let r = m.call(CODE, &[]);
-    PHASE.store(2, SeqCst);
-    changer.join().unwrap();
+    changer.phase.store(1, SeqCst);
+    // On a busy machine the other thread may not run during a call: call again until the clock
+    // did change often enough while the guest was reading it.
+    let mut during = 0;
+    while during < 10_000 {
+        let (reads, changes) = (x86_jit::native::virtual_tsc_reads(), changer.changes.load(SeqCst));
+        assert_eq!(m.call(CODE, &[]), Ok(77));
+        during += changer.changes.load(SeqCst) - changes;
+        assert_eq!(x86_jit::native::virtual_tsc_reads() - reads, u64::from(READS));
+    }
+    drop(changer);
     x86_jit::set_virtual_clock(None);
-    assert_eq!(r, Ok(77));
-    assert_eq!(x86_jit::native::virtual_tsc_reads() - before, u64::from(READS));
 }
 
 fn host_clocks(m: &mut Machine) -> Result<HostRet, ExecError> {
@@ -180,7 +215,7 @@ fn host_clocks(m: &mut Machine) -> Result<HostRet, ExecError> {
 
 #[test]
 fn host_clock_runs_with_tsc_faulting() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(true);
     let host = m.register_host("test.dll", "host_clocks", host_clocks);
     let mut a = CodeAssembler::new(32).unwrap();
@@ -220,7 +255,7 @@ fn with_win_api(virtual_tsc: bool) -> Machine {
 
 #[test]
 fn tick_count_reads_the_virtual_clock_natively() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = with_win_api(true);
     assert!(m.guest_stub("winmm.dll", "timeGetTime").is_some(), "the native clock stub");
     assert!(m.guest_stub("kernel32.dll", "GetTickCount").is_some());
@@ -261,7 +296,7 @@ fn tick_count_reads_the_virtual_clock_natively() {
 
 #[test]
 fn tick_count_runs_at_the_guest_clock_rate_in_play() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = with_win_api(false);
     let (a, t) = (time_get_time(&mut m), Instant::now());
     while t.elapsed() < std::time::Duration::from_millis(200) {
@@ -317,7 +352,7 @@ unsafe extern "C" fn count_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mu
 #[test]
 fn a_sampler_signal_never_lands_inside_the_rdtsc_trap() {
     use std::sync::atomic::Ordering::Relaxed;
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(true);
     HOST_FS.store(fs_base(), Relaxed);
     GUEST_TID.store(tid(), Relaxed);
@@ -360,7 +395,7 @@ fn a_sampler_signal_never_lands_inside_the_rdtsc_trap() {
 /// a host handler's frames (Rust's own is a few KiB).
 #[test]
 fn the_guest_thread_gets_a_roomy_signal_stack() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let _m = machine(false);
     // SAFETY: reads this thread's signal stack.
     let st = unsafe {
@@ -375,7 +410,7 @@ fn the_guest_thread_gets_a_roomy_signal_stack() {
 /// A machine made on one thread and run on another gets the roomy signal stack there too.
 #[test]
 fn a_machine_moved_to_another_thread_gets_the_roomy_signal_stack_there() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock();
     let mut m = machine(false);
     let mut a = CodeAssembler::new(32).unwrap();
     a.ret().unwrap();
