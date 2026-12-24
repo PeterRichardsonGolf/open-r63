@@ -502,6 +502,17 @@ impl Machine {
         Ok(m)
     }
 
+    /// Runs a small guest function on a new native machine, before any module is loaded: whether it
+    /// computes, keeps its thread block and gets its faults. Linux tries 32-bit code in
+    /// [`native::probe`] already and does nothing here.
+    pub fn native_self_test(&mut self) -> Result<(), native::NativeUnavailable> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::self_test(self);
+        }
+        Ok(())
+    }
+
     /// Sets the time-slice hook: every [`SLICE_EVERY`] hosted calls made while the outermost
     /// guest call runs (not from a guest callback a host function made), the hook runs before the
     /// hosted function. It lets a host that schedules cooperative guest threads give the others a

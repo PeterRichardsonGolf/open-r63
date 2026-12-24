@@ -19,7 +19,7 @@ pub enum ExecMode {
 /// Why native execution cannot run here. The launcher logs it and falls back to the JIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeUnavailable {
-    /// Not Linux on x86-64.
+    /// Neither Linux nor Windows, or not on x86-64.
     Platform,
     /// The kernel offers no 32-bit code segment (built without IA32 emulation, or booted with
     /// `ia32_emulation=false`).
@@ -30,16 +30,32 @@ pub enum NativeUnavailable {
     NoFsgsbase,
     /// Something already lives in the low 4 GiB, where guest memory must sit.
     LowMemoryTaken,
+    /// Windows on a processor that is neither Intel's nor AMD's.
+    Processor,
+    /// A rule Windows set for this process forbids what native mode does.
+    ProcessRule(&'static str),
+    /// The small guest function that runs first went wrong; the part of it that did.
+    SelfTest(&'static str),
+    /// The run has a virtual clock, which native mode cannot give the game on Windows yet.
+    VirtualClock,
 }
 
 impl fmt::Display for NativeUnavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Platform => "native execution unavailable on this platform (Linux x86-64 only)",
+            Self::Platform => "native execution unavailable on this platform (only Linux and Windows on x86-64)",
             Self::NoCompat32 => "the kernel offers no 32-bit code segment (IA32 emulation is off)",
             Self::LdtDenied => "modify_ldt is unavailable (kernel option or seccomp filter)",
             Self::NoFsgsbase => "the CPU or kernel lacks FSGSBASE",
             Self::LowMemoryTaken => "the low 4 GiB of the address space is already in use",
+            Self::Processor => "the processor is neither an Intel nor an AMD one",
+            Self::ProcessRule(rule) => {
+                return write!(f, "Windows set a rule for this program that forbids it: {rule}");
+            }
+            Self::SelfTest(part) => {
+                return write!(f, "a small 32-bit test failed at the start: {part}");
+            }
+            Self::VirtualClock => "a run with a virtual clock needs a time stamp counter of its own, which Windows does not have yet",
         })
     }
 }
@@ -117,7 +133,8 @@ pub fn perf_map_lines(module: &str, base: u32, size: u32, exports: &[(String, u3
 /// Checks, without side effects that outlive the call, whether guest code can run natively:
 /// FSGSBASE, `modify_ldt`, a free low 4 GiB, and a real far return into 32-bit code and back
 /// (run in a forked child, so a kernel without a 32-bit code segment costs a child, not us).
-/// On Windows only FSGSBASE so far.
+/// On Windows the processor, FSGSBASE and the rules set for the process; the memory is reserved long
+/// before, and [`crate::Machine::native_self_test`] runs the code.
 pub fn probe() -> Result<(), NativeUnavailable> {
     #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
     {
@@ -146,6 +163,8 @@ mod os;
 mod run;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use os::fs_repairs;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use os::self_test;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use os::{guest_esp, in_guest_code, with_host_fs};
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]

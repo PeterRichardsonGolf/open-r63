@@ -5,13 +5,13 @@
 
 mod cpuid;
 mod faults;
+mod probe;
 mod thread_block;
-
-use windows_sys::Win32::System::Threading::{IsProcessorFeaturePresent, PF_RDWRFSGSBASE_AVAILABLE};
 
 pub(crate) use cpuid::{setup as cpuid_setup, teardown as cpuid_teardown, thread as cpuid_thread};
 pub use faults::fs_repairs;
 pub(crate) use faults::install as install_faults;
+pub(crate) use probe::{check_available, probe, self_test};
 pub(crate) use thread_block::ThreadBlocks;
 
 use crate::ExecError;
@@ -20,22 +20,6 @@ use crate::native::stubs::StubKind;
 
 /// The stubs this system needs.
 pub(crate) const STUB_KIND: StubKind = StubKind::Windows;
-
-/// The checks that need no memory. The free low 4 GiB is not among them: to reserve it here and
-/// give it back would let something else settle there before the machine takes it.
-pub(crate) fn probe() -> Result<(), NativeUnavailable> {
-    check_available()
-}
-
-/// Whether programs may set the FS base themselves.
-pub(crate) fn check_available() -> Result<(), NativeUnavailable> {
-    // SAFETY: reads a flag of the running system.
-    if unsafe { IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE) } != 0 {
-        Ok(())
-    } else {
-        Err(NativeUnavailable::NoFsgsbase)
-    }
-}
 
 /// Windows has no stack of its own for faults: it reports them on the stack that faulted.
 pub(crate) fn ensure_fault_stack() -> bool {
@@ -53,9 +37,7 @@ pub(crate) fn load_data_segments() {
 
 pub(crate) fn tsc_setup(virtual_tsc: bool) -> Result<(), ExecError> {
     if virtual_tsc {
-        return Err(ExecError::Host(
-            "native: no virtual time stamp counter on Windows yet".into(),
-        ));
+        return Err(ExecError::Host(NativeUnavailable::VirtualClock.to_string()));
     }
     Ok(())
 }

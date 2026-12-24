@@ -22,3 +22,5 @@ pub(crate) use system::{
 };
 #[cfg(windows)]
 pub use windows::fs_repairs;
+#[cfg(windows)]
+pub(crate) use windows::self_test;

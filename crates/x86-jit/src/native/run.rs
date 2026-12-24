@@ -73,6 +73,12 @@ pub(crate) struct NativeFault {
 }
 
 impl Native {
+    /// No fault has happened yet, as far as a crash bundle is concerned.
+    #[cfg(windows)]
+    pub(crate) fn forget_context(&mut self) {
+        self.last_ctx = None;
+    }
+
     /// Maps the context block and the stub pages into identity memory and writes the stubs and
     /// every thunk slot. Sets DS and ES to `__USER_DS` for the 32-bit side.
     pub(crate) fn install(m: &mut Machine, opts: super::NativeOptions) -> Result<Native, ExecError> {
