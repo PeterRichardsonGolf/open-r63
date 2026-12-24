@@ -53,23 +53,28 @@ Tests, all natively on c90f503, all passed, none ignored: `game_native_boot` 1, 
 sampler.
 
 Frame times: the Embassy observer scene on screen at 1920x1080, both builds natively, 5 paired rounds on one machine whose display
-runs at 60 Hz. Medians of the rounds; the interval is the 90% interval of the mean paired difference (after minus before).
+runs at 60 Hz. Medians of the rounds; the interval is the 90% interval of the mean paired difference (after minus before), and its upper end is
+the largest slowdown these rounds leave likely, not a hard limit. "Inconclusive" means that a slowdown above the margin is not ruled
+out.
 
-| Builds | Number | Before | After | Interval | Result |
+| Builds | Number | Before | After | 90% interval | Result |
 |---|---|---|---|---|---|
-| e241c6e, e6fa0d2 (no translation list natively) | frame p50 | 16.690 ms | 16.700 ms | -0.072 to 0.053 ms | no change found, at most 0.053 ms slower (margin 0.051 ms: inconclusive) |
-| | frame p99 | 22.968 ms | 22.780 ms | -5.787 to 2.087 ms | no change found, at most 2.1 ms slower |
-| | game thread CPU a frame | 15.248 ms | 14.891 ms | -1.080 to 0.961 ms | no change found, at most 0.96 ms slower |
-| e6fa0d2, c90f503 (the interface) | frame p50 | 16.704 ms | 16.674 ms | -0.039 to 0.014 ms | no change found, at most 0.014 ms slower (margin 0.049 ms: not worse) |
-| | frame p99 | 24.317 ms | 22.347 ms | -1.756 to 0.463 ms | no change found, at most 0.46 ms slower |
-| | game thread CPU a frame | 15.541 ms | 14.846 ms | -0.962 to 0.128 ms | no change found, at most 0.13 ms slower |
+| e241c6e, e6fa0d2 (no translation list natively) | frame p50 | 16.690 ms | 16.700 ms | -0.072 to 0.053 ms | inconclusive (margin 0.051 ms) |
+| | frame p99 | 22.968 ms | 22.780 ms | -5.787 to 2.087 ms | no change found; no margin was set |
+| | game thread CPU a frame | 15.248 ms | 14.891 ms | -1.080 to 0.961 ms | inconclusive (margin 0.051 ms) |
+| e6fa0d2, c90f503 (the interface) | frame p50 | 16.704 ms | 16.674 ms | -0.039 to 0.014 ms | not worse (margin 0.049 ms) |
+| | frame p99 | 24.317 ms | 22.347 ms | -1.756 to 0.463 ms | no change found; no margin was set |
+| | game thread CPU a frame | 15.541 ms | 14.846 ms | -0.962 to 0.128 ms | inconclusive (margin 0.049 ms) |
 
-The display's rate holds the frame p50 near 16.7 ms, so that number would hide a small change; the CPU time does not have this limit.
+The display's rate holds the frame p50 near 16.7 ms, so that number would hide a small change; the CPU time does not have this
+limit.
 
-Crossings between the game's code and ours, e6fa0d2 against c90f503:
+Crossings between the game's code and ours, e6fa0d2 against c90f503. The limit was 2% on the median of
+`exec.crossings_per_frame` on screen, and **that number missed it**:
 
-- On screen, the median of `exec.crossings_per_frame` in the measured window was 11136 before and 11640 after (+4.5%); all crossings
-  divided by all frames gave 11480 and 11702 (+1.9%). The scene plays out differently every time: rounds of one build
-  alone lie up to 14% (before) and 17% (after) apart, so five rounds cannot show a difference of 2%.
-- With a fixed frame time and seed (`RS3_FIXED_FPS=20`, `RS3_SEED`, a recorded Embassy fight with a mod profile, 7600 frames, no
-  renderer), two runs of each build made exactly the same number of crossings: 72,627,883, or 9556 a frame.
+- On screen the median in the measured window was 11136 before and 11640 after, +4.5%. (All crossings divided by all frames: 11480
+  and 11702, +1.9%.) The scene plays out differently every time: rounds of one build alone lie up to 14% (before) and 17% (after)
+  apart. Five such rounds can neither show a difference of 2% nor rule one out.
+- An extra check, made after that: with a fixed frame time and seed (`RS3_FIXED_FPS=20`, `RS3_SEED`, a recorded Embassy fight with a
+  mod profile, 7600 frames, no renderer), two runs of each build made exactly the same number of crossings: 72,627,883, or 9556 a
+  frame. The step was accepted on this check, not on the number on screen.
