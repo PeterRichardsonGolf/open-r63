@@ -1696,6 +1696,7 @@ fn pointer_at((x, y): (f32, f32)) {
 /// The wheel is the list's or the page's also where a slider is.
 #[test]
 fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
+    let b = bench();
     for (w, h) in [(1280, 720), (390, 844)] {
         let (mut d, all) = sliders(w, h, 5);
         let before = draw(Screen::Settings, &mut d.state, w, h);
@@ -1708,8 +1709,61 @@ fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
             moved |= knobs(&now, u) != knobs(&before, u);
         }
         assert!(moved, "{w}x{h}");
+        // Another row may be there now, and nothing says that the pointer left the slider.
+        let logic = b.view.app.global::<ui::Logic<'_>>();
+        assert!(!logic.get_on_slider(), "{w}x{h}");
         pointer_at((0.0, 0.0));
     }
+}
+
+/// The keys scroll the list too.
+#[test]
+fn the_keys_move_the_list_away_from_a_resting_pointer() {
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let (mut d, all) = sliders(1280, 720, 5);
+    pointer_at(all[0]);
+    assert!(logic.get_on_slider());
+    d.acts(&[Act::Down; 6]);
+    draw(Screen::Settings, &mut d.state, 1280, 720);
+    draw(Screen::Settings, &mut d.state, 1280, 720);
+    assert!(!logic.get_on_slider());
+    pointer_at((0.0, 0.0));
+}
+
+/// Only the left button moves a knob: the others change nothing in the picture.
+#[test]
+fn a_slider_does_not_take_the_other_buttons() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let asked: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = asked.clone();
+    logic.on_slide(move |_, share| {
+        to.borrow_mut().push(share);
+        ui::Slide {
+            share,
+            word: false,
+            value: "".into(),
+        }
+    });
+    let (mut d, all) = sliders(1280, 720, 5);
+    let from = all[0];
+    pointer_at(from);
+    let before = draw(Screen::Settings, &mut d.state, 1280, 720);
+    for button in [PointerEventButton::Right, PointerEventButton::Middle] {
+        let position = slint::LogicalPosition::new(from.0, from.1);
+        b.window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        let held = draw(Screen::Settings, &mut d.state, 1280, 720);
+        assert!(held.px == before.px, "{button:?}");
+        pointer_at((from.0 + 30.0, from.1));
+        pointer_at(from);
+        b.window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(asked.take().is_empty(), "{button:?}");
+    }
+    pointer_at((0.0, 0.0));
 }
 
 /// The pointer rests where a slider was: the next page or section is dragged as always.

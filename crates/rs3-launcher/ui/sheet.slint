@@ -414,6 +414,8 @@ export component Panels inherits Flickable {
         }
     }
     changed height => { root.go-to(root.scrolled); }
+    // The panels moved under a resting pointer, which may not be on a slider any more.
+    changed scrolled => { Logic.on-slider = false; }
 }
 
 /// The page around them: its title, the tabs, RETURN and the help box.
