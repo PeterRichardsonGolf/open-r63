@@ -35,7 +35,8 @@ function Get-GameReason {
             if ($p.SessionId -eq 0) { continue }   # services: they have no screen
             if ($p.Path) {
                 if ($p.Path -match $GameFolders) { return "$($p.ProcessName) runs from a game folder" }
-            } elseif (-not $p.HasExited -and $Hidden -notcontains $p.ProcessName) {
+            } elseif ($Hidden -notcontains $p.ProcessName -and (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) {
+                # (Asking a protected process whether it has ended is refused, so look for it again.)
                 return "cannot tell what $($p.ProcessName) ($($p.Id)) is"
             }
         }
@@ -48,7 +49,8 @@ function Get-GameReason {
         foreach ($id in $load.Keys) {
             if ($load[$id] -lt 5) { continue }
             $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-            if ($p -and $DrawsTheDesktop -notcontains $p.ProcessName) {
+            if (-not $p) { return "process $id, which cannot be found, uses the graphics card ($([int]$load[$id])%)" }
+            if ($DrawsTheDesktop -notcontains $p.ProcessName) {
                 return "$($p.ProcessName) uses the graphics card ($([int]$load[$id])%)"
             }
         }
@@ -84,8 +86,8 @@ foreach ($exe in $programs) {
         if ($why) { $end = "STOPPED: $why" }
         elseif ($clock.Elapsed.TotalSeconds -gt $TimeoutSec) { $end = "HUNG after $TimeoutSec s" }
         if ($end) {
-            if (-not $p.HasExited) { $p.Kill() }
-            $p.WaitForExit()
+            try { $p.Kill() } catch { }   # it may have ended by itself
+            $null = $p.WaitForExit(10000)
             break
         }
     }

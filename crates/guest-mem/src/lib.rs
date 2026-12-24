@@ -112,7 +112,9 @@ impl GuestMemory {
     /// Marks pages (by number) as held by something else.
     #[doc(hidden)] // public for other crates' tests: Linux never has such a page
     pub fn mark_taken(&mut self, pages: std::ops::Range<u32>) {
-        self.taken.push(pages);
+        if !pages.is_empty() {
+            self.taken.push(pages);
+        }
     }
 
     /// Whether this memory sits at the guest's real addresses ([`GuestMemory::new_identity`]).
@@ -149,6 +151,9 @@ impl GuestMemory {
     /// The first page of the range that is not free: mapped, or held by something else.
     fn any_in_use(&self, addr: u32, len: u32) -> Option<u32> {
         let pages = Self::pages(addr, len);
+        if pages.is_empty() {
+            return None;
+        }
         let (start, end) = (pages.start as u32, pages.end as u32);
         let taken = self.taken.iter().filter(|t| t.start < end && start < t.end);
         let taken = taken.map(|t| t.start.max(start)).min();
@@ -596,6 +601,15 @@ mod tests {
         assert_eq!(m.find_free(0x1000, 0x1000, 0xFFFF_E000), Some(0xFFFF_E000));
         assert_eq!(m.find_free(0x1000, 0x1000, 0xFFFF_F000), None);
         m.map(0xFFFF_E000, 0x1000, Prot::RW).unwrap();
+    }
+
+    #[test]
+    fn an_empty_range_is_in_nobodys_way() {
+        let mut m = GuestMemory::new().unwrap();
+        m.mark_taken(0x1_0005..0x1_0005);
+        m.map(0x1000_0000, 0x1_0000, Prot::RW).unwrap();
+        m.mark_taken(0x2_0001..0x2_0004);
+        assert_eq!(m.find_free(0, 0x1000, 0x2000_2000), Some(0x2000_2000));
     }
 
     #[test]

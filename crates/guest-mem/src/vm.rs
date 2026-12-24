@@ -93,11 +93,13 @@ pub unsafe fn release_identity(base: *mut u8, low: usize) {
         let _ = (base, low); // several reservations, noted when they were made
         crate::low::release_identity();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     // SAFETY: caller contract; this is exactly the reservation.
     unsafe {
         imp::release(base.wrapping_add(low), crate::RESERVATION - low)
     }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = (base, low); // never reserved
 }
 
 /// Makes fresh pages of identity memory usable, zeroed, with the guest's protection as

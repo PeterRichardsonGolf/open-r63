@@ -80,10 +80,12 @@ pub fn taken_ranges() -> Vec<TakenRange> {
 }
 
 pub(crate) fn reserve_identity() -> Result<Identity, MemError> {
-    hold_identity()?;
+    // One lock for both steps: nobody gives the memory back between them.
     let mut low = state();
-    let Some(l) = low.as_mut().filter(|l| !l.in_use) else {
-        return Err(MemError::Reserved);
+    let l = match &mut *low {
+        Some(l) if l.in_use => return Err(MemError::Reserved),
+        Some(l) => l,
+        none => none.insert(Low::reserve()?),
     };
     l.in_use = true;
     let page = |at: u32| at / GUEST_PAGE;
