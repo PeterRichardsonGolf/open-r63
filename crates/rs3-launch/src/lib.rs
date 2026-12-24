@@ -1123,7 +1123,14 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let virtual_clock = std::env::var("RS3_FIXED_FPS").ok().and_then(|v| fixed_dt_from(&v)).is_some();
     let virtual_tsc = backend::virtual_tsc(std::env::var("RS3_NATIVE_TSC").ok().as_deref(), virtual_clock);
     let opts = backend::native_options(std::env::var("RS3_NATIVE_CPUID").ok().as_deref(), virtual_tsc);
-    let (mut m, exec_fallback) = backend::new_machine(backend::choice_from_env(), opts);
+    // Before anything of native mode runs: its first steps count too.
+    let (mut m, exec_fallback, marker) = backend::marked_machine(
+        backend::choice_from_env(),
+        opts,
+        cfg.data_dir.as_deref(),
+        &cfg.build,
+        backend::marks_native(),
+    );
     win_api::reset_wall_clock(cfg.replay_wall);
     let mut frames = 0;
     let mut screenshots = Vec::new();
@@ -1256,6 +1263,12 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         }
         _ => None,
     };
+    // An error without a bundle on the disk is as good as no word at all.
+    if let Some(marker) = marker
+        && (exit.is_ok() || crash.as_ref().is_some_and(|c| c.is_file()))
+    {
+        marker.finish();
+    }
     let (presents, draws) = d3d8::counters(&m);
     let movie_frames = d3d8::back_writes(&m);
     d3d8::flush_trace(&mut m);

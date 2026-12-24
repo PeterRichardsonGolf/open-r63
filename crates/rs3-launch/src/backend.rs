@@ -61,7 +61,10 @@ pub fn check_required(choice: Choice, why: Option<&str>, require: bool) -> Resul
     }
 }
 
+use std::path::Path;
 use std::sync::Mutex;
+
+use crate::devenv::native_marker::{self, Marker};
 
 use guest_mem::GuestMemory;
 use x86_jit::Machine;
@@ -167,7 +170,7 @@ pub fn first_taken<'a>(
     let end = |start: u32, len: u32| u64::from(start) + u64::from(len);
     taken.into_iter().filter(|t| t.1 > 0).find_map(|(at, len, holder)| {
         let (start, _, what) =
-            needed.iter().find(|&&(s, l, _)| u64::from(s) < end(at, len) && u64::from(at) < end(s, l))?;
+            needed.iter().find(|&&(s, l, _)| l > 0 && u64::from(s) < end(at, len) && u64::from(at) < end(s, l))?;
         let first = at.max(*start);
         Some(format!("the memory at 0x{first:08x}, which is for {what}, is taken by {holder}"))
     })
@@ -192,8 +195,49 @@ fn native_machine(opts: NativeOptions) -> Result<Machine, String> {
 /// The machine for a game run as `choice` asks, falling back to the JIT (with the reason, also
 /// logged) when the native start is refused or fails.
 pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<String>) {
+    machine_unless(choice, opts, None)
+}
+
+/// [`new_machine`], but with the translator when the last native run died without a report (see
+/// [`native_marker`]). The marker is for the caller to finish; there is none for the translator, a
+/// run without a data folder, or one that asked for `native` by name. `mark` turns it on.
+pub fn marked_machine(
+    choice: Choice,
+    opts: NativeOptions,
+    data: Option<&Path>,
+    program: &str,
+    mark: bool,
+) -> (Machine, Option<String>, Option<Marker>) {
+    let Some(data) = data.filter(|_| mark && choice == Choice::Auto) else {
+        let (m, why) = new_machine(choice, opts);
+        return (m, why, None);
+    };
+    let key = native_marker::Key::here(program);
+    let (stop, marker) = match native_marker::check(data, &key).reason() {
+        Some(why) => (Some(why), None),
+        None => match Marker::write(data, &key) {
+            Ok(m) => (None, Some(m)),
+            // It could die without anybody knowing.
+            Err(e) => (Some(format!("no note of the run can be kept in {}: {e}", data.display())), None),
+        },
+    };
+    let (m, why) = machine_unless(choice, opts, stop);
+    if m.exec_mode() == ExecMode::Native {
+        return (m, why, marker);
+    }
+    marker.into_iter().for_each(Marker::finish);
+    (m, why, None)
+}
+
+/// Whether native runs are marked: on Windows, and in the test of it.
+pub fn marks_native() -> bool {
+    cfg!(windows) || std::env::var("RS3_NATIVE_MARKER").as_deref() == Ok("1")
+}
+
+/// `stop` is a reason to use the translator whatever the machine can do.
+fn machine_unless(choice: Choice, opts: NativeOptions, stop: Option<String>) -> (Machine, Option<String>) {
     let probe = if choice == Choice::Jit { Ok(()) } else { x86_jit::native::probe() };
-    let not_held = NOT_HELD.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let not_held = stop.or_else(|| NOT_HELD.lock().unwrap_or_else(|p| p.into_inner()).clone());
     let (mode, mut why) = with_memory(pick(choice, probe), not_held);
     if mode == ExecMode::Native {
         match native_machine(opts) {
