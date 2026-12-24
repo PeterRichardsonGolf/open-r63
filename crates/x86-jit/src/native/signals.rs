@@ -16,11 +16,11 @@ use std::ptr::null_mut;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::fault::FAULT_EXIT;
+use super::os::linux::watchdog;
 use super::run::{CTX_PAGE, STUB_PAGE};
 use super::stubs::{Ctx, USER_CS, USER32_CS};
 
-/// `exit_eip` after a guest fault.
-pub(crate) const FAULT_EXIT: u32 = 0xFFFF_FFFC;
 /// `__USER_DS`, also the user stack segment.
 const USER_DS: u64 = 0x2B;
 
@@ -198,7 +198,7 @@ unsafe extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ucv: 
             // The watchdog: the run loop ends the call at its next crossing. A guest spinning in
             // its own code is taken to the landing now; in the stubs (either stack may be loaded)
             // the next tick decides.
-            super::watchdog::FIRED.store(true, Ordering::Release);
+            watchdog::fire();
             if cs != u64::from(USER32_CS) || (u64::from(STUB_PAGE)..1 << 32).contains(&rip) {
                 return;
             }
@@ -268,41 +268,5 @@ unsafe fn chain(sig: libc::c_int, info: *mut libc::siginfo_t, uc: *mut libc::c_v
             let f: unsafe extern "C" fn(libc::c_int) = std::mem::transmute(h);
             f(sig);
         }
-    }
-}
-
-/// An LDT entry for a 32-bit data segment at `base` (4 KiB, byte granular), as FS for a guest
-/// thread's TEB. Returns its selector (`(entry << 3) | 7`: LDT, ring 3).
-pub(crate) fn ldt_set(entry: u32, base: u32) -> Result<u16, crate::ExecError> {
-    #[repr(C)]
-    struct UserDesc {
-        entry_number: u32,
-        base_addr: u32,
-        limit: u32,
-        flags: u32,
-    }
-    // seg_32bit (bit 0) | useable (bit 6); contents 0 (data), writable, present, byte limit.
-    let d = UserDesc {
-        entry_number: entry,
-        base_addr: base,
-        limit: 0xFFF,
-        flags: 1 | (1 << 6),
-    };
-    // SAFETY: modify_ldt(1, desc, sizeof desc) writes one LDT entry from our struct.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_modify_ldt,
-            1,
-            &raw const d,
-            std::mem::size_of::<UserDesc>(),
-        )
-    };
-    if rc == 0 {
-        Ok(((entry << 3) | 7) as u16)
-    } else {
-        Err(crate::ExecError::Host(format!(
-            "modify_ldt for a TEB at 0x{base:08x}: {}",
-            std::io::Error::last_os_error()
-        )))
     }
 }

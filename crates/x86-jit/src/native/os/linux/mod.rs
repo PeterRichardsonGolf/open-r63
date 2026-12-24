@@ -1,0 +1,21 @@
+//! Linux on x86-64: signals, `modify_ldt`, and timers on the thread's CPU clock.
+
+mod altstack;
+mod fs_sels;
+mod probe;
+mod thread_block;
+pub(in crate::native) mod watchdog;
+
+pub(crate) use altstack::ensure as ensure_fault_stack;
+pub(crate) use probe::{check_available, probe};
+pub(crate) use thread_block::ThreadBlocks;
+pub(crate) use watchdog::{Watchdog, fired as watchdog_fired};
+
+/// Loads DS and ES with `__USER_DS` on the calling thread: 64-bit code ignores them and the
+/// kernel keeps them, while every 32-bit memory access uses them.
+pub(crate) fn load_data_segments() {
+    // SAFETY: loading the user data selector, which is always valid.
+    unsafe {
+        std::arch::asm!("mov ds, {0:x}", "mov es, {0:x}", in(reg) 0x2Bu32);
+    }
+}
