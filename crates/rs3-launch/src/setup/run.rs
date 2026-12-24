@@ -526,6 +526,7 @@ fn run_metered(
     let _lock = begin(data)?;
     // Again now that nothing else changes it: taking the lock may have finished a rename.
     let mut state = load();
+    let is_new = SetupState::load(data).is_none();
     packs.retain(|p| part == Part::Pack(p) || !state.declined_packs.contains(p));
     state.made_layers.extend(own_layers_of_setup(data, &state.setup_layers));
 
@@ -553,6 +554,10 @@ fn run_metered(
             },
         },
     };
+
+    if is_new {
+        first_settings(data);
+    }
 
     // A copy that failed or was stopped. What was finished before it still gets its saves and its
     // place in the state, so that the next run goes on from there.
@@ -667,6 +672,24 @@ fn run_metered(
         titles: done.titles,
         renamed: done.renamed,
     })
+}
+
+/// What a new player's settings file has: the picture is as large as the screen, not the 800x600 of
+/// the game's first start.
+pub const FIRST_SETTINGS: [(&str, &str); 1] = [("render_size", "native")];
+
+/// Makes the first settings file. One that exists stays as it is.
+fn first_settings(data: &Path) {
+    let file = data.join(crate::settings::FILE);
+    if std::fs::symlink_metadata(&file).is_ok() {
+        return;
+    }
+    if let Err(e) =
+        crate::launcher::settings_edit::change(data, &FIRST_SETTINGS.map(|(k, v)| (k, Some(v))))
+    {
+        // The game plays without it.
+        eprintln!("[setup] the first settings are not saved: {e}");
+    }
 }
 
 /// What the state file says while the copy goes on.
@@ -1475,6 +1498,33 @@ mod tests {
 
     fn read(p: PathBuf) -> String {
         fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    #[test]
+    fn a_new_player_starts_at_the_size_of_the_screen() {
+        let f = fixture();
+        run(&f, &mut yes);
+        let file = f.data.join("settings.toml");
+        assert_eq!(read(file.clone()), "render_size = native\n");
+        let (s, bad) = crate::settings::parse(&read(file.clone()));
+        assert_eq!(
+            (s.render_size, bad.len()),
+            (crate::settings::RenderSize::Native, 0)
+        );
+        // Not for a player who was here before: the file is theirs, and so is having none.
+        fs::remove_file(&file).unwrap();
+        run(&f, &mut yes);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn settings_that_exist_are_not_changed_by_setup() {
+        for text in ["", "render_size = game\n", "fov = 90\n"] {
+            let f = fixture();
+            write(&f.data, "settings.toml", text.as_bytes());
+            run(&f, &mut yes);
+            assert_eq!(read(f.data.join("settings.toml")), text);
+        }
     }
 
     #[test]

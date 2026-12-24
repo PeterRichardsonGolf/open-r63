@@ -61,8 +61,9 @@ pub const MODS: [&str; 40] = [
     "import-full",
 ];
 
-pub const SETTINGS: [&str; 14] = [
+pub const SETTINGS: [&str; 15] = [
     "settings",
+    "settings-no-file",
     "settings-mouse",
     "settings-list",
     "settings-list-mouse",
@@ -670,7 +671,10 @@ pub const TOML: &str = "# mine\nfov = 90\nsmaa = true\nfps_limit = 75\n";
 
 fn settings_state(name: &str, from: Input) -> Desk {
     let mut f = facts();
-    f.settings = Ok(TOML.into());
+    f.settings = Ok(match name {
+        "settings-no-file" => String::new(),
+        _ => TOML.into(),
+    });
     if name.starts_with("settings-unreadable") {
         f.settings = Err(format!("{DATA}/settings.toml is not UTF-8 text"));
     }
@@ -684,7 +688,7 @@ fn settings_state(name: &str, from: Input) -> Desk {
     d.state.set_screen_size(Some((3840, 2160)));
     d.page(Screen::Settings);
     match name {
-        "settings" | "settings-mouse" | "settings-unreadable" => {}
+        "settings" | "settings-no-file" | "settings-mouse" | "settings-unreadable" => {}
         "settings-list" | "settings-list-mouse" => d.click(Area::More, 1),
         "settings-list-up" => {
             d.act(Act::Right);

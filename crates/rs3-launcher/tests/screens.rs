@@ -1041,6 +1041,7 @@ fn write_the_pictures() {
         }
         for name in [
             "settings",
+            "settings-no-file",
             "settings-list",
             "settings-list-up",
             "news-checking",

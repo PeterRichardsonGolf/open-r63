@@ -1434,7 +1434,11 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
         panic!("nothing is saved");
     };
     assert_eq!(keys.len(), 12);
-    assert!(keys.iter().all(|k| k.1.is_none()), "the lines go");
+    // The lines go, and the picture is as large as the screen, as Setup makes it for a new player.
+    for (key, value) in keys {
+        let want = (*key == "render_size").then_some("native");
+        assert_eq!(value.as_deref(), want, "{key}");
+    }
     // Launcher has no such strip.
     d.click(Area::List, 3);
     assert_eq!(settings(&d).restore, "");

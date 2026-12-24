@@ -2,6 +2,7 @@
 //! made. No window and no files here.
 
 use rs3_launch::settings::{self, Settings};
+use rs3_launch::setup::run::FIRST_SETTINGS as FIRST;
 use rs3_launch::setup::size_text;
 
 use crate::facts::Facts;
@@ -357,6 +358,16 @@ fn value(key: &str, s: &Settings) -> Stop {
     }
 }
 
+/// The same from the file's text.
+fn parsed(key: &str, text: &str) -> Stop {
+    value(key, &settings::parse(text).0)
+}
+
+/// What Setup writes for a new player, where that is not what counts without a file.
+fn first_value(key: &str) -> Option<&'static str> {
+    FIRST.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
 fn on(yes: bool) -> &'static str {
     if yes { "true" } else { "false" }
 }
@@ -610,7 +621,7 @@ impl SettingsPage {
             return all[usize::from(f.update_check)].clone();
         }
         let text = f.settings.as_deref().unwrap_or_default();
-        value(item.key, &settings::parse(text).0)
+        parsed(item.key, text)
     }
 
     /// Opens the list of a choice.
@@ -779,7 +790,8 @@ impl SettingsPage {
                     "{} defaults. They apply the next time a profile starts.",
                     section.name
                 ));
-                let keys = section.items.iter().map(|i| (i.key, None)).collect();
+                let first = |i: &Item| (i.key, first_value(i.key).map(String::from));
+                let keys = section.items.iter().map(first).collect();
                 self.out.effects.push(Effect::SaveSettings(keys));
             }
         }
@@ -959,7 +971,10 @@ impl SettingsPage {
                     _ => names.join(", ").replace(" fps, ", ", "),
                 },
             ));
-            let default = value(item.key, &Settings::default()).1;
+            let default = match first_value(item.key) {
+                Some(v) => parsed(item.key, &format!("{} = {v}", item.key)).1,
+                None => value(item.key, &Settings::default()).1,
+            };
             more.push(("DEFAULT", default));
             if self.section == 2 {
                 more.push(("KEYS AND MOUSE", "Set in the game's Options".into()));
