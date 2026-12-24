@@ -9,6 +9,9 @@ mod thread_block;
 mod tsc;
 mod watchdog;
 
+/// The stubs this system needs.
+pub(crate) const STUB_KIND: crate::native::stubs::StubKind = crate::native::stubs::StubKind::Linux;
+
 pub(crate) use altstack::ensure as ensure_fault_stack;
 pub(crate) use cpuid::{setup as cpuid_setup, teardown as cpuid_teardown, thread as cpuid_thread};
 pub(crate) use probe::{check_available, probe};

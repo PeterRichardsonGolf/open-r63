@@ -1,5 +1,5 @@
-//! Native execution: guest code runs directly on the CPU in 32-bit compatibility mode (Linux
-//! x86-64), instead of through the translator.
+//! Native execution: guest code runs directly on the CPU in 32-bit compatibility mode (Linux and
+//! Windows on x86-64), instead of through the translator.
 //!
 //! This module holds what both sides need first: [`probe`], which says whether this machine can
 //! run guest code natively at all. Everything here is unavailable on other platforms, where
@@ -12,7 +12,7 @@ use std::fmt;
 pub enum ExecMode {
     /// The translator (every platform; the default).
     Jit,
-    /// Directly on the CPU in 32-bit compatibility mode (Linux x86-64 only).
+    /// Directly on the CPU in 32-bit compatibility mode (Linux and Windows on x86-64).
     Native,
 }
 
@@ -117,12 +117,13 @@ pub fn perf_map_lines(module: &str, base: u32, size: u32, exports: &[(String, u3
 /// Checks, without side effects that outlive the call, whether guest code can run natively:
 /// FSGSBASE, `modify_ldt`, a free low 4 GiB, and a real far return into 32-bit code and back
 /// (run in a forked child, so a kernel without a 32-bit code segment costs a child, not us).
+/// On Windows only FSGSBASE so far.
 pub fn probe() -> Result<(), NativeUnavailable> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
     {
         os::probe()
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
     {
         Err(NativeUnavailable::Platform)
     }
@@ -131,68 +132,70 @@ pub fn probe() -> Result<(), NativeUnavailable> {
 /// What [`crate::Machine::new_native`] checks: everything [`probe`] does except the free low
 /// 4 GiB, which the caller's identity memory already holds.
 pub(crate) fn check_available() -> Result<(), crate::ExecError> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
     let r = os::check_available();
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
     let r = Err(NativeUnavailable::Platform);
     r.map_err(|e| crate::ExecError::Host(format!("native execution unavailable: {e}")))
 }
 
 pub mod fault;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod os;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod run;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use os::fs_repairs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use os::{guest_esp, in_guest_code, with_host_fs};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod stubs;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod cpuid;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod tsc;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod clock;
 
 /// The guest's millisecond clock as native guest code at `at` (see `clock.rs`), falling back to
 /// `host` (the host function's thunk) with the host's clock; `None` where native mode does not
 /// exist.
 pub fn tick_stub(at: u32, host: u32) -> Option<Vec<u8>> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
     {
         Some(clock::tick_stub(at, host))
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
     {
         let _ = (at, host);
         None
     }
 }
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub use cpuid::{cpuid_sites, patch_cpuid_range};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub use tsc::virtual_tsc_reads;
 
 /// Guest `rdtsc`s the virtual TSC has answered (none on this platform).
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
 pub fn virtual_tsc_reads() -> u64 {
     0
 }
 
 /// Native-mode state a `Machine` owns.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub(crate) use run::Native as NativeState;
 /// Thunk slots end here in native mode (the page above holds the context block).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub(crate) const NATIVE_THUNK_END: u32 = run::CTX_PAGE;
 
 /// Native mode does not exist here: no value of this type is ever made.
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
 #[derive(Debug)]
 pub(crate) enum NativeState {}
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
 pub(crate) const NATIVE_THUNK_END: u32 = crate::THUNK_END;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
 impl NativeState {
     pub(crate) fn install(_: &mut crate::Machine, _: NativeOptions) -> Result<Self, crate::ExecError> {
         Err(crate::ExecError::Host(
@@ -230,7 +233,7 @@ impl NativeState {
         match *self {}
     }
 }
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
 impl crate::Machine {
     pub(crate) fn run_native(&mut self) -> Result<(), crate::ExecError> {
         unreachable!("no native state on this platform")

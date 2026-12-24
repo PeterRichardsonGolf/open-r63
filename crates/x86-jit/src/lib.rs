@@ -483,7 +483,8 @@ impl Machine {
     }
 
     #[inline]
-    /// A machine that runs guest code natively, in 32-bit compatibility mode (Linux x86-64).
+    /// A machine that runs guest code natively, in 32-bit compatibility mode (x86-64
+    /// Linux and Windows).
     /// `mem` must be identity memory ([`GuestMemory::new_identity`]) and [`native::probe`] must
     /// pass. Host functions, SEH and everything else work as for [`Machine::new`].
     pub fn new_native(mem: GuestMemory) -> Result<Self, ExecError> {

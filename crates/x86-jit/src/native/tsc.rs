@@ -12,6 +12,7 @@ pub fn virtual_tsc_reads() -> u64 {
 }
 
 /// One more. The fault handler calls it: no lock, no thread-local.
+#[cfg_attr(windows, allow(dead_code, reason = "no virtual counter there yet"))]
 pub(crate) fn count_read() {
     GUEST_TRAPS.fetch_add(1, Ordering::Relaxed);
 }

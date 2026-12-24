@@ -12,11 +12,12 @@ pub const BUS: i32 = 7;
 pub const ARITHMETIC: i32 = 8;
 /// An instruction the CPU does not know.
 pub const ILLEGAL: i32 = 4;
-/// A breakpoint or a single step.
+/// A breakpoint or a single step. On Windows also every fault without a number of its own here; the
+/// trap number then is the system's exception code.
 pub const TRAP: i32 = 5;
 /// Not a fault of the guest: the hang watchdog stopped it.
 pub const WATCHDOG: i32 = 24;
 
 /// `exit_eip` after a guest fault.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub(crate) const FAULT_EXIT: u32 = 0xFFFF_FFFC;

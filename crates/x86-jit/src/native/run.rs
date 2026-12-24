@@ -63,7 +63,7 @@ impl Drop for Native {
     }
 }
 
-/// A fault in guest code, as the signal handler recorded it.
+/// A fault in guest code, as the fault handler recorded it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NativeFault {
     sig: i32,
@@ -80,7 +80,7 @@ impl Native {
         mem.map(CTX_PAGE, 0x1000, Prot::RW)?;
         mem.map(THUNK_BASE, CTX_PAGE - THUNK_BASE, Prot::RX)?;
         mem.map(STUB_PAGE, 0x1000, Prot::RX)?;
-        let (mut page, stubs) = stubs::page(STUB_PAGE, CTX_PAGE);
+        let (mut page, stubs) = stubs::page(STUB_PAGE, CTX_PAGE, os::STUB_KIND);
         let sentinel = stubs::slot(SENTINEL_RET, CTX_PAGE, stubs.common_exit);
         let at = (SENTINEL_RET - STUB_PAGE) as usize;
         page[at..at + sentinel.len()].copy_from_slice(&sentinel);
@@ -94,7 +94,7 @@ impl Native {
         mem.write_bytes(THUNK_BASE, &slots)?;
         os::load_data_segments();
         let thread_blocks = os::ThreadBlocks::new(m.cpu.fs_base)?;
-        os::install_faults(stubs.landing);
+        os::install_faults(&stubs)?;
         if !os::ensure_fault_stack() {
             eprintln!("[native] no roomy signal stack on this thread: the fault handler keeps the small one");
         }
@@ -262,10 +262,15 @@ impl Machine {
                 eprintln!("[native] illegal instruction at 0x{eip:08x}: raising it to the guest");
                 self.raise(seh::EXCEPTION_ILLEGAL_INSTRUCTION, 0, eip, &[], eip, esp)
             }
-            sig => Err(ExecError::Host(format!(
-                "native: signal {sig} (trap {}) in guest code at 0x{eip:08x} is not handled yet",
-                f.trap
-            ))),
+            // The CPU's trap numbers are below 256; what is above is a Windows exception code.
+            sig => Err(ExecError::Host(match f.trap {
+                trap @ 0..256 => format!(
+                    "native: signal {sig} (trap {trap}) in guest code at 0x{eip:08x} is not handled yet"
+                ),
+                code => format!(
+                    "native: exception 0x{code:08x} in guest code at 0x{eip:08x} is not handled yet"
+                ),
+            })),
         }
     }
 
@@ -413,6 +418,8 @@ impl Native {
         if m.native.is_none() {
             return Ok(());
         }
+        // `perf` is a Linux tool.
+        #[cfg(target_os = "linux")]
         if std::env::var("RS3_PERF_MAP").as_deref() == Ok("1")
             && let Some(img) = m.module(base)
         {

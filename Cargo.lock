@@ -6593,6 +6593,7 @@ dependencies = [
  "pe-loader",
  "thiserror 2.0.21",
  "win-api",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

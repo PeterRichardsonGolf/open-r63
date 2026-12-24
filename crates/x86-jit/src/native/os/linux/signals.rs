@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::watchdog;
 use crate::native::fault::{self, FAULT_EXIT};
 use crate::native::run::{CTX_PAGE, STUB_PAGE};
-use crate::native::stubs::{Ctx, USER_CS, USER32_CS};
+use crate::native::stubs::{Ctx, Stubs, USER_CS, USER32_CS};
 
 /// `__USER_DS`, also the user stack segment.
 const USER_DS: u64 = 0x2B;
@@ -47,9 +47,9 @@ const _: () = {
 static mut PREVIOUS: [Option<libc::sigaction>; 6] = [None; 6];
 static LANDING: AtomicU32 = AtomicU32::new(0);
 
-/// Installs the fault handler once per process. `landing` is the 64-bit landing stub.
-pub(crate) fn install(landing: u32) {
-    LANDING.store(landing, Ordering::Release);
+/// Installs the fault handler once per process; it leaves through the 64-bit landing stub.
+pub(crate) fn install(stubs: &Stubs) -> Result<(), crate::ExecError> {
+    LANDING.store(stubs.landing, Ordering::Release);
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // SAFETY: plain sigaction setup; PREVIOUS is written before the handler can run.
@@ -73,6 +73,7 @@ pub(crate) fn install(landing: u32) {
             }
         }
     });
+    Ok(())
 }
 
 /// The interrupted code segment and instruction pointer.
