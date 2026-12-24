@@ -160,7 +160,7 @@ fn reachable_n(game: &std::path::Path, level: Level, fix: bool, times: usize) ->
     // time in this process.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-    let choice = rs3_launch::backend::choice_from_env();
+    let choice = rs3_launch::backend::choice_from_env(Default::default());
     let probe = if choice == rs3_launch::backend::Choice::Jit { Ok(()) } else { x86_jit::native::probe() };
     let native = rs3_launch::backend::pick(choice, probe).0 == x86_jit::ExecMode::Native;
     let bytes = std::fs::read(game.join("system/Engine.dll")).unwrap();

@@ -1,5 +1,5 @@
 //! Which engine runs the game's code: the translator (JIT) or native execution, chosen by
-//! `RS3_EXEC` (`jit`; `native`; `auto`, the default on Linux x86-64, elsewhere `jit` is). A native
+//! `exec` in `settings.toml` (`auto` or `safe`) and, over it, `RS3_EXEC` (`jit`; `native`; `auto`, the default on Linux x86-64, elsewhere `jit` is). A native
 //! choice the machine cannot honour falls back to the JIT with the reason, which the session log and
 //! telemetry carry.
 
@@ -14,9 +14,19 @@ pub enum Choice {
     Auto,
 }
 
-/// `RS3_EXEC` from the environment; see [`parse_choice`].
-pub fn choice_from_env() -> Choice {
-    parse_choice(std::env::var("RS3_EXEC").ok().as_deref())
+/// `RS3_EXEC` from the environment, else the player's setting; see [`choice`].
+pub fn choice_from_env(setting: ExecSetting) -> Choice {
+    choice(std::env::var("RS3_EXEC").ok().as_deref(), setting)
+}
+
+/// What `RS3_EXEC` (`env`) asks for, or else `setting`. An empty or unknown value (which is logged)
+/// asks for nothing.
+pub fn choice(env: Option<&str>, setting: ExecSetting) -> Choice {
+    match (asked(env), setting) {
+        (Some(c), _) => c,
+        (None, ExecSetting::Safe) => Choice::Jit,
+        (None, ExecSetting::Auto) => DEFAULT_CHOICE,
+    }
 }
 
 /// The backend when `RS3_EXEC` is unset: on Linux x86-64 native where the machine allows it (the
@@ -24,17 +34,16 @@ pub fn choice_from_env() -> Choice {
 pub const DEFAULT_CHOICE: Choice =
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
 
-/// `None` or an unknown value is [`DEFAULT_CHOICE`] (an unknown value is logged).
-/// Case-insensitive.
-pub fn parse_choice(v: Option<&str>) -> Choice {
-    match v.map(str::to_ascii_lowercase).as_deref() {
-        None => DEFAULT_CHOICE,
-        Some("jit") => Choice::Jit,
-        Some("native") => Choice::Native,
-        Some("auto") => Choice::Auto,
-        Some(other) => {
-            eprintln!("[backend] RS3_EXEC={other:?} is not jit, native or auto: using the default ({DEFAULT_CHOICE:?})");
-            DEFAULT_CHOICE
+/// The value of `RS3_EXEC`, in capitals or not.
+fn asked(env: Option<&str>) -> Option<Choice> {
+    match env?.to_ascii_lowercase().as_str() {
+        "jit" => Some(Choice::Jit),
+        "native" => Some(Choice::Native),
+        "auto" => Some(Choice::Auto),
+        "" => None,
+        other => {
+            eprintln!("[backend] RS3_EXEC={other:?} is not jit, native or auto: ignored");
+            None
         }
     }
 }
@@ -65,6 +74,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::devenv::native_marker::{self, Marker};
+use crate::settings::ExecSetting;
 
 use guest_mem::GuestMemory;
 use x86_jit::Machine;
@@ -323,13 +333,21 @@ pub fn panel_line(m: &Machine, frame: u64) -> String {
     let native = m.exec_mode() == ExecMode::Native;
     let fallback = FALLBACK.lock().unwrap_or_else(|p| p.into_inner()).clone();
     panel_text(
-        if native { "native" } else { "jit" },
+        name(m.exec_mode()),
         fallback.as_deref(),
         per_frame,
         m.native_cpuid_mode().map(CpuidMode::as_str),
         m.native_tsc(),
         &if native { top_thunks(m, 5) } else { Vec::new() },
     )
+}
+
+/// How the logs and the status files call it.
+pub fn name(mode: ExecMode) -> &'static str {
+    match mode {
+        ExecMode::Native => "native",
+        ExecMode::Jit => "jit",
+    }
 }
 
 /// `live.json`'s `exec`: the backend, why native was refused, crossings so far and per frame
@@ -341,7 +359,7 @@ pub fn exec_json(m: &Machine, frame: u64) -> serde_json::Value {
     let per_frame = if frames == 0 { 0.0 } else { crossings.saturating_sub(last.0) as f64 / frames as f64 };
     *last = (crossings, frame);
     serde_json::json!({
-        "backend": match m.exec_mode() { ExecMode::Native => "native", ExecMode::Jit => "jit" },
+        "backend": name(m.exec_mode()),
         "fallback_reason": *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()),
         "crossings": crossings,
         "crossings_per_frame": per_frame,

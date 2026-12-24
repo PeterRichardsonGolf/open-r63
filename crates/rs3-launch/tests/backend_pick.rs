@@ -1,6 +1,7 @@
 //! `RS3_EXEC`: which backend runs the guest, and why the launcher fell back.
 
 use rs3_launch::backend::{self, Choice};
+use rs3_launch::settings::ExecSetting;
 use x86_jit::ExecMode;
 use x86_jit::native::NativeUnavailable;
 
@@ -26,13 +27,17 @@ fn pick_table() {
 }
 
 #[test]
-fn choice_parses_rs3_exec() {
-    assert_eq!(backend::parse_choice(Some("jit")), Choice::Jit);
-    assert_eq!(backend::parse_choice(Some("native")), Choice::Native);
-    assert_eq!(backend::parse_choice(Some("AUTO")), Choice::Auto);
-    // Unset or unknown: the platform default.
-    assert_eq!(backend::parse_choice(None), backend::DEFAULT_CHOICE);
-    assert_eq!(backend::parse_choice(Some("fast")), backend::DEFAULT_CHOICE);
+fn rs3_exec_wins_over_the_setting() {
+    for setting in [ExecSetting::Auto, ExecSetting::Safe] {
+        assert_eq!(backend::choice(Some("jit"), setting), Choice::Jit);
+        assert_eq!(backend::choice(Some("native"), setting), Choice::Native);
+        assert_eq!(backend::choice(Some("AUTO"), setting), Choice::Auto);
+    }
+    // Unset, empty or unknown: what the player set, and `auto` is the platform's default.
+    for nothing in [None, Some(""), Some("fast")] {
+        assert_eq!(backend::choice(nothing, ExecSetting::Auto), backend::DEFAULT_CHOICE);
+        assert_eq!(backend::choice(nothing, ExecSetting::Safe), Choice::Jit);
+    }
 }
 
 #[test]

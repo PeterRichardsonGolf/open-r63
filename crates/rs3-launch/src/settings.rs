@@ -157,6 +157,9 @@ pub struct Settings {
     /// Counter-Terror's squad AI) in every mod profile; see [`crate::builtin_layers`]. Off wins
     /// over a profile that lists the layers. Vanilla never has them.
     pub squad_orders: bool,
+    /// `exec`: how the game's code runs. `RS3_EXEC` has values of its own and wins; see
+    /// [`crate::backend::choice`].
+    pub exec: ExecSetting,
 }
 
 impl Default for Settings {
@@ -200,6 +203,26 @@ impl Default for Settings {
             gyro: GyroMode::Off,
             aim_assist: 1,
             squad_orders: true,
+            exec: ExecSetting::Auto,
+        }
+    }
+}
+
+/// `exec`: how the game's code runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExecSetting {
+    /// Directly on the processor where that is this system's default and the machine allows it.
+    #[default]
+    Auto,
+    /// Always through the translator.
+    Safe,
+}
+
+impl ExecSetting {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Safe => "safe",
         }
     }
 }
@@ -215,7 +238,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 35] = [
+const KEYS: [&str; 36] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -251,6 +274,7 @@ const KEYS: [&str; 35] = [
     "gyro",
     "aim_assist",
     "squad_orders",
+    "exec",
 ];
 
 /// The largest `shadow_resolution` taken for now.
@@ -306,6 +330,14 @@ impl Settings {
                     "borderless" => DisplayMode::Borderless,
                     "windowed" => DisplayMode::Windowed,
                     _ => return Err(format!("{key} = {value:?} is not borderless or windowed; ignored")),
+                };
+                Ok(None)
+            }
+            "exec" => {
+                self.exec = match value.to_ascii_lowercase().as_str() {
+                    "auto" => ExecSetting::Auto,
+                    "safe" => ExecSetting::Safe,
+                    _ => return Err(format!("{key} = {value:?} is not auto or safe; ignored")),
                 };
                 Ok(None)
             }
@@ -467,6 +499,7 @@ impl Settings {
         let mut warnings = Vec::new();
         let vars = KEYS
             .iter()
+            .filter(|key| **key != "exec") // `RS3_EXEC` is the backend's own
             .map(|key| (*key, format!("RS3_{}", key.to_ascii_uppercase())))
             .chain(ENV_ALIASES.iter().map(|(key, var)| (*key, (*var).to_owned())));
         for (key, var) in vars {
@@ -572,13 +605,14 @@ impl Settings {
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
             "squad_orders": self.squad_orders,
+            "exec": self.exec.name(),
         })
     }
 
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -612,7 +646,8 @@ impl Settings {
             self.pad.name(),
             self.gyro.name(),
             self.aim_assist,
-            self.squad_orders
+            self.squad_orders,
+            self.exec.name()
         )
     }
 }
@@ -947,6 +982,7 @@ mod tests {
                 ("rose_mode", _) => "toggle",
                 ("display_mode", _) => "windowed",
                 ("render_size", _) => "native",
+                ("exec", _) => "safe",
                 ("shadow_resolution", _) => "512",
                 ("fps_limit" | "menu_fps_limit" | "fov" | "zoom_rate" | "brightness" | "contrast" | "saturation", _) => "90",
                 ("hud_scale" | "look_sensitivity" | "cursor_sensitivity", _) => "1.25",

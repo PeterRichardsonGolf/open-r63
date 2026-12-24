@@ -98,6 +98,7 @@ the session's `start` event.
 | `gyro` | `off` | Aim with the pad's gyro: `off`, `zoomed` (only while aiming down sights) or `always`. `rs3 play --gyro` wins. |
 | `aim_assist` | `1` | The game's own auto-aim level with a pad in use, 0 to 3: the profile's level is raised to it, never lowered; 0 leaves the profile alone and turns the pad's aim friction off. `rs3 play --aim-assist` wins. |
 | `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. `off` wins over a profile that lists the layers, and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
+| `exec` | `auto` | How the game's code runs: `auto` (directly on the processor where that is the system's default and the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
 skipped while all three are neutral and the game has set no gamma ramp. Screenshots and marks
@@ -381,14 +382,14 @@ recordings use.
 ## Native execution or the translator (`RS3_EXEC`)
 
 `RS3_EXEC=native` runs the game's code directly on the processor, `jit` through the translator, and `auto` natively where
-the machine allows it. Unset it is `auto` on Linux and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
+the machine allows it. Unset, `exec` in `settings.toml` decides: `safe` is `jit`, `auto` is `auto` on Linux and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
 the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
-`exec.backend` says what runs. `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
+`exec.backend` says what runs, and `last-run.json` keeps both (`exec`, `exec_reason`). `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
 
 On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
 takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
-the same program and the same build of Windows it stays with the translator (`native-deaths.json`; delete it to try again).
+the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run with `exec = safe` clears it).
 `RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
 
 On Windows native mode is still being built: there is no hang watchdog, and a run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:

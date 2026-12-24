@@ -57,6 +57,9 @@ pub struct LastRun {
     pub report: Option<PathBuf>,
     /// Why the game never started, as `rs3 play` prints it.
     pub error: Option<String>,
+    /// What ran the game's code, `native` or `jit`, and why not natively when that was wanted.
+    pub exec: Option<String>,
+    pub exec_reason: Option<String>,
     /// The game was started: a failure from here on is a crash.
     #[serde(skip)]
     started: bool,
@@ -90,6 +93,8 @@ impl LastRun {
         self.restart = out.restart;
         self.reached_menu = out.reached_menu;
         self.report = out.crash.clone();
+        self.exec = Some(out.exec.to_owned());
+        self.exec_reason = out.exec_reason.clone();
     }
 
     /// Where it lives in the data folder.
@@ -413,6 +418,13 @@ mod tests {
             stand_in("error-after-asking-for-a-restart", d.path()),
             crashed(None, false)
         );
+    }
+
+    #[test]
+    fn a_last_run_from_before_the_backend_was_noted_still_reads() {
+        let old = r#"{"run":"a","profile":null,"ok":true,"restart":false,"reached_menu":true,"report":null,"error":null}"#;
+        let last: LastRun = serde_json::from_str(old).unwrap();
+        assert!(last.ok && last.exec.is_none() && last.exec_reason.is_none());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rs3_launch::settings::{Settings, load, parse};
+use rs3_launch::settings::{ExecSetting, Settings, load, parse};
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let m: HashMap<String, String> = pairs
@@ -37,6 +37,23 @@ fn squad_orders_default_on_and_parse_off() {
     assert!(s.squad_orders && w.len() == 1, "{w:?}");
     let dir = std::env::temp_dir().join("rs3-settings-none");
     assert!(!load(&dir, env(&[("RS3_SQUAD_ORDERS", "off")])).settings.squad_orders);
+}
+
+#[test]
+fn exec_is_auto_unless_the_file_says_safe() {
+    assert_eq!(parse("").0.exec, ExecSetting::Auto);
+    for (text, want) in [("safe", ExecSetting::Safe), ("Safe", ExecSetting::Safe), ("auto", ExecSetting::Auto)] {
+        let (s, w) = parse(&format!("exec = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.exec, want, "{text}");
+        assert_eq!(s.to_json()["exec"], want.name());
+        assert!(s.summary().ends_with(&format!("exec={}", want.name())), "{}", s.summary());
+    }
+    let (s, w) = parse("exec = safe\nexec = native\n");
+    assert!(s.exec == ExecSetting::Safe && w.len() == 1, "{w:?}");
+    // `RS3_EXEC` has other values and is read by the backend, not here.
+    let (s, w) = s.with_env(env(&[("RS3_EXEC", "native")]));
+    assert!(s.exec == ExecSetting::Safe && w.is_empty(), "{w:?}");
 }
 
 #[test]
