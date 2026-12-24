@@ -218,6 +218,7 @@ fn pack() -> Preview {
         files: 401,
         bytes: 1315 * MB,
     };
+    p.pack_binds = true;
     p
 }
 

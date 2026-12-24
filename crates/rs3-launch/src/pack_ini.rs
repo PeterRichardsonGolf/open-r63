@@ -128,7 +128,7 @@ fn ascii_lines(text: &str) -> String {
 }
 
 /// Whether the pack in the folder `pack` has key binds for new profiles.
-pub fn has_key_binds(pack: &Path) -> bool {
+pub(crate) fn has_key_binds(pack: &Path) -> bool {
     child_ci(pack, "Save").and_then(|s| child_ci(&s, "Profiles")).and_then(|p| child_ci(&p, "user.ini")).is_some()
 }
 
@@ -145,10 +145,10 @@ pub(crate) fn keep_own_settings(
     let under = |save: &Path| child_ci(&child_ci(save, "Profiles")?, "user.ini");
     let save_of = |p: &ModProfile| child_ci(&p.overlay_dir(data), "Save");
     let Some(path) = save_of(p).and_then(|s| under(&s)) else { return Ok(()) };
-    // What a link leads to is not the profile's. The folders are `Profiles`, `Save` and the overlay.
-    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    // What a link leads to is not the profile's. A junction of Windows is no folder here either.
+    let is_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     let is_file = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
-    if !is_file || path.ancestors().skip(1).take(3).any(link) {
+    if !is_file || !path.ancestors().skip(1).take_while(|p| *p != data).all(is_dir) {
         return Ok(());
     }
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -305,9 +305,21 @@ mod tests {
         let file = from.join("Profiles/user.ini");
         std::fs::write(&file, pack()).unwrap();
         let p = ModProfile { name: "merc".into(), ..ModProfile::vanilla() };
-        for link in ["Save", "Save/Profiles", "Save/Profiles/user.ini"] {
-            let data = dir.path().join(link.replace('/', "-"));
-            let at = p.overlay_dir(&data).join(link);
+        for link in ["", "Save", "Save/Profiles", "Save/Profiles/user.ini"] {
+            let data = dir.path().join(format!("data-{}", link.replace('/', "-")));
+            let mut at = p.overlay_dir(&data);
+            if link.is_empty() {
+                // The folder of all overlays: this one is in what it leads to.
+                std::fs::create_dir_all(&data).unwrap();
+                symlink(dir.path().join("elsewhere"), at.parent().unwrap()).unwrap();
+                std::fs::create_dir_all(dir.path().join("elsewhere/merc/Save/Profiles")).unwrap();
+                let there = dir.path().join("elsewhere/merc/Save/Profiles/user.ini");
+                std::fs::write(&there, pack()).unwrap();
+                keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
+                assert_eq!(std::fs::read_to_string(&there).unwrap(), pack());
+                continue;
+            }
+            at.push(link);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             symlink(from.parent().unwrap().join(link), &at).unwrap();
             keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();

@@ -847,6 +847,8 @@ pub struct Preview {
     pub shared: Amount,
     /// The player's saves and key binds that the profiles do not have yet.
     pub saves: Amount,
+    /// The pack has key binds of its own, and new profiles get them.
+    pub pack_binds: bool,
     /// What the new profiles still need copied, with the saves.
     pub to_copy: Amount,
     /// What a refresh of the profiles that have other files copies besides, at the most.
@@ -995,6 +997,8 @@ pub fn preview(
     wanted.iter().for_each(|l| out.to_copy += size(l));
     again.difference(&wanted).for_each(|l| out.refresh += size(l));
     out.to_copy += out.saves;
+    let new = out.profiles.iter().any(|p| p.have == Have::Nothing);
+    out.pack_binds = new && matches!(part, Part::Pack(pack) if crate::pack_ini::has_key_binds(pack));
     Ok(out)
 }
 
@@ -2530,9 +2534,13 @@ mod tests {
     fn a_pack_profile_takes_the_players_settings_from_the_game_folder() {
         let f = fixture();
         let pack = make_pack(&f.lib, "CE");
+        let binds = || preview(&f.game, &f.data, &f.stock, Part::Pack(&pack)).unwrap().pack_binds;
+        assert!(!binds(), "the pack has none");
         write(&pack, "Save/Profiles/user.ini", "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\nHUDShowReticule=False\nHUDShowWeaponInfo=False\n".as_bytes());
         write(&f.game, "Save/Profiles/user.ini", "[Engine.Input]\nR=Hold\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowWeaponInfo=False\n".as_bytes());
+        assert!(binds());
         let r = run(&f, &mut yes);
+        assert!(!binds(), "no new profile is left");
         let left: Vec<_> = r.copies.skipped_existing.iter().filter(|p| p.ends_with("Save/Profiles/user.ini")).collect();
         assert_eq!(left, Vec::<&PathBuf>::new(), "this run made it");
         assert_eq!(

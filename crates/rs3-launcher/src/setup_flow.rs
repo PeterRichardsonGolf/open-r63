@@ -2611,8 +2611,7 @@ impl Flow {
             state_room: 2,
             ..ui::SetupTable::default()
         };
-        let new = look.profiles.iter().any(|p| p.have == Have::Nothing);
-        let keys = new && rs3_launch::pack_ini::has_key_binds(&self.pack);
+        let keys = look.pack_binds;
         v.after = format!(
             "Copies {}. Mods you already have are skipped; this folder is only read.{}{}",
             size_text(look.to_copy.bytes),
