@@ -696,25 +696,45 @@ const STRINGS_NOTE: &str = ".rs3-seed";
 
 /// Puts the strings of `src` at `guest` in the overlay (in `folder` when no tree has that folder yet). Only our own
 /// unchanged copy is replaced: one that the note beside it names or, from before the note, one that we shipped.
-/// Anything else is the player's and stays. The note comes first, so a write that is cut short is still known as ours. Returns the file when it wrote it.
+/// Anything else is the player's and stays, and so does a link, also one to nothing. The note comes first, so a
+/// write that is cut short is still known as ours; then it names the new text only. Returns the file when it wrote it.
 fn copy_strings(vfs: &win_api::Vfs, src: &Path, guest: &str, folder: &Path) -> std::io::Result<Option<PathBuf>> {
     use builtin_layers::replace_file;
     let new = read_file(src)?;
     let print = |text: &[u8]| format!("{:016x}\n", ini_seed::fingerprint(text));
     let note_of = |file: &Path| file.with_file_name(format!("SmartTarget.int{STRINGS_NOTE}"));
     if let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) {
+        if file.is_symlink() {
+            return Ok(None);
+        }
         let have = read_file(&file)?;
         let ours = match read_file(&note_of(&file)) {
             Ok(note) => String::from_utf8_lossy(&note).contains(&print(&have)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => have == new || builtin_layers::is_shipped_int(&have),
             Err(e) => return Err(e),
         };
-        if !ours || have == new {
+        let last = print(&new);
+        if !ours {
             return Ok(None);
         }
-        replace_file(&note_of(&file), format!("{}{}", print(&have), print(&new)).as_bytes())?;
+        if have == new {
+            if read_file(&note_of(&file)).is_ok_and(|n| n != last.as_bytes()) {
+                replace_file(&note_of(&file), last.as_bytes())?;
+            }
+            return Ok(None);
+        }
+        replace_file(&note_of(&file), format!("{}{last}", print(&have)).as_bytes())?;
         replace_file(&file, &new)?;
+        replace_file(&note_of(&file), last.as_bytes())?;
         return Ok(Some(file));
+    }
+    // A link to nothing does not resolve. Looked for first: `resolve_write` could write through it.
+    let rel: Vec<&str> = guest.trim_start_matches(r"C:\RS3\").split('\\').collect();
+    if let Some((name, folders)) = rel.split_last()
+        && let Some(dir) = ini_seed::find_ci(vfs.overlay_dir(), folders)
+        && std::fs::read_dir(&dir)?.flatten().any(|e| e.file_name().eq_ignore_ascii_case(name))
+    {
+        return Ok(None);
     }
     let out = match vfs.resolve_write(guest) {
         Ok(out) => out,
@@ -2034,6 +2054,19 @@ impl Drop for LogTapGuard {
     }
 }
 
+/// The first steps in the overlay. Its place is checked before anything is written there: one that overlaps the game
+/// folder is refused.
+fn open_overlay(cfg: &PlayConfig, session: Option<&devenv::Session>) -> Result<(), ExecError> {
+    win_api::run::check_overlay(&cfg.game_dir, &cfg.overlay_dir).map_err(ExecError::Host)?;
+    ini_seed::note_old_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?;
+    if let Some(s) = session {
+        // What the game starts from, before anything below seeds it: a replay puts it back.
+        let _ = devenv::replay::snapshot_overlay(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // the run's outputs, as `play` collects them
 fn run(
     m: &mut Machine,
@@ -2047,13 +2080,7 @@ fn run(
     feature_log: &mut Option<Recorder>,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
-    ini_seed::note_old_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
-        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?;
-    if let Some(s) = session {
-        // What the game starts from, before anything below seeds it: a replay puts it back.
-        let _ = devenv::replay::snapshot_overlay(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
-    }
-    win_api::run::check_overlay(&cfg.game_dir, &cfg.overlay_dir).map_err(ExecError::Host)?;
+    open_overlay(cfg, session)?;
     ini_seed::log_seeded(
         &ini_seed::seed_overlay_ini(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
             .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?,
@@ -4115,6 +4142,89 @@ mod start_mod_tests {
             fs::write(&file, &old).unwrap();
             seed_smart_target(&cfg).unwrap();
             assert_eq!(fs::read(&file).unwrap() == b"new", ours, "{}", String::from_utf8_lossy(&old[..8]));
+        }
+    }
+
+    /// The note names only the text we wrote last: an older one that the player puts back is his choice.
+    #[test]
+    fn an_older_text_that_the_player_puts_back_stays() {
+        let (cfg, file) = strings_cfg("int-back", b"one");
+        let strings = cfg.layers[0].join("System/SmartTarget.int");
+        for text in ["one", "two"] {
+            fs::write(&strings, text).unwrap();
+            seed_smart_target(&cfg).unwrap();
+        }
+        fs::write(&file, "one").unwrap();
+        fs::write(&strings, "three").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one", "his");
+    }
+
+    /// A write that was cut short between the note and the text: the next start is done with both.
+    #[test]
+    fn a_note_that_names_two_texts_is_put_right() {
+        let (cfg, file) = strings_cfg("int-cut", b"new");
+        let print = |t: &str| format!("{:016x}\n", ini_seed::fingerprint(t.as_bytes()));
+        let note = file.with_file_name("SmartTarget.int.rs3-seed");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for there in ["old", "new"] {
+            fs::write(&file, there).unwrap();
+            fs::write(&note, print("old") + &print("new")).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"new");
+            assert_eq!(fs::read_to_string(&note).unwrap(), print("new"), "{there}");
+        }
+    }
+
+    /// A link in the place of the strings is the player's, also in another letter case and when nothing is at its end.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_for_the_strings_is_never_replaced() {
+        for name in ["SmartTarget.int", "smarttarget.INT"] {
+            for (there, packs_own) in [(true, false), (false, false), (false, true)] {
+                let (mut cfg, file) = strings_cfg("int-link", b"one");
+                if packs_own {
+                    let pack = cfg.game_dir.parent().unwrap().join("pack");
+                    fs::create_dir_all(pack.join("Mods/SupplyDrop/System")).unwrap();
+                    fs::write(pack.join("Mods/SupplyDrop/System/SmartTarget.int"), "theirs").unwrap();
+                    cfg.layers.insert(0, pack);
+                }
+                let target = cfg.game_dir.parent().unwrap().join("my.int");
+                if there {
+                    // Even with our own text at its end.
+                    fs::write(&target, "one").unwrap();
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(file.with_file_name("SmartTarget.int.rs3-seed"), format!("{:016x}\n", ini_seed::fingerprint(b"one"))).unwrap();
+                    fs::write(cfg.layers[0].join("System/SmartTarget.int"), "two").unwrap();
+                }
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let link = file.with_file_name(name);
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                seed_smart_target(&cfg).unwrap();
+                let case = format!("{name}, target there: {there}, a pack's own: {packs_own}");
+                assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "replaced: {case}");
+                assert_eq!(target.exists(), there, "written through the link: {case}");
+                if name != "SmartTarget.int" {
+                    assert!(fs::symlink_metadata(&file).is_err(), "a second one beside it: {case}");
+                }
+            }
+        }
+    }
+
+    /// An overlay in the game folder, or around it, is refused before the first note or file goes there.
+    #[test]
+    fn nothing_is_written_to_an_overlay_that_overlaps_the_game() {
+        for overlay in ["game", "game/play", "."] {
+            let (game, _) = dirs("overlap");
+            let base = game.parent().unwrap().to_path_buf();
+            let mut cfg = PlayConfig::new(&game, base.join(overlay));
+            let system = cfg.overlay_dir.join("System");
+            fs::create_dir_all(&system).unwrap();
+            fs::write(system.join("RavenShield.ini"), "[Engine.Engine]\r\n").unwrap();
+            cfg.layers = vec![base.join("layer")];
+            let before = fs::read_dir(&system).unwrap().count();
+            assert!(open_overlay(&cfg, None).is_err(), "{overlay}");
+            assert_eq!(fs::read_dir(&system).unwrap().count(), before, "written before the check: {overlay}");
         }
     }
 

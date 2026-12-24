@@ -422,6 +422,10 @@ fn resolve_overlay(
         (Some(name), None) => {
             let p = ModProfile::load(data, name)?;
             let play = |overlay: &std::path::Path| {
+                // Before our layers are written: the data folder may be in the game folder too.
+                if let Some((game, _)) = game {
+                    win_api::run::check_overlay(game, overlay)?;
+                }
                 let around = rs3_launch::builtin_layers::Around { overlay, game };
                 rs3_launch::builtin_layers::play_layers_in(&p, data, squad_orders, around)
             };
@@ -705,6 +709,20 @@ mod tests {
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
+    }
+
+    /// A data folder in the game folder: the start is refused before our layers are written there.
+    #[test]
+    fn a_profile_whose_overlay_is_in_the_game_folder_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, data) = (d.path().join("game"), d.path().join("game/data"));
+        std::fs::create_dir_all(data.join("mods/base")).unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        p.save(&data).unwrap();
+        let hidden = Default::default();
+        let e = resolve_overlay(Some((&game, &hidden)), Some("sd"), None, &data, true, None, || "dflt".into());
+        assert!(!data.join("mods/smart-target").exists(), "written to the game folder");
+        assert!(e.unwrap_err().contains("inside the game directory"));
     }
 
     #[test]

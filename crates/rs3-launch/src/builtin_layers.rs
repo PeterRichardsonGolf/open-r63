@@ -482,20 +482,28 @@ impl BuiltIn {
     }
 
     /// Takes a layer of ours out of `layers` that a start cannot play. When one is `wanted` and none is left, the
-    /// one in `mods/` goes on top. Says so when there is none to play.
-    fn settle(&self, layers: &mut Vec<PathBuf>, data: &Path, wanted: bool, preview: bool) {
-        let listed = layers.len();
-        layers.retain(|l| !self.is_named(l) || self.is_usable(l, preview));
-        let dropped = layers.len() < listed;
-        if !(wanted || dropped) || self.is_among(layers, preview) {
-            return;
+    /// one in `mods/` goes on top. Returns what to tell the player when there is none to play.
+    fn settle(
+        &self,
+        layers: &mut Vec<PathBuf>,
+        data: &Path,
+        wanted: bool,
+        preview: bool,
+    ) -> Vec<String> {
+        let unusable = |l: &mut PathBuf| self.is(l) && !self.is_usable(l, preview);
+        let mut dropped: Vec<PathBuf> = layers.extract_if(.., unusable).collect();
+        if !(wanted || !dropped.is_empty()) || self.is_among(layers, preview) {
+            return Vec::new();
         }
         let dir = self.dir(data);
         if wanted && self.is_usable(&dir, preview) {
             layers.push(dir);
-        } else {
-            eprintln!("{}", self.unusable_note(&dir));
+            return Vec::new();
         }
+        if dropped.is_empty() {
+            dropped.push(dir);
+        }
+        dropped.iter().map(|l| self.unusable_note(l)).collect()
     }
 
     fn unusable_note(&self, dir: &Path) -> String {
@@ -641,9 +649,12 @@ fn orders(
         layers.retain(|l| !SMART_TARGET.is(l) && !ECT_FIX.is(l));
         return Ok(layers);
     }
-    SMART_TARGET.settle(&mut layers, data, true, preview);
+    let mut notes = SMART_TARGET.settle(&mut layers, data, true, preview);
     let ect = sets_ect_ai(&layers, &p.mod_keyword, around)?;
-    ECT_FIX.settle(&mut layers, data, ect, preview);
+    notes.extend(ECT_FIX.settle(&mut layers, data, ect, preview));
+    for note in notes {
+        eprintln!("{note}");
+    }
     Ok(layers)
 }
 
@@ -1664,6 +1675,32 @@ mod tests {
                 let (seen, _) = preview_layers(p, d.path(), true, around(d.path())).unwrap();
                 assert!(!seen.contains(&dir), "{seen:?}");
             }
+        }
+    }
+
+    /// The same under a folder name of the player's own. The warning names that folder.
+    #[test]
+    fn a_layer_under_another_name_that_cannot_be_played_is_left_out() {
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = data();
+            let mods = d.path().join("mods");
+            let (plain, mine) = (mods.join("plain"), mods.join("my-orders"));
+            fs::create_dir_all(mine.join("system")).unwrap();
+            fs::write(mine.join(b.marker), "x").unwrap();
+            for preview in [false, true] {
+                let mut layers = vec![plain.clone(), mine.clone()];
+                let notes = b.settle(&mut layers, d.path(), false, preview);
+                assert_eq!(layers, std::slice::from_ref(&plain), "{}", b.layer);
+                assert!(
+                    notes.len() == 1 && notes[0].contains(&mine.display().to_string()),
+                    "{notes:?}"
+                );
+            }
+            // With its package it plays.
+            fs::write(mine.join("system").join(b.package), "x").unwrap();
+            let mut layers = vec![mine.clone()];
+            assert!(b.settle(&mut layers, d.path(), true, false).is_empty());
+            assert_eq!(layers, [mine]);
         }
     }
 
