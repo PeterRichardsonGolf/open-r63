@@ -78,3 +78,16 @@ Crossings between the game's code and ours, e6fa0d2 against c90f503. The limit w
 - An extra check, made after that: with a fixed frame time and seed (`RS3_FIXED_FPS=20`, `RS3_SEED`, a recorded Embassy fight with a
   mod profile, 7600 frames, no renderer), two runs of each build made exactly the same number of crossings: 72,627,883, or 9556 a
   frame. The step was accepted on this check, not on the number on screen.
+
+## 2026-12-24: the native tests on a Windows PC
+
+The native tests of `x86-jit` now run on Windows as well, and all of `guest-mem`'s. Run with `tools/windows/run-native-tests.ps1` on
+Windows 11 (10.0.26200) with an Intel Core i7-14700F: three rounds in a row, 112 of 112 tests each. On Linux the same list
+passes too.
+
+- Windows drops the FS base when it switches threads, and the repair works: 166 repairs in one two-second test that sleeps
+  and spins in turn (105 to 218 in earlier runs).
+- A privileged instruction in the game's code is an illegal instruction on Windows and a protection fault on Linux.
+- Not run on Windows, because the parts are missing there: the hang watchdog (2 tests), the virtual time stamp counter
+  (`native_tsc`, `native_moved`, `native_first_clock`, 2 tests of `native_visibility`).
+- One processor and one Windows version so far. No AMD processor, no Windows 10.

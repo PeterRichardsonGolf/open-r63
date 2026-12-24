@@ -1,16 +1,19 @@
 //! Native execution: guest faults in 32-bit mode reach guest SEH handlers (`fs:[0]` frames), and
 //! host timer signals that land in guest code are harmless. Guest code is assembled here.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 mod deadline;
 
+#[cfg(target_os = "linux")]
 use std::cell::Cell;
 use std::sync::Mutex;
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
 use iced_x86::{BlockEncoderOptions, IcedError};
-use x86_jit::{ExecError, HostRet, Machine, native, seh};
+#[cfg(target_os = "linux")]
+use x86_jit::native;
+use x86_jit::{ExecError, HostRet, Machine, seh};
 
 const CODE: u32 = 0x0040_0000;
 const HANDLER: u32 = 0x0040_1000;
@@ -303,10 +306,12 @@ fn unhandled_fault_returns_exec_error() {
     assert_eq!(native_err, jit_err);
 }
 
+#[cfg(target_os = "linux")]
 thread_local! {
     static TICKS: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(target_os = "linux")]
 unsafe extern "C" fn on_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mut libc::c_void) {
     // SAFETY: the kernel's ucontext; the guard puts the host FS base back for the TLS access
     // and gives the guest its own on the way out.
@@ -315,6 +320,7 @@ unsafe extern "C" fn on_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mut l
     }
 }
 
+#[cfg(target_os = "linux")]
 fn set_timer(us: i64) {
     let t = libc::timeval {
         tv_sec: 0,
@@ -328,6 +334,7 @@ fn set_timer(us: i64) {
     unsafe { libc::setitimer(libc::ITIMER_PROF, &it, std::ptr::null_mut()) };
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn sampler_signal_in_guest_code_is_harmless() {
     let _g = lock();
@@ -381,6 +388,7 @@ fn fault_with_direction_flag_set_leaves_host_flags_clean() {
 }
 
 /// A `ucontext_t` as the kernel would hand a handler interrupted at `cs:rip` with `rsp`.
+#[cfg(target_os = "linux")]
 fn uc(seg: u64, pc: u64, stack: u64) -> Box<libc::ucontext_t> {
     // SAFETY: an all-zero ucontext_t is a valid value.
     let mut u: Box<libc::ucontext_t> = Box::new(unsafe { std::mem::zeroed() });
@@ -393,6 +401,7 @@ fn uc(seg: u64, pc: u64, stack: u64) -> Box<libc::ucontext_t> {
 /// A sampler may read the word at the guest's ESP only where ESP is the guest's: in guest code
 /// and thunk slots, never in the stubs (`resume` runs with CS 0x23 and the host's RSP until it
 /// loads ESP; `landing` with CS 0x33 and the guest's ESP until it loads RSP).
+#[cfg(target_os = "linux")]
 #[test]
 fn guest_esp_is_offered_only_where_it_is_the_guests() {
     // SAFETY: each `u` is a whole ucontext_t.

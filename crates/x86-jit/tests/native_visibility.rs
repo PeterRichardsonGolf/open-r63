@@ -1,13 +1,14 @@
 //! Native visibility and robustness: the hang watchdog, the fault context for crash bundles, and
 //! the perf map of guest exports.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
-use x86_jit::native::{self, CpuidMode, NativeOptions};
+use x86_jit::native::{self, CpuidMode, NativeOptions, fault};
 use x86_jit::{ExecError, Machine};
 
 const CODE: u32 = 0x0040_0000;
@@ -25,6 +26,8 @@ fn machine(code: impl FnOnce(&mut CodeAssembler)) -> Machine {
     Machine::new_native(mem).unwrap()
 }
 
+/// Linux only, as every test of the watchdog here: Windows has none yet.
+#[cfg(target_os = "linux")]
 #[test]
 fn watchdog_stops_a_spinning_guest() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,6 +101,8 @@ fn a_jump_to_an_unmapped_address_is_a_guest_fault() {
     }
 }
 
+/// Windows has no virtual counter yet.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_jump_to_an_unmapped_address_is_a_guest_fault_with_a_virtual_tsc() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -115,7 +120,9 @@ fn a_one_byte_trap_at_the_end_of_the_mapped_code_is_a_guest_fault() {
     let mut m = Machine::new_native(mem).unwrap();
     assert!(m.call(last, &[]).is_err());
     let ctx = m.native_last_context().unwrap();
-    assert_eq!((ctx.signal, ctx.eip), (libc::SIGSEGV, last));
+    // Windows tells a privileged instruction from a protection fault; Linux does not.
+    let kind = if cfg!(windows) { fault::ILLEGAL } else { fault::ACCESS };
+    assert_eq!((ctx.signal, ctx.eip), (kind, last));
 }
 
 /// Runs `xor eax, eax` and the two-byte `instruction` as the last bytes before an unmapped page. The
@@ -141,6 +148,8 @@ fn a_trapped_cpuid_at_the_end_of_the_mapped_code_is_answered() {
     assert_eq!(vendor, x86_jit::cpuid_table(0)[1], "from the table");
 }
 
+/// Windows has no virtual counter yet.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_trapped_rdtsc_at_the_end_of_the_mapped_code_is_answered() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -160,9 +169,11 @@ fn perf_map_lists_module_exports() {
     );
 }
 
+#[cfg(target_os = "linux")]
 const KICKS: u32 = DATA + 0x200;
 
 /// A host fn that spins 80 ms of CPU, then restarts the watchdog (a frame boundary).
+#[cfg(target_os = "linux")]
 fn frame(m: &mut Machine) -> Result<x86_jit::HostRet, x86_jit::ExecError> {
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(80) {
@@ -174,6 +185,7 @@ fn frame(m: &mut Machine) -> Result<x86_jit::HostRet, x86_jit::ExecError> {
     Ok(x86_jit::HostRet::Ret)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_kick_each_frame_keeps_a_long_call_alive() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

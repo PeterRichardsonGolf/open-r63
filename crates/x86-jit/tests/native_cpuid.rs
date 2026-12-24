@@ -1,14 +1,16 @@
 //! Native CPUID parity: the guest's `cpuid` answers from the translator's Pentium III table, by
 //! CPUID faulting or by patched sites, while host code on the same thread still sees the real
 //! CPU. Guest code is assembled here (no game bytes).
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
 use x86_jit::native::{self, CpuidMode, NativeOptions};
-use x86_jit::{ExecError, HostRet, Machine, cpuid_table};
+use x86_jit::{Machine, cpuid_table};
+#[cfg(target_os = "linux")]
+use x86_jit::{ExecError, HostRet};
 
 const CODE: u32 = 0x0040_0000;
 const DATA: u32 = 0x0041_0000;
@@ -23,8 +25,11 @@ fn machine(cpuid: Option<CpuidMode>) -> Machine {
 }
 
 /// The mode the engine should pick here: faulting where the kernel lists the CPU flag, patched
-/// sites elsewhere (most virtual machines hide the flag).
+/// sites elsewhere (most virtual machines hide the flag, and Windows offers no faulting).
 fn expected_mode() -> CpuidMode {
+    if cfg!(windows) {
+        return CpuidMode::Patched;
+    }
     let info = std::fs::read_to_string("/proc/cpuinfo").unwrap();
     if info.split_whitespace().any(|flag| flag == "cpuid_fault") { CpuidMode::Faulting } else { CpuidMode::Patched }
 }
@@ -87,12 +92,15 @@ fn patched_site_reports_the_jit_table() {
     check_leaves(&m);
 }
 
+#[cfg(target_os = "linux")]
 fn host_cpuid(m: &mut Machine) -> Result<HostRet, ExecError> {
     let r = std::arch::x86_64::__cpuid(0);
     m.set_eax(r.ebx);
     Ok(HostRet::Ret)
 }
 
+/// Only Linux can make the instruction itself fault, for host code too.
+#[cfg(target_os = "linux")]
 #[test]
 fn host_cpuid_is_real_while_guest_faults() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

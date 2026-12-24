@@ -1,5 +1,5 @@
 //! The native-execution probe: can this machine run 32-bit guest code in compatibility mode?
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 
@@ -14,6 +14,8 @@ fn probe_ok_on_this_machine() {
     assert_eq!(native::probe(), Ok(()));
 }
 
+/// On Windows the probe does not look at the low 4 GiB: the reservation itself does.
+#[cfg(target_os = "linux")]
 #[test]
 fn probe_refuses_when_low_memory_is_taken() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

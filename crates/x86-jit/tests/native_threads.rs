@@ -1,6 +1,6 @@
 //! Native execution: FS follows the guest thread. A cooperative thread switch (a host function
 //! changing `Cpu::fs_base`) makes the guest see the other thread's TEB through `fs:`.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 
@@ -61,6 +61,7 @@ fn switch_in_host_fn_resumes_other_thread_with_its_teb() {
     assert_eq!([r(0), r(4), r(8)], [main, TEB2, main]);
 }
 
+/// On Linux these are LDT entries; Windows needs none and counts the thread blocks it has seen.
 #[test]
 fn one_ldt_entry_per_teb() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
