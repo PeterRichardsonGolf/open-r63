@@ -376,6 +376,29 @@ fn a_breakpoint_is_reported_by_its_code() {
     assert_eq!(m.call(CODE, &[]), Ok(42));
 }
 
+/// The trap flag is the guest's to set, and must not follow it into the host.
+#[test]
+fn a_single_step_is_reported_by_its_code() {
+    let _g = lock();
+    let mut m = machine();
+    place(&mut m, CODE, |a| {
+        a.pushfd()?;
+        a.or(dword_ptr(esp), 0x100)?;
+        a.popfd()?;
+        a.nop()?;
+        a.ret()
+    });
+    let e = m.call(CODE, &[]).unwrap_err().to_string();
+    assert!(
+        e.contains("exception 0x80000004 in guest code at 0x0040000a"),
+        "{e}"
+    );
+    m.mem_mut()
+        .write_bytes(CODE, &[0xB8, 42, 0, 0, 0, 0xC3])
+        .unwrap();
+    assert_eq!(m.call(CODE, &[]), Ok(42));
+}
+
 /// A patched `cpuid` answers from the table; other illegal code at the same place is the guest's.
 #[test]
 fn only_a_patched_cpuid_is_answered() {

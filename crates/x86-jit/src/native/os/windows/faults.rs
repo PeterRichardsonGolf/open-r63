@@ -23,8 +23,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO,
-    EXCEPTION_INT_OVERFLOW, EXCEPTION_PRIV_INSTRUCTION,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW, EXCEPTION_PRIV_INSTRUCTION,
+    EXCEPTION_SINGLE_STEP, STATUS_WX86_BREAKPOINT, STATUS_WX86_SINGLE_STEP,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
@@ -123,6 +124,9 @@ fn kind(r: &EXCEPTION_RECORD) -> Kind {
         EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_PRIV_INSTRUCTION => {
             plain(fault::ILLEGAL, TRAP_UD)
         }
+        // For 32-bit code Windows has numbers of its own here; the program is to see the usual ones.
+        STATUS_WX86_BREAKPOINT => plain(fault::TRAP, EXCEPTION_BREAKPOINT as u32),
+        STATUS_WX86_SINGLE_STEP => plain(fault::TRAP, EXCEPTION_SINGLE_STEP as u32),
         other => plain(fault::TRAP, other as u32),
     }
 }
