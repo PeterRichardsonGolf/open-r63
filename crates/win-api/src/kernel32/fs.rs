@@ -320,16 +320,17 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let r = (|| {
         let vfs = &state(m).vfs;
         let list = vfs.read_dir(&dir).ok_or(Win32Error::PATH_NOT_FOUND)?;
-        let dots = [".", ".."].map(|n| FindEntry {
+        let dots = [".", ".."].into_iter().filter(|n| wildcard(&pattern, n)).map(|n| FindEntry {
             name: n.to_owned(),
             is_dir: true,
             size: 0,
             mtime: 0,
         });
         let entries: Vec<FindEntry> = dots
-            .into_iter()
-            .chain(list.into_iter().map(|e| {
-                let meta = std::fs::metadata(&e.host_path).ok();
+            .chain(list.into_iter().filter(|e| wildcard(&pattern, &e.name)).map(|e| {
+                // Only for what is asked for: the game looks for one name after another in folders of
+                // hundreds.
+                let meta = e.metadata();
                 FindEntry {
                     size: meta.as_ref().filter(|m| m.is_file()).map_or(0, |m| m.len()),
                     mtime: meta.as_ref().map_or(0, file_time),
@@ -337,7 +338,6 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
                     is_dir: e.is_dir,
                 }
             }))
-            .filter(|e| wildcard(&pattern, &e.name))
             .collect();
         if entries.is_empty() {
             return Err(Win32Error::FILE_NOT_FOUND);
