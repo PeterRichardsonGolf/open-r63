@@ -31,10 +31,13 @@ const NO_COLLECTION: Duration = Duration::from_secs(30);
 /// number of garbage collections the game has logged, once a second. A count right after the
 /// announcement could come before the engine's collections and show the map it is about to
 /// free, so a change is counted once the table has settled after the load's two collections.
+/// They are counted from the poll before the one that saw the change: a load runs inside one
+/// frame, so its first collections are over by the time the change is seen.
 #[derive(Debug, Default)]
 pub struct Trigger {
-    last: Option<(u32, u64)>,
-    /// A level change was seen and has not been counted: when, and the collections then.
+    /// The last poll: slots, level changes, collections.
+    last: Option<(u32, u64, u64)>,
+    /// A level change was seen and has not been counted: when, and the collections before it.
     armed: Option<(Instant, u64)>,
     counted: Option<Instant>,
 }
@@ -42,10 +45,10 @@ pub struct Trigger {
 impl Trigger {
     /// The reason to count now (`"level_change"` or `"periodic"`), if any.
     pub fn poll(&mut self, slots: u32, changes: u64, gcs: u64, now: Instant) -> Option<&'static str> {
-        let prev = self.last.replace((slots, changes));
-        if let Some((p, c)) = prev {
+        let prev = self.last.replace((slots, changes, gcs));
+        if let Some((p, c, before)) = prev {
             if changes > c {
-                self.armed = Some((now, gcs));
+                self.armed = Some((now, before));
                 return None;
             }
             if let Some((since, base)) = self.armed
@@ -145,6 +148,21 @@ mod tests {
         assert_eq!(t.poll(75_060, 1, 2, s(7)), None);
         assert_eq!(t.poll(75_060, 1, 2, s(64)), None);
         assert_eq!(t.poll(75_060, 1, 2, s(67)), Some("periodic"));
+    }
+
+    #[test]
+    fn collections_that_ran_before_the_change_was_seen_count() {
+        // The load is one frame: the poll after it sees the change and both collections.
+        let mut t = Trigger::default();
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        assert_eq!(t.poll(60_000, 0, 5, s(0)), Some("periodic"));
+        assert_eq!(t.poll(75_000, 1, 7, s(4)), None, "the change is seen");
+        assert_eq!(t.poll(75_010, 1, 7, s(5)), Some("level_change"));
+        // One of the two in that frame, the other as the mission starts.
+        assert_eq!(t.poll(80_000, 2, 8, s(9)), None);
+        assert_eq!(t.poll(80_010, 2, 8, s(10)), None, "the load is not over");
+        assert_eq!(t.poll(80_020, 2, 9, s(20)), Some("level_change"));
     }
 
     #[test]

@@ -21,17 +21,28 @@
 //! This puts the delivery in: the vtable slot of `UGameEngine::NotifyLevelChange` points at a
 //! host function that runs the engine's own function (the console's event), then calls
 //! `eventNotifyLevelChange` on every live `Interaction` that is not a `Console` (the console
-//! has had its call). `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook then only
+//! has had its call).
+//!
+//! The menus hold a level too. Their root window is built while the mission's map still runs,
+//! and OpenRVS's server list page spawns its list fetcher (`OpenServerList`, an actor) in that
+//! level and keeps it in `OpenMultiPlayerWidget.OS`. The page lives until the next mission
+//! starts, after the load's collections, so the old map outlives them all. The same hook empties
+//! that reference: the page checks it before each use, and the actor cannot work in a level that
+//! no longer runs. `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook then only
 //! counts the level changes, which the object census uses).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use x86_jit::{ExecError, HostRet, Machine};
 
-use crate::devenv::guest_reflect::Reflect;
+use crate::devenv::guest_reflect::{PropKind, Reflect};
 
 const GAME_ENGINE_NOTIFY: &str = "?NotifyLevelChange@UGameEngine@@UAEXXZ";
 const INTERACTION_NOTIFY: &str = "?eventNotifyLevelChange@UInteraction@@QAEXXZ";
+
+/// Menu pages that keep an actor of the level they were built in, and the property it is in:
+/// (class, property), subclasses included.
+const PAGE_ACTORS: [(&str, &str); 1] = [("OpenMultiPlayerWidget", "OS")];
 
 static LEVEL_CHANGES: AtomicU64 = AtomicU64::new(0);
 static DELIVERED: AtomicU64 = AtomicU64::new(0);
@@ -102,7 +113,23 @@ fn on_level_change(m: &mut Machine) -> Result<HostRet, ExecError> {
     if on && let Err(e) = deliver(m, notify) {
         eprintln!("[interactions] NotifyLevelChange: {e:?}");
     }
+    if on && let Err(e) = Reflect::probe(m).map_or(Ok(0), |r| drop_page_actors(m, &r)) {
+        eprintln!("[interactions] menu pages: {e:?}");
+    }
     Ok(HostRet::Ret)
+}
+
+/// Empties [`PAGE_ACTORS`] in every live page. Returns how many held something.
+fn drop_page_actors(m: &mut Machine, r: &Reflect) -> Result<u32, ExecError> {
+    let mut dropped = 0;
+    for (k, obj, class) in r.objects_of_classes(m, &PAGE_ACTORS.map(|(c, _)| c)) {
+        let Some(p) = r.find_property(m, class, PAGE_ACTORS[k].1).filter(|p| p.kind == PropKind::Object) else { continue };
+        if r.read_ref(m, obj, &p).is_some() {
+            m.mem_mut().write_u32(obj + p.offset, 0)?;
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
 }
 
 /// `NotifyLevelChange` on each live interaction that is not a console.
@@ -130,6 +157,29 @@ fn deliver(m: &mut Machine, notify: u32) -> Result<(), ExecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devenv::guest_reflect::{layout, world};
+
+    #[test]
+    fn a_menu_page_lets_go_of_the_old_levels_actor() {
+        let mut w = world::World::new();
+        let class_class = w.m.mem().read_u32(w.actor_class + layout::OBJ_CLASS).unwrap();
+        let (object, objp, actor) = (w.base, w.obj_prop, w.actor);
+        let page = w.class("OpenMultiPlayerWidget", object);
+        w.set(page + layout::OBJ_CLASS, class_class);
+        w.prop(page, "OS", objp, 0x60, 0);
+        w.prop(page, "Other", objp, 0x64, 0);
+        let sub = w.class("SomePacksPage", page);
+        w.set(sub + layout::OBJ_CLASS, class_class);
+        let (a, b) = (w.object("Page0", sub), w.object("Page1", page));
+        w.set(a + 0x60, actor);
+        w.set(a + 0x64, actor);
+        let r = Reflect::probe_at(&mut w.m, world::OBJECTS, w.get_entry).unwrap();
+        assert_eq!(drop_page_actors(&mut w.m, &r).unwrap(), 1, "the other page held nothing");
+        assert_eq!(w.m.mem().read_u32(a + 0x60).unwrap(), 0);
+        assert_eq!(w.m.mem().read_u32(b + 0x60).unwrap(), 0);
+        assert_eq!(w.m.mem().read_u32(a + 0x64).unwrap(), actor, "nothing else is touched");
+        assert_eq!(drop_page_actors(&mut w.m, &r).unwrap(), 0);
+    }
 
     #[test]
     fn a_function_address_is_found_in_the_dwords_of_an_image() {

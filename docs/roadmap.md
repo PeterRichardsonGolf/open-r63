@@ -165,7 +165,7 @@ Grouped by area, not by priority.
 | Overlay ini seeding, `reseed-ini`, mod-switch return, modded-profile bench | done | `ini_seed.rs` |
 | Tango AI never loaded (class default copied down) | done | the original's behaviour not compared |
 | ECTFix companion patch and AI fixes | done | `mods-src/ect-fix/`; never run headless or played |
-| Mission leak (mod Interactions keep level actors; `NotifyLevelChange` delivered) | done | 8-mission accumulation not run |
+| Mission leak (mod Interactions keep level actors, `NotifyLevelChange` delivered; the server list page's `OS` emptied at a level change) | done | 8-mission accumulation not run |
 | Gadget hiding (`hidden_gadgets`) | mechanism kept, unused | parity chosen (Eotech 2018 unhidden) |
 | Boot into a third-party mod without OpenRVS | not started | still `ForceStartMod` (S-M) |
 | Missing-class safety (log, fall back to vanilla) | not started | (M) |

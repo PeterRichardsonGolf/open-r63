@@ -114,6 +114,9 @@ pub struct PawnCount {
     reflect: Reflect,
     fire: Fire,
     pawns: Vec<Pawn>,
+    /// The game's player (its viewport), as of the last scan, and the level it was in.
+    player: Option<(u32, u32)>,
+    level: Option<u32>,
     scanned: Option<Instant>,
     /// Rainbow health as of the last [`PawnCount::hits`].
     rainbow: Tracker,
@@ -153,7 +156,7 @@ impl PawnCount {
     }
 
     pub fn with_reflect(reflect: Reflect) -> PawnCount {
-        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), scan_ms: 0.0, extra: Vec::new(), found: Vec::new() }
+        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), player: None, level: None, scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), scan_ms: 0.0, extra: Vec::new(), found: Vec::new() }
     }
 
     /// Has the scan look for these classes too (subclasses included; `Default__X` finds the class
@@ -178,7 +181,9 @@ impl PawnCount {
     /// The counts now: rescans the object table when due, then reads each pawn's health.
     pub fn counts(&mut self, m: &mut Machine, now: Instant) -> Counts {
         let due = if self.pawns.is_empty() { RESCAN_EMPTY } else { RESCAN };
-        if self.scanned.is_none_or(|t| now.saturating_duration_since(t) >= due) {
+        // Another level: the pawns known are the old map's.
+        let moved = self.level.is_some() && self.running_level(m).is_some_and(|l| Some(l) != self.level);
+        if moved || self.scanned.is_none_or(|t| now.saturating_duration_since(t) >= due) {
             self.scanned = Some(now);
             self.scan(m);
         }
@@ -470,14 +475,31 @@ impl PawnCount {
         &self.fire
     }
 
+    /// The `LevelInfo` of the level the player is in: `Player.Actor.Level`. `None` while there is
+    /// no player or it has no controller.
+    fn running_level(&mut self, m: &mut Machine) -> Option<u32> {
+        let (player, class) = self.player.filter(|&(o, c)| self.reflect.is_live(m, o, c))?;
+        let p = self.cprop(m, class, "Actor", PropKind::Object)?;
+        let actor = self.reflect.read_ref(m, player, &p)?;
+        self.cref(m, actor, "Level")
+    }
+
+    /// Finds the pawns of the level the player is in (all of them while that is not known): a
+    /// map can stay in memory after the next one has loaded, and its pawns are not in play.
     fn scan(&mut self, m: &mut Machine) {
         let started = Instant::now();
         // Names and classes may have been freed and reused since the last scan.
         self.reflect.forget();
         let mut pawns = Vec::new();
         self.found.clear();
-        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).collect();
+        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).chain(["Player"]).collect();
+        let player = names.len() - 1;
+        self.player = None;
         for (side, obj, class) in self.reflect.objects_of_classes(m, &names) {
+            if side == player {
+                self.player = Some((obj, class));
+                continue;
+            }
             if let Some(k) = side.checked_sub(CLASSES.len()) {
                 self.found.push((k, obj, class));
                 continue;
@@ -486,10 +508,14 @@ impl PawnCount {
                 pawns.push(Pawn { side, obj, class, health });
             }
         }
-        self.pawns = pawns;
         self.props.clear();
         self.structs.clear();
         self.names.clear();
+        self.level = self.running_level(m);
+        if let Some(level) = self.level {
+            pawns.retain(|p| self.cref(m, p.obj, "Level").is_none_or(|l| l == level));
+        }
+        self.pawns = pawns;
         self.scan_ms = started.elapsed().as_secs_f64() * 1000.0;
     }
 
@@ -585,6 +611,34 @@ mod tests {
         assert_eq!(counts.sides[1].healthy, 1, "one operative");
         assert_eq!(counts.sides[2].total(), 0, "no hostages");
         assert_eq!(counts.to_json()["terrorists"]["alive"], 2);
+    }
+
+    #[test]
+    fn only_the_pawns_of_the_players_level_count() {
+        let mut p = pawns();
+        let (t, objp, actor_class, object) = (p.terrorist, p.w.obj_prop, p.w.actor_class, p.w.base);
+        let class_class = p.w.m.mem().read_u32(actor_class + layout::OBJ_CLASS).unwrap();
+        p.w.prop(actor_class, "Level", objp, 0x64, 0);
+        let player_class = p.w.class("Player", object);
+        p.w.set(player_class + layout::OBJ_CLASS, class_class);
+        p.w.prop(player_class, "Actor", objp, 0x60, 0);
+        let (old, new) = (p.w.object("LevelInfo0", actor_class), p.w.object("LevelInfo1", actor_class));
+        let (a, b, controller) = (p.w.object("T0", t), p.w.object("T1", t), p.w.object("PC", actor_class));
+        let player = p.w.object("Viewport0", player_class);
+        p.w.set(a + 0x64, old);
+        p.w.set(b + 0x64, new);
+        p.w.set(controller + 0x64, new);
+        let mut c = counter(&mut p);
+        let now = Instant::now();
+        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 2, "no controller: the level is not known");
+        p.w.set(player + 0x60, controller);
+        let now = now + Duration::from_secs(10);
+        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 1);
+        assert_eq!(c.pawns[0].obj, b);
+        // The player goes to the other level: its pawns at once, not at the next scan.
+        p.w.set(controller + 0x64, old);
+        assert_eq!(c.counts(&mut p.w.m, now + Duration::from_secs(1)).terrorists().total(), 1);
+        assert_eq!(c.pawns[0].obj, a);
     }
 
     #[test]

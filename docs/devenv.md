@@ -875,7 +875,8 @@ so a rising count is a hint to look at the source it names.
 
 ## Pawns alive (always on, with a session)
 
-Once a second the host counts the level's `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns
+Once a second the host counts the `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns of the level
+the player is in (not those of an old map that is still in memory; all of them while no player is known)
 (a mod's subclass counts as its base) by `Pawn.m_eHealth`: healthy, wounded, incapacitated, dead.
 `alive` is healthy plus wounded: the pawns whose AI still runs. A destroyed pawn leaves the count.
 It is read-only on the guest and cheap: the object table is scanned for the classes every 10 s
@@ -928,6 +929,17 @@ patches the `UGameEngine::NotifyLevelChange` vtable slot: the engine's function 
 `NotifyLevelChange` is called on every live non-console `Interaction`.
 `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook still counts the level changes).
 `live.json` `interactions`: `level_changes`, `notified`.
+
+### A menu page that keeps the old map
+
+The menus' root window is built while the mission's map still runs. OpenRVS's server list page
+(`OpenMultiPlayerWidget`, or a pack's subclass) spawns its `OpenServerList` actor in that level and keeps
+it in `OS`, so the map lived as long as the page: through the collections of the next load
+(`GameEngine > R6GameManager > AdvancedConsole > MMCoopRoot > MMReadyBrowser > OpenServerList (old map) >
+Level (old map)`). With the Community Edition 2.6 the page went only after the last of them, and the old
+map stayed for the whole next mission. The level-change hook now empties `OS` (the page checks it before
+use). `RS3_NOTIFY_INTERACTIONS=0` turns this off too. `obj refs` in the mission says `(Object is not
+currently rooted)` for such a map: ask on the planning screen, and for an object only the old map has.
 
 ### A scripted mission chain
 
