@@ -358,7 +358,12 @@ fn made_up_game() -> tempfile::TempDir {
         }
     });
     std::fs::write(d.path().join("Backgrounds/main_menu_02.tga"), menu).unwrap();
-    let stripes = tga(&|_, y| if y < 52 { [90, 90, 110] } else { [20, 24, 40] });
+    // Two white lines, and the map that goes on below them.
+    let stripes = tga(&|_, y| match y - 3 {
+        12 | 44 => [255, 255, 255],
+        0..49 => [90, 90, 110],
+        _ => [20, 24, 40],
+    });
     std::fs::write(folder.join("option_bg.tga"), stripes).unwrap();
     d
 }
@@ -941,9 +946,58 @@ fn the_other_pages_have_their_title() {
     for screen in [Screen::Setup, Screen::Mods, Screen::Settings, Screen::News] {
         let p = shot(screen, &mut state("home"), 1280, 720);
         let title = columns(&p, 700..1270, 15..60, [0xF0, 0xF3, 0xF6]).expect("a title");
-        assert!(title.1 > 1240, "{screen:?} {title:?}");
+        assert!(title.1 > 1230, "{screen:?} {title:?}");
         assert!(!seen.contains(&p.px));
         seen.push(p.px);
+    }
+}
+
+/// The title is in the middle between the two white lines and ends where the panels end. The band
+/// ends with its lower line.
+#[test]
+fn a_title_is_in_the_middle_of_its_band() {
+    bench()
+        .view
+        .set_pictures(Pictures::load(made_up_game().path()));
+    for (w, h) in WINDOWS {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let p = shot(Screen::News, &mut state("home"), w, h);
+        let what = format!("{w}x{h}");
+        // Beside the title there is only the ground.
+        let light = |x: u32, y: u32| at(&p, x, y).iter().all(|c| *c > 200);
+        let band = h / 8;
+        let lines: Vec<u32> = (0..band).filter(|y| light(w / 2, *y)).collect();
+        let lower = *lines.last().unwrap();
+        let upper = *lines.iter().rfind(|y| **y < lower - h / 40).unwrap();
+        let first_lower = *lines.iter().find(|y| **y > upper + h / 40).unwrap();
+        let has = |x: &u32| (upper + 3..first_lower - 2).any(|y| light(*x, y));
+        let (left, right) = (
+            (w / 2..w).find(has).unwrap(),
+            (w / 2..w).rfind(has).unwrap(),
+        );
+        let ink = |y: &u32| (left..=right).filter(|x| light(*x, *y)).count() > 2;
+        let top = (upper + 3..first_lower - 2).find(ink).unwrap();
+        let bottom = (upper + 3..first_lower - 2).rfind(ink).unwrap();
+        let (above, below) = ((top - upper) as f32, (first_lower - bottom) as f32);
+        assert!(
+            (above - below).abs() <= 2.0 + 2.0 * u,
+            "{above} {below}, {what}"
+        );
+        assert!(
+            above > 3.0 * u && below > 3.0 * u,
+            "{above} {below}, {what}"
+        );
+        // The panels' right edge.
+        let y = h / 2;
+        let edge = (w / 2..w - 4).rfind(|x| near(at(&p, *x, y), [0xE2, 0xE8, 0xEE], 6));
+        let edge = edge.unwrap();
+        assert!(
+            right.abs_diff(edge) as f32 <= 1.0 + 3.0 * u,
+            "{right} {edge}, {what}"
+        );
+        // Nothing of the band below its line.
+        let below = at(&p, w / 2, lower + 3 + h / 474);
+        assert!(!near(below, [90, 90, 110], 30), "{below:?}, {what}");
     }
 }
 
@@ -985,7 +1039,12 @@ fn write_the_pictures() {
             let p = page_opened(&mut d, w, h);
             write(format!("{what}-mods-{w}x{h}"), p);
         }
-        for name in ["settings", "settings-list", "settings-list-up", "news-checking"] {
+        for name in [
+            "settings",
+            "settings-list",
+            "settings-list-up",
+            "news-checking",
+        ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
         // The rest only at the sizes of the design.

@@ -27,8 +27,8 @@ const EMBLEM_HALF: usize = 168;
 const EMBLEM_INNER: f32 = 104.0;
 /// The publishers' marks at the bottom: left, top, right, bottom.
 const MARKS: [(usize, usize, usize, usize); 2] = [(247, 415, 397, 470), (0, 395, 48, 474)];
-/// Rows of the stripes on top of the options screen.
-const HEADER: usize = 49;
+/// Rows of the stripes on top of the options screen, with the white line that ends them.
+const HEADER: usize = 45;
 
 /// The main menu's picture that is asked for first; any other does as well.
 const MENUS: [&str; 6] = [

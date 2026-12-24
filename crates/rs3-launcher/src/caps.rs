@@ -1,5 +1,6 @@
-//! Captions in the game's own caps font, read from the player's install and drawn at whole-number
-//! scales. The font is a set of bitmap strikes: a caption takes the one nearest its size.
+//! Captions in the game's own caps font, read from the player's install. The font is a set of bitmap
+//! strikes: a caption takes the one nearest its size, pixel by pixel. One that is larger than all of
+//! them is drawn from the largest.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -8,8 +9,6 @@ use rs3_launch::launcher::log;
 use rs3_launch::setup::copy::child_ci;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use ue_package::{Font, ObjRef, Package, Rgba, read_font};
-
-use crate::scale;
 
 /// Height of the bundled sans's capitals, as a part of its size. The design's sizes are that font's.
 const CAP_HEIGHT: f32 = 1409.0 / 2048.0;
@@ -87,23 +86,33 @@ impl Caps {
     /// game's font is not there or lacks a character.
     pub fn image(&mut self, text: &str, size: f32, k: f32) -> Image {
         let wanted = size * TYPE_FACTOR * CAP_HEIGHT * k;
-        // The page title is larger than every strike: it takes one at twice the scale.
-        let scale = scale::font_scale(k) * if size >= 40.0 { 2 } else { 1 };
-        let off = |s: &Strike| ((s.cap * scale) as f32 - wanted).abs();
+        let off = |s: &Strike| (s.cap as f32 - wanted).abs();
         let nearest = (0..self.strikes.len())
             .min_by(|a, b| off(&self.strikes[*a]).total_cmp(&off(&self.strikes[*b])));
         let Some(i) = nearest else {
             return Image::default();
         };
-        let tracking = k.round().max(1.0) as u32;
         let strike = &self.strikes[i];
+        let own = strike.cap as f32;
+        // A little larger is not worth the soft edges.
+        let cap = if wanted > own * 1.08 {
+            wanted.round() as u32
+        } else {
+            strike.cap
+        };
+        let tracking = (k * own / cap as f32).round().max(1.0) as u32;
         self.drawn
-            .entry((text.to_owned(), i, scale, tracking))
+            .entry((text.to_owned(), i, cap, tracking))
             .or_insert_with(|| {
-                let drawn = strike.font.render(text, tracking, scale);
-                drawn.map_or_else(Image::default, |p| {
-                    centred(&p, strike.cap * scale, strike.baseline * scale)
-                })
+                let Some(p) = strike.font.render(text, tracking, 1) else {
+                    return Image::default();
+                };
+                let p = trimmed(&p);
+                if cap == strike.cap {
+                    centred(&p, strike.cap, strike.baseline)
+                } else {
+                    enlarged(&p, strike.cap, strike.baseline, cap)
+                }
             })
             .clone()
     }
@@ -122,12 +131,10 @@ impl Caps {
             let (x, y) = (i as u32 % p.width() + edge, i as u32 / p.width() + edge);
             alpha[(y * w + x) as usize] = f32::from(c.a) / 255.0;
         }
-        let alpha = crate::art::blur_plane(&alpha, w as usize, h as usize, 3.0 * k);
+        let alpha = crate::art::blur_plane(&alpha, w as usize, h as usize, 1.2 * k);
         let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
         for (p, a) in out.make_mut_slice().iter_mut().zip(alpha) {
-            // Drawn twice, for a dark heart.
-            let a = a * 0.92;
-            *p = Rgba8Pixel::new(6, 10, 20, ((a + a * (1.0 - a)) * 255.0).round() as u8);
+            *p = Rgba8Pixel::new(6, 10, 20, (a * 0.7 * 255.0).round() as u8);
         }
         Image::from_rgba8(out)
     }
@@ -203,9 +210,138 @@ fn centred(p: &Rgba, cap: u32, baseline: u32) -> Image {
     Image::from_rgba8(out)
 }
 
+/// `p` without its empty columns at the left and at the right: the ends of a caption are the ends
+/// of its letters.
+fn trimmed(p: &Rgba) -> Rgba {
+    let used = |x: &u32| (0..p.h).any(|y| p.px[((y * p.w + x) * 4 + 3) as usize] > 8);
+    let Some(first) = (0..p.w).find(used) else {
+        return Rgba {
+            w: 0,
+            h: p.h,
+            px: Vec::new(),
+        };
+    };
+    let end = (0..p.w).rfind(used).map_or(p.w, |x| x + 1);
+    let rows = p.px.chunks_exact(p.w as usize * 4);
+    let part = first as usize * 4..end as usize * 4;
+    Rgba {
+        w: end - first,
+        h: p.h,
+        px: rows.flat_map(|r| r[part.clone()].iter().copied()).collect(),
+    }
+}
+
+/// `p`, whose capitals are the `from` rows above the row `baseline`, with capitals `cap` rows high
+/// in the middle of its height. They begin and end at whole rows, and an edge is as narrow as in
+/// the strike, not wider by as much as the letters are.
+fn enlarged(p: &Rgba, from: u32, baseline: u32, cap: u32) -> Image {
+    if p.w == 0 {
+        return Image::default();
+    }
+    let r = cap as f32 / from as f32;
+    let above = ((baseline - from) as f32 * r).ceil() as u32;
+    let below = (p.h.saturating_sub(baseline) as f32 * r).ceil() as u32;
+    let edge = above.max(below);
+    // Each pixel of the result: which ones of `p` it is made of, and how much of each.
+    let taps = |n: u32, first: f32| -> Vec<Vec<(usize, f32)>> {
+        let one = |i: u32| {
+            let at = first + (i as f32 + 0.5) / r - 0.5;
+            let near = at.floor() as i64 - 2..=at.floor() as i64 + 3;
+            let ws: Vec<(i64, f32)> = near.map(|j| (j, lanczos(j as f32 - at))).collect();
+            let sum: f32 = ws.iter().map(|w| w.1).sum();
+            ws.into_iter()
+                .filter_map(|(j, w)| Some((usize::try_from(j).ok()?, w / sum)))
+                .collect()
+        };
+        (0..n).map(one).collect()
+    };
+    let (w, h) = ((p.w as f32 * r).ceil() as u32, cap + 2 * edge);
+    let columns = taps(w, 0.0);
+    let rows = taps(h, (baseline - from) as f32 - edge as f32 / r);
+    let of = |x: usize, y: usize| {
+        let a = p.px.get((y * p.w as usize + x) * 4 + 3);
+        a.filter(|_| x < p.w as usize)
+            .map_or(0.0, |a| f32::from(*a) / 255.0)
+    };
+    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let px = out.make_mut_slice();
+    for (y, rows) in rows.iter().enumerate() {
+        for (x, columns) in columns.iter().enumerate() {
+            let across = |y: usize| columns.iter().map(|(x, w)| of(*x, y) * w).sum::<f32>();
+            let a: f32 = rows.iter().map(|(y, w)| across(*y) * w).sum();
+            let a = ((a - 0.5) * r.max(1.0) + 0.5).clamp(0.0, 1.0);
+            px[y * w as usize + x] = Rgba8Pixel::new(255, 255, 255, (a * 255.0).round() as u8);
+        }
+    }
+    Image::from_rgba8(out)
+}
+
+/// The sharp filter, three pixels to each side.
+fn lanczos(d: f32) -> f32 {
+    let sinc = |x: f32| {
+        let x = x * std::f32::consts::PI;
+        if x.abs() < 1e-5 { 1.0 } else { x.sin() / x }
+    };
+    if d.abs() < 3.0 {
+        sinc(d) * sinc(d / 3.0)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture of one letter: a stem as high as the capitals, with empty columns beside it.
+    fn stem() -> Rgba {
+        let on = |x, y| (2..5).contains(&x) && (3..13).contains(&y);
+        Rgba {
+            w: 9,
+            h: 17,
+            px: (0..17)
+                .flat_map(|y| (0..9).map(move |x| (x, y)))
+                .flat_map(|(x, y)| [255, 255, 255, if on(x, y) { 255 } else { 0 }])
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_caption_ends_where_its_letters_end() {
+        let p = trimmed(&stem());
+        assert_eq!((p.w, p.h, p.px.len()), (3, 17, 3 * 17 * 4));
+        assert_eq!(centred(&p, 10, 13).size().width, 3);
+        // A space has no letters.
+        let none = Rgba {
+            w: 2,
+            h: 1,
+            px: vec![255, 255, 255, 0, 255, 255, 255, 0],
+        };
+        assert_eq!(trimmed(&none).w, 0);
+        assert!(enlarged(&trimmed(&none), 1, 1, 9).to_rgba8().is_none());
+    }
+
+    #[test]
+    fn a_large_caption_has_the_wanted_height_and_sharp_edges() {
+        for cap in [14, 25, 40] {
+            let img = enlarged(&trimmed(&stem()), 10, 13, cap).to_rgba8().unwrap();
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            let column: Vec<u8> = (0..h).map(|y| img.as_slice()[y * w + w / 2].a).collect();
+            let full = column.iter().filter(|a| **a > 250).count();
+            assert!(
+                full + 1 >= cap as usize - 1 && full <= cap as usize,
+                "{column:?}"
+            );
+            let half = column.iter().filter(|a| **a >= 128).count();
+            assert_eq!(half, cap as usize, "{column:?}");
+            let grey = column.iter().filter(|a| (6..250).contains(*a)).count();
+            assert!(grey <= 4, "{cap}: {column:?}");
+            // As much air above as below.
+            let first = column.iter().position(|a| *a >= 128).unwrap();
+            let last = column.iter().rposition(|a| *a >= 128).unwrap();
+            assert_eq!(first, h - 1 - last);
+        }
+    }
 
     #[test]
     fn the_capitals_are_in_the_middle() {

@@ -77,13 +77,12 @@ with Liberation Sans Bold, whose caps are about 0.69 of its size.
 | Tabs (22) | 15 | `Rainbow24` | 14 |
 | QUIT, RETURN, BACK (24), Setup Done title (26) | 17 | `Rainbow30` | 17 |
 | PLAY (30, phone 28) | 19-20 | `Rainbow32` | 20 |
-| Sub-screen title (52) | 35 | none at 1x | 26 (`Rainbow42`) |
+| Sub-screen title (52) | 35 | `Rainbow42`, enlarged | 26 |
 
-**Not settled:** no strike is large enough for the 52 px title at 1x. `Rainbow30` at 2x has a cap
-of 34, against 35 for Liberation Sans Bold. Its SETTINGS is 248 wide without tracking, and 255
-with a tracking of 1 pixel on the screen (262 if the tracking is doubled too), against 255. That is
-a whole-number scale, but the design draws at 1x in windows 720 to 900 high. `Rainbow42` at 1x
-keeps to that and gives a title a quarter smaller.
+No strike is large enough for the 52 px title, nor for most captions on a 4K screen. Those are drawn
+from the largest one, `Rainbow42`, with the sharp filter, so that the capitals begin and end at whole
+rows, and with the edges as narrow as in the strike. Whole-number scales looked coarse (hard steps on
+the slants of N, W and S), and the filter alone looked soft.
 
 ### Characters
 The same codes are real glyphs in all 13 strikes:

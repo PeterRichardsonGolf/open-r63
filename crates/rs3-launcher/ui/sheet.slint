@@ -435,8 +435,9 @@ export component PageFrame inherits Rectangle {
     property <float> s: root.height / 474px;
 
     Caps {
-        x: root.width - root.m / 40 * 14 * root.s / (Theme.k / Theme.sf) - self.width;
-        y: Theme.snap(25px * root.s - self.height / 2);
+        // It ends where the panels end, and is in the middle between the two white lines.
+        x: root.width - root.m - self.width;
+        y: Theme.snap(28.3px * root.s - self.height / 2);
         width: self.preferred-width;
         height: self.preferred-height;
         text: root.title;

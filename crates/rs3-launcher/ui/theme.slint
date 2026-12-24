@@ -119,7 +119,7 @@ export component Caps inherits Rectangle {
     in property <bool> inside;
     property <image> picture: Native.caps(root.text, root.size, Theme.k, Native.serial);
     property <bool> drawn: root.picture.width > 0 && !Theme.plain;
-    property <int> edge: (9 * Theme.k).round();
+    property <int> edge: (4 * Theme.k).round();
 
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
@@ -128,8 +128,8 @@ export component Caps inherits Rectangle {
     preferred-height: root.drawn ? root.picture.height * 1phx : words.preferred-height;
 
     if root.shadow && root.drawn: Image {
-        x: (root.width - root.picture.width * 1phx) / 2 + Theme.px(2) - root.edge * 1phx;
-        y: Theme.snap((root.height - self.height) / 2) + Theme.px(2);
+        x: (root.width - root.picture.width * 1phx) / 2 + Theme.px(1) - root.edge * 1phx;
+        y: Theme.snap((root.height - self.height) / 2) + Theme.px(1);
         width: self.source.width * 1phx;
         height: self.source.height * 1phx;
         source: Native.caps-shadow(root.text, root.size, Theme.k, root.edge, Native.serial);
