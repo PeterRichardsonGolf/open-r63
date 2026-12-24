@@ -202,7 +202,13 @@ fn collect_garbage_entry(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// Garbage collections so far, as they run. Without the hook, those in the game's log, which
 /// reaches the host in blocks and so can tell of one a mission late.
 pub fn collections(m: &Machine) -> u64 {
-    stats(m).map_or_else(crate::devenv::logtap::gc_runs, |s| s.collections)
+    counted(m).unwrap_or_else(crate::devenv::logtap::gc_runs)
+}
+
+/// The collections the hook on `CollectGarbage` has seen; `None` without that hook (also when only
+/// the one on `SetStaticMesh` went in).
+fn counted(m: &Machine) -> Option<u64> {
+    m.ext::<Hook>().filter(|h| h.collect_garbage != 0).map(|h| h.stats.collections)
 }
 
 /// What the fix did, if installed.
@@ -351,6 +357,17 @@ mod tests {
             0,
             "nor does a list that cannot be read"
         );
+    }
+
+    #[test]
+    fn collections_are_counted_only_with_the_hook_that_counts_them() {
+        let mut m = batched();
+        assert_eq!(counted(&m), None);
+        // `install` with its second detour refused.
+        m.set_ext(Hook { set_static_mesh: 1, collect_garbage: 0, stats: Stats::default() });
+        assert_eq!(counted(&m), None, "the game's log has to tell");
+        m.ext_mut::<Hook>().unwrap().collect_garbage = 1;
+        assert_eq!(counted(&m), Some(0));
     }
 
     /// One page of the list is not there: the actors before and after it are looked at all the same.

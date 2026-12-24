@@ -5,6 +5,7 @@
 //! profile (`RS3_MOD_DATA_DIR`, profile `RS3_MOD_PROFILE`, default `overhaul`) and is skipped
 //! without it. See `crates/rs3-launch/src/interactions.rs` for what the mods leave behind.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -38,8 +39,11 @@ fn game_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// The run's `objects` events: (frame, reason, levels, objects).
-fn census(session: &Path) -> Vec<(u64, String, Vec<String>, u64)> {
+/// An `objects` event: (frame, reason, levels, objects).
+type Census = (u64, String, Vec<String>, u64);
+
+/// The run's `objects` events.
+fn census(session: &Path) -> Vec<Census> {
     std::fs::read_to_string(session.join("events.jsonl"))
         .unwrap_or_default()
         .lines()
@@ -107,8 +111,8 @@ fn look(m: &mut Machine, frame: u64) -> MenuLook {
 }
 
 /// Plays `chain`; `looks`: the `map` steps (counted from 0) that a [`look`] precedes by 50 frames;
-/// `servers`: the frame that opens the server list page.
-fn run(game: &Path, tag: &str, chain: &str, layers: Vec<PathBuf>, start_mod: Option<String>, looks: &[usize], servers: Option<u64>) -> (PathBuf, Vec<MenuLook>) {
+/// `at_frame` runs at each frame.
+fn run(game: &Path, tag: &str, chain: &str, layers: Vec<PathBuf>, start_mod: Option<String>, looks: &[usize], mut at_frame: impl FnMut(u64, &mut Machine) + Send + 'static) -> (PathBuf, Vec<MenuLook>) {
     let base = root().join(".run/tests").join(tag);
     let _ = std::fs::remove_dir_all(&base);
     let script = Script::parse(chain).unwrap();
@@ -131,9 +135,7 @@ fn run(game: &Path, tag: &str, chain: &str, layers: Vec<PathBuf>, start_mod: Opt
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
     cfg.frame_probe = Some(FrameProbe::new(move |frame, m| {
-        if servers == Some(frame) {
-            open_server_list(m);
-        }
+        at_frame(frame, m);
         if at.contains(&frame) {
             let l = look(m, frame);
             s.lock().unwrap().push(l);
@@ -154,10 +156,54 @@ fn run(game: &Path, tag: &str, chain: &str, layers: Vec<PathBuf>, start_mod: Opt
     (out.session.expect("a session folder"), looks)
 }
 
+/// The frames in which a mission of `chain` runs: from each `map` step to the `leave` that ends it
+/// (`leave 4` and `leave 6` retry the mission, which stays in its map).
+fn missions(chain: &str) -> Vec<Range<u64>> {
+    let script = Script::parse(chain).unwrap();
+    let mut out: Vec<Range<u64>> = script.map.iter().map(|s| s.frame..u64::MAX).collect();
+    for c in &script.chain {
+        match c {
+            Chain::Map(s) => out.push(s.frame..u64::MAX),
+            Chain::Leave { to: 4 | 6, .. } => {}
+            Chain::Leave { frame, .. } => out.last_mut().expect("a mission to leave").end = *frame,
+        }
+    }
+    out
+}
+
+/// The objects counted at each load of `map` in these missions. A long stay in the menus has a count of
+/// its own, with the map just left still in the table: that is no load.
+fn loads(events: &[Census], map: &str, missions: &[Range<u64>]) -> Vec<u64> {
+    let level = format!("{map}.MyLevel");
+    events
+        .iter()
+        .filter(|(frame, reason, levels, _)| reason == "level_change" && levels.contains(&level) && missions.iter().any(|m| m.contains(frame)))
+        .map(|e| e.3)
+        .collect()
+}
+
+#[test]
+fn a_count_in_the_menus_is_no_load() {
+    let count = |frame, map: &str, objects| (frame, "level_change".to_owned(), vec![ENTRY.to_owned(), format!("{map}.MyLevel")], objects);
+    let events = [
+        count(180, "Penthouse", 100),
+        // 30 s in the menus: the map just left is still there.
+        count(2800, "Penthouse", 130),
+        count(3100, "Garage", 200),
+        count(6000, "Penthouse", 101),
+        count(8800, "Garage", 201),
+    ];
+    let m = missions(CHAIN);
+    assert_eq!(m, [0..1500, 2900..4400, 5800..7300, 8700..u64::MAX]);
+    assert_eq!(loads(&events, "Penthouse", &m), [100, 101]);
+    assert_eq!(loads(&events, "Garage", &m), [200, 201]);
+    assert_eq!(missions(RETRY), [0..4400, 5800..u64::MAX], "the retry stays in the mission's map");
+}
+
 /// After each level change settles, the table holds `Entry` and the running map only, each time a
 /// map is played the same (`times`: each map and how often), and in the menus nothing keeps the
 /// map that was left.
-fn assert_no_map_left_behind(session: &Path, looks: &[MenuLook], times: &[(&str, usize)]) {
+fn assert_no_map_left_behind(session: &Path, looks: &[MenuLook], chain: &str, times: &[(&str, usize)]) {
     let events = census(session);
     for (frame, reason, levels, objects) in &events {
         eprintln!("frame {frame} {reason}: {levels:?}, {objects} objects");
@@ -170,12 +216,7 @@ fn assert_no_map_left_behind(session: &Path, looks: &[MenuLook], times: &[(&str,
         assert_eq!(l.after, [ENTRY], "frame {}, in the menus after a collection (before it: {:?}): {:?}", l.frame, l.before, l.pages);
     }
     for &(map, n) in times {
-        let level = format!("{map}.MyLevel");
-        let counts: Vec<u64> = events
-            .iter()
-            .filter(|(_, reason, levels, _)| reason == "level_change" && levels.contains(&level))
-            .map(|e| e.3)
-            .collect();
+        let counts = loads(&events, map, &missions(chain));
         assert_eq!(counts.len(), n, "{map}: a count each time it was loaded: {events:?}");
         let (first, last) = (counts[0], counts[n - 1]);
         assert!(last * 100 <= first * 115, "{map}: objects grew from {first} to {last}");
@@ -187,14 +228,16 @@ const CHAIN_MAPS: [(&str, usize); 2] = [("Penthouse", 2), ("Garage", 2)];
 const RETRY: &str = include_str!("scripts/mission_retry_servers.txt");
 /// The retry loads nothing: it resets the level it is in.
 const RETRY_MAPS: [(&str, usize); 2] = [("Penthouse", 1), ("Garage", 1)];
-/// The retried mission runs in these frames (and the level has no terrorists on the planning screen).
-const RETRY_PLANNING: std::ops::Range<u64> = 2200..2310;
-const RETRY_MISSION: std::ops::Range<u64> = 2900..4400;
+/// The mission before its retry, and the retry's planning screen, just before its first click.
+const RETRY_BEFORE: u64 = 1400;
+const RETRY_PLANNING: u64 = 2300;
+/// The retried mission runs in these frames.
+const RETRY_MISSION: Range<u64> = 2900..4400;
 /// In the main menu after the retried mission.
 const RETRY_SERVERS: u64 = 5600;
 
 /// The most terrorists the `pawns` events count in these frames.
-fn terrorists(session: &Path, frames: std::ops::Range<u64>) -> u64 {
+fn terrorists(session: &Path, frames: Range<u64>) -> u64 {
     std::fs::read_to_string(session.join("events.jsonl"))
         .unwrap_or_default()
         .lines()
@@ -221,9 +264,9 @@ fn pack() -> Option<(Vec<PathBuf>, Option<String>)> {
 fn vanilla_missions_leave_no_map_behind() {
     let Some(game) = game_dir() else { return };
     let _one = one_at_a_time();
-    let (session, looks) = run(&game, "mission-chain-vanilla", CHAIN, Vec::new(), Some("RavenShield".into()), &[2, 3], None);
+    let (session, looks) = run(&game, "mission-chain-vanilla", CHAIN, Vec::new(), Some("RavenShield".into()), &[2, 3], |_, _| {});
     assert_eq!(looks.len(), 2);
-    assert_no_map_left_behind(&session, &looks, &CHAIN_MAPS);
+    assert_no_map_left_behind(&session, &looks, CHAIN, &CHAIN_MAPS);
 }
 
 #[test]
@@ -231,9 +274,9 @@ fn the_overhaul_profile_leaves_no_map_behind() {
     let Some(game) = game_dir() else { return };
     let Some((layers, start_mod)) = pack() else { return };
     let _one = one_at_a_time();
-    let (session, looks) = run(&game, "mission-chain-mods", CHAIN, layers, start_mod, &[2, 3], None);
+    let (session, looks) = run(&game, "mission-chain-mods", CHAIN, layers, start_mod, &[2, 3], |_, _| {});
     assert_eq!(looks.len(), 2);
-    assert_no_map_left_behind(&session, &looks, &CHAIN_MAPS);
+    assert_no_map_left_behind(&session, &looks, CHAIN, &CHAIN_MAPS);
 }
 
 #[test]
@@ -241,11 +284,17 @@ fn a_retry_and_the_server_list_leave_no_map_behind() {
     let Some(game) = game_dir() else { return };
     let Some((layers, start_mod)) = pack() else { return };
     let _one = one_at_a_time();
-    let (session, looks) = run(&game, "mission-retry-servers", RETRY, layers, start_mod, &[1], Some(RETRY_SERVERS));
+    let planning = Arc::new(Mutex::new(Vec::new()));
+    let p = planning.clone();
+    let (session, looks) = run(&game, "mission-retry-servers", RETRY, layers, start_mod, &[1], move |frame, m| match frame {
+        RETRY_BEFORE | RETRY_PLANNING => p.lock().unwrap().push((frame, mapstart::planning_is_up(m))),
+        RETRY_SERVERS => open_server_list(m),
+        _ => {}
+    });
     let [menu] = &looks[..] else { panic!("one look: {looks:?}") };
-    assert_eq!(terrorists(&session, RETRY_PLANNING), 0, "the retry's planning screen");
+    assert_eq!(*planning.lock().unwrap(), [(RETRY_BEFORE, false), (RETRY_PLANNING, true)], "the retry's planning screen is up");
     assert!(terrorists(&session, RETRY_MISSION) > 0, "the retried mission runs");
     assert_eq!(menu.widget, Some(MULTIPLAYER_WIDGET), "the server list page is open: {menu:?}");
     assert!(!menu.pages.is_empty(), "the pack's page is there: {menu:?}");
-    assert_no_map_left_behind(&session, &looks, &RETRY_MAPS);
+    assert_no_map_left_behind(&session, &looks, RETRY, &RETRY_MAPS);
 }

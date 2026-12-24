@@ -478,7 +478,12 @@ impl PawnCount {
     /// The `LevelInfo` of the level the player is in: `Viewport.Actor.Level`. `None` while there
     /// is no viewport or it has no live controller in a live level (a level change, a failed start).
     fn running_level(&mut self, m: &mut Machine) -> Option<u32> {
-        let (player, class) = self.player.filter(|&(o, c)| self.reflect.is_live(m, o, c))?;
+        let player = self.player.filter(|&(o, c)| self.reflect.is_live(m, o, c))?;
+        self.level_of(m, player)
+    }
+
+    /// The `LevelInfo` of this viewport's controller, both alive.
+    fn level_of(&mut self, m: &mut Machine, (player, class): (u32, u32)) -> Option<u32> {
         let p = self.cprop(m, class, "Actor", PropKind::Object)?;
         let actor = self.reflect.read_ref(m, player, &p)?;
         let class = self.reflect.class_of(m, actor)?;
@@ -523,8 +528,11 @@ impl PawnCount {
         self.structs.clear();
         self.names.clear();
         // A network connection is a `Player` too, with the controller of the client at its other
-        // end or none: only a viewport is the player at this machine.
-        self.player = viewports.iter().copied().find(|&v| self.has_actor(m, v)).or(viewports.first().copied());
+        // end or none: only a viewport is the player at this machine. One whose controller is
+        // dead counts only when no other has a live one.
+        let live = viewports.iter().copied().find(|&v| self.level_of(m, v).is_some());
+        let any = live.or_else(|| viewports.iter().copied().find(|&v| self.has_actor(m, v)));
+        self.player = any.or(viewports.first().copied());
         self.level = self.running_level(m);
         if let Some(level) = self.level {
             pawns.retain(|p| self.cref(m, p.obj, "Level").is_none_or(|l| l == level));
@@ -727,6 +735,26 @@ mod tests {
             let mut c = counter(&mut l.p);
             c.counts(&mut l.p.w.m, Instant::now());
             assert_eq!(objs(&c), [l.b], "empty first: {empty_first}");
+        }
+    }
+
+    #[test]
+    fn of_two_viewports_the_one_with_a_live_controller_counts() {
+        for dead_first in [true, false] {
+            let mut l = levels();
+            let (viewport, old, new) = (l.viewport, l.old, l.new);
+            let mut dead = 0;
+            for (name, is_dead) in [("Viewport0", dead_first), ("Viewport1", !dead_first)] {
+                let (_, controller) = l.player(name, viewport, if is_dead { old } else { new });
+                if is_dead {
+                    dead = controller;
+                }
+            }
+            // `Destroy` has marked it (`bDeleteMe`).
+            l.p.w.set(dead + 0x58, 2);
+            let mut c = counter(&mut l.p);
+            c.counts(&mut l.p.w.m, Instant::now());
+            assert_eq!(objs(&c), [l.b], "dead first: {dead_first}");
         }
     }
 
