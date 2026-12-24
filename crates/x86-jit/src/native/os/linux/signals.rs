@@ -16,10 +16,10 @@ use std::ptr::null_mut;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::fault::FAULT_EXIT;
-use super::os::linux::watchdog;
-use super::run::{CTX_PAGE, STUB_PAGE};
-use super::stubs::{Ctx, USER_CS, USER32_CS};
+use super::watchdog;
+use crate::native::fault::{self, FAULT_EXIT};
+use crate::native::run::{CTX_PAGE, STUB_PAGE};
+use crate::native::stubs::{Ctx, USER_CS, USER32_CS};
 
 /// `__USER_DS`, also the user stack segment.
 const USER_DS: u64 = 0x2B;
@@ -33,6 +33,16 @@ const SIGNALS: [libc::c_int; 6] = [
     // The hang watchdog's timer (see `watchdog.rs`); only an armed native call raises it.
     libc::SIGXCPU,
 ];
+
+// The handler writes the signal's number as the kind of fault.
+const _: () = {
+    assert!(fault::ACCESS == libc::SIGSEGV);
+    assert!(fault::BUS == libc::SIGBUS);
+    assert!(fault::ARITHMETIC == libc::SIGFPE);
+    assert!(fault::ILLEGAL == libc::SIGILL);
+    assert!(fault::TRAP == libc::SIGTRAP);
+    assert!(fault::WATCHDOG == libc::SIGXCPU);
+};
 
 static mut PREVIOUS: [Option<libc::sigaction>; 6] = [None; 6];
 static LANDING: AtomicU32 = AtomicU32::new(0);

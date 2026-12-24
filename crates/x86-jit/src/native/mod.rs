@@ -144,9 +144,7 @@ mod os;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod run;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod signals;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use signals::{guest_esp, in_guest_code, with_host_fs};
+pub use os::{guest_esp, in_guest_code, with_host_fs};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stubs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

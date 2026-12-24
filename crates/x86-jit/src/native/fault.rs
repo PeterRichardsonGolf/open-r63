@@ -1,6 +1,7 @@
 //! The kinds of fault a native guest call can end or be interrupted with, as the fault handler
 //! writes them into the context block and [`super::NativeContext::signal`] reports them. The
 //! numbers are those of Linux's signals on every system: crash bundles print them.
+//! (`os/linux/signals.rs` checks that they are.)
 
 /// A memory access the page tables refuse.
 pub const ACCESS: i32 = 11;
@@ -15,16 +16,6 @@ pub const ILLEGAL: i32 = 4;
 pub const TRAP: i32 = 5;
 /// Not a fault of the guest: the hang watchdog stopped it.
 pub const WATCHDOG: i32 = 24;
-
-#[cfg(target_os = "linux")]
-const _: () = {
-    assert!(ACCESS == libc::SIGSEGV);
-    assert!(BUS == libc::SIGBUS);
-    assert!(ARITHMETIC == libc::SIGFPE);
-    assert!(ILLEGAL == libc::SIGILL);
-    assert!(TRAP == libc::SIGTRAP);
-    assert!(WATCHDOG == libc::SIGXCPU);
-};
 
 /// `exit_eip` after a guest fault.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -10,7 +10,6 @@ use guest_mem::Prot;
 
 use super::fault::{self, FAULT_EXIT};
 use super::os;
-use super::signals;
 use super::stubs::{self, Ctx, Stubs};
 use crate::{ExecError, Machine, SENTINEL_RET, THUNK_BASE, THUNK_END, cpu, seh};
 
@@ -57,8 +56,8 @@ pub(crate) struct Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
-        super::cpuid::teardown(self.cpuid);
-        super::tsc::teardown(self.virtual_tsc);
+        os::cpuid_teardown(self.cpuid);
+        os::tsc_teardown(self.virtual_tsc);
         // SAFETY: moving the clock's cells home before the context page goes away.
         unsafe { crate::x87::relocate_virtual_clock(None) };
     }
@@ -95,7 +94,7 @@ impl Native {
         mem.write_bytes(THUNK_BASE, &slots)?;
         os::load_data_segments();
         let thread_blocks = os::ThreadBlocks::new(m.cpu.fs_base)?;
-        signals::install(stubs.landing);
+        os::install_faults(stubs.landing);
         if !os::ensure_fault_stack() {
             eprintln!("[native] no roomy signal stack on this thread: the fault handler keeps the small one");
         }
@@ -104,9 +103,9 @@ impl Native {
         unsafe {
             crate::x87::relocate_virtual_clock(Some(super::clock::CLOCK_CELLS as usize as *mut _));
         }
-        let cpuid = super::cpuid::setup(opts.cpuid);
-        if let Err(e) = super::tsc::setup(opts.virtual_tsc) {
-            super::cpuid::teardown(cpuid);
+        let cpuid = os::cpuid_setup(opts.cpuid);
+        if let Err(e) = os::tsc_setup(opts.virtual_tsc) {
+            os::cpuid_teardown(cpuid);
             // SAFETY: the page is still mapped; the cells go home before the machine fails.
             unsafe { crate::x87::relocate_virtual_clock(None) };
             return Err(e);
@@ -157,12 +156,8 @@ impl Machine {
             // The machine moved to another host thread: its data segments and its per-thread
             // CPUID and TSC trapping, as `install` set them on the first.
             os::load_data_segments();
-            if n.cpuid == super::CpuidMode::Faulting {
-                super::cpuid::set_faulting(true);
-            }
-            if n.virtual_tsc {
-                super::tsc::set_trapping(true);
-            }
+            os::cpuid_thread(n.cpuid);
+            os::tsc_thread(n.virtual_tsc);
             PREPARED.with(|p| p.set(n.generation));
         }
         let enter = n.stubs.enter;

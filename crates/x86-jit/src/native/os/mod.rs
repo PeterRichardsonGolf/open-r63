@@ -2,9 +2,11 @@
 //! on every system that has native mode. Exactly one of the modules here is built, so the
 //! compiler checks that it is complete, and a crossing pays for no indirection.
 
-// Open to `signals.rs`, which sets off the watchdog.
-pub(super) mod linux;
+mod linux;
 pub(crate) use linux::{
-    ThreadBlocks, Watchdog, check_available, ensure_fault_stack, load_data_segments, probe,
-    watchdog_fired,
+    ThreadBlocks, Watchdog, check_available, cpuid_setup, cpuid_teardown, cpuid_thread,
+    ensure_fault_stack, install_faults, load_data_segments, probe, tsc_setup, tsc_teardown,
+    tsc_thread, watchdog_fired,
 };
+/// For host signal handlers (a profiler's timer), which only Linux has.
+pub use linux::{guest_esp, in_guest_code, with_host_fs};

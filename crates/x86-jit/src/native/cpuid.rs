@@ -2,15 +2,11 @@
 //! table ([`crate::cpuid_table`]) instead of the real CPU, so both backends
 //! show the game the same machine.
 //!
-//! - **Faulting** (where the CPU and kernel offer it): `arch_prctl(ARCH_SET_CPUID, 0)` on the guest
-//!   thread makes every `cpuid` there raise SIGSEGV. A guest one (CS `0x23`) is answered from the
-//!   table; a host one (CS `0x33`, std's feature detection, a driver) runs for real with faulting
-//!   off for that one instruction.
-//! - **Patched**: each real `cpuid` in a loaded module's code ([`cpuid_sites`]) becomes `ud2`
-//!   (the same two bytes); SIGILL at a recorded site is answered from the table.
-//!
-//! The handler side ([`emulate`]) touches no thread-local and takes no lock: the recorded sites
-//! live in a fixed array of atomics.
+//! Where the system can make every `cpuid` of the guest trap, its fault handler answers
+//! ([`CpuidMode::Faulting`], see `os/`). Elsewhere the sites are **patched**, which is what this
+//! file does: each real `cpuid` in a loaded module's code ([`cpuid_sites`]) becomes `ud2` (the same
+//! two bytes), and the handler answers an illegal instruction at a recorded site from the table.
+//! The recorded sites live in a fixed array of atomics, so that the handler can read them.
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
@@ -18,9 +14,6 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 
 use super::CpuidMode;
 use crate::{ExecError, Machine};
-
-const ARCH_GET_CPUID: libc::c_int = 0x1011;
-const ARCH_SET_CPUID: libc::c_int = 0x1012;
 
 /// The process's CPUID path (0: no native machine yet).
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -47,48 +40,9 @@ pub(crate) fn mode() -> Option<CpuidMode> {
     }
 }
 
-/// Turns CPUID faulting on or off for the calling thread. False when the CPU or kernel lacks it.
-pub(crate) fn set_faulting(on: bool) -> bool {
-    // SAFETY: arch_prctl(ARCH_SET_CPUID, n) only changes this thread's CPUID-faulting flag.
-    unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_CPUID, if on { 0 } else { 1 }) == 0 }
-}
-
-/// Whether the calling thread has CPUID faulting on.
-fn faulting_here() -> bool {
-    // SAFETY: arch_prctl(ARCH_GET_CPUID) only reads this thread's flag (1: cpuid enabled).
-    unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_CPUID, 0) == 0 }
-}
-
-/// Picks and sets up the CPUID path on the calling (guest) thread: `wanted`, or faulting where
-/// it works and patched sites elsewhere. A wanted faulting the machine lacks becomes patched.
-pub(crate) fn setup(wanted: Option<CpuidMode>) -> CpuidMode {
-    let m = match wanted {
-        Some(CpuidMode::Real) => {
-            eprintln!(
-                "[native] CPUID: the real CPU answers the game (RS3_NATIVE_CPUID=real): the \
-                 game sees another machine than under the JIT"
-            );
-            CpuidMode::Real
-        }
-        Some(CpuidMode::Patched) => CpuidMode::Patched,
-        Some(CpuidMode::Faulting) | None => {
-            if set_faulting(true) {
-                CpuidMode::Faulting
-            } else {
-                eprintln!("[native] CPUID faulting unavailable here: patching the game's cpuid sites");
-                CpuidMode::Patched
-            }
-        }
-    };
+/// Sets the process's CPUID path.
+pub(crate) fn set_mode(m: CpuidMode) {
     MODE.store(encode(m), Ordering::Release);
-    m
-}
-
-/// Undoes [`setup`] on the calling thread (a native machine going away).
-pub(crate) fn teardown(m: CpuidMode) {
-    if m == CpuidMode::Faulting {
-        set_faulting(false);
-    }
 }
 
 /// Real `cpuid` instructions in `code` (loaded at guest address `base`): each `0F A2` that linear
@@ -183,51 +137,8 @@ pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError>
     Ok(())
 }
 
-/// Answers a `cpuid` that trapped, if this signal is one: a guest `cpuid` (faulting) or a patched
-/// site (SIGILL) from the table, a host `cpuid` on a faulting thread for real. Returns true when
-/// it rewrote the context to continue after the instruction.
-///
-/// # Safety
-/// `uc` is the kernel's `ucontext_t` for this signal.
-pub(crate) unsafe fn emulate(sig: libc::c_int, uc: *mut libc::ucontext_t) -> bool {
-    // SAFETY: caller contract.
-    let Some(op) = (unsafe { super::signals::trapped_0f(sig, uc) }) else {
-        return false;
-    };
-    // SAFETY: caller contract.
-    let g = unsafe { &mut (*uc).uc_mcontext.gregs };
-    let cs = g[libc::REG_CSGSFS as usize] as u64 & 0xFFFF;
-    let rip = g[libc::REG_RIP as usize] as u64;
-    let guest = cs == u64::from(super::stubs::USER32_CS);
-    let answer = match (sig, op, guest, mode()) {
-        (libc::SIGSEGV, 0xA2, true, Some(CpuidMode::Faulting)) => {
-            crate::cpuid_table(g[libc::REG_RAX as usize] as u32)
-        }
-        (libc::SIGILL, 0x0B, true, Some(CpuidMode::Patched))
-            if is_site(rip as u32) =>
-        {
-            crate::cpuid_table(g[libc::REG_RAX as usize] as u32)
-        }
-        (libc::SIGSEGV, 0xA2, false, _) if faulting_here() => {
-            let (leaf, sub) = (g[libc::REG_RAX as usize] as u32, g[libc::REG_RCX as usize] as u32);
-            set_faulting(false);
-            // Faulting is off for this one instruction.
-            let r = std::arch::x86_64::__cpuid_count(leaf, sub);
-            set_faulting(true);
-            [r.eax, r.ebx, r.ecx, r.edx]
-        }
-        _ => return false,
-    };
-    // 32-bit results zero-extend into the 64-bit registers, as the instruction does.
-    g[libc::REG_RAX as usize] = i64::from(answer[0]);
-    g[libc::REG_RBX as usize] = i64::from(answer[1]);
-    g[libc::REG_RCX as usize] = i64::from(answer[2]);
-    g[libc::REG_RDX as usize] = i64::from(answer[3]);
-    g[libc::REG_RIP as usize] = (rip + 2) as i64;
-    true
-}
-
-fn is_site(at: u32) -> bool {
+/// Whether `at` is a patched site. The fault handler asks: no lock, no thread-local.
+pub(crate) fn is_site(at: u32) -> bool {
     let n = SITE_COUNT.load(Ordering::Acquire);
     SITES[..n].iter().any(|s| s.load(Ordering::Relaxed) == at)
 }

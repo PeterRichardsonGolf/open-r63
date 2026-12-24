@@ -13,7 +13,7 @@ static FIRED: AtomicBool = AtomicBool::new(false);
 const REPEAT: Duration = Duration::from_millis(50);
 
 /// The signal handler's side: the armed call has used its allowance.
-pub(in crate::native) fn fire() {
+pub(super) fn fire() {
     FIRED.store(true, Ordering::Release);
 }
 
