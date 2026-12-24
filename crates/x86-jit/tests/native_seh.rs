@@ -2,6 +2,8 @@
 //! host timer signals that land in guest code are harmless. Guest code is assembled here.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+mod deadline;
+
 use std::cell::Cell;
 use std::sync::Mutex;
 
@@ -30,8 +32,10 @@ const CTX_ESP: i32 = 0xC4;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+/// One test at a time, and none of them for ever.
+fn lock() -> (deadline::Deadline, std::sync::MutexGuard<'static, ()>) {
+    let turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (deadline::Deadline::new(), turn)
 }
 
 fn setup(mut mem: GuestMemory, native: bool) -> Machine {

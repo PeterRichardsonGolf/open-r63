@@ -3,6 +3,8 @@
 //! reads on the same thread keep working while the guest's trap.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+mod deadline;
+
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -87,15 +89,24 @@ fn cpuid_traps() -> bool {
     unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_CPUID, 0) == 0 }
 }
 
+/// Whether the kernel lists CPUID faulting among the CPU's features.
+fn cpu_offers_cpuid_faulting() -> bool {
+    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+    info.split_whitespace().any(|flag| flag == "cpuid_fault")
+}
+
 /// Dropping a machine gives the thread its own TSC and `cpuid` back, and the next machine there
 /// does not inherit the first one's virtual clock.
 #[test]
 fn a_second_machine_after_the_first_starts_clean() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _d = deadline::Deadline::new();
     let vendor = std::arch::x86_64::__cpuid(0).ebx;
     let mut m = machine(true);
     assert_eq!(tsc_access(), libc::PR_TSC_SIGSEGV, "trapped while the machine lives");
-    assert_eq!(cpuid_traps(), m.native_cpuid_mode() == Some(CpuidMode::Faulting));
+    let faulting = cpu_offers_cpuid_faulting();
+    let mode = if faulting { CpuidMode::Faulting } else { CpuidMode::Patched };
+    assert_eq!((m.native_cpuid_mode(), cpuid_traps()), (Some(mode), faulting));
     x86_jit::set_virtual_clock(Some(5_000_000));
     let got = two_reads(&mut m);
     x86_jit::set_virtual_clock(None);

@@ -8,11 +8,11 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use guest_mem::{GuestMemory, Prot};
-use x86_jit::Machine;
+use x86_jit::{ExecError, Machine};
 
 const CHILD: &str = "X86_JIT_HOST_FAULT_CHILD";
 /// What the child prints right before it faults.
-const READY: &str = "the guest call returned; now the host fault";
+const READY: &str = "the guest's own fault was caught; now the host fault";
 const CODE: u32 = 0x0040_0000;
 /// The host address the child reads: never mapped.
 const BAD: usize = 8;
@@ -47,7 +47,8 @@ fn run_child(name: &str) -> (ExitStatus, bool) {
     )
 }
 
-/// The child: a native machine, one guest call, then a read of [`BAD`] in host code.
+/// The child: a native machine, a guest fault that our handler catches (so it is in place), then
+/// a read of [`BAD`] in host code.
 fn fault_in_host_code() -> ! {
     // SAFETY: plain setrlimit; the child is meant to die, without a core file.
     unsafe {
@@ -59,10 +60,15 @@ fn fault_in_host_code() -> ! {
     }
     let mut mem = GuestMemory::new_identity().unwrap();
     mem.map(CODE, 0x1000, Prot::RX).unwrap();
-    // mov eax, 77; ret
-    mem.write_bytes(CODE, &[0xB8, 77, 0, 0, 0, 0xC3]).unwrap();
+    // mov eax, [0]; ret
+    mem.write_bytes(CODE, &[0xA1, 0, 0, 0, 0, 0xC3]).unwrap();
     let mut m = Machine::new_native(mem).unwrap();
-    assert_eq!(m.call(CODE, &[]), Ok(77));
+    let guest_fault = ExecError::PageFault {
+        eip: CODE,
+        addr: 0,
+        write: false,
+    };
+    assert_eq!(m.call(CODE, &[]), Err(guest_fault));
     println!("{READY}");
     // SAFETY: none: the read faults, which is the point. The process ends here.
     let v = unsafe { std::ptr::read_volatile(BAD as *const u32) };

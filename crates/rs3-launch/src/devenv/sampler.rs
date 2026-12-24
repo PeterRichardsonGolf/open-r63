@@ -754,10 +754,28 @@ mod tests {
         std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
     }
 
+    /// Ends the test process as failed unless the returned value is dropped within 30 s: a guest call
+    /// that never returns would keep the suite waiting for ever.
+    fn deadline(test: &'static str) -> std::sync::mpsc::Sender<()> {
+        use std::io::Write;
+        let limit = std::time::Duration::from_secs(30);
+        let (alive, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if dropped.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Written directly: the test harness would keep a printed line to itself.
+                let _ = writeln!(std::io::stderr(), "{test} hangs: no end after {limit:?}");
+                // SAFETY: ends the process at once, whatever the other threads hold.
+                unsafe { libc::_exit(101) };
+            }
+        });
+        alive
+    }
+
     #[test]
     fn a_native_guest_is_sampled_in_its_own_code() {
         const CODE: u32 = 0x0040_0000;
         let _g = lock();
+        let _alive = deadline("a_native_guest_is_sampled_in_its_own_code");
         if let Err(e) = x86_jit::native::probe() {
             eprintln!("skipped: {e}");
             return;
