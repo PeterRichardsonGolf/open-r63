@@ -530,14 +530,27 @@ fn group_dump(r: &common::Run) -> String {
     format!("{}\n{}", r.lines("[SmartTarget] group:").join("\n"), dump(r))
 }
 
+/// Whether every probe found the door shut: at least one for each of the four `V` presses in [`picked`].
+fn stayed_shut(deg: &[i64]) -> bool {
+    deg.len() >= 4 && deg.iter().all(|d| *d == 0)
+}
+
+/// A log without probes proves nothing about the door.
+#[test]
+fn no_probe_does_not_count_as_a_shut_door() {
+    assert!(stayed_shut(&[0; 4]) && !stayed_shut(&[0, 0, 0, 170]));
+    assert!(!stayed_shut(&[]) && !stayed_shut(&[0; 3]));
+}
+
 /// The check `order` ran at a shut door, the door was never opened and the man was sent nowhere but to the stack.
 fn checked_from_outside(r: &common::Run, order: &str) -> String {
     assert!(r.lines("[Cmd] order").iter().any(|l| l.contains(&format!("order={order}"))), "{}", group_dump(r));
-    assert_eq!(probed(r), vec![0; probed(r).len()], "the check opened the door:\n{}", group_dump(r));
+    assert!(stayed_shut(&probed(r)), "the check opened the door, or no probe saw it: {:?}\n{}", probed(r), group_dump(r));
     assert!(!r.log.contains("group: breach") && !r.log.contains("group: enter"), "the check sent him in:\n{}", group_dump(r));
     assert_eq!(r.lines("[SmartTarget] group: send ").len(), 1, "{}", group_dump(r));
     let c = r.lines("[Cmd] group_check door=");
     assert_eq!(c.len(), 1, "{}", group_dump(r));
+    assert_eq!(num(c[0], "door_deg"), 0, "{}", c[0]);
     c[0].to_string()
 }
 

@@ -210,7 +210,11 @@ fn the_tap_with_shift_is_fast_and_without_shift_is_not() {
 
 /// The tap script with Shift held for the second tap too.
 fn both_taps_fast() -> String {
-    let script = include_str!("scripts/fast_tap.txt").replace("\r\n", "\n");
+    both_taps_fast_from(include_str!("scripts/fast_tap.txt"))
+}
+
+fn both_taps_fast_from(script: &str) -> String {
+    let script = script.replace("\r\n", "\n");
     let shifted = script.replace("2306 key 0x74 down\n2309 key 0x74 up\n", "2305 key 0x10 down\n2306 key 0x74 down\n2309 key 0x74 up\n2311 key 0x10 up\n");
     assert_ne!(shifted, script, "the second tap is not where it was");
     shifted
@@ -219,7 +223,10 @@ fn both_taps_fast() -> String {
 /// A checkout with converted line endings plays the same script.
 #[test]
 fn the_fast_tap_script_holds_shift_with_any_line_endings() {
-    assert_eq!(both_taps_fast().matches("key 0x10 down").count(), 2);
+    let lf = include_str!("scripts/fast_tap.txt").replace("\r\n", "\n");
+    for script in [lf.clone(), lf.replace('\n', "\r\n")] {
+        assert_eq!(both_taps_fast_from(&script).matches("key 0x10 down").count(), 2);
+    }
 }
 
 fn second_tap_is_fast(r: &common::Run) {
