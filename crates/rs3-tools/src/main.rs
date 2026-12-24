@@ -335,6 +335,8 @@ fn host_exports() -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 fn main() -> ExitCode {
+    // Before anything else allocates or loads a library.
+    rs3_launch::backend::hold_guest_memory();
     let Some(command) = Cli::parse().command else {
         return start_launcher();
     };

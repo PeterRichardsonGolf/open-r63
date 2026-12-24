@@ -67,11 +67,18 @@ pub fn reserve_identity() -> Result<Identity, crate::MemError> {
     })
 }
 
-/// Only Linux can do this so far.
-#[cfg(not(target_os = "linux"))]
+/// Reserves every free piece of the guest space at its real addresses, from 64 KiB up.
+/// [`crate::MemError::Reserved`] if a guest memory of this process has it already.
+#[cfg(windows)]
+pub fn reserve_identity() -> Result<Identity, crate::MemError> {
+    crate::low::reserve_identity()
+}
+
+/// Only Linux and Windows can do this.
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn reserve_identity() -> Result<Identity, crate::MemError> {
     Err(crate::MemError::Os(
-        "identity guest memory needs Linux".into(),
+        "identity guest memory needs Linux or Windows".into(),
     ))
 }
 
@@ -81,40 +88,43 @@ pub fn reserve_identity() -> Result<Identity, crate::MemError> {
 /// `base` and `low` are those of an [`Identity`] from [`reserve_identity`] that was not released
 /// yet, and nothing uses its memory any more.
 pub unsafe fn release_identity(base: *mut u8, low: usize) {
+    #[cfg(windows)]
+    {
+        let _ = (base, low); // several reservations, noted when they were made
+        crate::low::release_identity();
+    }
+    #[cfg(not(windows))]
     // SAFETY: caller contract; this is exactly the reservation.
-    unsafe { imp::release(base.wrapping_add(low), crate::RESERVATION - low) }
+    unsafe {
+        imp::release(base.wrapping_add(low), crate::RESERVATION - low)
+    }
 }
 
-/// Commits `[p, p + n)` with the guest's protection (identity memory: native guest code is held
-/// to it), except that every readable page is also executable: the game's exe is not marked
+/// Makes fresh pages of identity memory usable, zeroed, with the guest's protection as
+/// [`protect`] reads it.
+///
+/// # Safety
+/// The range lies inside one reservation, and nothing is committed there.
+pub unsafe fn commit_identity(p: *mut u8, n: usize, prot: crate::Prot) -> io::Result<()> {
+    #[cfg(windows)]
+    // SAFETY: caller contract.
+    return unsafe { imp::commit_identity(p, n, prot) };
+    // `mmap`ped memory needs no committing.
+    #[cfg(not(windows))]
+    // SAFETY: caller contract.
+    return unsafe { protect(p, n, prot) };
+}
+
+/// Gives committed identity memory the guest's protection (native guest code is held to it),
+/// except that every readable page is also executable: the game's exe is not marked
 /// NX-compatible, and Windows (DEP opt-in by default) runs code from any readable page, heap
 /// and read/write `VirtualAlloc` memory included.
 ///
 /// # Safety
-/// The range lies inside a reservation.
-#[cfg(unix)]
+/// The range lies inside a reservation, and on Windows it is committed.
 pub unsafe fn protect(p: *mut u8, n: usize, prot: crate::Prot) -> io::Result<()> {
-    use crate::Prot;
-    let flags = match prot {
-        Prot::R | Prot::RX => libc::PROT_READ | libc::PROT_EXEC,
-        Prot::RW | Prot::RWX => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-    };
     // SAFETY: caller contract.
-    let rc = unsafe { libc::mprotect(p.cast(), n, flags) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// Identity memory is Unix-only; elsewhere this is never reached.
-///
-/// # Safety
-/// None needed; it does nothing.
-#[cfg(not(unix))]
-pub unsafe fn protect(_p: *mut u8, _n: usize, _prot: crate::Prot) -> io::Result<()> {
-    Err(io::Error::other("identity guest memory is Unix-only"))
+    unsafe { imp::protect(p, n, prot) }
 }
 
 /// Releases a whole reservation.
@@ -214,6 +224,21 @@ mod imp {
         }
     }
 
+    pub unsafe fn protect(p: *mut u8, n: usize, prot: crate::Prot) -> io::Result<()> {
+        use crate::Prot;
+        let flags = match prot {
+            Prot::R | Prot::RX => libc::PROT_READ | libc::PROT_EXEC,
+            Prot::RW | Prot::RWX => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+        };
+        // SAFETY: caller contract.
+        let rc = unsafe { libc::mprotect(p.cast(), n, flags) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
     pub unsafe fn decommit(p: *mut u8, n: usize) {
         // SAFETY: caller contract.
         unsafe {
@@ -241,8 +266,9 @@ mod imp {
 mod imp {
     use std::io;
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
-        PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ,
+        PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        VirtualProtect,
     };
 
     pub fn page_size() -> usize {
@@ -265,6 +291,29 @@ mod imp {
 
     pub unsafe fn commit(p: *mut u8, n: usize) -> io::Result<()> {
         alloc(p, n, MEM_COMMIT, PAGE_READWRITE).map(|_| ())
+    }
+
+    /// Every readable page is executable, as on Linux.
+    fn flags(prot: crate::Prot) -> u32 {
+        use crate::Prot;
+        match prot {
+            Prot::R | Prot::RX => PAGE_EXECUTE_READ,
+            Prot::RW | Prot::RWX => PAGE_EXECUTE_READWRITE,
+        }
+    }
+
+    pub unsafe fn commit_identity(p: *mut u8, n: usize, prot: crate::Prot) -> io::Result<()> {
+        alloc(p, n, MEM_COMMIT, flags(prot)).map(|_| ())
+    }
+
+    pub unsafe fn protect(p: *mut u8, n: usize, prot: crate::Prot) -> io::Result<()> {
+        let mut old = 0;
+        // SAFETY: caller contract.
+        if unsafe { VirtualProtect(p.cast(), n, flags(prot), &mut old) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 
     pub unsafe fn decommit(p: *mut u8, n: usize) {

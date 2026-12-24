@@ -6,7 +6,11 @@
 
 use thiserror::Error;
 
+#[cfg(windows)]
+mod low;
 pub mod vm;
+#[cfg(windows)]
+pub use low::{TakenRange, drop_held_identity, hold_identity, taken_ranges};
 
 /// Guest page size: the granularity of the page map (x86 pages).
 pub const GUEST_PAGE: u32 = 0x1000;
@@ -83,10 +87,11 @@ impl GuestMemory {
     }
 
     /// Reserves the guest space at its real addresses, so a guest pointer is the host pointer
-    /// (`base()` is address 0), for native execution. The range below `vm.mmap_min_addr`
-    /// (rounded up to 64 KiB) stays unmappable. Returns [`MemError::Reserved`] if anything
-    /// already lives in that range, including another identity reservation. Linux only;
-    /// elsewhere it returns [`MemError::Os`].
+    /// (`base()` is address 0), for native execution. The first 64 KiB (on Linux the range below
+    /// `vm.mmap_min_addr`, if that is more) stay unmappable. Returns [`MemError::Reserved`] if
+    /// another identity reservation is in use. On Linux that also happens if anything else
+    /// already lives in the range; on Windows such pages are left out ([`Self::is_taken`]).
+    /// Other systems return [`MemError::Os`].
     pub fn new_identity() -> Result<Self, MemError> {
         let vm::Identity { base, low, taken } = vm::reserve_identity()?;
         Ok(Self {
@@ -177,7 +182,7 @@ impl GuestMemory {
         let n = (end - start) as usize;
         // SAFETY: the range lies inside our reservation.
         if self.identity_low.is_some() {
-            unsafe { vm::protect(p, n, prot) }
+            unsafe { vm::commit_identity(p, n, prot) }
         } else {
             unsafe { vm::commit(p, n) }
         }

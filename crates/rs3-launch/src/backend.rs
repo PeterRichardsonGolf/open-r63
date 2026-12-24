@@ -104,11 +104,47 @@ static FALLBACK: Mutex<Option<String>> = Mutex::new(None);
 /// Crossings and frame count at the last [`exec_json`], for the per-frame rate.
 static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
+/// Whether `rs3 <command>` with this `RS3_EXEC` should take the guest's low 4 GiB before anything
+/// else runs in the process: a game run that may be native.
+pub fn wants_memory_first(command: Option<&std::ffi::OsStr>, exec: Option<&str>) -> bool {
+    let native = match exec.map(str::to_ascii_lowercase).as_deref() {
+        Some("native" | "auto") => true,
+        Some("jit") => false,
+        _ => DEFAULT_CHOICE != Choice::Jit,
+    };
+    native && command.is_some_and(|c| c == "play")
+}
+
+/// Why [`hold_guest_memory`] could not take the memory.
+static NOT_HELD: Mutex<Option<String>> = Mutex::new(None);
+
+/// The first thing `rs3` does. Windows puts drivers, libraries and heaps anywhere below 4 GiB, so
+/// a run that may be native takes that memory before they come; [`new_machine`] uses it or gives
+/// it back. A failure is no error here: the translator then runs the game and says why. Linux
+/// needs none of this.
+pub fn hold_guest_memory() {
+    #[cfg(windows)]
+    if wants_memory_first(std::env::args_os().nth(1).as_deref(), std::env::var("RS3_EXEC").ok().as_deref())
+        && let Err(e) = guest_mem::hold_identity()
+    {
+        *NOT_HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+    }
+}
+
+/// What [`pick`] chose, unless native was chosen and its memory could not be held.
+pub fn with_memory(picked: (ExecMode, Option<String>), not_held: Option<String>) -> (ExecMode, Option<String>) {
+    match (picked, not_held) {
+        ((ExecMode::Native, _), Some(why)) => (ExecMode::Jit, Some(why)),
+        (picked, _) => picked,
+    }
+}
+
 /// The machine for a game run as `choice` asks, falling back to the JIT (with the reason, also
 /// logged) when the native start is refused or fails.
 pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<String>) {
     let probe = if choice == Choice::Jit { Ok(()) } else { x86_jit::native::probe() };
-    let (mode, mut why) = pick(choice, probe);
+    let not_held = NOT_HELD.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let (mode, mut why) = with_memory(pick(choice, probe), not_held);
     if mode == ExecMode::Native {
         let native = GuestMemory::new_identity()
             .map_err(|e| e.to_string())
@@ -136,6 +172,8 @@ pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<Stri
     }
     *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()) = why.clone();
     *LAST.lock().unwrap_or_else(|p| p.into_inner()) = (0, 0);
+    #[cfg(windows)]
+    guest_mem::drop_held_identity();
     let m = Machine::new(GuestMemory::new().expect("guest address space")).expect("machine");
     (m, why)
 }

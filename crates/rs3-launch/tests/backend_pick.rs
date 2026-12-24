@@ -114,3 +114,27 @@ fn rs3_native_tsc_overrides_the_virtual_clock_default() {
     assert!(backend::virtual_tsc(Some("virtual"), false));
     assert!(backend::virtual_tsc(Some("auto"), true));
 }
+
+#[test]
+fn only_a_game_run_that_may_be_native_takes_the_low_memory_first() {
+    use std::ffi::OsStr;
+    let play = Some(OsStr::new("play"));
+    assert!(backend::wants_memory_first(play, Some("native")));
+    assert!(backend::wants_memory_first(play, Some("AUTO")));
+    assert!(!backend::wants_memory_first(play, Some("jit")));
+    let default_is_native = backend::DEFAULT_CHOICE != Choice::Jit;
+    assert_eq!(backend::wants_memory_first(play, None), default_is_native);
+    assert_eq!(backend::wants_memory_first(play, Some("nonsense")), default_is_native);
+    assert!(!backend::wants_memory_first(Some(OsStr::new("inspect")), Some("native")));
+    assert!(!backend::wants_memory_first(None, Some("native")));
+}
+
+#[test]
+fn memory_that_could_not_be_held_is_the_reason_for_the_translator() {
+    let why = || Some("in use".to_string());
+    assert_eq!(backend::with_memory((ExecMode::Native, None), why()), (ExecMode::Jit, why()));
+    assert_eq!(backend::with_memory((ExecMode::Native, None), None), (ExecMode::Native, None));
+    let refused = (ExecMode::Jit, Some("no 32-bit code".to_string()));
+    assert_eq!(backend::with_memory(refused.clone(), why()), refused, "the first reason stays");
+    assert_eq!(backend::with_memory((ExecMode::Jit, None), why()), (ExecMode::Jit, None), "not asked for");
+}
