@@ -1221,7 +1221,7 @@ fn down_goes_through_the_buttons_of_the_one_column() {
 // ---- Settings
 
 /// Each row's label, what it shows, and the file's key.
-const ROWS: [(usize, &str, &str, &str, &str); 18] = [
+const ROWS: [(usize, &str, &str, &str, &str); 22] = [
     // Section, label, default, a line of the file, what is shown then.
     (
         0,
@@ -1238,6 +1238,7 @@ const ROWS: [(usize, &str, &str, &str, &str); 18] = [
         "1600x900",
     ),
     (0, "Frame-rate cap", "Off", "fps_limit = 60", "60 fps"),
+    (0, "VSync", "On", "vsync = false", "Off"),
     (
         0,
         "Field of view",
@@ -1269,7 +1270,34 @@ const ROWS: [(usize, &str, &str, &str, &str); 18] = [
         "rose_mode = \"toggle\"",
         "Press to open",
     ),
-    (2, "Aim assist", "Low", "aim_assist = 2", "Medium"),
+    (
+        2,
+        "Controller look speed",
+        "100%",
+        "pad_look_sensitivity = 0.75",
+        "75%",
+    ),
+    (
+        2,
+        "Controller aim assist",
+        "Low",
+        "aim_assist = 2",
+        "Medium",
+    ),
+    (
+        2,
+        "Mouse look speed",
+        "100%",
+        "look_sensitivity = 2.5",
+        "250%",
+    ),
+    (
+        2,
+        "Mouse aim snap (classic)",
+        "Set in game",
+        "mouse_aim_snap = 0",
+        "Off",
+    ),
     (
         3,
         "Check for a new release when the launcher starts",
@@ -1420,7 +1448,7 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
     d.asks();
     let v = d.state.dialog_view();
     assert_eq!(v.title, "RESTORE DISPLAY DEFAULTS?");
-    assert!(v.text.contains("12 Display settings"), "{}", v.text);
+    assert!(v.text.contains("13 Display settings"), "{}", v.text);
     assert!(
         v.tail
             .starts_with("Gameplay, Controls and Launcher are not changed")
@@ -1433,7 +1461,7 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
     let [Effect::SaveSettings(keys)] = &d.asks()[..] else {
         panic!("nothing is saved");
     };
-    assert_eq!(keys.len(), 12);
+    assert_eq!(keys.len(), 13);
     // The lines go, and the picture is as large as the screen, as Setup makes it for a new player.
     for (key, value) in keys {
         let want = (*key == "render_size").then_some("native");
@@ -1471,7 +1499,7 @@ fn a_file_that_cannot_be_read_is_never_written() {
 fn a_change_that_is_not_saved_says_why() {
     let v = settings(&page_state("settings-not-saved", Input::Pad));
     assert!(v.amber && v.help.starts_with("Not saved. "), "{}", v.help);
-    let row = v.rows.row_data(3).unwrap();
+    let row = v.rows.row_data(4).unwrap();
     assert_eq!(row.value, "90\u{b0}", "as it is in the file");
 }
 
@@ -1515,9 +1543,9 @@ fn settings_are_changed_with_the_mouse() {
         [Effect::SaveSettings(all)] => all[0].clone(),
         e => panic!("{e:?}"),
     };
-    d.click(Area::Less, 5);
+    d.click(Area::Less, 6);
     assert_eq!(one(&mut d), ("brightness", Some("95".into())));
-    d.click(Area::More, 5);
+    d.click(Area::More, 6);
     assert_eq!(one(&mut d), ("brightness", Some("105".into())));
     // A choice opens its list; its arrow does the same.
     d.click(Area::More, 0);
@@ -1532,7 +1560,7 @@ fn settings_are_changed_with_the_mouse() {
         d.click(area, i);
         assert_eq!((d.asks(), settings(&d).open), (vec![], -1), "{area:?}");
     }
-    d.click(Area::More, 4);
+    d.click(Area::More, 5);
     assert_eq!(one(&mut d), ("skip_intros", Some("true".into())));
     d.click(Area::Table, 2);
     assert_eq!(
@@ -1593,7 +1621,7 @@ fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
             assert_eq!(d.focus(), (Area::Table, row));
         }
     }
-    assert_eq!(lists, 9);
+    assert_eq!(lists, 10);
 }
 
 #[test]
@@ -1768,21 +1796,55 @@ fn a_knob_goes_to_the_nearest_step_and_is_saved_when_it_is_let_go() {
     }
     // The field of view goes by its steps, and the first of them is no angle.
     let d = on_page(Screen::Settings, Input::Mouse);
-    assert_eq!(d.state.slide(3, 0.0).value, shown(&d, "Field of view").1);
-    assert_eq!(d.state.slide(3, 1.0).value, "140\u{b0}");
+    let fov = shown(&d, "Field of view");
+    assert_eq!(d.state.slide(fov.0, 0.0).value, fov.1);
+    assert_eq!(d.state.slide(fov.0, 1.0).value, "140\u{b0}");
     // A row that is no slider, or none at all.
-    for row in [0, 4, 99] {
+    for row in [0, 5, 99] {
         let mut d = on_page(Screen::Settings, Input::Mouse);
         assert_eq!(d.state.slid(row, 0.0), []);
     }
 }
 
+/// A tenth to ten times: half as fast and twice as fast are as far from the middle.
 #[test]
-fn aim_assist_says_that_it_never_lowers_the_games_own() {
-    let d = page_state("settings-controls", Input::Pad);
+fn a_look_speed_has_100_percent_in_the_middle() {
+    for (label, key) in [
+        ("Controller look speed", "pad_look_sensitivity"),
+        ("Mouse look speed", "look_sensitivity"),
+    ] {
+        let at = |v: &str| {
+            let mut f = facts();
+            f.settings = Ok(format!("{key} = {v}\n"));
+            let mut d = Desk::new(f, Input::Pad);
+            d.page(Screen::Settings);
+            d.click(Area::List, 2);
+            share(&d, label)
+        };
+        for (v, want) in [("0.1", 0.0), ("1", 0.5), ("10", 1.0)] {
+            assert!((at(v) - want).abs() < 0.001, "{label} {v}: {}", at(v));
+        }
+        assert!((at("0.5") + at("2.0") - 1.0).abs() < 0.001, "{label}");
+        let mut d = on_page(Screen::Settings, Input::Mouse);
+        d.click(Area::List, 2);
+        d.asks();
+        let row = shown(&d, label).0;
+        assert_eq!(d.state.slide(row, 0.505).value, "100%");
+        let saved = Effect::SaveSettings(vec![(key, Some("10.00".into()))]);
+        assert_eq!(d.state.slid(row, 1.0), [saved]);
+    }
+}
+
+#[test]
+fn the_mouse_snap_says_that_the_games_own_keys_do_nothing_then() {
+    let mut d = on_page(Screen::Settings, Input::Pad);
+    d.click(Area::List, 2);
+    let row = shown(&d, "Mouse aim snap (classic)").0;
+    d.act(Act::Right);
+    d.acts(&vec![Act::Down; row]);
     let v = settings(&d).about;
-    assert_eq!(v.panel, "AIM ASSIST");
-    assert!(v.text.contains("never lowers it") && v.text.contains("Auto Aim"));
+    assert_eq!(v.panel, "MOUSE AIM SNAP");
+    assert!(v.text.contains("F2") && v.text.contains("do nothing"));
 }
 
 // ---- News

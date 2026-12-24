@@ -52,7 +52,7 @@ const CHECK: &str = "release check";
 
 use Looks::{Check, Choice, Number};
 
-const DISPLAY: [Item; 12] = [
+const DISPLAY: [Item; 13] = [
     item(
         "display_mode",
         Choice,
@@ -78,6 +78,14 @@ const DISPLAY: [Item; 12] = [
         "frame-rate cap",
         "Highest frame rate the game draws. A lower cap saves power and heat on Steam Deck and \
          laptops. Auto stays just below what your screen can show.",
+    ),
+    item(
+        "vsync",
+        Check,
+        "VSync",
+        "VSync",
+        "Waits for the screen, so the picture does not tear. Off: less delay on your input, but \
+         the picture can tear. Set a frame-rate cap then, or the game draws as fast as it can.",
     ),
     item(
         "fov",
@@ -158,7 +166,7 @@ const GAMEPLAY: [Item; 1] = [item(
      game's own orders. Vanilla never has them.",
 )];
 
-const CONTROLS: [Item; 4] = [
+const CONTROLS: [Item; 7] = [
     item(
         "pad",
         Choice,
@@ -184,12 +192,37 @@ const CONTROLS: [Item; 4] = [
          open: it stays until you pick, cancel or press again.",
     ),
     item(
+        "pad_look_sensitivity",
+        Number,
+        "Controller look speed",
+        "controller look speed",
+        "How fast you turn with the right stick and the right trackpad. Mouse Sensitivity in the \
+         game's Options does not change it, and it does not change gyro aiming.",
+    ),
+    item(
         "aim_assist",
         Choice,
-        "Aim assist",
-        "aim assist",
-        "Help with aiming on a pad. It raises the game's own auto-aim when that is lower, and \
-         never lowers it: to have less, lower Auto Aim in the game's Options too.",
+        "Controller aim assist",
+        "controller aim assist",
+        "While you look around with a pad: a shot that passes close to a head hits it, and you \
+         turn slower over an enemy. Higher levels reach further. Only in single player.",
+    ),
+    item(
+        "look_sensitivity",
+        Number,
+        "Mouse look speed",
+        "mouse look speed",
+        "How fast you turn with the mouse. It comes on top of Mouse Sensitivity in the game's \
+         Options.",
+    ),
+    item(
+        "mouse_aim_snap",
+        Choice,
+        "Mouse aim snap (classic)",
+        "mouse aim snap",
+        "The game's own auto-aim, while you look around with the mouse: a shot that passes close \
+         to a head hits it. Set in game: the Auto Aim of the game's Options, which F2 changes \
+         too. With another choice here those two do nothing. Only in single player.",
     ),
 ];
 
@@ -292,6 +325,10 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
         "brightness" | "contrast" => numbers(&mut number(50..=200, 5)),
         "saturation" => numbers(&mut number(0..=200, 5)),
         "hud_scale" => numbers(&mut number(50..=150, 5)),
+        "look_sensitivity" | "pad_look_sensitivity" => {
+            let small = number(10..=100, 5).chain(number(110..=200, 10));
+            numbers(&mut small.chain([225, 250, 275, 300, 350, 400, 500, 600, 700, 800, 900, 1000]))
+        }
         "msaa" => numbers(&mut [0, 2, 4, 8].into_iter()),
         "shadow_resolution" => numbers(&mut [128, 256, 512, 1024].into_iter()),
         "pad" => named(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]),
@@ -301,10 +338,18 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
             ("always", "Always"),
         ]),
         "rose_mode" => named(&[("hold", "Hold to open"), ("toggle", "Press to open")]),
-        "aim_assist" => named(&[("0", "Off"), ("1", "Low"), ("2", "Medium"), ("3", "High")]),
+        "aim_assist" => named(&LEVELS),
+        "mouse_aim_snap" => {
+            let mut out = named(&[("game", "Set in game")]);
+            out.extend(named(&LEVELS));
+            out
+        }
         _ => named(&[("false", "Off"), ("true", "On")]),
     }
 }
+
+/// The game's levels of auto-aim.
+const LEVELS: [(&str, &str); 4] = [("0", "Off"), ("1", "Low"), ("2", "Medium"), ("3", "High")];
 
 /// A number as the file has it and as the player reads it.
 fn shown(key: &str, n: u32) -> Stop {
@@ -319,7 +364,9 @@ fn shown(key: &str, n: u32) -> Stop {
         _ => format!("{n}%"),
     };
     let value = match key {
-        "hud_scale" => format!("{}.{:02}", n / 100, n % 100),
+        "hud_scale" | "look_sensitivity" | "pad_look_sensitivity" => {
+            format!("{}.{:02}", n / 100, n % 100)
+        }
         _ => n.to_string(),
     };
     (value, text)
@@ -343,6 +390,8 @@ fn value(key: &str, s: &Settings) -> Stop {
         "contrast" => number(s.contrast),
         "saturation" => number(s.saturation),
         "hud_scale" => number(s.hud_scale_pct),
+        "look_sensitivity" => number((s.look_sensitivity_milli + 5) / 10),
+        "pad_look_sensitivity" => number((s.pad_look_sensitivity_milli + 5) / 10),
         "msaa" => number(s.msaa.into()),
         "shadow_resolution" => number(s.shadow_resolution),
         "pad" => word(s.pad.name()),
@@ -352,6 +401,8 @@ fn value(key: &str, s: &Settings) -> Stop {
             rs3_pad::mapper::RoseMode::Toggle => "toggle",
         }),
         "aim_assist" => word(&s.aim_assist.to_string()),
+        "mouse_aim_snap" => word(&s.mouse_aim_snap_name()),
+        "vsync" => word(on(s.vsync)),
         "skip_intros" => word(on(s.skip_intros)),
         "smaa" => word(on(s.smaa)),
         "squad_orders" => word(on(s.squad_orders)),
@@ -403,7 +454,7 @@ fn percent(key: &str, stop: &Stop) -> Option<f32> {
     let n: f32 = stop.0.parse().ok()?;
     match key {
         "brightness" | "contrast" | "saturation" => Some(n),
-        "hud_scale" => Some(n * 100.0),
+        "hud_scale" | "look_sensitivity" | "pad_look_sensitivity" => Some(n * 100.0),
         _ => None,
     }
 }
@@ -411,7 +462,9 @@ fn percent(key: &str, stop: &Stop) -> Option<f32> {
 /// Where the knob is at this one of the steps, from 0 to 1.
 fn share_of(key: &str, all: &[Stop], at: usize) -> f32 {
     let last = all.len() - 1;
-    let of = |i: usize| percent(key, &all[i]);
+    // A speed goes from a tenth to ten times: each step is a part of what is there.
+    let log = key.ends_with("look_sensitivity");
+    let of = |i: usize| percent(key, &all[i]).map(|n| if log { 50.0 * n.log10() } else { n });
     let (Some(low), Some(n), Some(high)) = (of(0), of(at), of(last)) else {
         return at as f32 / last.max(1) as f32;
     };
@@ -978,7 +1031,7 @@ impl SettingsPage {
             };
             more.push(("DEFAULT", default));
             if self.section == 2 {
-                more.push(("KEYS AND MOUSE", "Set in the game's Options".into()));
+                more.push(("KEYS", "Set in the game's Options".into()));
             }
         }
         ui::SheetView {

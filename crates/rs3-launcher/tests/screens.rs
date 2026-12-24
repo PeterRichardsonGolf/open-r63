@@ -1027,6 +1027,7 @@ fn write_the_pictures() {
         (1277, 716),
         (1916, 1007),
         (3840, 2040),
+        (3840, 2160),
     ] {
         for (what, profiles, chosen) in [("home-long", 8, 6), ("home-longer", 12, 10)] {
             let mut s = State::new(long_facts(profiles, chosen));
@@ -1044,12 +1045,14 @@ fn write_the_pictures() {
             "settings-no-file",
             "settings-list",
             "settings-list-up",
+            "settings-controls",
+            "settings-snap",
             "news-checking",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
         // The rest only at the sizes of the design.
-        if [(1277, 716), (1916, 1007), (3840, 2040)].contains(&(w, h)) {
+        if [(1277, 716), (1916, 1007), (3840, 2040), (3840, 2160)].contains(&(w, h)) {
             continue;
         }
         for name in HOME {
@@ -1517,7 +1520,7 @@ fn the_focused_setting_is_seen_in_every_window() {
 #[test]
 fn the_list_of_a_setting_fits_every_window() {
     let _measure = Measure::on();
-    let choices = [(0, 0), (0, 1), (0, 2), (0, 9), (0, 10), (2, 0), (2, 3)];
+    let choices = [(0, 0), (0, 1), (0, 2), (0, 10), (0, 11), (2, 0), (2, 6)];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
         let u = rs3_launcher::scale::unit(w as f32, h as f32);
@@ -1623,7 +1626,7 @@ fn the_knobs_stand_in_line_and_are_dragged() {
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
         let u = rs3_launcher::scale::unit(w as f32, h as f32);
         let mut at_x = Vec::new();
-        for row in [5, 6, 7, 11] {
+        for row in [6, 7, 8, 12] {
             let mut d = page_states::Desk::new(facts(), Input::Keys);
             d.page(Screen::Settings);
             page_opened(&mut d, w, h);
@@ -1698,7 +1701,7 @@ fn pointer_at((x, y): (f32, f32)) {
 fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
     let b = bench();
     for (w, h) in [(1280, 720), (390, 844)] {
-        let (mut d, all) = sliders(w, h, 5);
+        let (mut d, all) = sliders(w, h, 6);
         let before = draw(Screen::Settings, &mut d.state, w, h);
         pointer_at(all[0]);
         let mut moved = false;
@@ -1721,7 +1724,7 @@ fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
 fn the_keys_move_the_list_away_from_a_resting_pointer() {
     let b = bench();
     let logic = b.view.app.global::<ui::Logic<'_>>();
-    let (mut d, all) = sliders(1280, 720, 5);
+    let (mut d, all) = sliders(1280, 720, 6);
     pointer_at(all[0]);
     assert!(logic.get_on_slider());
     d.acts(&[Act::Down; 6]);
@@ -1747,7 +1750,7 @@ fn a_slider_does_not_take_the_other_buttons() {
             value: "".into(),
         }
     });
-    let (mut d, all) = sliders(1280, 720, 5);
+    let (mut d, all) = sliders(1280, 720, 6);
     let from = all[0];
     pointer_at(from);
     let before = draw(Screen::Settings, &mut d.state, 1280, 720);
@@ -1773,7 +1776,7 @@ fn nothing_is_left_of_a_slider_on_the_next_page() {
     let logic = b.view.app.global::<ui::Logic<'_>>();
     for (w, h) in [(1280, 720), (390, 844)] {
         for section in [false, true] {
-            let (mut d, all) = sliders(w, h, 5);
+            let (mut d, all) = sliders(w, h, 6);
             pointer_at(all[0]);
             assert!(logic.get_on_slider(), "{w}x{h}");
             let page = if section {
@@ -1800,7 +1803,7 @@ fn a_slider_wants_its_own_button_down() {
     let logic = b.view.app.global::<ui::Logic<'_>>();
     let to = slid.clone();
     logic.on_slid(move |i, share| to.borrow_mut().push((i, share)));
-    let (_d, all) = sliders(1280, 720, 5);
+    let (_d, all) = sliders(1280, 720, 6);
     pointer_at(all[0]);
     b.window.dispatch_event(WindowEvent::PointerReleased {
         position: slint::LogicalPosition::new(all[0].0, all[0].1),

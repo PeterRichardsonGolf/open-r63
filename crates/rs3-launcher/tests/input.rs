@@ -383,7 +383,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             || page_state("settings-row", Input::Keys).state,
             Btn::DRight,
             vec![key(Key::RightArrow)],
-            r#"Settings Table3 SaveSettings([("fov", Some("95"))])"#,
+            r#"Settings Table4 SaveSettings([("fov", Some("95"))])"#,
         ),
         (
             "Settings",

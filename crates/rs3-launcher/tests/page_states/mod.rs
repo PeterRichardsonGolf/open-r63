@@ -61,7 +61,7 @@ pub const MODS: [&str; 40] = [
     "import-full",
 ];
 
-pub const SETTINGS: [&str; 15] = [
+pub const SETTINGS: [&str; 16] = [
     "settings",
     "settings-no-file",
     "settings-mouse",
@@ -72,6 +72,7 @@ pub const SETTINGS: [&str; 15] = [
     "settings-saved",
     "settings-gameplay",
     "settings-controls",
+    "settings-snap",
     "settings-launcher",
     "settings-restore",
     "settings-unreadable",
@@ -692,16 +693,16 @@ fn settings_state(name: &str, from: Input) -> Desk {
         "settings-list" | "settings-list-mouse" => d.click(Area::More, 1),
         "settings-list-up" => {
             d.act(Act::Right);
-            d.acts(&[Act::Down; 10]);
+            d.acts(&[Act::Down; 11]);
             d.act(Act::Activate);
         }
         "settings-row" => {
             d.act(Act::Right);
-            d.acts(&[Act::Down; 3]);
+            d.acts(&[Act::Down; 4]);
         }
         "settings-saved" | "settings-not-saved" => {
             d.act(Act::Right);
-            d.acts(&[Act::Down; 3]);
+            d.acts(&[Act::Down; 4]);
             d.act(Act::Right);
             d.state.settings_saved(if name == "settings-saved" {
                 Ok(TOML.replace("90", "95"))
@@ -710,10 +711,11 @@ fn settings_state(name: &str, from: Input) -> Desk {
             });
         }
         "settings-gameplay" => d.acts(&[Act::Down, Act::Right]),
-        "settings-controls" => {
+        "settings-controls" | "settings-snap" => {
             d.acts(&[Act::Down; 2]);
             d.act(Act::Right);
-            d.acts(&[Act::Down; 3]);
+            let last = name == "settings-snap";
+            d.acts(&vec![Act::Down; if last { 6 } else { 3 }]);
         }
         "settings-launcher" => {
             d.acts(&[Act::Down; 3]);
