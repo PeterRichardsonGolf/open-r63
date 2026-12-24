@@ -259,8 +259,10 @@ struct AimLevel {
 }
 
 /// Turns the levels of the settings on: the native sees the one for the device
-/// ([`set_device`]) and the game's own fields keep the player's.
+/// ([`set_device`]) and the game's own fields keep the player's. The game's look speed is not
+/// known until its controller ticks.
 pub fn set_levels(m: &mut Machine, levels: Levels) {
+    GAME_SPEED.store(0, Ordering::Relaxed);
     m.set_ext(AimLevel { levels, ..Default::default() });
 }
 
@@ -613,6 +615,12 @@ mod level_tests {
         (m, start)
     }
 
+    /// `GAME_SPEED` is the process's: the tests here take turns.
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The player's own level, as the game has it in both places.
     fn own(m: &mut Machine, level: u8) {
         m.mem_mut().write_u8(CTRL + LEVEL, level).unwrap();
@@ -621,6 +629,7 @@ mod level_tests {
 
     #[test]
     fn the_native_sees_our_level_and_the_game_keeps_its_own() {
+        let _turn = turn();
         let (mut m, start) = machine(false);
         own(&mut m, 1);
         let run = |m: &mut Machine| {
@@ -639,7 +648,18 @@ mod level_tests {
     }
 
     #[test]
+    fn a_new_run_does_not_know_the_game_speed_of_the_last() {
+        let _turn = turn();
+        let (mut m, start) = machine(false);
+        m.call(start, &[]).unwrap();
+        assert_eq!(game_speed_now(), Some(3.0));
+        let _next = machine(false);
+        assert_eq!(game_speed_now(), None);
+    }
+
+    #[test]
     fn the_level_is_back_when_the_native_fails() {
+        let _turn = turn();
         let (mut m, start) = machine(true);
         own(&mut m, 1);
         set_device(&mut m, Device::Pad);
@@ -650,6 +670,7 @@ mod level_tests {
 
     #[test]
     fn nothing_changes_while_the_game_cannot_be_read() {
+        let _turn = turn();
         let (mut m, start) = machine(false);
         own(&mut m, 1);
         set_device(&mut m, Device::Pad);

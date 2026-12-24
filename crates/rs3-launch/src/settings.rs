@@ -291,7 +291,8 @@ const ZOOM_RATE: (u32, u32) = (60, 2000);
 /// Short environment names some keys also take (applied after the key's own `RS3_<KEY>`).
 const ENV_ALIASES: [(&str, &str); 1] = [("hud_fit_weapon_name", "RS3_HUD_FIT_NAME")];
 
-fn parse_bool(v: &str) -> Option<bool> {
+/// A true-or-false setting as the file and the environment write it.
+pub fn parse_bool(v: &str) -> Option<bool> {
     match v.to_ascii_lowercase().as_str() {
         "true" | "1" | "on" | "yes" => Some(true),
         "false" | "0" | "off" | "no" => Some(false),

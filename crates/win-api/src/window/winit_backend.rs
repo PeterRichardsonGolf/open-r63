@@ -90,9 +90,11 @@ impl App {
                     .chain(win.available_monitors()),
             );
             let (w, h) = self.window_size(monitor);
-            // A size that comes back is in force at once, and no event says so.
-            if let Some(s) = win.request_inner_size(PhysicalSize::new(w, h)) {
-                self.host = (s.width, s.height);
+            // A size that comes back is in force at once, and no event says so. One without
+            // an area is a window that is not shown, as in `Resized`.
+            let now = win.request_inner_size(PhysicalSize::new(w, h));
+            if let Some(host) = super::screen_size(now.map(|s| (s.width, s.height))) {
+                self.host = host;
             }
         }
     }

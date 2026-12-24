@@ -802,8 +802,8 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
     })
 }
 
-/// Whether to wait for the screen: `--vsync` over the settings, unless `RS3_VSYNC` is set (the
-/// settings have that already).
+/// Whether to wait for the screen: `--vsync` over the settings, unless `RS3_VSYNC` says on or off
+/// (the settings have that already; they ignore any other value).
 fn vsync(set: bool, flag: Option<&str>, var: Option<&str>) -> Result<bool, String> {
     let on = match flag {
         None => set,
@@ -811,7 +811,7 @@ fn vsync(set: bool, flag: Option<&str>, var: Option<&str>) -> Result<bool, Strin
         Some("off") => false,
         Some(other) => return Err(format!("unknown --vsync {other:?} (on or off)")),
     };
-    Ok(if var.is_some_and(|v| !v.is_empty()) { set } else { on })
+    Ok(if var.and_then(rs3_launch::settings::parse_bool).is_some() { set } else { on })
 }
 
 /// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
@@ -867,6 +867,9 @@ mod tests {
             assert_eq!(vsync(set, Some("off"), Some("")), Ok(false));
             // The settings were read with the variable over the file.
             assert_eq!(vsync(set, Some("on"), Some("0")), Ok(set));
+            // One that is not true or false is ignored there, with a warning.
+            assert_eq!(vsync(set, Some("on"), Some("2")), Ok(true));
+            assert_eq!(vsync(set, Some("off"), Some("2")), Ok(false));
         }
         let e = vsync(true, Some("maybe"), None).unwrap_err();
         assert_eq!(e, "unknown --vsync \"maybe\" (on or off)");
