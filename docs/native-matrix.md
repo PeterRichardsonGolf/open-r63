@@ -91,3 +91,16 @@ passes too.
 - Not run on Windows, because the parts are missing there: the hang watchdog (2 tests), the virtual time stamp counter
   (`native_tsc`, `native_moved`, `native_first_clock`, 2 tests of `native_visibility`).
 - One processor and one Windows version so far. No AMD processor, no Windows 10.
+
+### The game itself, natively, on the same PC
+
+`rs3 play --headless` with `RS3_EXEC=native RS3_EXEC_REQUIRE=1`, drawn by the graphics card, no sound, each run once. All ended by themselves
+without an error, and `exec.backend` was `native`.
+
+| Run | Frames | Exit code |
+|---|---|---|
+| Training through the menus | 2112 | 0 |
+| Penthouse, terrorist hunt, with a fight | 5002 | 0 |
+| Embassy with the community pack, terrorist hunt, with a fight | 9002 | 0 |
+
+Not covered: a window on a real desktop, sound, a mouse or a pad, a whole mission, frame times against the translator.

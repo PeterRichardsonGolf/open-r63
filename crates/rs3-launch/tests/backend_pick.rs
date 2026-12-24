@@ -138,3 +138,26 @@ fn memory_that_could_not_be_held_is_the_reason_for_the_translator() {
     assert_eq!(backend::with_memory(refused.clone(), why()), refused, "the first reason stays");
     assert_eq!(backend::with_memory((ExecMode::Jit, None), why()), (ExecMode::Jit, None), "not asked for");
 }
+
+#[test]
+fn a_taken_dll_base_is_named() {
+    let taken = |at, len| backend::first_taken(backend::NEEDED, [(at, len, "overlay.dll")]);
+    let why = taken(0x1030_0000, 0x1000).expect("the engine's place");
+    for part in ["Engine.dll", "0x10300000", "overlay.dll"] {
+        assert!(why.contains(part), "{why}");
+    }
+    // Only the end of the taken range reaches into it, or only its last page is hit.
+    assert!(taken(0x102F_0000, 0x1_1000).unwrap().contains("0x10300000"));
+    assert!(taken(0x107E_B000, 0x1000).unwrap().contains("0x107eb000"));
+    // The last page below 4 GiB: the sums must not wrap.
+    assert!(taken(0xFFFF_F000, 0x1000).unwrap().contains("native mode's own pages"));
+}
+
+#[test]
+fn a_taken_page_nobody_needs_is_fine() {
+    let free = |at, len| assert_eq!(backend::first_taken(backend::NEEDED, [(at, len, "private memory")]), None);
+    free(0x7FFE_0000, 0x1_0000); // where Windows keeps its shared data
+    free(0x102F_F000, 0x1000); // touches Engine.dll's first page from below
+    free(0x107E_C000, 0x1000); // and its last from above
+    assert_eq!(backend::first_taken(backend::NEEDED, []), None);
+}

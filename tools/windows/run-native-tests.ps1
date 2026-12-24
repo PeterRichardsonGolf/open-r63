@@ -49,7 +49,10 @@ function Get-GameReason {
         # Two samples a second apart; the load of each process on the 3D part of the graphics card.
         # This also stands for "holds the full screen", which another session cannot see.
         $load = @{}
-        foreach ($s in (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage').CounterSamples) {
+        # A process that ends between the samples spoils them all: then measure once more.
+        $counter = '\GPU Engine(*engtype_3D)\Utilization Percentage'
+        try { $samples = (Get-Counter $counter).CounterSamples } catch { $samples = (Get-Counter $counter).CounterSamples }
+        foreach ($s in $samples) {
             if ($s.InstanceName -match '^pid_(\d+)_') { $load[[int]$Matches[1]] += $s.CookedValue }
         }
         foreach ($id in $load.Keys) {

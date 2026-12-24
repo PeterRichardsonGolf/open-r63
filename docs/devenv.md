@@ -378,6 +378,23 @@ language (`crates/rs3-launch/src/script.rs`) keeps its hand-written lines; raw l
 `delta`, `button`, `wheel`, `char`, `focus`, `close`, and `key` with a scan code) are what
 recordings use.
 
+## Native execution or the translator (`RS3_EXEC`)
+
+`RS3_EXEC=native` runs the game's code directly on the processor, `jit` through the translator, and `auto` natively where
+the machine allows it. Unset it is `auto` on Linux and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
+the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
+`exec.backend` says what runs. `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
+
+On Windows native mode is still being built: there is no hang watchdog, a run that dies in it leaves no trace yet, and a
+run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:
+
+1. the processor (Intel or AMD), whether programs may set the FS base, and the rules Windows set for the process;
+2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what
+   the address is for and who holds it;
+3. a small 32-bit function that computes, loses its FS base and divides by zero.
+
+`tools/windows/run-native-tests.ps1` runs the native test programs on a Windows PC, and only while no game runs there.
+
 ## Starting a mission without the menus
 
 Recorded clicks only follow the menus they were recorded in: another profile, mod or campaign

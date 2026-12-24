@@ -139,6 +139,56 @@ pub fn with_memory(picked: (ExecMode, Option<String>), not_held: Option<String>)
     }
 }
 
+/// Address ranges the stock game cannot do without: `(start, length, what for)`. The libraries at
+/// their preferred places (those that all want `0x10000000` settle around it), the main program, the
+/// first thread's stack and thread block, and native mode's own pages.
+pub const NEEDED: &[(u32, u32, &str)] = &[
+    (0x0010_0000, 0x10_0000, "the main stack"),
+    (0x0040_0000, 0x1_1000, "the main program"),
+    (0x1000_0000, 0x10_0000, "the game's small libraries"),
+    (0x1010_0000, 0x17_9000, "Core.dll"),
+    (0x1030_0000, 0x4E_C000, "Engine.dll"),
+    (0x1100_0000, 0x5_B000, "Window.dll"),
+    (0x1110_0000, 0x2_6000, "WinDrv.dll"),
+    (0x3000_0000, 0x7_2000, "binkw32.dll"),
+    (0x7800_0000, 0x4_4000, "MSVCRT.dll"),
+    (0x7C34_0000, 0x5_6000, "msvcr71.dll"),
+    (0x7C3A_0000, 0x7_B000, "msvcp71.dll"),
+    (0x7FFD_E000, 0x1000, "the thread block"),
+    (0xFFFF_0000, 0x1_0000, "native mode's own pages"),
+];
+
+/// Why the game cannot run natively when something else holds a range it needs: what needs it, where,
+/// and who holds it. `taken` is `(start, length, holder)`.
+pub fn first_taken<'a>(
+    needed: &[(u32, u32, &str)],
+    taken: impl IntoIterator<Item = (u32, u32, &'a str)>,
+) -> Option<String> {
+    let end = |start: u32, len: u32| u64::from(start) + u64::from(len);
+    taken.into_iter().find_map(|(at, len, holder)| {
+        let (start, _, what) =
+            needed.iter().find(|&&(s, l, _)| u64::from(s) < end(at, len) && u64::from(at) < end(s, l))?;
+        let first = at.max(*start);
+        Some(format!("the memory at 0x{first:08x}, which is for {what}, is taken by {holder}"))
+    })
+}
+
+/// A native machine that has shown that it works here; an error leaves nothing reserved.
+fn native_machine(opts: NativeOptions) -> Result<Machine, String> {
+    // Reserves on Windows too, if nobody did before; the ranges are known from here on.
+    let mem = GuestMemory::new_identity().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let taken = guest_mem::taken_ranges();
+        if let Some(why) = first_taken(NEEDED, taken.iter().map(|t| (t.start, t.len, t.holder.as_str()))) {
+            return Err(why);
+        }
+    }
+    let mut m = Machine::new_native_with(mem, opts).map_err(|e| e.to_string())?;
+    m.native_self_test().map_err(|e| e.to_string())?;
+    Ok(m)
+}
+
 /// The machine for a game run as `choice` asks, falling back to the JIT (with the reason, also
 /// logged) when the native start is refused or fails.
 pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<String>) {
@@ -146,10 +196,7 @@ pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<Stri
     let not_held = NOT_HELD.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let (mode, mut why) = with_memory(pick(choice, probe), not_held);
     if mode == ExecMode::Native {
-        let native = GuestMemory::new_identity()
-            .map_err(|e| e.to_string())
-            .and_then(|mem| Machine::new_native_with(mem, opts).map_err(|e| e.to_string()));
-        match native {
+        match native_machine(opts) {
             Ok(m) => {
                 eprintln!(
                     "[backend] guest code runs natively (32-bit compatibility mode); cpuid {}, tsc {}",
