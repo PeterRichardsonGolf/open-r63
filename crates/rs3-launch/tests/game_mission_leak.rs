@@ -42,13 +42,29 @@ fn game_dir() -> Option<PathBuf> {
 /// An `objects` event: (frame, reason, levels, objects).
 type Census = (u64, String, Vec<String>, u64);
 
-/// The run's `objects` events.
-fn census(session: &Path) -> Vec<Census> {
+/// The run's events of this kind.
+fn events(session: &Path, kind: &str) -> Vec<serde_json::Value> {
     std::fs::read_to_string(session.join("events.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|v| v["kind"] == "objects")
+        .filter(|v| v["kind"] == kind)
+        .collect()
+}
+
+/// The frames at which the `map` steps asked the game for their map: the menus have to settle first.
+fn asked(session: &Path) -> Vec<u64> {
+    events(session, "map_start")
+        .iter()
+        .filter(|v| v["what"].as_str().is_some_and(|w| w.contains("PreloadMapForPlanning")))
+        .filter_map(|v| v["frame"].as_u64())
+        .collect()
+}
+
+/// The run's `objects` events.
+fn census(session: &Path) -> Vec<Census> {
+    events(session, "objects")
+        .iter()
         .map(|v| {
             (
                 v["frame"].as_u64().unwrap_or(0),
@@ -156,28 +172,37 @@ fn run(game: &Path, tag: &str, chain: &str, layers: Vec<PathBuf>, start_mod: Opt
     (out.session.expect("a session folder"), looks)
 }
 
-/// The frames in which a mission of `chain` runs: from each `map` step to the `leave` that ends it
-/// (`leave 4` and `leave 6` retry the mission, which stays in its map).
-fn missions(chain: &str) -> Vec<Range<u64>> {
+/// A mission: its map and the frames in which it runs.
+type Mission = (String, Range<u64>);
+
+/// The missions of `chain`: each from the frame after its map was `asked` for to the `leave` that ends
+/// it (`leave 4` and `leave 6` retry the mission, which stays in its map).
+fn missions(chain: &str, asked: &[u64]) -> Vec<Mission> {
     let script = Script::parse(chain).unwrap();
-    let mut out: Vec<Range<u64>> = script.map.iter().map(|s| s.frame..u64::MAX).collect();
+    let mut out: Vec<Mission> = script.map.iter().map(|s| (s.map.clone(), s.frame..u64::MAX)).collect();
     for c in &script.chain {
         match c {
-            Chain::Map(s) => out.push(s.frame..u64::MAX),
+            Chain::Map(s) => out.push((s.map.clone(), s.frame..u64::MAX)),
             Chain::Leave { to: 4 | 6, .. } => {}
-            Chain::Leave { frame, .. } => out.last_mut().expect("a mission to leave").end = *frame,
+            Chain::Leave { frame, .. } => out.last_mut().expect("a mission to leave").1.end = *frame,
         }
+    }
+    assert_eq!(asked.len(), out.len(), "each map was asked for once: {asked:?}, {out:?}");
+    for ((_, frames), &at) in out.iter_mut().zip(asked) {
+        assert!(frames.contains(&at), "asked for at {at}, in {frames:?}");
+        frames.start = at + 1;
     }
     out
 }
 
 /// The objects counted at each load of `map` in these missions. A long stay in the menus has a count of
-/// its own, with the map just left still in the table: that is no load.
-fn loads(events: &[Census], map: &str, missions: &[Range<u64>]) -> Vec<u64> {
+/// its own, with the map just left still in the table: that is no load, also when it comes while the
+/// next `map` step waits for the menus.
+fn loads(events: &[Census], map: &str, missions: &[Mission]) -> Vec<u64> {
     let level = format!("{map}.MyLevel");
     events
         .iter()
-        .filter(|(frame, reason, levels, _)| reason == "level_change" && levels.contains(&level) && missions.iter().any(|m| m.contains(frame)))
+        .filter(|(frame, reason, levels, _)| reason == "level_change" && levels.contains(&level) && missions.iter().any(|(m, frames)| m == map && frames.contains(frame)))
         .map(|e| e.3)
         .collect()
 }
@@ -193,11 +218,31 @@ fn a_count_in_the_menus_is_no_load() {
         count(6000, "Penthouse", 101),
         count(8800, "Garage", 201),
     ];
-    let m = missions(CHAIN);
-    assert_eq!(m, [0..1500, 2900..4400, 5800..7300, 8700..u64::MAX]);
+    let m = missions(CHAIN, &[45, 2940, 5840, 8740]);
+    let name = |map: &str, frames| (map.to_owned(), frames);
+    assert_eq!(m, [name("Penthouse", 46..1500), name("Garage", 2941..4400), name("Penthouse", 5841..7300), name("Garage", 8741..u64::MAX)]);
     assert_eq!(loads(&events, "Penthouse", &m), [100, 101]);
     assert_eq!(loads(&events, "Garage", &m), [200, 201]);
-    assert_eq!(missions(RETRY), [0..4400, 5800..u64::MAX], "the retry stays in the mission's map");
+    let retry = missions(RETRY, &[45, 5840]);
+    assert_eq!(retry, [name("Penthouse", 46..4400), name("Garage", 5841..u64::MAX)], "the retry stays in the mission's map");
+}
+
+#[test]
+fn a_count_while_the_next_map_waits_for_the_menus_is_no_load() {
+    let count = |frame, objects| (frame, "level_change".to_owned(), vec![ENTRY.to_owned(), "Penthouse.MyLevel".to_owned()], objects);
+    // The step is at 2900 and asks for its map at 2940; the menus' count comes between them.
+    let events = [count(180, 100), count(2930, 130)];
+    assert_eq!(loads(&events, "Penthouse", &missions(CHAIN, &[45, 2940, 5840, 8740])), [100], "another map next");
+    let twice = "0 map Penthouse game hunt\n1500 leave\n2900 map Penthouse game hunt\n4400 quit\n";
+    let events = [count(180, 100), count(2930, 130), count(2940, 131), count(3100, 101)];
+    assert_eq!(loads(&events, "Penthouse", &missions(twice, &[45, 2940])), [100, 101], "the same map next");
+}
+
+#[test]
+fn a_late_count_of_the_last_map_is_no_load_of_it() {
+    // Garage has been asked for, and what is counted is still the map before it.
+    let late = (2950, "level_change".to_owned(), vec![ENTRY.to_owned(), "Penthouse.MyLevel".to_owned()], 130);
+    assert_eq!(loads(&[late], "Penthouse", &missions(CHAIN, &[45, 2940, 5840, 8740])), [0u64; 0]);
 }
 
 /// After each level change settles, the table holds `Entry` and the running map only, each time a
@@ -215,9 +260,10 @@ fn assert_no_map_left_behind(session: &Path, looks: &[MenuLook], chain: &str, ti
     for l in looks {
         assert_eq!(l.after, [ENTRY], "frame {}, in the menus after a collection (before it: {:?}): {:?}", l.frame, l.before, l.pages);
     }
+    let missions = missions(chain, &asked(session));
     for &(map, n) in times {
-        let counts = loads(&events, map, &missions(chain));
-        assert_eq!(counts.len(), n, "{map}: a count each time it was loaded: {events:?}");
+        let counts = loads(&events, map, &missions);
+        assert_eq!(counts.len(), n, "{map}: a count each time it was loaded ({missions:?}): {events:?}");
         let (first, last) = (counts[0], counts[n - 1]);
         assert!(last * 100 <= first * 115, "{map}: objects grew from {first} to {last}");
     }
@@ -238,11 +284,9 @@ const RETRY_SERVERS: u64 = 5600;
 
 /// The most terrorists the `pawns` events count in these frames.
 fn terrorists(session: &Path, frames: Range<u64>) -> u64 {
-    std::fs::read_to_string(session.join("events.jsonl"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|v| v["kind"] == "pawns" && v["frame"].as_u64().is_some_and(|f| frames.contains(&f)))
+    events(session, "pawns")
+        .iter()
+        .filter(|v| v["frame"].as_u64().is_some_and(|f| frames.contains(&f)))
         .filter_map(|v| v["terrorists"]["total"].as_u64())
         .max()
         .unwrap_or(0)
