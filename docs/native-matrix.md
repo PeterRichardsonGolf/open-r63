@@ -41,3 +41,35 @@ Native fixes the matrix needed (each with a synthetic test): the millisecond clo
 - Not rerun on the final head (244fbf43): the native fixed-rate binaries other than those 7 (`game_ladder_team`,
   `game_search*`, `game_smart_tags`, `game_smart_voice`, 35 breach tests) passed on d9f5655f, before the native
   clock stub; play-clock runs are unaffected by it.
+
+## 2026-12-23: the Linux parts behind one interface
+
+What native mode needs from Linux (signals, segments, `cpuid`, the time stamp counter, the reservation of the low 4 GiB) moved
+behind `x86-jit/src/native/os/` and `guest-mem/src/vm.rs`, so that another system can be added. Nothing was meant to
+change on Linux; these runs check that.
+
+Tests, all natively on c90f503, all passed, none ignored: `game_native_boot` 1, `game_mission` 3, `game_devenv` 6, `game_mod_maps` 2,
+`game_load_slices` 1, `game_hle` 1, `backend_pick` 9, `backend_fallback` 1, and the native tests of `guest-mem`, `x86-jit` and the
+sampler.
+
+Frame times: the Embassy observer scene on screen at 1920x1080, both builds natively, 5 paired rounds on one machine whose display
+runs at 60 Hz. Medians of the rounds; the interval is the 90% interval of the mean paired difference (after minus before).
+
+| Builds | Number | Before | After | Interval | Result |
+|---|---|---|---|---|---|
+| e241c6e, e6fa0d2 (no translation list natively) | frame p50 | 16.690 ms | 16.700 ms | -0.072 to 0.053 ms | no change found, at most 0.053 ms slower (margin 0.051 ms: inconclusive) |
+| | frame p99 | 22.968 ms | 22.780 ms | -5.787 to 2.087 ms | no change found, at most 2.1 ms slower |
+| | game thread CPU a frame | 15.248 ms | 14.891 ms | -1.080 to 0.961 ms | no change found, at most 0.96 ms slower |
+| e6fa0d2, c90f503 (the interface) | frame p50 | 16.704 ms | 16.674 ms | -0.039 to 0.014 ms | no change found, at most 0.014 ms slower (margin 0.049 ms: not worse) |
+| | frame p99 | 24.317 ms | 22.347 ms | -1.756 to 0.463 ms | no change found, at most 0.46 ms slower |
+| | game thread CPU a frame | 15.541 ms | 14.846 ms | -0.962 to 0.128 ms | no change found, at most 0.13 ms slower |
+
+The display's rate holds the frame p50 near 16.7 ms, so that number would hide a small change; the CPU time does not have this limit.
+
+Crossings between the game's code and ours, e6fa0d2 against c90f503:
+
+- On screen, the median of `exec.crossings_per_frame` in the measured window was 11136 before and 11640 after (+4.5%); all crossings
+  divided by all frames gave 11480 and 11702 (+1.9%). The scene plays out differently every time: rounds of one build
+  alone lie up to 14% (before) and 17% (after) apart, so five rounds cannot show a difference of 2%.
+- With a fixed frame time and seed (`RS3_FIXED_FPS=20`, `RS3_SEED`, a recorded Embassy fight with a mod profile, 7600 frames, no
+  renderer), two runs of each build made exactly the same number of crossings: 72,627,883, or 9556 a frame.
