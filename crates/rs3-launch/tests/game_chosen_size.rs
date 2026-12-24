@@ -149,3 +149,66 @@ fn a_chosen_size_is_the_missions_also_for_a_640x480_player() {
         .unwrap();
     });
 }
+
+/// The debriefing's own buttons, from left to right.
+const TO_MENU: (u32, u32) = (58, 425);
+const OPTIONS: (u32, u32) = (109, 425);
+const AGAIN: (u32, u32) = (256, 425);
+const PLANNING: (u32, u32) = (381, 425);
+const CONTINUE: (u32, u32) = (501, 425);
+
+const HUNT: &str = "Training plan (MP) Training/Terrorist Hunt/TRN_TERRORIST_ACTION.pln";
+
+/// Every way out of the debriefing: the menus are drawn at their own size behind each button, and
+/// the mission at its own when it is played again.
+#[test]
+fn the_buttons_of_the_debriefing_lead_to_menus_of_full_size() {
+    let Some(game) = game() else { return };
+    let mission = (1280, 720);
+    let debriefing = format!("10 map {HUNT}\n1100 console AbortMission\n1300 shot debriefing\n");
+    let run = |name: &str, script: &str, want: &[(&str, Size)]| {
+        let script = format!("{debriefing}{script}");
+        let shots = shots(&game, name, &script, mission, |cfg| {
+            cfg.settings.render_size = RenderSize::Native;
+        });
+        let sizes: Vec<(&str, Size)> = shots.iter().map(|(n, i)| (&n[..], (i.w, i.h))).collect();
+        assert_eq!(sizes, want, "{name}");
+        shots
+    };
+    let there = |shots: &[(String, d3d8::Image)], a: &str, b: &str| {
+        let img = |name: &str| &shots.iter().find(|s| s.0 == name).unwrap().1;
+        changed(img(a), img(b), (20, 90, 600, 270))
+    };
+
+    // The options and back, then the mission once more.
+    let again = [
+        &click(1310, OPTIONS)[..],
+        "1420 shot options\n1430 key 0x1B down\n1433 key 0x1B up\n1500 shot back\n",
+        &click(1510, AGAIN),
+        "1900 shot again\n1910 quit\n",
+    ];
+    let want = [("debriefing", MENU), ("options", MENU), ("back", MENU), ("again", mission)];
+    let s = run("debriefing-again", &again.concat(), &want);
+    assert!(there(&s, "debriefing", "options") > 20_000, "the options are open");
+    assert!(there(&s, "debriefing", "back") < 2_000, "the debriefing is back");
+
+    for (name, button, confirm) in [
+        ("debriefing-continue", CONTINUE, None),
+        ("debriefing-planning", PLANNING, None),
+        ("debriefing-to-menu", TO_MENU, Some((396, 193))),
+    ] {
+        let confirm = confirm.map(|at| format!("1400 shot asks\n{}", click(1410, at)));
+        let script = [
+            click(1310, button),
+            confirm.clone().unwrap_or_default(),
+            "2200 shot after\n2210 quit\n".into(),
+        ];
+        let mut want = vec![("debriefing", MENU), ("asks", MENU), ("after", MENU)];
+        if confirm.is_none() {
+            want.remove(1);
+        }
+        let s = run(name, &script.concat(), &want);
+        let last = want[want.len() - 2].0;
+        assert!(there(&s, last, "after") > 20_000, "{name}: it was left");
+    }
+}

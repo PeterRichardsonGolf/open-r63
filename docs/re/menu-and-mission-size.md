@@ -15,6 +15,11 @@ A script asks through the canvas: `m_iNewResolutionX`, `m_iNewResolutionY` and
 | `R6MenuDebriefingWidget.HideWindow` | 0x0 |
 | `R6Console.StartR6Game` (a mission starts; not on a restart in place) | 0x0 |
 
+`HideWindow` runs only when the mission is played again from the debriefing, so its 0x0 is right. The
+debriefing's Options keep the debriefing in the root's list and do not hide it, and closing them shows
+it again (640x480). Its other buttons go to `LeaveR6Game`, which replaces the root and asks for 640x480
+after that. A game test presses them.
+
 Nothing asks for a size when the game starts, in planning, in the Escape menu or in the operative
 selector: those stay at the size they are opened at. The Escape menu and the Options opened from it are
 therefore drawn at the mission's size, unscaled, in its middle.
@@ -44,9 +49,11 @@ said, and gives 640x480 or the mission's size by that. Before the first request 
 
 ## The mouse
 The game confines the pointer from its first `SetRes` until it closes, in the menus too, and moves its
-own pointer by what the mouse moves (`MouseX += MouseScale * Delta`), within the canvas. The host
-window's scale has no part in it, so a change of size cannot put the pointer beside what it hits. As
-640x480 is stretched over the screen, the pointer moves faster in the menus than in the Escape menu.
+own pointer by what the mouse moves (`MouseX += MouseScale * Delta`), within the canvas. While the host
+has the pointer grabbed, the window's scale has no part in it, so a change of size cannot put the
+pointer beside what it hits. Without a grab (a window before the first click in it, or a system that
+refuses the grab) the host's pointer is mapped into the picture, and the game moves by the difference.
+As 640x480 is stretched over the screen, the pointer moves faster in the menus than in the Escape menu.
 
 ## EnhancedRS3
 Its `DisplayMode` gives the monitor's size to every `SetRes`. Its `menu_resolution.cpp` drops the
