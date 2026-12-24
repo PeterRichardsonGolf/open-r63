@@ -740,6 +740,16 @@ const PUBLIC_BYTES: [(&[u8], &str); 3] = [
     (&[0xBD, 0xB9, 0x00, 0xC0, 0xF0, 0x2D, 0xDF, 0x87], "the last 8 bytes of the EAX 3 property-set GUIDs"),
 ];
 
+/// Our own test code, hand-assembled with its mnemonics, by its exact value.
+const OWN_CODE: [(&[u8], &str); 3] = [
+    // mov eax, [eax+ecx*4]; mov ecx, [eax+4]; inc [eax]; mov eax, [eax]; add eax, ecx; ret (opcode)
+    (&[0x8B, 0x04, 0x88, 0x8B, 0x48, 0x04, 0xFF, 0x00, 0x8B, 0x00, 0x01, 0xC8, 0xC2], "`bump_tls` in win-api's tests/imports.rs"),
+    // call eax; mov eax, [esp+8]; inc [eax]
+    (&[0xFF, 0xD0, 0x8B, 0x44, 0x24, 0x08, 0xFF, 0x00], "`once_routine` in win-api's tests/srw.rs"),
+    // mov eax, [esp+0Ch]; mov [eax], 1230h (its first bytes)
+    (&[0x8B, 0x44, 0x24, 0x0C, 0xC7, 0x00, 0x30, 0x12], "`once_routine` in win-api's tests/srw.rs"),
+];
+
 /// Digit strings that are public wherever they are written, by their exact value.
 const PUBLIC_DIGITS: [(&str, &str); 5] = [
     // `limits.h`: LLONG_MAX is 2^63 - 1, so this is the least number `strtoll` cannot return.
@@ -756,7 +766,8 @@ const PUBLIC_DIGITS: [(&str, &str); 5] = [
 
 /// What a source has written out that no exact value above explains, a line of text for each.
 fn unexplained(rel: &str, text: &str) -> Vec<String> {
-    let runs = byte_run_values(text).into_iter().filter(|(_, run)| !PUBLIC_BYTES.iter().any(|(b, _)| b == run));
+    let known = |run: &Vec<u8>| PUBLIC_BYTES.iter().chain(&OWN_CODE).any(|(b, _)| b == run);
+    let runs = byte_run_values(text).into_iter().filter(|(_, run)| !known(run));
     let digits = hex_string_values(text).into_iter().filter(|(_, s)| !PUBLIC_DIGITS.iter().any(|(d, _)| d == s));
     runs.map(|(line, run)| format!("{rel}:{line}: {} bytes", run.len()))
         .chain(digits.map(|(line, s)| format!("{rel}:{line}: {} hex digits", s.len())))
@@ -765,15 +776,16 @@ fn unexplained(rel: &str, text: &str) -> Vec<String> {
 }
 
 #[test]
-fn only_the_exact_public_values_are_let_through() {
+fn only_the_exact_listed_values_are_let_through() {
     let list = |run: &[u8]| run.iter().map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(", ");
-    for (bytes, why) in PUBLIC_BYTES {
+    for (bytes, why) in PUBLIC_BYTES.into_iter().chain(OWN_CODE) {
+        let n = bytes.len();
         assert_eq!(unexplained("f", &format!("[{}]", list(bytes))), Vec::<String>::new(), "{why}");
         let mut other = bytes.to_vec();
         other[7] ^= 1;
-        assert_eq!(unexplained("f", &format!("[{}]", list(&other))), ["f:1: 8 bytes"], "{why}");
+        assert_eq!(unexplained("f", &format!("[{}]", list(&other))), [format!("f:1: {n} bytes")], "{why}");
         let longer = [bytes, &[0x90]].concat();
-        assert_eq!(unexplained("f", &format!("[{}]", list(&longer))), ["f:1: 9 bytes"], "{why}");
+        assert_eq!(unexplained("f", &format!("[{}]", list(&longer))), [format!("f:1: {} bytes", n + 1)], "{why}");
     }
     for (digits, why) in PUBLIC_DIGITS {
         assert_eq!(unexplained("f", &format!("\"{digits}\"")), Vec::<String>::new(), "{why}");
@@ -784,8 +796,8 @@ fn only_the_exact_public_values_are_let_through() {
 
 /// No literal game code in any source: a hook's or a port's gate is the module's identity,
 /// structural facts and decoded instructions, never a run of the original's bytes; test code is
-/// built with the assembler. Only [`ALLOWED_RUNS`] (our own stubs and public data), [`PUBLIC_BYTES`]
-/// and [`PUBLIC_DIGITS`] are written out.
+/// built with the assembler. Only [`ALLOWED_RUNS`] (our own stubs and public data), [`PUBLIC_BYTES`],
+/// [`OWN_CODE`] and [`PUBLIC_DIGITS`] are written out.
 #[test]
 fn no_game_byte_runs_in_any_source() {
     let mut found = Vec::new();
