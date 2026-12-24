@@ -29,12 +29,28 @@ pub enum Origin {
 }
 
 /// One entry of a merged directory listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DirEntry {
     /// On-disk name (the first tree's when several have it).
     pub name: String,
     pub host_path: PathBuf,
     pub is_dir: bool,
+    /// Size and time, where the listing brings them along (Windows; not for a link).
+    listed: Option<std::fs::Metadata>,
+}
+
+/// The same entry; what the listing brought along does not count.
+impl PartialEq for DirEntry {
+    fn eq(&self, o: &Self) -> bool {
+        (&self.name, &self.host_path, self.is_dir) == (&o.name, &o.host_path, o.is_dir)
+    }
+}
+
+impl DirEntry {
+    /// Size and time of the file or folder, through a link.
+    pub fn metadata(&self) -> Option<std::fs::Metadata> {
+        self.listed.clone().or_else(|| std::fs::metadata(&self.host_path).ok())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -409,10 +425,16 @@ impl Vfs {
                 let path = e.path();
                 entries
                     .entry(name.to_uppercase())
-                    .or_insert_with(|| DirEntry {
-                        is_dir: path.is_dir(),
-                        name,
-                        host_path: path,
+                    .or_insert_with(|| {
+                        // The listing knows, except where a link leads.
+                        let own = e.file_type().ok().filter(|t| !t.is_symlink());
+                        DirEntry {
+                            is_dir: own.map_or_else(|| path.is_dir(), |t| t.is_dir()),
+                            // On Linux this would be one more call for each entry.
+                            listed: own.filter(|_| cfg!(windows)).and_then(|_| e.metadata().ok()),
+                            name,
+                            host_path: path,
+                        }
                     });
             }
         }
@@ -729,6 +751,23 @@ mod hidden_tests {
         assert_eq!(vfs.canonical_path(r"C:\RS3\System\winmm.dll"), None);
         assert_eq!(vfs.missing_error(r"C:\RS3\System\winmm.dll"), Win32Error::FILE_NOT_FOUND);
         assert_eq!(vfs.resolve_read(r"C:\RS3\System\Core.u"), Some(game.join("System/Core.u")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_tells_folders_from_files_also_through_links() {
+        let (game, _, overlay, _clean) = trees("links");
+        std::fs::write(game.join("System/file.u"), b"u").unwrap();
+        std::fs::create_dir(game.join("System/folder")).unwrap();
+        for (to, link) in [("file.u", "to_file"), ("folder", "to_folder"), ("nothing", "to_nothing")] {
+            std::os::unix::fs::symlink(to, game.join("System").join(link)).unwrap();
+        }
+        let list = Vfs::new(&game, &overlay).read_dir(r"C:\RS3\System").unwrap();
+        let got: Vec<(&str, bool)> = list.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+        assert_eq!(
+            got,
+            [("file.u", false), ("folder", true), ("to_file", false), ("to_folder", true), ("to_nothing", false)]
+        );
     }
 
     #[test]
