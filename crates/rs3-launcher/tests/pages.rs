@@ -1233,12 +1233,18 @@ const ROWS: [(usize, &str, &str, &str, &str); 18] = [
     (
         0,
         "Resolution",
-        "Game's own",
+        "Set in game",
         "render_size = \"native\"",
         "Size of the screen",
     ),
     (0, "Frame-rate cap", "Off", "fps_limit = 60", "60 fps"),
-    (0, "Field of view", "Game's", "fov = 95", "95\u{b0}"),
+    (
+        0,
+        "Field of view",
+        "Game or mod default",
+        "fov = 95",
+        "95\u{b0}",
+    ),
     (0, "Skip intro videos", "Off", "skip_intros = true", "On"),
     (0, "Brightness", "100%", "brightness = 120", "120%"),
     (0, "Contrast", "100%", "contrast = 90", "90%"),
@@ -1248,7 +1254,7 @@ const ROWS: [(usize, &str, &str, &str, &str); 18] = [
     (
         0,
         "Shadow detail",
-        "Game's own",
+        "Original",
         "shadow_resolution = 512",
         "512 x 512",
     ),
@@ -1509,11 +1515,19 @@ fn settings_are_changed_with_the_mouse() {
     assert_eq!(one(&mut d), ("brightness", Some("95".into())));
     d.click(Area::More, 5);
     assert_eq!(one(&mut d), ("brightness", Some("105".into())));
-    // A choice goes round.
-    d.state
-        .settings_saved(Ok("display_mode = \"windowed\"\n".into()));
+    // A choice opens its list; its arrow does the same.
     d.click(Area::More, 0);
-    assert_eq!(one(&mut d), ("display_mode", Some("borderless".into())));
+    assert_eq!((d.asks(), settings(&d).open), (vec![], 0));
+    d.click(Area::Choice, 1);
+    assert_eq!(one(&mut d), ("display_mode", Some("windowed".into())));
+    assert_eq!(settings(&d).open, -1);
+    // Beside the list it only closes, and so does the choice that is set already.
+    for (area, i) in [(Area::Aside, 0), (Area::Choice, 0)] {
+        d.click(Area::More, 0);
+        assert_eq!(settings(&d).open, 0);
+        d.click(area, i);
+        assert_eq!((d.asks(), settings(&d).open), (vec![], -1), "{area:?}");
+    }
     d.click(Area::More, 4);
     assert_eq!(one(&mut d), ("skip_intros", Some("true".into())));
     d.click(Area::Table, 2);
@@ -1522,6 +1536,198 @@ fn settings_are_changed_with_the_mouse() {
         (vec![], (Area::Table, 2)),
         "it is only selected"
     );
+}
+
+/// On the Settings page with the list of this row open.
+fn open_list(label: &str, from: Input) -> Desk {
+    let mut d = on_page(Screen::Settings, from);
+    let (section, ..) = ROWS.iter().find(|r| r.1 == label).unwrap();
+    d.acts(&vec![Act::Down; *section]);
+    let row = shown(&d, label).0;
+    d.act(Act::Right);
+    d.acts(&vec![Act::Down; row]);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [], "{label}: nothing is saved yet");
+    d
+}
+
+#[test]
+fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
+    let mut lists = 0;
+    for (_, label, default, ..) in ROWS {
+        let mut d = on_page(Screen::Settings, Input::Keys);
+        let (section, ..) = ROWS.iter().find(|r| r.1 == label).unwrap();
+        d.click(Area::List, *section);
+        let (row, _) = shown(&d, label);
+        if settings(&d).rows.row_data(row).unwrap().kind != ui::SettingKind::Choice {
+            continue;
+        }
+        lists += 1;
+        let d = open_list(label, Input::Keys);
+        let v = settings(&d);
+        assert_eq!(v.open, row as i32, "{label}");
+        let all = texts(&v.choices);
+        let set = v.chosen as usize;
+        assert!(all[set].starts_with(default), "{label}: {all:?}");
+        assert_eq!(v.at, v.chosen, "it begins there");
+        for to in (0..all.len()).filter(|i| *i != set) {
+            let mut d = open_list(label, Input::Keys);
+            let act = if to > set { Act::Down } else { Act::Up };
+            for _ in 0..to.abs_diff(set) {
+                d.act(act);
+                assert_eq!(d.asks(), [], "{label}: saved while moving");
+            }
+            assert_eq!(settings(&d).at, to as i32);
+            assert_eq!(settings(&d).chosen, set as i32);
+            d.act(Act::Activate);
+            let asks = d.asks();
+            let [Effect::SaveSettings(saved)] = &asks[..] else {
+                panic!("{label}: {asks:?}");
+            };
+            assert_eq!(saved.len(), 1);
+            assert_eq!(settings(&d).open, -1);
+            assert_eq!(d.focus(), (Area::Table, row));
+        }
+    }
+    assert_eq!(lists, 9);
+}
+
+#[test]
+fn an_open_list_keeps_the_page_behind_it_still() {
+    for from in [Input::Keys, Input::Pad] {
+        let mut d = open_list("Shadow detail", from);
+        let n = settings(&d).choices.row_count();
+        let look = |d: &Desk| {
+            let v = settings(d);
+            (v.section, v.open, v.at, v.chosen)
+        };
+        let before = look(&d);
+        for act in [
+            Act::Left,
+            Act::Right,
+            Act::Secondary,
+            Act::Refresh,
+            Act::NextArea,
+            Act::PrevArea,
+            Act::NextTab,
+            Act::PrevTab,
+            Act::Tab(0),
+        ] {
+            d.act(act);
+            assert_eq!((d.asks(), d.state.screen), (vec![], Screen::Settings));
+            assert_eq!(look(&d), before, "{act:?}");
+        }
+        // It ends at both ends.
+        d.act(Act::Up);
+        assert_eq!(settings(&d).at, 0);
+        d.acts(&vec![Act::Down; n + 3]);
+        assert_eq!(settings(&d).at as usize, n - 1);
+        assert_eq!(hints(&d), ["Pick", "Move", "Close"]);
+        d.act(Act::Back);
+        assert_eq!((d.asks(), settings(&d).open), (vec![], -1));
+        let row = shown(&d, "Shadow detail").0;
+        assert_eq!(d.focus(), (Area::Table, row));
+        // The next B is the page's again.
+        d.act(Act::Back);
+        assert_eq!(d.focus(), (Area::List, 0));
+        // Ctrl+Q still asks, and the list is gone.
+        let mut d = open_list("Shadow detail", from);
+        d.act(Act::AskQuit);
+        assert!(d.state.dialog_view().open);
+        assert_eq!(settings(&d).open, -1);
+    }
+}
+
+/// The player's own value is in the list, and settings that cannot be read are not written over.
+#[test]
+fn a_list_of_the_players_own_settings() {
+    let mut f = facts();
+    f.settings = Ok("fps_limit = 75\n".into());
+    let mut d = Desk::new(f.clone(), Input::Pad);
+    d.page(Screen::Settings);
+    d.asks();
+    d.click(Area::More, 2);
+    let v = settings(&d);
+    assert_eq!(texts(&v.choices)[v.chosen as usize], "75 fps");
+    f.settings = Err("no".into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Settings);
+    d.asks();
+    d.click(Area::More, 2);
+    assert_eq!(d.state.dialog_view().title, "YOUR SETTINGS CANNOT BE READ");
+    assert_eq!((d.asks(), settings(&d).open), (vec![], -1));
+}
+
+/// Where a number's knob is.
+fn share(d: &Desk, label: &str) -> f32 {
+    let v = settings(d);
+    v.rows.iter().find(|r| r.label == label).unwrap().share
+}
+
+const PERCENTS: [(&str, &str, u32, u32); 4] = [
+    ("Brightness", "brightness", 50, 200),
+    ("Contrast", "contrast", 50, 200),
+    ("Saturation", "saturation", 0, 200),
+    ("HUD size", "hud_scale", 50, 150),
+];
+
+#[test]
+fn a_hundred_percent_is_in_the_middle_of_its_slider() {
+    for (label, key, low, high) in PERCENTS {
+        let at = |n: u32| {
+            let mut f = facts();
+            let n = match key {
+                "hud_scale" => format!("{}.{:02}", n / 100, n % 100),
+                _ => n.to_string(),
+            };
+            f.settings = Ok(format!("{key} = {n}\n"));
+            let mut d = Desk::new(f, Input::Pad);
+            d.page(Screen::Settings);
+            let v = settings(&d);
+            assert!(v.rows.iter().find(|r| r.label == label).unwrap().middle);
+            share(&d, label)
+        };
+        assert_eq!([at(low), at(100), at(high)], [0.0, 0.5, 1.0], "{label}");
+        assert!((at(100 - (100 - low) / 2) - 0.25).abs() < 0.03, "{label}");
+        // One written by hand stands between its neighbours.
+        assert!(at(105) < at(107) && at(107) < at(110), "{label}");
+    }
+    let d = on_page(Screen::Settings, Input::Pad);
+    let v = settings(&d);
+    let fov = v.rows.iter().find(|r| r.label == "Field of view").unwrap();
+    assert_eq!((fov.share, fov.middle), (0.0, false));
+}
+
+#[test]
+fn a_knob_goes_to_the_nearest_step_and_is_saved_when_it_is_let_go() {
+    for (label, key, low, high) in PERCENTS {
+        let mut d = on_page(Screen::Settings, Input::Mouse);
+        let (row, _) = shown(&d, label);
+        for (to, want) in [(0.0, low), (1.0, high), (0.51, 100)] {
+            let s = d.state.slide(row, to);
+            assert_eq!(s.value, format!("{want}%"), "{label}");
+            assert_eq!(d.asks(), [], "not while it is held");
+        }
+        for (to, want) in [(-3.0, low), (9.0, high)] {
+            let asks = d.state.slid(row, to);
+            let want = match key {
+                "hud_scale" => format!("{}.{:02}", want / 100, want % 100),
+                _ => want.to_string(),
+            };
+            assert_eq!(asks, [Effect::SaveSettings(vec![(key, Some(want))])]);
+            assert_eq!(d.focus(), (Area::Table, row));
+        }
+        assert_eq!(d.state.slid(row, 0.5), [], "{label}: as it was");
+    }
+    // The field of view goes by its steps, and the first of them is no angle.
+    let d = on_page(Screen::Settings, Input::Mouse);
+    assert_eq!(d.state.slide(3, 0.0).value, shown(&d, "Field of view").1);
+    assert_eq!(d.state.slide(3, 1.0).value, "140\u{b0}");
+    // A row that is no slider, or none at all.
+    for row in [0, 4, 99] {
+        let mut d = on_page(Screen::Settings, Input::Mouse);
+        assert_eq!(d.state.slid(row, 0.0), []);
+    }
 }
 
 #[test]

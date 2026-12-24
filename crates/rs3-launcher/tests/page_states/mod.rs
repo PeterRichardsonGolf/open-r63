@@ -61,9 +61,12 @@ pub const MODS: [&str; 40] = [
     "import-full",
 ];
 
-pub const SETTINGS: [&str; 11] = [
+pub const SETTINGS: [&str; 14] = [
     "settings",
     "settings-mouse",
+    "settings-list",
+    "settings-list-mouse",
+    "settings-list-up",
     "settings-row",
     "settings-saved",
     "settings-gameplay",
@@ -681,6 +684,12 @@ fn settings_state(name: &str, from: Input) -> Desk {
     d.page(Screen::Settings);
     match name {
         "settings" | "settings-mouse" | "settings-unreadable" => {}
+        "settings-list" | "settings-list-mouse" => d.click(Area::More, 1),
+        "settings-list-up" => {
+            d.act(Act::Right);
+            d.acts(&[Act::Down; 10]);
+            d.act(Act::Activate);
+        }
         "settings-row" => {
             d.act(Act::Right);
             d.acts(&[Act::Down; 3]);

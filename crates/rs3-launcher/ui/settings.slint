@@ -1,6 +1,9 @@
 // The settings: their sections, the settings of one, and what the focused one is for.
 
-import { Area, Button, FocusFrame, Hit, Logic, Panel, PathText, ScrollMark, TickBox } from "components.slint";
+import {
+    Area, Button, FocusFrame, Hit, Icon, Logic, Panel, PathText, ScrollMark, Slide, TickBox,
+    WholeRows,
+} from "components.slint";
 import { Focus } from "home.slint";
 import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
 import { Caps, Ends, Line, Para, Theme } from "theme.slint";
@@ -12,8 +15,12 @@ export struct SettingRow {
     /// A check's.
     on: bool,
     value: string,
+    /// It is no number: it stands beside the label.
+    word: bool,
     /// Where a number is between its least and its most.
     share: float,
+    /// 100% is in the middle of it.
+    middle: bool,
     first: bool,
     last: bool,
 }
@@ -22,6 +29,12 @@ export struct SettingsView {
     section: int,
     title: string,
     rows: [SettingRow],
+    /// The row with its list of choices open; -1 for none.
+    open: int,
+    choices: [string],
+    /// The choice that is set, and the one that would be picked.
+    chosen: int,
+    at: int,
     /// The label of the strip below them; empty for none.
     restore: string,
     /// The player's data folder, in the last section.
@@ -106,22 +119,42 @@ component Setting inherits Rectangle {
     in property <bool> focused;
     in property <bool> narrow;
     in property <int> again;
+    /// The list of its choices is open.
+    in property <bool> open;
+    /// Where the control with the open list is, in the window.
+    callback opened(x: length, y: length, w: length, h: length);
     callback reveal(top: length, high: length);
+    function tell() {
+        if (root.open) {
+            root.opened(control.absolute-position.x, control.absolute-position.y, control.width, control.height);
+        }
+    }
+    property <length> control-x: control.absolute-position.x;
+    property <length> control-y: control.absolute-position.y;
+    property <length> room: control.width;
+    changed control-x => { root.tell(); }
+    changed control-y => { root.tell(); }
+    changed room => { root.tell(); }
     property <bool> check: root.entry.kind == SettingKind.check;
     property <length> control-w: root.check ? Theme.px(18) : Theme.px(250);
     property <length> x0: Theme.px(12);
     /// The control stands under the label.
     property <bool> below: root.narrow && !root.check;
+    function show() {
+        if (root.focused || root.open) {
+            root.reveal(self.absolute-position.y, self.height);
+        }
+    }
     init => {
-        if (root.focused) {
-            root.reveal(self.absolute-position.y, self.height);
-        }
+        root.tell();
+        root.show();
     }
-    changed again => {
-        if (root.focused) {
-            root.reveal(self.absolute-position.y, self.height);
-        }
+    changed open => {
+        root.tell();
+        root.show();
     }
+    changed focused => { root.show(); }
+    changed again => { root.show(); }
     height: root.below ? Theme.px(68) : max(Theme.px(36), label.preferred-height + Theme.px(14));
     if root.check: Rectangle {
         accessible-role: AccessibleRole.checkbox;
@@ -134,6 +167,9 @@ component Setting inherits Rectangle {
         accessible-role: AccessibleRole.combobox;
         accessible-label: root.entry.label;
         accessible-value: root.entry.value;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-expand => { Logic.click(Area.more, root.index); }
         accessible-action-default => { Logic.click(Area.more, root.index); }
     }
     if root.entry.kind == SettingKind.number: Rectangle {
@@ -150,7 +186,8 @@ component Setting inherits Rectangle {
     label := Para {
         x: root.x0;
         y: root.below ? Theme.px(6) : Theme.snap((root.height - self.height) / 2);
-        width: root.width - 2 * root.x0 - (root.below ? 0px : root.control-w + Theme.px(16));
+        width: root.width - 2 * root.x0 - (root.below ? 0px : root.control-w + Theme.px(16))
+            - (root.entry.kind == SettingKind.number && root.entry.word ? Theme.px(172) : 0px);
         height: self.preferred-height;
         text: root.entry.label;
         size: 19;
@@ -167,7 +204,7 @@ component Setting inherits Rectangle {
         if root.entry.kind == SettingKind.choice: Rectangle {
             background: #080C14E6;
             border-width: Theme.line(1);
-            border-color: root.focused ? Theme.cyan : #A8B6CA;
+            border-color: root.focused || root.open ? Theme.cyan : #A8B6CA;
             Hit { clicked => { Logic.click(Area.more, root.index); } }
             Line {
                 x: Theme.px(10);
@@ -184,6 +221,7 @@ component Setting inherits Rectangle {
         }
         if root.entry.kind == SettingKind.number: number := Rectangle {
             property <length> value-w: Theme.px(62);
+            property <bool> word: bar.pressed ? bar.held.word : root.entry.word;
             less := Arrow {
                 x: 0;
                 left: true;
@@ -196,12 +234,43 @@ component Setting inherits Rectangle {
                 background: #080C14E6;
                 border-width: Theme.line(1);
                 border-color: root.focused ? Theme.cyan : #A8B6CA;
-                Rectangle {
+                // Where 100% is.
+                if root.entry.middle: Rectangle {
+                    width: Theme.line(2);
+                    height: parent.height;
+                    background: #A8B6CA;
+                }
+                knob := Rectangle {
                     property <length> inset: Theme.px(3);
+                    property <length> way: parent.width - 2 * self.inset - self.width;
                     width: Theme.px(22);
                     height: parent.height - 2 * self.inset;
-                    x: self.inset + (parent.width - 2 * self.inset - self.width) * root.entry.share;
+                    x: self.inset + self.way * (bar.pressed ? bar.held.share : root.entry.share);
                     background: Theme.white;
+                }
+                bar := Hit {
+                    property <Slide> held;
+                    /// From the middle of the knob to where it was taken.
+                    property <length> off;
+                    function share() -> float {
+                        clamp((self.mouse-x - self.off - knob.inset - knob.width / 2) / knob.way, 0, 1)
+                    }
+                    changed has-hover => { Logic.on-slider = self.has-hover; }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.move) {
+                            Logic.pointer(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            self.off = self.mouse-x - knob.x - knob.width / 2;
+                            if (abs(self.off / 1px) > knob.width / 2 / 1px) {
+                                self.off = 0px;
+                            }
+                            self.held = Logic.slide(root.index, self.share());
+                        } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                            Logic.slid(root.index, self.share());
+                        }
+                    }
+                    moved => { self.held = Logic.slide(root.index, self.share()); }
                 }
             }
             Arrow {
@@ -210,12 +279,104 @@ component Setting inherits Rectangle {
                 clicked => { Logic.click(Area.more, root.index); }
             }
             Line {
-                x: number.width - self.width;
-                width: number.value-w - Theme.px(4);
-                height: 100%;
+                x: number.word && !root.below ? -self.width - Theme.px(12) : number.width - self.width;
+                y: number.word && root.below ? -Theme.px(26) : 0;
+                width: number.word ? Theme.px(160) : number.value-w - Theme.px(4);
+                height: number.height;
                 horizontal-alignment: right;
-                text: root.entry.value;
+                text: bar.pressed ? bar.held.value : root.entry.value;
                 size: 17;
+            }
+        }
+    }
+}
+
+/// The open list of a setting's choices, over the whole page.
+component Choices inherits Rectangle {
+    in property <SettingsView> view;
+    in property <Focus> focus-on;
+    /// The control that it belongs to.
+    in property <length> of-x;
+    in property <length> of-y;
+    in property <length> of-w;
+    in property <length> of-h;
+    property <length> row-h: Theme.px(34);
+    /// Its margins above and below the rows.
+    property <length> edges: Theme.px(12);
+    property <length> margin: Theme.px(8);
+    // The hints at the bottom stay in view, or the version in the one column.
+    property <length> end: root.height - Theme.px(Theme.stacked ? 28 : 44);
+    property <length> under: root.end - root.of-y - root.of-h;
+    property <length> over: root.of-y - root.margin;
+    property <length> wanted: root.view.choices.length * root.row-h + root.edges;
+    property <bool> up: root.wanted > root.under && root.over > root.under;
+    property <length> room: max(0px, root.up ? root.over : root.under);
+    // Not over the scroll mark of the page.
+    property <length> wide: max(root.of-w, min(Theme.px(300), root.width - 2 * root.margin));
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    Hit {
+        clicked => { Logic.click(Area.aside, 0); }
+        scroll-event(e) => { accept }
+    }
+    box := Rectangle {
+        x: Theme.snap(max(root.margin, root.of-x + root.of-w - self.width));
+        y: Theme.snap(root.up ? root.of-y - self.height + Theme.line(1) : root.of-y + root.of-h - Theme.line(1));
+        width: root.wide;
+        // Whole rows, at least one.
+        height: min(root.wanted, max(1, floor((root.room - root.edges) / root.row-h)) * root.row-h + root.edges);
+        background: Theme.measure ? #000000 : #0A0E18;
+        border-width: Theme.line(1);
+        border-color: Theme.frame;
+        accessible-role: AccessibleRole.list;
+        accessible-label: root.view.rows[root.view.open].label;
+        Hit { scroll-event(e) => { accept } }
+        property <int> at: root.view.at;
+        function show() { list.show(self.at); }
+        init => { self.show(); }
+        property <int> open: root.view.open;
+        changed at => { self.show(); }
+        changed open => { self.show(); }
+        changed height => { self.show(); }
+        Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
+        list := WholeRows {
+            x: Theme.line(1);
+            y: 0;
+            width: box.width - 2 * Theme.line(1);
+            height: box.height;
+            n: root.view.choices.length;
+            row-h: root.row-h;
+            for text[i] in root.view.choices: row := Rectangle {
+                property <bool> chosen: i == root.view.chosen;
+                property <bool> focused: root.focus-on.shown && i == root.view.at;
+                x: Theme.px(8);
+                y: list.y-of(i) + Theme.px(2);
+                visible: list.fits(i);
+                width: list.width - 2 * Theme.px(8);
+                height: root.row-h - 2 * Theme.px(2);
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: text;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.chosen;
+                accessible-action-default => { Logic.click(Area.choice, i); }
+                FocusFrame { focused: row.focused; selected: row.chosen; outset: 2; }
+                hit := Hit { clicked => { Logic.click(Area.choice, i); } }
+                Line {
+                    x: Theme.px(10);
+                    width: parent.width - Theme.px(36);
+                    height: 100%;
+                    text: text;
+                    size: 17;
+                    font-weight: row.chosen ? 700 : 400;
+                    color: row.focused || hit.has-hover ? Theme.cyan : Theme.white;
+                }
+                if row.chosen: Icon {
+                    x: parent.width - self.width - Theme.px(10);
+                    size: 14;
+                    source: @image-url("icons/tick.svg");
+                }
             }
         }
     }
@@ -224,6 +385,7 @@ component Setting inherits Rectangle {
 component Rows inherits Panel {
     in property <SettingsView> view;
     in property <Focus> focus-on;
+    callback opened(x: length, y: length, w: length, h: length);
     callback reveal(top: length, high: length);
     title: root.view.title;
     notch: true;
@@ -250,6 +412,7 @@ component Rows inherits Panel {
     changed width => { self.again += 1; }
     Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
     list := Flickable {
+        interactive: !Logic.on-slider;
         x: 0;
         y: root.strip-height;
         width: root.width;
@@ -280,6 +443,8 @@ component Rows inherits Panel {
                 again: root.again;
                 narrow: root.width < Theme.px(480);
                 focused: root.focus-on.shown && root.focus-on.area == Area.table && i == root.focus-on.index;
+                open: i == root.view.open;
+                opened(x, y, w, h) => { root.opened(x, y, w, h); }
                 reveal(t, h) => { root.show(t, h); }
             }
         }
@@ -365,6 +530,12 @@ export component SettingsPage inherits Rectangle {
     out property <[length]> lie: Theme.stacked
         ? [all.scrolled, all.beyond, all.height, 0px, 0px]
         : [about.scrolled, about.beyond, about.seen, 0px, 0px];
+    property <length> of-x;
+    property <length> of-y;
+    property <length> of-w;
+    property <length> of-h;
+    /// Where the open list is, for the tests.
+    out property <[length]> choices: root.view.open < 0 ? [] : [choices.box-x, choices.box-y, choices.box-w, choices.box-h];
     public function scroll-to(to: length) {
         if (Theme.stacked) {
             all.go-to(to);
@@ -404,6 +575,12 @@ export component SettingsPage inherits Rectangle {
                 height: Theme.stacked ? self.wanted : frame.room;
                 view: root.view;
                 focus-on: root.focus-on;
+                opened(x, y, w, h) => {
+                    root.of-x = x - root.absolute-position.x;
+                    root.of-y = y - root.absolute-position.y;
+                    root.of-w = w;
+                    root.of-h = h;
+                }
                 reveal(t, h) => { all.show(t, h); }
             }
             about := Sheet {
@@ -415,5 +592,18 @@ export component SettingsPage inherits Rectangle {
                 view: root.view.about;
             }
         }
+    }
+    choices := Choices {
+        visible: root.visible && root.view.open >= 0;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        view: root.view;
+        focus-on: root.focus-on;
+        of-x: root.of-x;
+        of-y: root.of-y;
+        of-w: root.of-w;
+        of-h: root.of-h;
     }
 }

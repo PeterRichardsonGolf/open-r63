@@ -414,6 +414,17 @@ impl Launcher {
             }
         });
         let l = Rc::downgrade(self);
+        logic.on_slide(move |i, share| match l.upgrade() {
+            Some(l) => l.state.borrow().slide(i.max(0) as usize, share),
+            None => ui::Slide::default(),
+        });
+        let l = Rc::downgrade(self);
+        logic.on_slid(move |i, share| {
+            if let Some(l) = l.upgrade() {
+                l.input(|s| s.slid(i.max(0) as usize, share));
+            }
+        });
+        let l = Rc::downgrade(self);
         logic.on_page(move |i| {
             if let Some(l) = l.upgrade() {
                 l.input(|s| s.act(Act::Tab(i.max(0) as usize), Input::Mouse));

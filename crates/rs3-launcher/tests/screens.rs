@@ -845,7 +845,9 @@ fn all_of_a_page_is_read_with_the_arrows_alone() {
         for name in pages() {
             let what = format!("{name} at {w}x{h}");
             let mut d = page_state(name, Input::Pad);
-            if d.state.dialog_view().open || d.state.entry_view().open {
+            // In an open list the arrows are the list's.
+            let list = d.state.settings_view().open >= 0;
+            if list || d.state.dialog_view().open || d.state.entry_view().open {
                 continue;
             }
             d.from = Input::Pad;
@@ -968,6 +970,7 @@ fn write_the_pictures() {
         (1920, 1080),
         (3440, 1440),
         (1280, 800),
+        (1277, 716),
         (1916, 1007),
         (3840, 2040),
     ] {
@@ -982,8 +985,11 @@ fn write_the_pictures() {
             let p = page_opened(&mut d, w, h);
             write(format!("{what}-mods-{w}x{h}"), p);
         }
+        for name in ["settings", "settings-list", "settings-list-up", "news-checking"] {
+            write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
+        }
         // The rest only at the sizes of the design.
-        if [(1916, 1007), (3840, 2040)].contains(&(w, h)) {
+        if [(1277, 716), (1916, 1007), (3840, 2040)].contains(&(w, h)) {
             continue;
         }
         for name in HOME {
@@ -1443,5 +1449,161 @@ fn the_focused_setting_is_seen_in_every_window() {
             assert!(!ys.is_empty(), "row {i} at {w}x{h}");
         }
         d.act(Act::Down);
+    }
+}
+
+/// The list of each choice is beside its control and inside the window, wherever the control is,
+/// and shows whole rows with the chosen one.
+#[test]
+fn the_list_of_a_setting_fits_every_window() {
+    let _measure = Measure::on();
+    let choices = [(0, 0), (0, 1), (0, 2), (0, 9), (0, 10), (2, 0), (2, 3)];
+    let mut ups = 0;
+    for (w, h) in WINDOWS.into_iter().chain(LISTS) {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        for (section, row) in choices {
+            let mut d = page_states::Desk::new(facts(), Input::Keys);
+            d.page(Screen::Settings);
+            d.click(ui::Area::List, section);
+            d.act(Act::Right);
+            d.acts(&vec![Act::Down; row]);
+            page_opened(&mut d, w, h);
+            d.act(Act::Activate);
+            draw(Screen::Settings, &mut d.state, w, h);
+            let p = draw(Screen::Settings, &mut d.state, w, h);
+            let what = format!("{section}, {row} at {w}x{h}");
+            let of: Vec<f32> = bench().view.app.get_choices().iter().collect();
+            let [x, y, bw, bh] = of[..] else {
+                panic!("no list, {what}");
+            };
+            assert!(x >= 0.0 && y >= 0.0 && bh > 40.0 * u, "{of:?}, {what}");
+            assert!(x + bw <= w as f32 && y + bh <= h as f32, "{of:?}, {what}");
+            let cuts: Vec<String> = faults(&p)
+                .into_iter()
+                .filter(|f| f.starts_with("cut"))
+                .collect();
+            assert_eq!(cuts, [""; 0], "{what}");
+            let ys = rows_with(&p, x..x + bw, y..y + bh, is_bracket);
+            assert!(!ys.is_empty(), "no chosen one, {what}");
+            // The control has a cyan frame, seen between its text and its arrow. It ends where the list begins, or the other way round.
+            let side = |ys| rows_with(&p, x + bw - 34.0 * u..x + bw - 28.0 * u, ys, is_bracket);
+            let above = side(y - 27.0 * u..y - 1.0);
+            let below = side(y + bh + 1.0..y + bh + 27.0 * u);
+            assert!(
+                above.is_empty() != below.is_empty(),
+                "{above:?} {below:?}, {what}"
+            );
+            ups += usize::from(above.is_empty());
+        }
+    }
+    assert!(ups > 4, "some of them open upwards: {ups}");
+}
+
+/// Where the white knobs are: the left edge and the middle row of each.
+fn knobs(p: &Rgba, u: f32) -> Vec<(u32, u32)> {
+    let white = |x, y| near(at(p, x, y), [0xF0, 0xF3, 0xF6], 2);
+    let mut found: Vec<(u32, u32, u32)> = Vec::new();
+    for y in 0..p.h {
+        let mut run = 0;
+        for x in 0..p.w {
+            run = if white(x, y) { run + 1 } else { 0 };
+            if (run as f32 - 22.0 * u).abs() < 1.0 && (x + 1 == p.w || !white(x + 1, y)) {
+                let left = x + 1 - run;
+                match found.iter_mut().find(|f| f.0 == left && f.2 + 1 == y) {
+                    Some(f) => f.2 = y,
+                    None => found.push((left, y, y)),
+                }
+            }
+        }
+    }
+    found.retain(|f| (f.2 - f.1) as f32 > 14.0 * u);
+    found.iter().map(|f| (f.0, (f.1 + f.2) / 2)).collect()
+}
+
+/// The pointer is pressed at the first place, goes on to the others and is let go.
+fn drag(places: &[(f32, f32)]) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = |(x, y): (f32, f32)| slint::LogicalPosition::new(x, y);
+    let send = |e| {
+        bench().window.dispatch_event(e);
+        CLOCK.set(CLOCK.get() + 200);
+        slint::platform::update_timers_and_animations();
+    };
+    let button = PointerEventButton::Left;
+    let (first, last) = (position(places[0]), position(places[places.len() - 1]));
+    send(WindowEvent::PointerMoved { position: first });
+    send(WindowEvent::PointerPressed {
+        position: first,
+        button,
+    });
+    for to in &places[1..] {
+        send(WindowEvent::PointerMoved {
+            position: position(*to),
+        });
+    }
+    send(WindowEvent::PointerReleased {
+        position: last,
+        button,
+    });
+}
+
+/// With 100% everywhere the four knobs stand one below the other, and each goes to its ends.
+#[test]
+fn the_knobs_stand_in_line_and_are_dragged() {
+    let slid: Rc<RefCell<Vec<(i32, f32)>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = slid.clone();
+    logic.on_slid(move |i, share| to.borrow_mut().push((i, share)));
+    logic.on_slide(|_, share| ui::Slide {
+        share,
+        word: false,
+        value: "".into(),
+    });
+    for (w, h) in WINDOWS.into_iter().chain(LISTS) {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let mut at_x = Vec::new();
+        for row in [5, 6, 7, 11] {
+            let mut d = page_states::Desk::new(facts(), Input::Keys);
+            d.page(Screen::Settings);
+            page_opened(&mut d, w, h);
+            d.act(Act::Right);
+            d.acts(&vec![Act::Down; row]);
+            draw(Screen::Settings, &mut d.state, w, h);
+            let p = draw(Screen::Settings, &mut d.state, w, h);
+            // The row of the focus is the one with the brackets around it.
+            let all = knobs(&p, u);
+            let mine = all.iter().find(|(x, y)| {
+                let (from, to) = (*y as f32 - 34.0 * u, *y as f32 + 34.0 * u);
+                let ys = rows_with(
+                    &p,
+                    *x as f32 - 0.4 * w as f32..w as f32,
+                    from..to,
+                    is_bracket,
+                );
+                let near = |a: f32| {
+                    ys.iter()
+                        .any(|b| (*b as f32 - *y as f32 - a).abs() < 8.0 * u)
+                };
+                near(18.0 * u) && (near(-18.0 * u) || near(-34.0 * u))
+            });
+            let what = format!("{row} at {w}x{h}: {all:?}");
+            let (x, y) = *mine.unwrap_or_else(|| panic!("no knob, {what}"));
+            at_x.push(x);
+            let start = (x as f32 + 11.0 * u, y as f32);
+            // It may drift up and down on the way: the page does not scroll then.
+            for (end, want) in [(0.0, 0.0), (w as f32 - 1.0, 1.0)] {
+                let between = ((start.0 + end) / 2.0, start.1 + 12.0 * u);
+                drag(&[start, between, (end, start.1 + 20.0 * u)]);
+                assert_eq!(slid.take(), [(row as i32, want)], "{what}");
+            }
+            drag(&[start]);
+            let click = slid.take();
+            assert!(
+                click.is_empty() || (click[0].1 - 0.5).abs() < 0.02,
+                "{click:?}, {what}"
+            );
+        }
+        assert!(at_x.iter().all(|x| *x == at_x[0]), "{at_x:?} at {w}x{h}");
     }
 }

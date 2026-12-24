@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
 use crate::mods::{self, Mods};
@@ -605,6 +605,7 @@ impl State {
         }
         match act {
             Act::AskQuit => {
+                self.settings.close_list();
                 if !self.ask_stop() {
                     self.ask_quit();
                 }
@@ -613,6 +614,10 @@ impl State {
             _ if self.screen == Screen::Setup => {
                 self.setup.act(act, from);
                 return self.after_setup();
+            }
+            _ if self.screen == Screen::Settings && self.settings.is_open() => {
+                self.settings.act(act, &self.facts, self.lie, self.stacked);
+                return self.after_settings();
             }
             Act::Tab(i) => return self.go(i),
             // A folder can hold thousands of others.
@@ -1014,6 +1019,20 @@ impl State {
         self.pad.is_some_and(|p| p.kind == PadKind::PlayStation)
     }
 
+    /// The step of a setting that is nearest to where its knob is held.
+    pub fn slide(&self, index: usize, share: f32) -> ui::Slide {
+        self.settings.slide(index, share, &self.facts)
+    }
+
+    /// The knob of a setting was let go.
+    pub fn slid(&mut self, index: usize, share: f32) -> Vec<Effect> {
+        self.input = Input::Mouse;
+        if self.dialog.is_none() && self.screen == Screen::Settings {
+            self.settings.slid(index, share, &self.facts);
+        }
+        self.after_settings()
+    }
+
     /// The pointer moved. Returns whether that changes the screen.
     pub fn pointer(&mut self) -> bool {
         std::mem::replace(&mut self.input, Input::Mouse) != Input::Mouse
@@ -1318,7 +1337,15 @@ impl State {
         shown.set_setup(self.setup.view());
         match self.screen {
             Screen::Mods => shown.set_mods(self.mods_view()),
-            Screen::Settings => shown.set_settings(self.settings_view()),
+            Screen::Settings => {
+                let mut view = self.settings_view();
+                // Rows that say the same stay: a knob that is held is in one of them.
+                let now = shown.get_settings().rows;
+                if now.iter().eq(view.rows.iter()) {
+                    view.rows = now;
+                }
+                shown.set_settings(view);
+            }
             Screen::News => shown.set_news(self.news_view()),
             _ => {}
         }
@@ -1770,6 +1797,7 @@ impl State {
                 // On the keyboard a letter goes to the next name that begins with it.
                 'L' if pad => hint(&["LB", "RB"], &[], &text),
                 'L' => hint(&[], &["A-Z"], "Go to a name"),
+                'V' => hint(&["+"], &["↑", "↓"], &text),
                 _ => hint(&["+"], &["←", "→", "↑", "↓"], &text),
             });
             return hints.collect();

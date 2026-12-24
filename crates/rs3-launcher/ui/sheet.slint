@@ -392,6 +392,7 @@ export component Sheet inherits Panel {
 
 /// The panels of a page. In the one-column layout they stand one under the other and scroll.
 export component Panels inherits Flickable {
+    interactive: !Logic.on-slider;
     /// How high the panels are together.
     in property <length> wanted;
     property <length> to;

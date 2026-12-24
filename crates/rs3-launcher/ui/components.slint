@@ -3,7 +3,9 @@ import { Box, Caps, Ends, Line, Native, Para, Theme } from "theme.slint";
 /// The parts of a screen that can have the focus.
 export enum Area { list, add, preview, play, quit, dialog, field, clear, key, table, less, more,
     /// The panels of a page, while their text is read.
-    text }
+    text,
+    /// A choice in the open list of a setting, and all that is beside that list.
+    choice, aside }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
@@ -57,6 +59,8 @@ export struct DialogView {
 }
 
 /// What the player does on the screens.
+/// Where the knob of a number is, and the number there.
+export struct Slide { share: float, value: string, word: bool }
 export global Logic {
     /// A key; the answer is whether it was used.
     callback key(text: string, ctrl: bool, shift: bool, repeat: bool) -> bool;
@@ -68,6 +72,12 @@ export global Logic {
     in-out property <bool> field-active;
     callback click(area: Area, index: int);
     callback page(index: int);
+    /// The knob of this setting is held here, from 0 to 1: the nearest step to that.
+    callback slide(index: int, share: float) -> Slide;
+    /// It was let go there.
+    callback slid(index: int, share: float);
+    /// The pointer is on a slider: a drag there is not one of the page.
+    in-out property <bool> on-slider;
     /// The pointer is here, in the window.
     callback pointer(x: length, y: length);
     /// The window is the active one again.

@@ -84,6 +84,9 @@ export component App inherits Window {
     // For the tests: how far Setup's page is scrolled, how far it can be, and what it shows.
     out property <[length]> setup-boxes: [setup.scrolled, setup.beyond, setup.view-top, setup.view-end];
 
+    // For the tests: where the open list of a setting is.
+    out property <[length]> choices: settings.choices;
+
     // How Setup's page lies: how far it is scrolled, how far it can be, how much of it is seen, and
     // where the things on it are that can have the focus.
     out property <[length]> setup-page: [

@@ -65,7 +65,7 @@ const DISPLAY: [Item; 12] = [
         Choice,
         "Resolution",
         "resolution",
-        "Game's own: the one you pick in the game's Options. Size of the screen: always as sharp \
+        "Set in game: the one you pick in the game's Options. Size of the screen: always as sharp \
          as your screen or the game's window.",
     ),
     item(
@@ -81,8 +81,8 @@ const DISPLAY: [Item; 12] = [
         Number,
         "Field of view",
         "field of view",
-        "How wide you see, in degrees. A larger number shows more at the sides. Game's leaves it \
-         to the game or the mod. Scopes zoom as before.",
+        "How wide you see, in degrees. A number here also replaces a mod's own: the Community \
+         Edition uses 106. Scopes zoom as before.",
     ),
     item(
         "skip_intros",
@@ -96,21 +96,21 @@ const DISPLAY: [Item; 12] = [
         Number,
         "Brightness",
         "brightness",
-        "How light the picture is. 100% is the game's own.",
+        "How light the picture is. 100% is the original picture.",
     ),
     item(
         "contrast",
         Number,
         "Contrast",
         "contrast",
-        "How far light and dark are apart. 100% is the game's own.",
+        "How far light and dark are apart. 100% is the original picture.",
     ),
     item(
         "saturation",
         Number,
         "Saturation",
         "saturation",
-        "How strong the colours are. 100% is the game's own, 0% is black and white.",
+        "How strong the colours are. 100% is the original picture, 0% is black and white.",
     ),
     item(
         "smaa",
@@ -240,7 +240,7 @@ fn stops(key: &str) -> Vec<Stop> {
     let numbers = |all: &mut dyn Iterator<Item = u32>| all.map(|n| shown(key, n)).collect();
     match key {
         "display_mode" => named(&[("borderless", "Borderless"), ("windowed", "Window")]),
-        "render_size" => named(&[("game", "Game's own"), ("native", "Size of the screen")]),
+        "render_size" => named(&[("game", "Set in game"), ("native", "Size of the screen")]),
         "fps_limit" => {
             let mut out = named(&[("0", "Off"), ("auto", "Auto")]);
             out.extend([30, 60, 90, 120, 144, 165, 240].map(|n| shown(key, n)));
@@ -267,12 +267,12 @@ fn stops(key: &str) -> Vec<Stop> {
 /// A number as the file has it and as the player reads it.
 fn shown(key: &str, n: u32) -> Stop {
     let text = match (key, n) {
-        ("fov", 0) => "Game's".into(),
+        ("fov", 0) => "Game or mod default".into(),
         ("fps_limit" | "msaa", 0) => "Off".into(),
         ("fov", n) => format!("{n}\u{b0}"),
         ("fps_limit", n) => format!("{n} fps"),
         ("msaa", n) => format!("{n}x"),
-        ("shadow_resolution", 128) => "Game's own".into(),
+        ("shadow_resolution", 128) => "Original".into(),
         ("shadow_resolution", n) => format!("{n} x {n}"),
         _ => format!("{n}%"),
     };
@@ -336,6 +336,35 @@ fn stops_with(key: &str, now: &Stop) -> (Vec<Stop>, usize) {
     (all, i)
 }
 
+/// It is no number, and longer than one.
+fn is_word(text: &str) -> bool {
+    !text.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The number of a setting in percent, whose slider has 100% in the middle.
+fn percent(key: &str, stop: &Stop) -> Option<f32> {
+    let n: f32 = stop.0.parse().ok()?;
+    match key {
+        "brightness" | "contrast" | "saturation" => Some(n),
+        "hud_scale" => Some(n * 100.0),
+        _ => None,
+    }
+}
+
+/// Where the knob is at this one of the steps, from 0 to 1.
+fn share_of(key: &str, all: &[Stop], at: usize) -> f32 {
+    let last = all.len() - 1;
+    let of = |i: usize| percent(key, &all[i]);
+    let (Some(low), Some(n), Some(high)) = (of(0), of(at), of(last)) else {
+        return at as f32 / last.max(1) as f32;
+    };
+    if n <= 100.0 {
+        (n - low) / (100.0 - low) / 2.0
+    } else {
+        0.5 + (n - 100.0) / (high - 100.0) / 2.0
+    }
+}
+
 /// What a button of this page does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Do {
@@ -359,6 +388,16 @@ enum Spot {
     Return,
 }
 
+/// The open list of a choice.
+struct List {
+    row: usize,
+    all: Vec<Stop>,
+    /// The one that is set.
+    chosen: usize,
+    /// The one that would be picked.
+    at: usize,
+}
+
 /// What is said in the help box.
 enum Said {
     Saved(String),
@@ -369,6 +408,7 @@ enum Said {
 pub struct SettingsPage {
     section: usize,
     spot: Spot,
+    list: Option<List>,
     said: Option<Said>,
     /// How the last change is called, until it is saved.
     saving: Option<String>,
@@ -389,7 +429,29 @@ impl SettingsPage {
         }
     }
 
+    /// A list is open: the page behind it gets no input.
+    pub(crate) fn is_open(&self) -> bool {
+        self.list.is_some()
+    }
+
+    pub(crate) fn close_list(&mut self) {
+        self.list = None;
+    }
+
     pub(crate) fn act(&mut self, act: Act, f: &Facts, lie: Lie, stacked: bool) {
+        if let Some(list) = &mut self.list {
+            match act {
+                Act::Up => list.at = list.at.saturating_sub(1),
+                Act::Down => list.at = (list.at + 1).min(list.all.len() - 1),
+                Act::Activate => {
+                    let at = list.at;
+                    self.pick(at);
+                }
+                Act::Back => self.list = None,
+                _ => {}
+            }
+            return;
+        }
         let n = self.items().len();
         match (act, self.spot) {
             (Act::Back, Spot::Section | Spot::Return) => self.out.leave = true,
@@ -399,6 +461,7 @@ impl SettingsPage {
             (Act::Activate, Spot::Return) => self.out.leave = true,
             (Act::Activate, Spot::Restore) => self.run(Do::AskRestore, f),
             (Act::Activate, Spot::Folder) => self.run(Do::OpenFolder, f),
+            (Act::Activate, Spot::Row(i)) if self.items()[i].looks == Choice => self.open(i, f),
             (Act::Activate, Spot::Row(i)) => self.change(i, true, true, f),
             (Act::Right, Spot::Row(i)) => self.change(i, true, false, f),
             (Act::Left, Spot::Row(i)) => self.change(i, false, false, f),
@@ -453,6 +516,13 @@ impl SettingsPage {
     }
 
     pub(crate) fn click(&mut self, area: ui::Area, i: usize, f: &Facts) {
+        if self.is_open() {
+            match area {
+                ui::Area::Choice => self.pick(i),
+                _ => self.list = None,
+            }
+            return;
+        }
         let row = |s: &Self| i < s.items().len();
         match area {
             ui::Area::List if i <= LAST => {
@@ -464,7 +534,11 @@ impl SettingsPage {
                 self.spot = Spot::Row(i);
                 self.change(i, false, false, f);
             }
-            // The arrow of a number, or a whole choice or box: those go round.
+            ui::Area::More if row(self) && self.items()[i].looks == Choice => {
+                self.spot = Spot::Row(i);
+                self.open(i, f);
+            }
+            // The arrow of a number, or a whole box: that one goes round.
             ui::Area::More if row(self) => {
                 self.spot = Spot::Row(i);
                 self.change(i, true, self.items()[i].looks != Number, f);
@@ -492,6 +566,70 @@ impl SettingsPage {
         value(item.key, &settings::parse(text).0)
     }
 
+    /// Opens the list of a choice.
+    fn open(&mut self, row: usize, f: &Facts) {
+        if let Err(why) = &f.settings {
+            return self.unreadable(why);
+        }
+        let item = &self.items()[row];
+        let (all, chosen) = stops_with(item.key, &Self::now(item, f));
+        self.list = Some(List {
+            row,
+            all,
+            chosen,
+            at: chosen,
+        });
+    }
+
+    /// Closes the list and saves this one of it, when it is another than before.
+    fn pick(&mut self, i: usize) {
+        let Some(list) = self.list.take() else {
+            return;
+        };
+        if let Some(to) = list.all.get(i)
+            && i != list.chosen
+        {
+            self.save(&self.items()[list.row], to);
+        }
+    }
+
+    /// The step of a number that is nearest to where its knob is held.
+    pub(crate) fn slide(&self, i: usize, share: f32, f: &Facts) -> ui::Slide {
+        let Some((all, at)) = self.steps(i, share, f) else {
+            return ui::Slide::default();
+        };
+        ui::Slide {
+            share: share_of(self.items()[i].key, &all, at),
+            word: is_word(&all[at].1),
+            value: all[at].1.as_str().into(),
+        }
+    }
+
+    /// The knob was let go.
+    pub(crate) fn slid(&mut self, i: usize, share: f32, f: &Facts) {
+        let Some((all, at)) = self.steps(i, share, f) else {
+            return;
+        };
+        self.spot = Spot::Row(i);
+        self.list = None;
+        if let Err(why) = &f.settings {
+            return self.unreadable(why);
+        }
+        let item = &self.items()[i];
+        if all[at] != Self::now(item, f) {
+            self.save(item, &all[at]);
+        }
+    }
+
+    /// The steps of the number in this row, and the one nearest to `share`.
+    fn steps(&self, i: usize, share: f32, f: &Facts) -> Option<(Vec<Stop>, usize)> {
+        let item = self.items().get(i).filter(|item| item.looks == Number)?;
+        let (all, _) = stops_with(item.key, &Self::now(item, f));
+        let off = |at: &usize| (share_of(item.key, &all, *at) - share).abs();
+        let at = (0..all.len()).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        Some((all, at))
+    }
+
     /// The next choice, or the one before. `round`: after the last comes the first.
     fn change(&mut self, i: usize, more: bool, round: bool, f: &Facts) {
         let item = &self.items()[i];
@@ -509,7 +647,10 @@ impl SettingsPage {
             (false, at) if at > 0 => at - 1,
             _ => return,
         };
-        let (value, text) = &all[to];
+        self.save(item, &all[to]);
+    }
+
+    fn save(&mut self, item: &Item, (value, text): &Stop) {
         if item.key == CHECK {
             let yes = value == "true";
             self.saving = Some(format!(
@@ -609,7 +750,10 @@ impl SettingsPage {
     pub(crate) fn focus(&self) -> (ui::Area, usize) {
         match self.spot {
             Spot::Section => (ui::Area::List, self.section),
-            Spot::Row(i) => (ui::Area::Table, i),
+            Spot::Row(i) => match &self.list {
+                Some(l) => (ui::Area::Choice, l.at),
+                None => (ui::Area::Table, i),
+            },
             Spot::Restore => (ui::Area::Add, 0),
             Spot::Folder => (ui::Area::Preview, 0),
             Spot::Text => (ui::Area::Text, 0),
@@ -619,12 +763,20 @@ impl SettingsPage {
 
     /// What the buttons do, as in [`crate::setup_flow::Flow::hints`].
     pub(crate) fn hints(&self) -> Vec<(char, String)> {
+        if self.is_open() {
+            return vec![
+                ('A', "Pick".into()),
+                ('V', "Move".into()),
+                ('B', "Close".into()),
+            ];
+        }
         let restore = || {
             let name = SECTIONS[self.section].name;
             (self.section != LAST).then(|| ('X', format!("Restore {name} defaults")))
         };
         let a = match self.spot {
             Spot::Section => "Open",
+            Spot::Row(i) if self.items()[i].looks == Choice => "Show choices",
             Spot::Row(_) => "Change",
             Spot::Text => "To the button",
             _ => "Select",
@@ -657,8 +809,10 @@ impl SettingsPage {
                     Check => ui::SettingKind::Check,
                 },
                 on: item.looks == Check && at == 1,
+                word: is_word(&now.1),
                 value: now.1.into(),
-                share: at as f32 / (all.len() - 1).max(1) as f32,
+                share: share_of(item.key, &all, at),
+                middle: percent(item.key, &all[at]).is_some(),
                 first: at == 0,
                 last: at + 1 == all.len(),
             }
@@ -687,6 +841,13 @@ impl SettingsPage {
             section: self.section as i32,
             title: section.name.to_uppercase().into(),
             rows: model(section.items.iter().map(row).collect()),
+            open: self.list.as_ref().map_or(-1, |l| l.row as i32),
+            choices: model(match &self.list {
+                Some(l) => l.all.iter().map(|(_, text)| text.into()).collect(),
+                None => Vec::new(),
+            }),
+            chosen: self.list.as_ref().map_or(0, |l| l.chosen as i32),
+            at: self.list.as_ref().map_or(0, |l| l.at as i32),
             restore: if is_last {
                 "".into()
             } else {
@@ -737,7 +898,9 @@ impl SettingsPage {
             more.push((
                 "CHOICES",
                 match (item.looks, &names[..]) {
-                    (Number, ["Game's", first, .., last]) => format!("Game's, {first} to {last}"),
+                    (Number, [first, next, .., last]) if is_word(first) => {
+                        format!("{first}, {next} to {last}")
+                    }
                     (Number, [first, .., last]) => format!("{first} to {last}"),
                     _ => names.join(", ").replace(" fps, ", ", "),
                 },
@@ -745,7 +908,7 @@ impl SettingsPage {
             let default = value(item.key, &Settings::default()).1;
             more.push(("DEFAULT", default));
             if self.section == 2 {
-                more.push(("KEYS AND MOUSE", "Set in the game's own Options".into()));
+                more.push(("KEYS AND MOUSE", "Set in the game's Options".into()));
             }
         }
         ui::SheetView {
@@ -758,6 +921,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn opened(&mut self) {
+        self.list = None;
         self.said = None;
         self.spot = Spot::Section;
     }
