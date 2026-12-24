@@ -61,6 +61,8 @@ pub struct GuestMemory {
     /// Native execution: the reservation sits at the guest's own addresses (host address ==
     /// guest address) from this low bound up.
     identity_low: Option<usize>,
+    /// Pages (by number) that something else in the process holds: neither usable nor free.
+    taken: Vec<std::ops::Range<u32>>,
 }
 
 // SAFETY: GuestMemory owns its mapping; access is through &self/&mut self.
@@ -76,6 +78,7 @@ impl GuestMemory {
             page_map: vec![0u8; PAGES / 8].into_boxed_slice(),
             prot: vec![0u8; PAGES].into_boxed_slice(),
             identity_low: None,
+            taken: Vec::new(),
         })
     }
 
@@ -86,21 +89,25 @@ impl GuestMemory {
     /// elsewhere it returns [`MemError::Os`].
     pub fn new_identity() -> Result<Self, MemError> {
         let vm::Identity { base, low, taken } = vm::reserve_identity()?;
-        let mut m = Self {
+        Ok(Self {
             base,
             page_map: vec![0u8; PAGES / 8].into_boxed_slice(),
             prot: vec![0u8; PAGES].into_boxed_slice(),
             identity_low: Some(low),
-        };
-        m.mark_taken(&taken);
-        Ok(m)
+            taken,
+        })
     }
 
-    /// Marks pages that something else holds as in use, so that nothing is ever mapped there.
-    fn mark_taken(&mut self, taken: &[std::ops::Range<u32>]) {
-        for p in taken.iter().cloned().flatten().map(|p| p as usize) {
-            self.page_map[p / 8] |= 1 << (p % 8);
-        }
+    /// Whether something else in the process holds the page of `addr`. Such a page reads as
+    /// unmapped, but nothing can be mapped there and [`Self::find_free`] passes over it.
+    pub fn is_taken(&self, addr: u32) -> bool {
+        self.taken.iter().any(|t| t.contains(&(addr / GUEST_PAGE)))
+    }
+
+    /// Marks pages (by number) as held by something else.
+    #[doc(hidden)] // public for other crates' tests: Linux never has such a page
+    pub fn mark_taken(&mut self, pages: std::ops::Range<u32>) {
+        self.taken.push(pages);
     }
 
     /// Whether this memory sits at the guest's real addresses ([`GuestMemory::new_identity`]).
@@ -134,10 +141,18 @@ impl GuestMemory {
             && Self::pages(addr, len).all(|p| self.page_bit(p))
     }
 
-    fn any_mapped(&self, addr: u32, len: u32) -> Option<u32> {
-        Self::pages(addr, len)
-            .find(|&p| self.page_bit(p))
-            .map(|p| p as u32 * GUEST_PAGE)
+    /// The first page of the range that is not free: mapped, or held by something else.
+    fn any_in_use(&self, addr: u32, len: u32) -> Option<u32> {
+        let pages = Self::pages(addr, len);
+        let (start, end) = (pages.start as u32, pages.end as u32);
+        let taken = self.taken.iter().filter(|t| t.start < end && start < t.end);
+        let taken = taken.map(|t| t.start.max(start)).min();
+        let mapped = pages.clone().find(|&p| self.page_bit(p)).map(|p| p as u32);
+        [taken, mapped]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|p| p * GUEST_PAGE)
     }
 
     /// Maps `[addr, addr+len)` (rounded out to guest pages) read/write on the host and marks it
@@ -149,7 +164,7 @@ impl GuestMemory {
         if u64::from(addr) + u64::from(len) > 1 << 32 {
             return Err(MemError::Unmapped { addr });
         }
-        if let Some(at) = self.any_mapped(addr, len) {
+        if let Some(at) = self.any_in_use(addr, len) {
             return Err(MemError::Overlap { addr: at.max(addr) });
         }
         let hp = host_page_size() as u64;
@@ -218,12 +233,12 @@ impl GuestMemory {
         Ok(())
     }
 
-    /// Lowest address `>= above`, aligned to `align`, where `len` bytes are entirely unmapped.
+    /// Lowest address `>= above`, aligned to `align`, where `len` bytes are entirely free.
     pub fn find_free(&self, len: u32, align: u32, above: u32) -> Option<u32> {
         let align = u64::from(align.max(GUEST_PAGE));
         let mut a = u64::from(above).div_ceil(align) * align;
         while a + u64::from(len) <= 1 << 32 {
-            match self.any_mapped(a as u32, len) {
+            match self.any_in_use(a as u32, len) {
                 None => return Some(a as u32),
                 Some(hit) => a = (u64::from(hit) + 1).div_ceil(align) * align,
             }
@@ -494,7 +509,8 @@ mod tests {
     #[test]
     fn pages_that_something_else_holds_are_never_given_out() {
         let mut m = GuestMemory::new().unwrap();
-        m.mark_taken(&[0x1_0001..0x1_0003, 0x1_0007..0x1_0008]);
+        m.mark_taken(0x1_0001..0x1_0003);
+        m.mark_taken(0x1_0007..0x1_0008);
         assert_eq!(
             m.map(0x1000_0000, 0x2000, Prot::RW),
             Err(MemError::Overlap { addr: 0x1000_1000 })
@@ -503,6 +519,89 @@ mod tests {
         assert_eq!(m.find_free(0x5000, 0x1000, 0x1000_0000), Some(0x1000_8000));
         m.map(0x1000_0000, 0x1000, Prot::RW).unwrap();
         m.map(0x1000_3000, 0x4000, Prot::RW).unwrap();
+    }
+
+    /// Memory in which something else holds the page at [`HELD`] and keeps `0x55` in it.
+    fn with_a_page_held_by_something_else() -> GuestMemory {
+        let mut m = GuestMemory::new().unwrap();
+        m.mark_taken(HELD / GUEST_PAGE..HELD / GUEST_PAGE + 1);
+        let page = m.base().wrapping_add(HELD as usize);
+        // SAFETY: a page of this memory's own reservation, which nothing is mapped at.
+        unsafe {
+            vm::commit(page, GUEST_PAGE as usize).unwrap();
+            page.write_bytes(0x55, GUEST_PAGE as usize);
+        }
+        m
+    }
+    const HELD: u32 = 0x1000_1000;
+    const REFUSED: MemError = MemError::Unmapped { addr: HELD };
+
+    fn held_byte(m: &GuestMemory) -> u8 {
+        // SAFETY: committed by `with_a_page_held_by_something_else`.
+        unsafe { m.base().wrapping_add(HELD as usize).read_volatile() }
+    }
+
+    #[test]
+    fn a_held_page_is_not_read() {
+        let m = with_a_page_held_by_something_else();
+        assert_eq!(m.read_u32(HELD), Err(REFUSED));
+        assert_eq!(m.read_vec(HELD, 0x1000), Err(REFUSED));
+        assert_eq!(m.read_u16s(HELD, 4), Err(REFUSED));
+    }
+
+    #[test]
+    fn a_held_page_is_not_written() {
+        let mut m = with_a_page_held_by_something_else();
+        m.map(0x1000_0000, 0x1000, Prot::RW).unwrap();
+        assert_eq!(m.write_u32(HELD, 7), Err(REFUSED));
+        assert_eq!(m.copy_within(0x1000_0000, HELD, 16), Err(REFUSED));
+        assert_eq!(held_byte(&m), 0x55);
+    }
+
+    #[test]
+    fn a_held_page_does_not_pass_the_check() {
+        let mut m = with_a_page_held_by_something_else();
+        m.map(0x1000_0000, 0x1000, Prot::RW).unwrap();
+        m.map(0x1000_2000, 0x1000, Prot::RW).unwrap();
+        assert_eq!(m.check(HELD, 4), Err(REFUSED));
+        assert_eq!(m.check(0x1000_0000, 0x3000), Err(REFUSED));
+        assert!(!m.is_mapped(HELD, 4));
+    }
+
+    #[test]
+    fn a_held_page_is_not_unmapped() {
+        let mut m = with_a_page_held_by_something_else();
+        assert_eq!(m.unmap(HELD, 0x1000), Err(REFUSED));
+        assert_eq!(held_byte(&m), 0x55);
+        let over = m.map(HELD, 0x1000, Prot::RW);
+        assert_eq!(over, Err(MemError::Overlap { addr: HELD }));
+    }
+
+    #[test]
+    fn a_held_page_keeps_its_protection() {
+        let mut m = with_a_page_held_by_something_else();
+        assert_eq!(m.protect(HELD, 0x1000, Prot::R), Err(REFUSED));
+    }
+
+    /// The reservation ends 64 KiB above the last guest page, so a held range may lie there.
+    #[test]
+    fn held_pages_above_the_guest_space_change_nothing() {
+        let mut m = GuestMemory::new().unwrap();
+        m.mark_taken(0xF_FFFF..0x10_0010);
+        assert_eq!(m.find_free(0x1000, 0x1000, 0xFFFF_E000), Some(0xFFFF_E000));
+        assert_eq!(m.find_free(0x1000, 0x1000, 0xFFFF_F000), None);
+        m.map(0xFFFF_E000, 0x1000, Prot::RW).unwrap();
+    }
+
+    #[test]
+    fn a_held_page_is_neither_usable_nor_free() {
+        let m = with_a_page_held_by_something_else();
+        // SAFETY: the page map has a bit for every guest page.
+        let byte = unsafe { *m.page_map_ptr().add((HELD / GUEST_PAGE / 8) as usize) };
+        assert_eq!(byte, 0, "translated code must not touch it");
+        assert!(m.is_taken(HELD + 0xFFF));
+        assert!(!m.is_taken(HELD + 0x1000));
+        assert_eq!(m.find_free(0x1000, 0x1000, HELD), Some(HELD + 0x1000));
     }
 
     #[test]

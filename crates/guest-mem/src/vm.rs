@@ -75,10 +75,11 @@ pub fn reserve_identity() -> Result<Identity, crate::MemError> {
     ))
 }
 
-/// Releases what [`reserve_identity`] reserved, given its `base` and `low`.
+/// Releases what [`reserve_identity`] reserved.
 ///
 /// # Safety
-/// Nothing uses the memory any more.
+/// `base` and `low` are those of an [`Identity`] from [`reserve_identity`] that was not released
+/// yet, and nothing uses its memory any more.
 pub unsafe fn release_identity(base: *mut u8, low: usize) {
     // SAFETY: caller contract; this is exactly the reservation.
     unsafe { imp::release(base.wrapping_add(low), crate::RESERVATION - low) }
