@@ -2781,7 +2781,11 @@ mod tests {
         import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, &|_| Newer::Replace).unwrap();
         let removed = crate::launcher::profiles::removed(&f.data);
         assert_eq!(
-            (removed.len(), removed[0].name.as_str(), removed[0].plans),
+            (
+                removed.len(),
+                removed[0].name.as_str(),
+                removed[0].saves.plans
+            ),
             (1, "zombies", 1)
         );
     }
