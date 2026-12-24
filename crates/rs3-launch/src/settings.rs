@@ -123,8 +123,10 @@ pub struct Settings {
     pub tango_suicide: [Option<u8>; 3],
     /// The multiplier on physical mouse motion while playing, in thousandths
     /// (`look_sensitivity = 1.0` in the file is 1000), 100 to 10000. EnhancedRS3's
-    /// `LookSensitivity`; on top of the game's own slider. The pad is never scaled.
+    /// `LookSensitivity`; on top of the game's own slider. The pad has its own.
     pub look_sensitivity_milli: u32,
+    /// The same for the pad's look stick and right trackpad. The game's slider has no part in it.
+    pub pad_look_sensitivity_milli: u32,
     /// The same while a menu is up (EnhancedRS3's `CursorSensitivity`).
     pub cursor_sensitivity_milli: u32,
     /// The weapon zoom ramps at `zoom_rate` degrees a second at any frame rate above 30 fps
@@ -194,6 +196,7 @@ impl Default for Settings {
             // Our choice (2026-11-28): the pack's 26% and 44% are too lethal for a stack.
             tango_suicide: [Some(3), Some(5), Some(10)],
             look_sensitivity_milli: 1000,
+            pad_look_sensitivity_milli: 1000,
             cursor_sensitivity_milli: 1000,
             zoom_ramp: true,
             zoom_rate: 210,
@@ -228,7 +231,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 36] = [
+const KEYS: [&str; 37] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -249,6 +252,7 @@ const KEYS: [&str; 36] = [
     "tango_suicide_veteran",
     "tango_suicide_elite",
     "look_sensitivity",
+    "pad_look_sensitivity",
     "cursor_sensitivity",
     "zoom_ramp",
     "zoom_rate",
@@ -275,7 +279,7 @@ fn msaa_count(n: u32) -> u8 {
     [8u8, 4, 2].into_iter().find(|&c| u32::from(c) <= n).unwrap_or(0)
 }
 
-/// `look_sensitivity` and `cursor_sensitivity` in thousandths: the least and the most.
+/// `look_sensitivity`, `pad_look_sensitivity` and `cursor_sensitivity` in thousandths: the least and the most.
 const SENSITIVITY_MILLI: (u32, u32) = (100, 10_000);
 /// `zoom_rate` in degrees a second: the least and the most.
 const ZOOM_RATE: (u32, u32) = (60, 2000);
@@ -408,7 +412,7 @@ impl Settings {
                 Ok((self.hud_max_aspect_milli != milli)
                     .then(|| format!("{key} = {value} is outside 1.333 to 4; using {}", self.hud_max_aspect())))
             }
-            "look_sensitivity" | "cursor_sensitivity" => {
+            "look_sensitivity" | "pad_look_sensitivity" | "cursor_sensitivity" => {
                 let v: f64 = value
                     .parse()
                     .ok()
@@ -416,7 +420,11 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not a number; ignored"))?;
                 let milli = (v * 1000.0).round().min(f64::from(u32::MAX)) as u32;
                 let got = milli.clamp(SENSITIVITY_MILLI.0, SENSITIVITY_MILLI.1);
-                *if key == "look_sensitivity" { &mut self.look_sensitivity_milli } else { &mut self.cursor_sensitivity_milli } = got;
+                *match key {
+                    "look_sensitivity" => &mut self.look_sensitivity_milli,
+                    "pad_look_sensitivity" => &mut self.pad_look_sensitivity_milli,
+                    _ => &mut self.cursor_sensitivity_milli,
+                } = got;
                 Ok((got != milli).then(|| format!("{key} = {value} is outside 0.1 to 10; using {}", f64::from(got) / 1000.0)))
             }
             "msaa" => {
@@ -541,6 +549,11 @@ impl Settings {
         f64::from(self.look_sensitivity_milli) / 1000.0
     }
 
+    /// `pad_look_sensitivity` as a factor.
+    pub fn pad_look_sensitivity(&self) -> f64 {
+        f64::from(self.pad_look_sensitivity_milli) / 1000.0
+    }
+
     /// `cursor_sensitivity` as a factor.
     pub fn cursor_sensitivity(&self) -> f64 {
         f64::from(self.cursor_sensitivity_milli) / 1000.0
@@ -599,6 +612,7 @@ impl Settings {
             "hud_max_aspect": self.hud_max_aspect(),
             "tango_suicide": self.tango_suicide,
             "look_sensitivity": self.look_sensitivity(),
+            "pad_look_sensitivity": self.pad_look_sensitivity(),
             "cursor_sensitivity": self.cursor_sensitivity(),
             "zoom_ramp": self.zoom_ramp,
             "zoom_rate": self.zoom_rate,
@@ -622,7 +636,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -641,6 +655,7 @@ impl Settings {
             self.hud_max_aspect(),
             self.tango_suicide,
             self.look_sensitivity(),
+            self.pad_look_sensitivity(),
             self.cursor_sensitivity(),
             self.zoom_ramp,
             self.zoom_rate,
@@ -994,7 +1009,7 @@ mod tests {
                 ("render_size", _) => "native",
                 ("shadow_resolution", _) => "512",
                 ("fps_limit" | "menu_fps_limit" | "fov" | "zoom_rate" | "brightness" | "contrast" | "saturation", _) => "90",
-                ("hud_scale" | "look_sensitivity" | "cursor_sensitivity", _) => "1.25",
+                ("hud_scale" | "look_sensitivity" | "pad_look_sensitivity" | "cursor_sensitivity", _) => "1.25",
                 // A small number that every other key takes.
                 _ => "2",
             };

@@ -1710,6 +1710,10 @@ fn live_now(
     // The weapon-name fit: whether it runs, its draws, those drawn in 12pt, and too-wide
     // names left in 14pt because the 12pt font was missing.
     v["input"] = ers3::input_json(m);
+    // The pad's own: its speed, the game's mouse speed (null: not known) and what takes it out.
+    let game_speed = aim::game_speed_now();
+    v["input"]["game_mouse_speed"] = game_speed.into();
+    v["input"]["pad_factor"] = rs3_pad::mapper::slider_factor(game_speed).into();
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
     v["hit_test"] = hitbatch::json(m);
@@ -2237,14 +2241,15 @@ fn run(
     let layout = pad_layout(cfg);
     let wheel_labels = devenv::wheel::Labels::of(&layout);
     let mut wheel_shown: Option<rs3_pad::mapper::WheelView> = None;
+    let pad_look = cfg.settings.pad_look_sensitivity() as f32;
     let mut scripted = match cfg.pad_script.clone().or_else(|| std::env::var_os("RS3_PAD_SCRIPT").map(PathBuf::from)) {
-        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist) {
+        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist, pad_look) {
             Ok(d) => Some(d),
             Err(e) => return Err(ExecError::Host(format!("pad script: {e}"))),
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist);
+    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist, pad_look);
     aim::set_levels(m, aim::Levels { pad: cfg.pad_aim_assist, mouse: cfg.settings.mouse_aim_snap });
     let mut aim_device = aimdevice::AimDevice::default();
     let mut last = Instant::now();

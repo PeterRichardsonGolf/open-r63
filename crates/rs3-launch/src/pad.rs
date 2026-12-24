@@ -193,12 +193,13 @@ pub(crate) struct ScriptedDriver {
 }
 
 impl ScriptedDriver {
-    pub fn load(path: &std::path::Path, layout: rs3_pad::layout::Layout, aim_assist: u8) -> Result<Self, String> {
+    pub fn load(path: &std::path::Path, layout: rs3_pad::layout::Layout, aim_assist: u8, look: f32) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let pad = rs3_pad::script::ScriptedPad::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let cfg = rs3_pad::mapper::MapperCfg {
             layout,
             assist: rs3_pad::mapper::AssistCfg::for_level(aim_assist),
+            look_scale: look,
             ..Default::default()
         };
         Ok(Self { pad, mapper: rs3_pad::Mapper::new(cfg), frame: 0, clock: 0.0 })
@@ -215,6 +216,7 @@ impl ScriptedDriver {
         state.observing = observing_now();
         state.menu_up = menu_up_now();
         state.target_locked = crate::aim::lock_now().unwrap_or(false);
+        state.game_speed = crate::aim::game_speed_now();
         let outs = self.mapper.update(&state, dt);
         set_aim_lock(self.mapper.aim_lock());
         outs.into_iter().map(out_to_host).collect()
@@ -246,6 +248,8 @@ pub(crate) struct PadDriver {
     rose_mode: rs3_pad::mapper::RoseMode,
     /// The player's aim-assist setting (0 off).
     aim_assist: u8,
+    /// The player's look speed for the pad (`pad_look_sensitivity`).
+    look: f32,
     /// Possession changes seen as of the last frame.
     pawn_seen: u32,
     retry: Reconnect,
@@ -261,6 +265,7 @@ fn open_pad(
     layout: &rs3_pad::layout::Layout,
     rose_mode: rs3_pad::mapper::RoseMode,
     aim_assist: u8,
+    look: f32,
     quiet: bool,
 ) -> Option<(rs3_pad::sdl::SdlPad, rs3_pad::Mapper)> {
     match rs3_pad::sdl::SdlPad::open() {
@@ -277,6 +282,7 @@ fn open_pad(
             cfg.layout = layout.clone();
             cfg.rose_mode = rose_mode;
             cfg.assist = rs3_pad::mapper::AssistCfg::for_level(aim_assist);
+            cfg.look_scale = look;
             Some((pad, rs3_pad::Mapper::new(cfg)))
         }
         Ok(None) => None,
@@ -300,6 +306,7 @@ impl PadDriver {
         layout: rs3_pad::layout::Layout,
         rose_mode: rs3_pad::mapper::RoseMode,
         aim_assist: u8,
+        look: f32,
     ) -> Self {
         let mut d = Self {
             live: None,
@@ -308,6 +315,7 @@ impl PadDriver {
             layout,
             rose_mode,
             aim_assist,
+            look,
             pawn_seen: crate::aim::pawn_changes(),
             retry: Reconnect::default(),
             haptic_fails: 0,
@@ -321,7 +329,7 @@ impl PadDriver {
             eprintln!("{advice}");
         }
         if presence.worth_opening() {
-            d.live = open_pad(gyro, &d.layout, rose_mode, aim_assist, false);
+            d.live = open_pad(gyro, &d.layout, rose_mode, aim_assist, look, false);
         }
         if d.live.is_none() && mode == PadMode::On {
             eprintln!("Steam Controller: none found (looking again every {RECONNECT_SECS} s)");
@@ -417,7 +425,7 @@ impl PadDriver {
             && self.retry.due(dt)
             && rs3_pad::detect::detect().worth_opening()
         {
-            self.live = open_pad(self.gyro, &self.layout, self.rose_mode, self.aim_assist, true);
+            self.live = open_pad(self.gyro, &self.layout, self.rose_mode, self.aim_assist, self.look, true);
         }
         let Some((pad, mapper)) = &mut self.live else {
             return Vec::new();
@@ -429,6 +437,7 @@ impl PadDriver {
                 state.observing = observing_now();
                 state.menu_up = menu_up_now();
                 state.target_locked = crate::aim::lock_now().unwrap_or(false);
+                state.game_speed = crate::aim::game_speed_now();
                 let changes = crate::aim::pawn_changes();
                 state.pawn_changed = changes != self.pawn_seen;
                 self.pawn_seen = changes;
@@ -500,6 +509,7 @@ impl PadDriver {
         _layout: rs3_pad::layout::Layout,
         _rose_mode: rs3_pad::mapper::RoseMode,
         _aim_assist: u8,
+        _look: f32,
     ) -> Self {
         if mode == PadMode::On {
             eprintln!(
@@ -710,6 +720,7 @@ mod tests {
             rs3_pad::layout::Layout::default_rs3(),
             rs3_pad::mapper::RoseMode::Hold,
             1,
+            1.0,
         );
         assert!(d.frame(0.016).is_empty());
         assert!(d.finish().is_empty());

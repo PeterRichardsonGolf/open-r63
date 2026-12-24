@@ -281,6 +281,7 @@ impl SdlPad {
             edges,
             now,
             target_locked: false,
+            game_speed: None,
             posture: None,
             rose_mask: None,
             pawn_changed: false,
