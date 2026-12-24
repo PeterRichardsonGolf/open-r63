@@ -1,0 +1,14 @@
+# A mission, its retry (LeaveR6Game's "retry planning", which stays in the map, then the planning
+# screen's quick start: a `map` step starts from the menus only), the menus with the server list
+# page open, and another map.
+0 map Penthouse plan Penthouse/Terrorist Hunt/PEN_TERRORIST_ACTION.pln
+1500 leave 4
+2300 shot retry_planning
+2310 click 597 425  # >>: quick play
+2400 click 400 192  # its question: yes, start the mission
+2900 shot retry_mission
+4400 leave 0        # the main menu (`leave 3` is for multiplayer games: it keeps the plan)
+# 5600: the test opens the server list page (the main menu of Supply Drops has no button for it)
+5700 shot server_list
+5800 map Garage game hunt
+7600 quit

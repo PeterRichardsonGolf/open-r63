@@ -51,6 +51,8 @@ pub struct Stats {
     /// Actors whose entries were emptied before a garbage collection: one had a material the actor
     /// no longer refers to.
     pub lost_materials: u64,
+    /// Garbage collections run, for [`collections`].
+    pub collections: u64,
 }
 
 struct Hook {
@@ -192,8 +194,15 @@ fn collect_garbage_entry(m: &mut Machine) -> Result<HostRet, ExecError> {
     }
     let h = m.ext_mut::<Hook>().expect("installed with the detour");
     h.stats.lost_materials += dropped;
+    h.stats.collections += 1;
     let original = h.collect_garbage;
     Ok(detour::pass(m, original))
+}
+
+/// Garbage collections so far, as they run. Without the hook, those in the game's log, which
+/// reaches the host in blocks and so can tell of one a mission late.
+pub fn collections(m: &Machine) -> u64 {
+    stats(m).map_or_else(crate::devenv::logtap::gc_runs, |s| s.collections)
 }
 
 /// What the fix did, if installed.

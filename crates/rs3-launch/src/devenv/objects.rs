@@ -21,34 +21,42 @@ const SETTLED: u32 = 200;
 /// Classes listed per count.
 const TOP: usize = 25;
 
-/// Collections the engine runs while a map loads (one as the load starts, one once the map is up).
+/// Collections the engine runs for a map at least, all after it has announced the change: one in
+/// `UGameEngine::LoadMap` once the old level is out, one as the mission starts (the console's
+/// `StartR6Game`, after the planning screen). A start that reloads a plan (a retry, a script's
+/// `map`) resets the level between the two, which is a third: a long stay on that planning
+/// screen is counted there.
 const LOAD_COLLECTIONS: u64 = 2;
-/// A level change that collects nothing (entering the menus) is counted after this long.
+/// A level change that collects less is counted after this long: `LoadMap` skips its collection
+/// for the menus' `Entry`, so the map just left is still in the table there, held or not; and a
+/// player can stay on the planning screen.
 const NO_COLLECTION: Duration = Duration::from_secs(30);
 
 /// When to count: [`Trigger::poll`] gets the table's size, the number of level changes the
 /// engine has announced (`UGameEngine::NotifyLevelChange`, see `crate::interactions`) and the
-/// number of garbage collections the game has logged, once a second. A count right after the
+/// number of garbage collections run (`crate::staticbatch::collections`), once a second. A count right after the
 /// announcement could come before the engine's collections and show the map it is about to
 /// free, so a change is counted once the table has settled after the load's two collections.
-/// They are counted from the poll before the one that saw the change: a load runs inside one
-/// frame, so its first collections are over by the time the change is seen.
+/// They are counted from the announcement (`crate::interactions::collections_at_change`), not
+/// from a poll: a load runs inside one frame, so its first collection is over by the time a poll
+/// sees the change, and a collection just before the change is not the load's.
 #[derive(Debug, Default)]
 pub struct Trigger {
-    /// The last poll: slots, level changes, collections.
-    last: Option<(u32, u64, u64)>,
-    /// A level change was seen and has not been counted: when, and the collections before it.
+    /// The last poll: slots, level changes.
+    last: Option<(u32, u64)>,
+    /// A level change was seen and has not been counted: when, and the collections at it.
     armed: Option<(Instant, u64)>,
     counted: Option<Instant>,
 }
 
 impl Trigger {
-    /// The reason to count now (`"level_change"` or `"periodic"`), if any.
-    pub fn poll(&mut self, slots: u32, changes: u64, gcs: u64, now: Instant) -> Option<&'static str> {
-        let prev = self.last.replace((slots, changes, gcs));
-        if let Some((p, c, before)) = prev {
+    /// The reason to count now (`"level_change"` or `"periodic"`), if any. `at_change` is the
+    /// number of collections when the last change was announced.
+    pub fn poll(&mut self, slots: u32, changes: u64, gcs: u64, at_change: u64, now: Instant) -> Option<&'static str> {
+        let prev = self.last.replace((slots, changes));
+        if let Some((p, c)) = prev {
             if changes > c {
-                self.armed = Some((now, before));
+                self.armed = Some((now, at_change));
                 return None;
             }
             if let Some((since, base)) = self.armed
@@ -104,7 +112,7 @@ impl ObjectWatch {
         if slots == 0 {
             return None;
         }
-        let reason = self.trigger.poll(slots, crate::interactions::stats().0, super::logtap::gc_runs(), now)?;
+        let reason = self.trigger.poll(slots, crate::interactions::stats().0, crate::staticbatch::collections(m), crate::interactions::collections_at_change(), now)?;
         let started = Instant::now();
         self.reflect.forget();
         let c = self.reflect.census(m, TOP);
@@ -136,18 +144,18 @@ mod tests {
         let t0 = Instant::now();
         let s = |n| t0 + Duration::from_secs(n);
         // The first poll counts (periodic: never counted yet).
-        assert_eq!(t.poll(60_000, 0, 0, s(0)), Some("periodic"));
-        assert_eq!(t.poll(60_050, 0, 0, s(1)), None);
+        assert_eq!(t.poll(60_000, 0, 0, 0, s(0)), Some("periodic"));
+        assert_eq!(t.poll(60_050, 0, 0, 0, s(1)), None);
         // A level change: the table is still while the engine reads files, before its
         // collections: not yet.
-        assert_eq!(t.poll(60_100, 1, 0, s(2)), None, "the change is seen");
-        assert_eq!(t.poll(60_110, 1, 0, s(3)), None, "settled, but nothing collected yet");
-        assert_eq!(t.poll(60_120, 1, 1, s(4)), None, "one collection: the load is not over");
-        assert_eq!(t.poll(75_000, 1, 2, s(5)), None, "both collections, the table is growing");
-        assert_eq!(t.poll(75_050, 1, 2, s(6)), Some("level_change"));
-        assert_eq!(t.poll(75_060, 1, 2, s(7)), None);
-        assert_eq!(t.poll(75_060, 1, 2, s(64)), None);
-        assert_eq!(t.poll(75_060, 1, 2, s(67)), Some("periodic"));
+        assert_eq!(t.poll(60_100, 1, 0, 0, s(2)), None, "the change is seen");
+        assert_eq!(t.poll(60_110, 1, 0, 0, s(3)), None, "settled, but nothing collected yet");
+        assert_eq!(t.poll(60_120, 1, 1, 0, s(4)), None, "one collection: the load is not over");
+        assert_eq!(t.poll(75_000, 1, 2, 0, s(5)), None, "both collections, the table is growing");
+        assert_eq!(t.poll(75_050, 1, 2, 0, s(6)), Some("level_change"));
+        assert_eq!(t.poll(75_060, 1, 2, 0, s(7)), None);
+        assert_eq!(t.poll(75_060, 1, 2, 0, s(64)), None);
+        assert_eq!(t.poll(75_060, 1, 2, 0, s(67)), Some("periodic"));
     }
 
     #[test]
@@ -156,13 +164,34 @@ mod tests {
         let mut t = Trigger::default();
         let t0 = Instant::now();
         let s = |n| t0 + Duration::from_secs(n);
-        assert_eq!(t.poll(60_000, 0, 5, s(0)), Some("periodic"));
-        assert_eq!(t.poll(75_000, 1, 7, s(4)), None, "the change is seen");
-        assert_eq!(t.poll(75_010, 1, 7, s(5)), Some("level_change"));
+        assert_eq!(t.poll(60_000, 0, 5, 0, s(0)), Some("periodic"));
+        assert_eq!(t.poll(75_000, 1, 7, 5, s(4)), None, "the change is seen");
+        assert_eq!(t.poll(75_010, 1, 7, 5, s(5)), Some("level_change"));
         // One of the two in that frame, the other as the mission starts.
-        assert_eq!(t.poll(80_000, 2, 8, s(9)), None);
-        assert_eq!(t.poll(80_010, 2, 8, s(10)), None, "the load is not over");
-        assert_eq!(t.poll(80_020, 2, 9, s(20)), Some("level_change"));
+        assert_eq!(t.poll(80_000, 2, 8, 7, s(9)), None);
+        assert_eq!(t.poll(80_010, 2, 8, 7, s(10)), None, "the load is not over");
+        assert_eq!(t.poll(80_020, 2, 9, 7, s(20)), Some("level_change"));
+    }
+
+    #[test]
+    fn a_collection_just_before_the_change_is_not_the_loads() {
+        // In one second: a collection, then the change and the load's first. The planning screen
+        // is up and the mission's collection still to come.
+        let mut t = Trigger::default();
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        assert_eq!(t.poll(60_000, 0, 5, 0, s(0)), Some("periodic"));
+        assert_eq!(t.poll(75_000, 1, 7, 6, s(1)), None, "the change is seen");
+        assert_eq!(t.poll(75_010, 1, 7, 6, s(2)), None, "the load is not over");
+        assert_eq!(t.poll(75_020, 1, 8, 6, s(9)), Some("level_change"));
+        // Two changes in one second: the first one's collection is not the second one's.
+        assert_eq!(t.poll(75_020, 3, 10, 9, s(10)), None);
+        assert_eq!(t.poll(75_030, 3, 10, 9, s(11)), None);
+        assert_eq!(t.poll(75_040, 3, 11, 9, s(12)), Some("level_change"));
+        // A long stay on the planning screen is counted all the same.
+        assert_eq!(t.poll(75_040, 4, 12, 11, s(20)), None);
+        assert_eq!(t.poll(75_040, 4, 12, 11, s(49)), None);
+        assert_eq!(t.poll(75_040, 4, 12, 11, s(50)), Some("level_change"));
     }
 
     #[test]
@@ -171,9 +200,9 @@ mod tests {
         let mut t = Trigger::default();
         let t0 = Instant::now();
         let s = |n| t0 + Duration::from_secs(n);
-        assert_eq!(t.poll(60_000, 0, 0, s(0)), Some("periodic"));
-        assert_eq!(t.poll(60_500, 1, 0, s(1)), None);
-        assert_eq!(t.poll(60_510, 1, 0, s(10)), None, "no collection, not long enough");
-        assert_eq!(t.poll(60_520, 1, 0, s(40)), Some("level_change"));
+        assert_eq!(t.poll(60_000, 0, 0, 0, s(0)), Some("periodic"));
+        assert_eq!(t.poll(60_500, 1, 0, 0, s(1)), None);
+        assert_eq!(t.poll(60_510, 1, 0, 0, s(10)), None, "no collection, not long enough");
+        assert_eq!(t.poll(60_520, 1, 0, 0, s(40)), Some("level_change"));
     }
 }

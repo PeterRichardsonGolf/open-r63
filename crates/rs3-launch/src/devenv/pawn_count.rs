@@ -181,8 +181,8 @@ impl PawnCount {
     /// The counts now: rescans the object table when due, then reads each pawn's health.
     pub fn counts(&mut self, m: &mut Machine, now: Instant) -> Counts {
         let due = if self.pawns.is_empty() { RESCAN_EMPTY } else { RESCAN };
-        // Another level: the pawns known are the old map's.
-        let moved = self.level.is_some() && self.running_level(m).is_some_and(|l| Some(l) != self.level);
+        // Another level, or one that was not known at the last scan: the pawns known are not its.
+        let moved = self.running_level(m).is_some_and(|l| Some(l) != self.level);
         if moved || self.scanned.is_none_or(|t| now.saturating_duration_since(t) >= due) {
             self.scanned = Some(now);
             self.scan(m);
@@ -475,13 +475,24 @@ impl PawnCount {
         &self.fire
     }
 
-    /// The `LevelInfo` of the level the player is in: `Player.Actor.Level`. `None` while there is
-    /// no player or it has no controller.
+    /// The `LevelInfo` of the level the player is in: `Viewport.Actor.Level`. `None` while there
+    /// is no viewport or it has no live controller in a live level (a level change, a failed start).
     fn running_level(&mut self, m: &mut Machine) -> Option<u32> {
         let (player, class) = self.player.filter(|&(o, c)| self.reflect.is_live(m, o, c))?;
         let p = self.cprop(m, class, "Actor", PropKind::Object)?;
         let actor = self.reflect.read_ref(m, player, &p)?;
-        self.cref(m, actor, "Level")
+        let class = self.reflect.class_of(m, actor)?;
+        if !self.reflect.is_alive(m, actor, class) {
+            return None;
+        }
+        let level = self.cref(m, actor, "Level")?;
+        let class = self.reflect.class_of(m, level)?;
+        self.reflect.is_alive(m, level, class).then_some(level)
+    }
+
+    /// Whether this viewport has a controller.
+    fn has_actor(&mut self, m: &mut Machine, (player, class): (u32, u32)) -> bool {
+        self.cprop(m, class, "Actor", PropKind::Object).is_some_and(|p| self.reflect.read_ref(m, player, &p).is_some())
     }
 
     /// Finds the pawns of the level the player is in (all of them while that is not known): a
@@ -492,12 +503,12 @@ impl PawnCount {
         self.reflect.forget();
         let mut pawns = Vec::new();
         self.found.clear();
-        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).chain(["Player"]).collect();
+        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).chain(["Viewport"]).collect();
         let player = names.len() - 1;
-        self.player = None;
+        let mut viewports = Vec::new();
         for (side, obj, class) in self.reflect.objects_of_classes(m, &names) {
             if side == player {
-                self.player = Some((obj, class));
+                viewports.push((obj, class));
                 continue;
             }
             if let Some(k) = side.checked_sub(CLASSES.len()) {
@@ -511,6 +522,9 @@ impl PawnCount {
         self.props.clear();
         self.structs.clear();
         self.names.clear();
+        // A network connection is a `Player` too, with the controller of the client at its other
+        // end or none: only a viewport is the player at this machine.
+        self.player = viewports.iter().copied().find(|&v| self.has_actor(m, v)).or(viewports.first().copied());
         self.level = self.running_level(m);
         if let Some(level) = self.level {
             pawns.retain(|p| self.cref(m, p.obj, "Level").is_none_or(|l| l == level));
@@ -613,32 +627,130 @@ mod tests {
         assert_eq!(counts.to_json()["terrorists"]["alive"], 2);
     }
 
-    #[test]
-    fn only_the_pawns_of_the_players_level_count() {
+    /// Two levels with a terrorist each (`a` in `old`, `b` in `new`), and the `Player` classes.
+    struct Levels {
+        p: Pawns,
+        old: u32,
+        new: u32,
+        a: u32,
+        b: u32,
+        viewport: u32,
+        connection: u32,
+    }
+
+    fn levels() -> Levels {
         let mut p = pawns();
         let (t, objp, actor_class, object) = (p.terrorist, p.w.obj_prop, p.w.actor_class, p.w.base);
         let class_class = p.w.m.mem().read_u32(actor_class + layout::OBJ_CLASS).unwrap();
         p.w.prop(actor_class, "Level", objp, 0x64, 0);
-        let player_class = p.w.class("Player", object);
-        p.w.set(player_class + layout::OBJ_CLASS, class_class);
-        p.w.prop(player_class, "Actor", objp, 0x60, 0);
+        let mut class = |name: &str, sup: u32| {
+            let c = p.w.class(name, sup);
+            p.w.set(c + layout::OBJ_CLASS, class_class);
+            c
+        };
+        let player = class("Player", object);
+        let viewport = class("Viewport", player);
+        let viewport = class("WindowsViewport", viewport);
+        let connection = class("NetConnection", player);
+        p.w.prop(player, "Actor", objp, 0x60, 0);
         let (old, new) = (p.w.object("LevelInfo0", actor_class), p.w.object("LevelInfo1", actor_class));
-        let (a, b, controller) = (p.w.object("T0", t), p.w.object("T1", t), p.w.object("PC", actor_class));
-        let player = p.w.object("Viewport0", player_class);
+        let (a, b) = (p.w.object("T0", t), p.w.object("T1", t));
         p.w.set(a + 0x64, old);
         p.w.set(b + 0x64, new);
-        p.w.set(controller + 0x64, new);
-        let mut c = counter(&mut p);
+        Levels { p, old, new, a, b, viewport, connection }
+    }
+
+    impl Levels {
+        /// A controller in `level`, held by a new `Player` of `class`.
+        fn player(&mut self, name: &str, class: u32, level: u32) -> (u32, u32) {
+            let actor_class = self.p.w.actor_class;
+            let controller = self.p.w.object(&format!("{name}C"), actor_class);
+            self.p.w.set(controller + 0x64, level);
+            let player = self.p.w.object(name, class);
+            self.p.w.set(player + 0x60, controller);
+            (player, controller)
+        }
+    }
+
+    fn objs(c: &PawnCount) -> Vec<u32> {
+        c.pawns.iter().map(|p| p.obj).collect()
+    }
+
+    #[test]
+    fn only_the_pawns_of_the_players_level_count() {
+        let mut l = levels();
+        let (viewport, new) = (l.viewport, l.new);
+        let (player, controller) = l.player("Viewport0", viewport, new);
+        l.p.w.set(player + 0x60, 0);
+        let mut c = counter(&mut l.p);
         let now = Instant::now();
-        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 2, "no controller: the level is not known");
-        p.w.set(player + 0x60, controller);
-        let now = now + Duration::from_secs(10);
-        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 1);
-        assert_eq!(c.pawns[0].obj, b);
-        // The player goes to the other level: its pawns at once, not at the next scan.
-        p.w.set(controller + 0x64, old);
-        assert_eq!(c.counts(&mut p.w.m, now + Duration::from_secs(1)).terrorists().total(), 1);
-        assert_eq!(c.pawns[0].obj, a);
+        assert_eq!(c.counts(&mut l.p.w.m, now).terrorists().total(), 2, "no controller: the level is not known");
+        // The level becomes known: at once, not at the next scan.
+        l.p.w.set(player + 0x60, controller);
+        assert_eq!(c.counts(&mut l.p.w.m, now + Duration::from_secs(1)).terrorists().total(), 1);
+        assert_eq!(objs(&c), [l.b]);
+        // The player goes to the other level: its pawns at once too.
+        l.p.w.set(controller + 0x64, l.old);
+        assert_eq!(c.counts(&mut l.p.w.m, now + Duration::from_secs(2)).terrorists().total(), 1);
+        assert_eq!(objs(&c), [l.a]);
+        // No change, no scan.
+        let scans = c.reflect().scans.get();
+        c.counts(&mut l.p.w.m, now + Duration::from_secs(3));
+        assert_eq!(c.reflect().scans.get(), scans);
+    }
+
+    #[test]
+    fn a_network_connection_is_not_the_player_here() {
+        let mut l = levels();
+        let (viewport, connection, old, new) = (l.viewport, l.connection, l.old, l.new);
+        l.player("Viewport0", viewport, new);
+        // Made later, so later in the table: a client's controller, and a connection with none.
+        l.player("Connection0", connection, old);
+        l.p.w.object("Connection1", connection);
+        let mut c = counter(&mut l.p);
+        c.counts(&mut l.p.w.m, Instant::now());
+        assert_eq!(objs(&c), [l.b]);
+    }
+
+    #[test]
+    fn of_two_viewports_the_one_with_a_controller_counts() {
+        for empty_first in [true, false] {
+            let mut l = levels();
+            let (viewport, new) = (l.viewport, l.new);
+            if empty_first {
+                l.p.w.object("Viewport0", viewport);
+            }
+            l.player("Viewport1", viewport, new);
+            if !empty_first {
+                l.p.w.object("Viewport2", viewport);
+            }
+            let mut c = counter(&mut l.p);
+            c.counts(&mut l.p.w.m, Instant::now());
+            assert_eq!(objs(&c), [l.b], "empty first: {empty_first}");
+        }
+    }
+
+    #[test]
+    fn a_destroyed_controller_or_a_dead_level_names_no_level() {
+        let mut l = levels();
+        let (viewport, old, new) = (l.viewport, l.old, l.new);
+        let (_, controller) = l.player("Viewport0", viewport, old);
+        // `Destroy` has marked the controller (`bDeleteMe`): its level is not the running one.
+        l.p.w.set(controller + 0x58, 2);
+        let mut c = counter(&mut l.p);
+        let now = Instant::now();
+        assert_eq!(c.counts(&mut l.p.w.m, now).terrorists().total(), 2, "not known: all of them");
+        // A live controller whose level a collection has marked unreachable.
+        l.p.w.set(controller + 0x58, 0);
+        let flags = l.p.w.m.mem().read_u32(old + layout::OBJ_FLAGS).unwrap();
+        l.p.w.set(old + layout::OBJ_FLAGS, flags | layout::RF_UNREACHABLE);
+        assert_eq!(c.counts(&mut l.p.w.m, now + Duration::from_secs(10)).terrorists().total(), 2);
+        // Its memory reused: what stands where `Level` was is not an object.
+        l.p.w.set(controller + 0x64, 0x1234);
+        assert_eq!(c.counts(&mut l.p.w.m, now + Duration::from_secs(20)).terrorists().total(), 2);
+        l.p.w.set(controller + 0x64, new);
+        c.counts(&mut l.p.w.m, now + Duration::from_secs(21));
+        assert_eq!(objs(&c), [l.b]);
     }
 
     #[test]

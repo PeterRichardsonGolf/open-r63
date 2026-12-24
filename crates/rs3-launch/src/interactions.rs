@@ -28,14 +28,24 @@
 //! level and keeps it in `OpenMultiPlayerWidget.OS`. The page lives until the next mission
 //! starts, after the load's collections, so the old map outlives them all. The same hook empties
 //! that reference: the page checks it before each use, and the actor cannot work in a level that
-//! no longer runs. `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook then only
-//! counts the level changes, which the object census uses).
+//! no longer runs. Two facts of 1.60 decide which references go:
+//! - The engine announces a change while the old level still runs: `UGameEngine::LoadMap` and the
+//!   way back to the menus in `Browse` call `NotifyLevelChange` before they take the player out of
+//!   the old level and put the next one in. So the level the player is in at that moment is the one
+//!   to let go of, not one to spare.
+//! - `Entry`, the menus' level, is never unloaded. A page built there (the menus of the game's
+//!   start) keeps its actor: it holds no mission's map.
+//!
+//! `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook then only counts the level
+//! changes, which the object census uses).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use x86_jit::{ExecError, HostRet, Machine};
 
-use crate::devenv::guest_reflect::{PropKind, Reflect};
+use crate::devenv::guest_reflect::{PropKind, Reflect, layout};
+use crate::staticbatch;
 
 const GAME_ENGINE_NOTIFY: &str = "?NotifyLevelChange@UGameEngine@@UAEXXZ";
 const INTERACTION_NOTIFY: &str = "?eventNotifyLevelChange@UInteraction@@QAEXXZ";
@@ -43,9 +53,15 @@ const INTERACTION_NOTIFY: &str = "?eventNotifyLevelChange@UInteraction@@QAEXXZ";
 /// Menu pages that keep an actor of the level they were built in, and the property it is in:
 /// (class, property), subclasses included.
 const PAGE_ACTORS: [(&str, &str); 1] = [("OpenMultiPlayerWidget", "OS")];
+/// The menus' level (its package): it stays loaded for the whole run.
+const ENTRY: &str = "Entry";
 
 static LEVEL_CHANGES: AtomicU64 = AtomicU64::new(0);
 static DELIVERED: AtomicU64 = AtomicU64::new(0);
+/// The garbage collections run by the last level change.
+static COLLECTIONS_AT_CHANGE: AtomicU64 = AtomicU64::new(0);
+/// What the hook's own look at the object table cost at the last level change, microseconds.
+static SCAN_US: AtomicU64 = AtomicU64::new(0);
 /// `Class Name` of each interaction the last level change was delivered to, for the crash bundle.
 static LAST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -57,6 +73,17 @@ pub fn last_delivery() -> Vec<String> {
 /// (level changes seen, `NotifyLevelChange` calls made on interactions) since start.
 pub fn stats() -> (u64, u64) {
     (LEVEL_CHANGES.load(Ordering::Relaxed), DELIVERED.load(Ordering::Relaxed))
+}
+
+/// The garbage collections run (`staticbatch::collections`) when the last level change was
+/// announced: a load's own collections all come after that.
+pub fn collections_at_change() -> u64 {
+    COLLECTIONS_AT_CHANGE.load(Ordering::Relaxed)
+}
+
+/// What finding the interactions and menu pages cost at the last level change, ms.
+pub fn scan_ms() -> f64 {
+    SCAN_US.load(Ordering::Relaxed) as f64 / 1000.0
 }
 
 struct Hook {
@@ -108,23 +135,64 @@ fn on_level_change(m: &mut Machine) -> Result<HostRet, ExecError> {
         let h = m.ext::<Hook>().expect("installed with the hook");
         (h.original, h.notify, h.deliver)
     };
-    m.call_this(original, this, &[])?;
-    LEVEL_CHANGES.fetch_add(1, Ordering::Relaxed);
-    if on && let Err(e) = deliver(m, notify) {
-        eprintln!("[interactions] NotifyLevelChange: {e:?}");
+    // One look at the object table, before the engine's own call: an actor that call makes for a
+    // page is not one of an earlier level.
+    let mut told = None;
+    if on && let Ok(r) = Reflect::probe(m) {
+        let started = Instant::now();
+        let found = Found::look(m, &r);
+        SCAN_US.store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if let Err(e) = drop_page_actors(m, &r, &found.pages) {
+            eprintln!("[interactions] menu pages: {e:?}");
+        }
+        told = Some((r, found.interactions));
     }
-    if on && let Err(e) = Reflect::probe(m).map_or(Ok(0), |r| drop_page_actors(m, &r)) {
-        eprintln!("[interactions] menu pages: {e:?}");
+    m.call_this(original, this, &[])?;
+    COLLECTIONS_AT_CHANGE.store(staticbatch::collections(m), Ordering::Relaxed);
+    LEVEL_CHANGES.fetch_add(1, Ordering::Relaxed);
+    if let Some((r, interactions)) = told
+        && let Err(e) = deliver(m, &r, notify, &interactions)
+    {
+        eprintln!("[interactions] NotifyLevelChange: {e:?}");
     }
     Ok(HostRet::Ret)
 }
 
-/// Empties [`PAGE_ACTORS`] in every live page. Returns how many held something.
-fn drop_page_actors(m: &mut Machine, r: &Reflect) -> Result<u32, ExecError> {
+/// What a level change concerns, from one pass over the object table.
+#[derive(Debug, Default)]
+struct Found {
+    /// The interactions that are not consoles: (object, class).
+    interactions: Vec<(u32, u32)>,
+    /// The pages of [`PAGE_ACTORS`]: (which, object, class).
+    pages: Vec<(usize, u32, u32)>,
+}
+
+impl Found {
+    fn look(m: &mut Machine, r: &Reflect) -> Found {
+        let names: Vec<&str> = ["Interaction", "Console"].into_iter().chain(PAGE_ACTORS.map(|(c, _)| c)).collect();
+        let mut f = Found::default();
+        let mut consoles = Vec::new();
+        for (k, obj, class) in r.objects_of_classes(m, &names) {
+            match k {
+                0 => f.interactions.push((obj, class)),
+                1 => consoles.push(obj),
+                _ => f.pages.push((k - 2, obj, class)),
+            }
+        }
+        f.interactions.retain(|(o, _)| !consoles.contains(o));
+        f
+    }
+}
+
+/// Empties [`PAGE_ACTORS`] in these pages, but for an actor of the menus' own level. Returns how
+/// many it emptied.
+fn drop_page_actors(m: &mut Machine, r: &Reflect, pages: &[(usize, u32, u32)]) -> Result<u32, ExecError> {
     let mut dropped = 0;
-    for (k, obj, class) in r.objects_of_classes(m, &PAGE_ACTORS.map(|(c, _)| c)) {
+    for &(k, obj, class) in pages {
         let Some(p) = r.find_property(m, class, PAGE_ACTORS[k].1).filter(|p| p.kind == PropKind::Object) else { continue };
-        if r.read_ref(m, obj, &p).is_some() {
+        if let Some(actor) = r.read_ref(m, obj, &p)
+            && !in_entry(m, r, actor)
+        {
             m.mem_mut().write_u32(obj + p.offset, 0)?;
             dropped += 1;
         }
@@ -132,16 +200,29 @@ fn drop_page_actors(m: &mut Machine, r: &Reflect) -> Result<u32, ExecError> {
     Ok(dropped)
 }
 
-/// `NotifyLevelChange` on each live interaction that is not a console.
-fn deliver(m: &mut Machine, notify: u32) -> Result<(), ExecError> {
-    let Ok(r) = Reflect::probe(m) else { return Ok(()) };
-    let mut all = Vec::new();
-    let mut consoles = Vec::new();
-    for (k, obj, _) in r.objects_of_classes(m, &["Interaction", "Console"]) {
-        if k == 0 { all.push(obj) } else { consoles.push(obj) }
+/// Whether `obj` belongs to the menus' level: the outermost object around it is that map's package
+/// (an actor's `Outer` is the package itself, not the `Level`).
+fn in_entry(m: &mut Machine, r: &Reflect, obj: u32) -> bool {
+    let mut at = obj;
+    // Three deep at most in the game; the bound is for a chain that is not one.
+    for _ in 0..8 {
+        match m.mem().read_u32(at.wrapping_add(layout::OBJ_OUTER)) {
+            Ok(0) => return at != obj && r.object_name(m, at).is_some_and(|n| n.eq_ignore_ascii_case(ENTRY)),
+            Ok(outer) => at = outer,
+            Err(_) => return false,
+        }
     }
+    false
+}
+
+/// `NotifyLevelChange` on each of these interactions that is still alive: the engine's own call or
+/// another one's handler may have ended it.
+fn deliver(m: &mut Machine, r: &Reflect, notify: u32, interactions: &[(u32, u32)]) -> Result<(), ExecError> {
     let mut names = Vec::new();
-    for obj in all.into_iter().filter(|o| !consoles.contains(o)) {
+    for &(obj, class) in interactions {
+        if !r.is_alive(m, obj, class) {
+            continue;
+        }
         let class = r.class_name(m, obj).unwrap_or_default();
         let name = r.object_name(m, obj).unwrap_or_default();
         names.push(format!("{class} {name}"));
@@ -159,26 +240,105 @@ mod tests {
     use super::*;
     use crate::devenv::guest_reflect::{layout, world};
 
-    #[test]
-    fn a_menu_page_lets_go_of_the_old_levels_actor() {
+    /// A world with the server list page's class, a subclass of it and two maps' packages.
+    struct Pages {
+        w: world::World,
+        page: u32,
+        sub: u32,
+        entry: u32,
+        mission: u32,
+    }
+
+    fn pages() -> Pages {
         let mut w = world::World::new();
         let class_class = w.m.mem().read_u32(w.actor_class + layout::OBJ_CLASS).unwrap();
-        let (object, objp, actor) = (w.base, w.obj_prop, w.actor);
+        let (object, objp) = (w.base, w.obj_prop);
         let page = w.class("OpenMultiPlayerWidget", object);
         w.set(page + layout::OBJ_CLASS, class_class);
         w.prop(page, "OS", objp, 0x60, 0);
         w.prop(page, "Other", objp, 0x64, 0);
         let sub = w.class("SomePacksPage", page);
         w.set(sub + layout::OBJ_CLASS, class_class);
+        let (entry, mission) = (w.object("Entry", object), w.object("Penthouse", object));
+        Pages { w, page, sub, entry, mission }
+    }
+
+    /// An actor of the map whose package is `package`.
+    fn actor_in(w: &mut world::World, name: &str, package: u32) -> u32 {
+        let class = w.actor_class;
+        let a = w.object(name, class);
+        w.set(a + layout::OBJ_OUTER, package);
+        a
+    }
+
+    fn change(w: &mut world::World) -> u32 {
+        let r = Reflect::probe_at(&mut w.m, world::OBJECTS, w.get_entry).unwrap();
+        let found = Found::look(&mut w.m, &r);
+        assert_eq!(r.scans.get(), 1, "one pass over the table");
+        drop_page_actors(&mut w.m, &r, &found.pages).unwrap()
+    }
+
+    #[test]
+    fn a_menu_page_lets_go_of_the_old_levels_actor() {
+        let Pages { mut w, page, sub, mission, .. } = pages();
+        let actor = actor_in(&mut w, "OpenServerList1", mission);
         let (a, b) = (w.object("Page0", sub), w.object("Page1", page));
         w.set(a + 0x60, actor);
         w.set(a + 0x64, actor);
-        let r = Reflect::probe_at(&mut w.m, world::OBJECTS, w.get_entry).unwrap();
-        assert_eq!(drop_page_actors(&mut w.m, &r).unwrap(), 1, "the other page held nothing");
+        assert_eq!(change(&mut w), 1, "the other page held nothing");
         assert_eq!(w.m.mem().read_u32(a + 0x60).unwrap(), 0);
         assert_eq!(w.m.mem().read_u32(b + 0x60).unwrap(), 0);
         assert_eq!(w.m.mem().read_u32(a + 0x64).unwrap(), actor, "nothing else is touched");
-        assert_eq!(drop_page_actors(&mut w.m, &r).unwrap(), 0);
+        assert_eq!(change(&mut w), 0);
+    }
+
+    #[test]
+    fn a_page_built_in_the_menus_level_keeps_its_actor() {
+        // The game's start: the page is built in `Entry`, then the player joins a server and
+        // comes back. `Entry` never goes, so its actor holds no map.
+        let Pages { mut w, page, entry, mission, .. } = pages();
+        let (kept, gone) = (actor_in(&mut w, "OpenServerList0", entry), actor_in(&mut w, "OpenServerList1", mission));
+        let (a, b) = (w.object("Page0", page), w.object("Page1", page));
+        w.set(a + 0x60, kept);
+        w.set(b + 0x60, gone);
+        for _ in 0..2 {
+            change(&mut w);
+            assert_eq!(w.m.mem().read_u32(a + 0x60).unwrap(), kept);
+            assert_eq!(w.m.mem().read_u32(b + 0x60).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn a_page_actor_inside_the_menus_level_object_counts_as_the_menus_too() {
+        let Pages { mut w, page, entry, .. } = pages();
+        let level = actor_in(&mut w, "MyLevel", entry);
+        let kept = actor_in(&mut w, "OpenServerList0", level);
+        let a = w.object("Page0", page);
+        w.set(a + 0x60, kept);
+        assert_eq!(change(&mut w), 0);
+        // An actor with no package at all, or a reference to nothing readable, is let go of.
+        w.set(kept + layout::OBJ_OUTER, 0);
+        assert_eq!(change(&mut w), 1);
+        w.set(a + 0x60, 0xdead_0000);
+        assert_eq!(change(&mut w), 1);
+    }
+
+    #[test]
+    fn one_look_finds_the_interactions_without_the_consoles() {
+        let Pages { mut w, page, .. } = pages();
+        let class_class = w.m.mem().read_u32(w.actor_class + layout::OBJ_CLASS).unwrap();
+        let object = w.base;
+        let interaction = w.class("Interaction", object);
+        let console = w.class("Console", interaction);
+        for c in [interaction, console] {
+            w.set(c + layout::OBJ_CLASS, class_class);
+        }
+        let (i, p) = (w.object("Hud0", interaction), w.object("Page0", page));
+        w.object("Console0", console);
+        let r = Reflect::probe_at(&mut w.m, world::OBJECTS, w.get_entry).unwrap();
+        let f = Found::look(&mut w.m, &r);
+        assert_eq!(f.interactions, [(i, interaction)]);
+        assert_eq!(f.pages, [(0, p, page)]);
     }
 
     #[test]
