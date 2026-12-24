@@ -11,6 +11,9 @@
 //! address, then return addresses, innermost first). The chain is complete only in a build with
 //! `-C force-frame-pointers=yes`; it stops at the first frame without one.
 //!
+//! On Windows a helper thread looks at the game's thread instead, whenever that one has used the CPU since
+//! the last look. There it gives `samples.txt` only, no call stacks.
+//!
 //! When the launcher hands over the guest CPU ([`set_guest`]) the same samples also walk the
 //! guest's own EBP chain (`guest-stacks.txt`: count, guest eip, then guest return addresses,
 //! innermost first). Nothing walks a guest stack unless sampling is on and the guest is set.
@@ -192,7 +195,8 @@ pub mod script {
     }
 }
 
-/// Runs `f` with this thread's `SIGPROF` blocked (the sampler's handler then waits).
+/// Runs `f` while the sampler counts nothing: on Linux with this thread's `SIGPROF` blocked (the handler
+/// then waits), on Windows with the helper thread locked out.
 fn without_sigprof<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(target_os = "linux")]
     {
@@ -208,7 +212,12 @@ fn without_sigprof<R>(f: impl FnOnce() -> R) -> R {
             r
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _one = imp::TALLY.lock().unwrap_or_else(|p| p.into_inner());
+        f()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     f()
 }
 
@@ -493,7 +502,96 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod imp {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Sender, TryRecvError, channel};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use x86_jit::native::{ThreadHandle, read_registers};
+
+    const CAP: usize = 1 << 20;
+    /// Fewer cycles than this between two looks (3% of a millisecond) and the thread was waiting.
+    const BUSY: u64 = 100_000;
+
+    /// Held while the script samples are counted or taken. The helper never holds it, nor waits for it,
+    /// while the game's thread is suspended.
+    pub(super) static TALLY: Mutex<()> = Mutex::new(());
+    /// Dropping the sender ends the helper, which then gives its samples.
+    type Helper = (Sender<()>, JoinHandle<Vec<(usize, usize)>>);
+    static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
+
+    fn helper() -> std::sync::MutexGuard<'static, Option<Helper>> {
+        HELPER.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn start(interval_us: u64) -> bool {
+        let mut slot = helper();
+        if slot.is_some() {
+            return false;
+        }
+        let Ok(thread) = ThreadHandle::current() else { return false };
+        let (alive, ended) = channel();
+        let interval = Duration::from_micros(interval_us);
+        let run = move || {
+            let (mut samples, mut before) = (Vec::new(), thread.cycles().unwrap_or(0));
+            while ended.try_recv() != Err(TryRecvError::Disconnected) {
+                // More exact than a wait with a time limit.
+                std::thread::sleep(interval);
+                let now = thread.cycles().unwrap_or(before);
+                if now.saturating_sub(before) < BUSY {
+                    before = now;
+                    continue;
+                }
+                before = now;
+                let Some(r) = read_registers(&thread) else { continue };
+                {
+                    let _one = TALLY.lock().unwrap_or_else(|p| p.into_inner());
+                    super::script::record();
+                }
+                if samples.len() < CAP {
+                    // A guest's stack holds words of 32 bits.
+                    let word = r.at_rsp.unwrap_or(0) as usize;
+                    samples.push((r.rip as usize, if r.in_guest_code() { word & 0xFFFF_FFFF } else { word }));
+                }
+            }
+            samples
+        };
+        match std::thread::Builder::new().name("sampler".into()).spawn(run) {
+            Ok(h) => *slot = Some((alive, h)),
+            Err(_) => return false,
+        }
+        true
+    }
+
+    pub fn active() -> bool {
+        helper().is_some()
+    }
+
+    pub fn stop() -> Vec<(usize, usize, u64)> {
+        let Some((alive, h)) = helper().take() else { return Vec::new() };
+        drop(alive);
+        let mut counts = std::collections::HashMap::<(usize, usize), u64>::new();
+        for s in h.join().unwrap_or_default() {
+            *counts.entry(s).or_default() += 1;
+        }
+        let mut v: Vec<_> = counts.into_iter().map(|((p, r), n)| (p, r, n)).collect();
+        v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+        v
+    }
+
+    pub fn stacks() -> Vec<(usize, Vec<usize>, u64)> {
+        Vec::new()
+    }
+    pub fn guest_stacks() -> Vec<(u32, Vec<u32>, u64)> {
+        Vec::new()
+    }
+    pub fn set_guest(_: usize, _: usize, _: usize, _: usize) {}
+    pub fn clear_guest() {}
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
     pub fn start(_: u64) -> bool {
         false
@@ -716,7 +814,7 @@ mod guest_walk_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use std::sync::{Mutex, MutexGuard};
 
@@ -743,7 +841,15 @@ mod tests {
         assert!(super::format(&s).lines().count() == s.len());
     }
 
+    /// The calling thread is busy all the time here, so the clock is close enough.
+    #[cfg(windows)]
+    fn thread_cpu() -> std::time::Duration {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+
     /// CPU time the calling thread has used.
+    #[cfg(target_os = "linux")]
     fn thread_cpu() -> std::time::Duration {
         // SAFETY: an all-zero timespec is a valid value, and clock_gettime only writes it.
         let t = unsafe {

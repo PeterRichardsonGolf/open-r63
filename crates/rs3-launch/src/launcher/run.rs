@@ -89,12 +89,16 @@ impl LastRun {
 
     /// Takes over how the game ended.
     pub fn record(&mut self, out: &PlayOutcome) {
+        self.ran_by(out.exec, out.exec_reason.as_deref());
         self.ok = out.exit.is_ok();
         self.restart = out.restart;
         self.reached_menu = out.reached_menu;
         self.report = out.crash.clone();
-        self.exec = Some(out.exec.to_owned());
-        self.exec_reason = out.exec_reason.clone();
+    }
+
+    fn ran_by(&mut self, exec: &str, reason: Option<&str>) {
+        self.exec = Some(exec.to_owned());
+        self.exec_reason = reason.map(str::to_owned);
     }
 
     /// Where it lives in the data folder.
@@ -425,6 +429,12 @@ mod tests {
         let old = r#"{"run":"a","profile":null,"ok":true,"restart":false,"reached_menu":true,"report":null,"error":null}"#;
         let last: LastRun = serde_json::from_str(old).unwrap();
         assert!(last.ok && last.exec.is_none() && last.exec_reason.is_none());
+        let d = tempfile::tempdir().unwrap();
+        let mut now = LastRun::begin(None);
+        now.ran_by("jit", Some("no room"));
+        now.write(d.path()).unwrap();
+        let back: LastRun = serde_json::from_slice(&std::fs::read(LastRun::path(d.path())).unwrap()).unwrap();
+        assert_eq!((back.exec.as_deref(), back.exec_reason.as_deref()), (Some("jit"), Some("no room")));
     }
 
     #[test]

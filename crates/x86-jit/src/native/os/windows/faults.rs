@@ -162,7 +162,7 @@ unsafe extern "system" fn handler(e: *mut EXCEPTION_POINTERS) -> i32 {
         resume_at(c, x, eip.wrapping_add(2));
         return EXCEPTION_CONTINUE_EXECUTION;
     }
-    leave(r, c, x, eip);
+    leave(kind(r), c, x, eip);
     EXCEPTION_CONTINUE_EXECUTION
 }
 
@@ -182,8 +182,18 @@ fn resume_at(c: &mut CONTEXT, x: &Ctx, eip: u32) {
     to_stub(c, &BACK_TO_32, u64::from(FRAME));
 }
 
-/// Records the guest's state and its fault, and takes the thread to the landing.
-fn leave(r: &EXCEPTION_RECORD, c: &mut CONTEXT, x: &mut Ctx, eip: u32) {
+/// Turns the context of a thread that stands still in guest code into one that ends the call: not a fault
+/// of the guest, the watchdog stops it. Bound by the rules of `suspend.rs`.
+pub(super) fn stop(c: &mut CONTEXT) {
+    // SAFETY: as in `handler`; the thread that uses the block stands still.
+    let x = unsafe { &mut *(CTX_PAGE as usize as *mut Ctx) };
+    let k = Kind { sig: fault::WATCHDOG, trap: 0, err: 0, addr: 0 };
+    let eip = c.Rip as u32;
+    leave(k, c, x, eip);
+}
+
+/// Records the guest's state and what stopped it, and takes the thread to the landing.
+fn leave(k: Kind, c: &mut CONTEXT, x: &mut Ctx, eip: u32) {
     x.gpr = [
         c.Rax as u32,
         c.Rcx as u32,
@@ -196,7 +206,6 @@ fn leave(r: &EXCEPTION_RECORD, c: &mut CONTEXT, x: &mut Ctx, eip: u32) {
     ];
     x.eflags = c.EFlags;
     x.eip = eip;
-    let k = kind(r);
     x.fault_sig = k.sig as u32;
     x.fault_trap = k.trap;
     x.fault_err = k.err;

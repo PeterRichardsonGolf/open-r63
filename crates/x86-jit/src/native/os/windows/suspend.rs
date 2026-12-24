@@ -1,0 +1,186 @@
+//! The only place that suspends a thread: to read where the game's thread is (the sampler), and to take
+//! a runaway guest out of its code (the watchdog).
+//!
+//! **While the thread is suspended it may hold any lock of the process, the heap's too.** Until it is
+//! resumed nothing here may allocate, lock, print or panic: only the system calls below, on buffers made
+//! before.
+//!
+//! **A 32-bit context is never written back.** Windows resumes a thread in 64-bit code only, so a guest
+//! that is only looked at is resumed as it is, and one that is stopped goes on in the 64-bit landing.
+
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, FILETIME, HANDLE};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_EXCEPTION_ACTIVE_AMD64,
+    CONTEXT_EXCEPTION_REPORTING_AMD64, CONTEXT_EXCEPTION_REQUEST_AMD64,
+    CONTEXT_FLOATING_POINT_AMD64, CONTEXT_INTEGER_AMD64, CONTEXT_SERVICE_ACTIVE_AMD64,
+    GetThreadContext, ReadProcessMemory, SetThreadContext,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, GetThreadTimes, ResumeThread, SuspendThread,
+    THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
+};
+use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+
+use super::faults;
+use crate::native::run::STUB_PAGE;
+use crate::native::stubs::USER32_CS;
+
+/// A thread of this process, for another one to look at.
+#[derive(Debug)]
+pub struct ThreadHandle(usize);
+
+impl ThreadHandle {
+    /// The calling thread.
+    pub fn current() -> std::io::Result<Self> {
+        let mut own: HANDLE = std::ptr::null_mut();
+        let rights = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION;
+        // SAFETY: turns the pseudo handles of this process and thread into a real one.
+        let ok = unsafe {
+            DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &raw mut own, rights, 0, 0)
+        };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(Self(own as usize)) }
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0 as HANDLE
+    }
+
+    /// The CPU time the thread has used, in steps of up to 16 ms.
+    pub(super) fn cpu_time(&self) -> Option<Duration> {
+        let mut t = [FILETIME::default(); 4];
+        let [made, ended, kernel, user] = &mut t;
+        // SAFETY: the handle is ours and may be asked; the four places are ours.
+        if unsafe { GetThreadTimes(self.raw(), made, ended, kernel, user) } == 0 {
+            return None;
+        }
+        let ticks = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
+        Some(Duration::from_nanos((ticks(t[2]) + ticks(t[3])).saturating_mul(100)))
+    }
+
+    /// The CPU cycles the thread has used.
+    pub fn cycles(&self) -> Option<u64> {
+        let mut n = 0;
+        // SAFETY: as for `cpu_time`.
+        (unsafe { QueryThreadCycleTime(self.raw(), &raw mut n) } != 0).then_some(n)
+    }
+}
+
+impl Drop for ThreadHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and nobody else has it.
+        unsafe { CloseHandle(self.raw()) };
+    }
+}
+
+/// Where a thread was. In 32-bit guest code (`cs` 0x23) the guest's registers are the lower halves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Regs {
+    pub cs: u16,
+    pub rip: u64,
+    /// EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
+    pub gpr: [u32; 8],
+    pub eflags: u32,
+    pub rsp: u64,
+    pub rbp: u64,
+    /// What the stack pointer points at: the caller, in a function that has pushed nothing.
+    pub at_rsp: Option<u64>,
+}
+
+impl Regs {
+    pub fn in_guest_code(&self) -> bool {
+        u32::from(self.cs) == USER32_CS
+    }
+}
+
+/// Windows wants it aligned so.
+#[repr(C, align(16))]
+struct Context(CONTEXT);
+
+impl Context {
+    fn new() -> Self {
+        // SAFETY: plain numbers.
+        let mut c: CONTEXT = unsafe { std::mem::zeroed() };
+        c.ContextFlags = CONTEXT_CONTROL_AMD64
+            | CONTEXT_INTEGER_AMD64
+            | CONTEXT_FLOATING_POINT_AMD64
+            | CONTEXT_EXCEPTION_REQUEST_AMD64;
+        Self(c)
+    }
+
+    /// Whether the thread was in its own code, and not on the way into or out of the system. A context
+    /// set there may be lost, or meet an exception that is just being delivered.
+    fn settled(&self) -> bool {
+        let f = self.0.ContextFlags;
+        f & CONTEXT_EXCEPTION_REPORTING_AMD64 != 0
+            && f & (CONTEXT_EXCEPTION_ACTIVE_AMD64 | CONTEXT_SERVICE_ACTIVE_AMD64) == 0
+    }
+}
+
+/// Runs `f` with the thread suspended and its context read into `c`; `None` when the system refuses.
+/// `f` is bound by the rules at the top of this file.
+fn suspended<R>(thread: &ThreadHandle, c: &mut Context, f: impl FnOnce(&mut Context) -> R) -> Option<R> {
+    // SAFETY: the handle has these rights, and the thread is another one than this (its owner makes the
+    // handle, a helper uses it). It is resumed on every path: `f` does not panic. Reading the context waits
+    // until the thread really stands still.
+    unsafe {
+        if SuspendThread(thread.raw()) == u32::MAX {
+            return None;
+        }
+        let r = (GetThreadContext(thread.raw(), &raw mut c.0) != 0).then(|| f(c));
+        ResumeThread(thread.raw());
+        r
+    }
+}
+
+/// Where the thread is. Nothing of it is changed.
+pub fn read(thread: &ThreadHandle) -> Option<Regs> {
+    let mut c = Context::new();
+    let (mut word, mut got) = (0u64, 0usize);
+    // The word at RSP is read by the system, which says no where a plain read would fault.
+    let ok = suspended(thread, &mut c, |c| {
+        // SAFETY: reads 8 bytes of this process into `word`.
+        unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                c.0.Rsp as usize as *const _,
+                (&raw mut word).cast(),
+                size_of::<u64>(),
+                &raw mut got,
+            )
+        }
+    })?;
+    let c = &c.0;
+    Some(Regs {
+        cs: c.SegCs,
+        rip: c.Rip,
+        gpr: [c.Rax, c.Rcx, c.Rdx, c.Rbx, c.Rsp, c.Rbp, c.Rsi, c.Rdi].map(|r| r as u32),
+        eflags: c.EFlags,
+        rsp: c.Rsp,
+        rbp: c.Rbp,
+        at_rsp: (ok != 0 && got == size_of::<u64>()).then_some(word),
+    })
+}
+
+/// While the thread stands still: when `still` says yes, takes it out of the guest's code to the landing, as
+/// a fault does. False when it was not in guest code (or in the stubs, where either stack may be loaded).
+/// `still` is bound by the rules at the top of this file.
+pub(super) fn redirect_to_landing(thread: &ThreadHandle, still: impl FnOnce() -> bool) -> bool {
+    let mut c = Context::new();
+    suspended(thread, &mut c, |c| {
+        if !still()
+            || !c.settled()
+            || u32::from(c.0.SegCs) != USER32_CS
+            || (u64::from(STUB_PAGE)..1 << 32).contains(&c.0.Rip)
+        {
+            return false;
+        }
+        // The context block belongs to the thread that runs the guest, and that one stands still outside the
+        // stubs. If the context cannot be set, what was written there means nothing.
+        faults::stop(&mut c.0);
+        c.0.ContextFlags = CONTEXT_CONTROL_AMD64 | CONTEXT_FLOATING_POINT_AMD64;
+        // SAFETY: a 64-bit context: the landing on the host's stack.
+        unsafe { SetThreadContext(thread.raw(), &raw const c.0) != 0 }
+    }) == Some(true)
+}

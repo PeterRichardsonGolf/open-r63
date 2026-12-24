@@ -1,18 +1,21 @@
 //! Windows on x86-64: one vectored exception handler, and the FS base set by hand.
 //!
-//! Still missing, and refused with an error when asked for: the hang watchdog and the virtual
-//! time stamp counter.
+//! Still missing, and refused with an error when asked for: the virtual time stamp counter.
 
 mod cpuid;
 mod faults;
 mod probe;
+mod suspend;
 mod thread_block;
+mod watchdog;
 
 pub(crate) use cpuid::{setup as cpuid_setup, teardown as cpuid_teardown, thread as cpuid_thread};
 pub use faults::fs_repairs;
 pub(crate) use faults::install as install_faults;
 pub(crate) use probe::{check_available, probe, self_test};
+pub use suspend::{Regs, ThreadHandle, read as read_registers};
 pub(crate) use thread_block::ThreadBlocks;
+pub(crate) use watchdog::{Watchdog, fired as watchdog_fired};
 
 use crate::ExecError;
 use crate::native::NativeUnavailable;
@@ -46,25 +49,3 @@ pub(crate) fn tsc_setup(virtual_tsc: bool) -> Result<(), ExecError> {
 pub(crate) fn tsc_thread(_virtual_tsc: bool) {}
 
 pub(crate) fn tsc_teardown(_virtual_tsc: bool) {}
-
-/// The hang watchdog, of which there is none yet: [`Watchdog::new`] always fails.
-#[derive(Debug)]
-pub(crate) struct Watchdog {
-    pub(crate) limit: std::time::Duration,
-}
-
-impl Watchdog {
-    pub(crate) fn new(_limit: std::time::Duration) -> Result<Self, ExecError> {
-        Err(ExecError::Host(
-            "native: no hang watchdog on Windows yet".into(),
-        ))
-    }
-
-    pub(crate) fn arm(&self) {}
-
-    pub(crate) fn disarm(&self) {}
-}
-
-pub(crate) fn watchdog_fired() -> bool {
-    false
-}

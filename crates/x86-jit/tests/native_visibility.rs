@@ -3,7 +3,6 @@
 #![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use guest_mem::{GuestMemory, Prot};
@@ -26,8 +25,6 @@ fn machine(code: impl FnOnce(&mut CodeAssembler)) -> Machine {
     Machine::new_native(mem).unwrap()
 }
 
-/// Linux only, as every test of the watchdog here: Windows has none yet.
-#[cfg(target_os = "linux")]
 #[test]
 fn watchdog_stops_a_spinning_guest() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -43,7 +40,7 @@ fn watchdog_stops_a_spinning_guest() {
     assert!(err.contains("native watchdog"), "{err}");
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     let ctx = m.native_last_context().expect("the context where it stopped");
-    assert_eq!(ctx.signal, libc::SIGXCPU);
+    assert_eq!(ctx.signal, fault::WATCHDOG);
     assert!((CODE..CODE + 0x20).contains(&ctx.eip), "{:#x}", ctx.eip);
     // The machine still works, and a call within the limit is not stopped.
     m.set_native_watchdog(Some(Duration::from_secs(5))).unwrap();
@@ -169,11 +166,9 @@ fn perf_map_lists_module_exports() {
     );
 }
 
-#[cfg(target_os = "linux")]
 const KICKS: u32 = DATA + 0x200;
 
 /// A host fn that spins 80 ms of CPU, then restarts the watchdog (a frame boundary).
-#[cfg(target_os = "linux")]
 fn frame(m: &mut Machine) -> Result<x86_jit::HostRet, x86_jit::ExecError> {
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(80) {
@@ -185,7 +180,6 @@ fn frame(m: &mut Machine) -> Result<x86_jit::HostRet, x86_jit::ExecError> {
     Ok(x86_jit::HostRet::Ret)
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_kick_each_frame_keeps_a_long_call_alive() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -207,4 +201,43 @@ fn a_kick_each_frame_keeps_a_long_call_alive() {
     m.set_native_watchdog(Some(Duration::from_millis(200))).unwrap();
     m.call(CODE, &[]).unwrap();
     assert_eq!(m.mem().read_u32(KICKS).unwrap(), 10);
+}
+
+/// A guest that never ends: in its own code, with a look at its thread block, and through the host.
+#[test]
+fn a_spinning_guest_is_stopped_twice_in_a_row() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = machine(|_| {});
+    let host = m.register_host("test.dll", "nothing", |_| Ok(x86_jit::HostRet::Ret));
+    let spin = |f: &dyn Fn(&mut CodeAssembler)| {
+        let mut a = CodeAssembler::new(32).unwrap();
+        let mut top = a.create_label();
+        a.set_label(&mut top).unwrap();
+        f(&mut a);
+        a.jmp(top).unwrap();
+        a.assemble(u64::from(CODE)).unwrap()
+    };
+    let loops = [
+        spin(&|a| a.nop().unwrap()),
+        spin(&|a| a.mov(eax, dword_ptr(0x18).fs()).unwrap()),
+        spin(&|a| {
+            a.mov(eax, host).unwrap();
+            a.call(eax).unwrap();
+        }),
+    ];
+    m.set_native_watchdog(Some(Duration::from_millis(100))).unwrap();
+    for code in &loops {
+        m.mem_mut().write_bytes(CODE, code).unwrap();
+        for _ in 0..2 {
+            let t = Instant::now();
+            let err = m.call(CODE, &[]).unwrap_err().to_string();
+            assert!(err.contains("native watchdog"), "{err}");
+            assert!((Duration::from_millis(80)..Duration::from_secs(5)).contains(&t.elapsed()), "{:?}", t.elapsed());
+        }
+    }
+    // What was stopped leaves nothing behind.
+    m.mem_mut().write_bytes(CODE, &[0xB8, 7, 0, 0, 0, 0xC3]).unwrap();
+    for _ in 0..100 {
+        assert_eq!(m.call(CODE, &[]), Ok(7));
+    }
 }

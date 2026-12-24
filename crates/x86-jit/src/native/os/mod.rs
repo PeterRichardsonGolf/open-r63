@@ -21,6 +21,6 @@ pub(crate) use system::{
     tsc_thread, watchdog_fired,
 };
 #[cfg(windows)]
-pub use windows::fs_repairs;
+pub use windows::{Regs, ThreadHandle, fs_repairs, read_registers};
 #[cfg(windows)]
 pub(crate) use windows::self_test;

@@ -384,15 +384,15 @@ recordings use.
 `RS3_EXEC=native` runs the game's code directly on the processor, `jit` through the translator, and `auto` natively where
 the machine allows it. Unset, `exec` in `settings.toml` decides: `safe` is `jit`, `auto` is `auto` on Linux and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
 the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
-`exec.backend` says what runs, and `last-run.json` keeps both (`exec`, `exec_reason`). `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
+`exec.backend` says what runs, and `last-run.json` keeps both for a run with a window (`exec`, `exec_reason`). `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
 
 On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
 takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
-the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run with `exec = safe` clears it).
+the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it).
 `RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
 
-On Windows native mode is still being built: there is no hang watchdog, and a run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:
+On Windows native mode is still being built: a run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:
 
 1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
 2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what

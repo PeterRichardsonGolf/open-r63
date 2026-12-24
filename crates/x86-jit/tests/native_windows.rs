@@ -423,11 +423,6 @@ fn only_a_patched_cpuid_is_answered() {
 #[test]
 fn the_missing_parts_are_refused() {
     let _g = lock();
-    let mut m = machine();
-    let watchdog = m.set_native_watchdog(Some(Duration::from_secs(1)));
-    assert!(watchdog.unwrap_err().to_string().contains("watchdog"));
-    assert_eq!(m.set_native_watchdog(None), Ok(()));
-    drop(m);
     let opts = x86_jit::native::NativeOptions {
         virtual_tsc: true,
         ..Default::default()
@@ -436,4 +431,65 @@ fn the_missing_parts_are_refused() {
         .err()
         .expect("no virtual counter yet");
     assert!(e.to_string().contains("time stamp"), "{e}");
+}
+
+/// Another thread reads the registers about a thousand times a second for five seconds: the guest's sum
+/// comes out as without it, and every look finds the thread.
+#[test]
+fn reading_registers_a_thousand_times_a_second_changes_nothing() {
+    use x86_jit::native::{ThreadHandle, read_registers};
+    let _g = lock();
+    let mut m = machine();
+    // sum = sum * 33 + [fs:18] + counter, with the sum on the stack and the x87 stack in use.
+    place(&mut m, CODE, |a| {
+        let mut top = a.create_label();
+        a.push(ebx)?;
+        a.mov(ecx, 2_000_000)?;
+        a.mov(eax, 5381)?;
+        a.fld1()?;
+        a.set_label(&mut top)?;
+        a.push(eax)?;
+        a.shl(eax, 5)?;
+        a.pop(edx)?;
+        a.add(eax, edx)?;
+        a.add(eax, dword_ptr(0x18).fs())?;
+        a.add(eax, ecx)?;
+        a.fld1()?;
+        a.faddp(st1, st0)?;
+        a.dec(ecx)?;
+        a.jnz(top)?;
+        a.fistp(dword_ptr(DATA))?;
+        a.xor(eax, dword_ptr(DATA))?;
+        a.pop(ebx)?;
+        a.ret()
+    });
+    let want = m.call(CODE, &[]).unwrap();
+    assert_eq!(m.mem().read_u32(DATA), Ok(2_000_001));
+    let (thread, done) = (ThreadHandle::current().unwrap(), AtomicBool::new(false));
+    let (looks, inside) = std::thread::scope(|s| {
+        let looker = s.spawn(|| {
+            let (mut looks, mut inside) = (0u32, 0u32);
+            while !done.load(SeqCst) {
+                let r = read_registers(&thread).expect("the thread is there");
+                looks += 1;
+                if r.in_guest_code() && (u64::from(CODE)..u64::from(CODE) + 0x100).contains(&r.rip) {
+                    inside += 1;
+                    assert!(r.at_rsp.is_some(), "{r:x?}");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (looks, inside)
+        });
+        let t = Instant::now();
+        let mut wrong = None;
+        while t.elapsed() < Duration::from_secs(5) && wrong.is_none() {
+            wrong = Some(m.call(CODE, &[])).filter(|got| *got != Ok(want));
+        }
+        done.store(true, SeqCst);
+        let seen = looker.join().unwrap();
+        assert_eq!(wrong, None, "want {want:#x}");
+        seen
+    });
+    assert!(looks > 1000, "{looks} looks");
+    assert!(inside * 2 > looks, "{inside} of {looks} looks in the guest's code");
 }

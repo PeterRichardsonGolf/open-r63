@@ -1126,15 +1126,17 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let virtual_clock = std::env::var("RS3_FIXED_FPS").ok().and_then(|v| fixed_dt_from(&v)).is_some();
     let virtual_tsc = backend::virtual_tsc(std::env::var("RS3_NATIVE_TSC").ok().as_deref(), virtual_clock);
     let opts = backend::native_options(std::env::var("RS3_NATIVE_CPUID").ok().as_deref(), virtual_tsc);
+    let choice = backend::choice_from_env(cfg.settings.exec);
     if let Some(data) = cfg.data_dir.as_deref().filter(|_| backend::marks_native())
         && cfg.settings.exec == settings::ExecSetting::Safe
+        && choice == backend::Choice::Jit
     {
         // Who goes back to `auto` later starts with a clean record.
         devenv::native_marker::forget(data);
     }
     // Before anything of native mode runs: its first steps count too.
     let (mut m, exec_fallback, marker) = backend::marked_machine(
-        backend::choice_from_env(cfg.settings.exec),
+        choice,
         opts,
         cfg.data_dir.as_deref(),
         &cfg.build,
