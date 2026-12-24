@@ -23,4 +23,4 @@ pub(crate) use system::{
 #[cfg(windows)]
 pub use windows::{Regs, ThreadHandle, fs_repairs, read_registers, read_registers_with};
 #[cfg(windows)]
-pub(crate) use windows::self_test;
+pub(crate) use windows::{STACK_SPARE, forget_guards, guard_stack, self_test, stack_overflowed};

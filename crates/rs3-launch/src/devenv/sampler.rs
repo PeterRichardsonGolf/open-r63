@@ -511,6 +511,7 @@ mod imp {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Sender, TryRecvError, channel};
     use std::thread::JoinHandle;
     use std::time::Duration;
@@ -524,6 +525,14 @@ mod imp {
     /// Held while the script samples are counted or taken. The helper never holds it, nor waits for it,
     /// while the game's thread is suspended.
     pub(super) static TALLY: Mutex<()> = Mutex::new(());
+    /// Samples since the start.
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(test)]
+    pub fn taken() -> usize {
+        TAKEN.load(Ordering::Relaxed)
+    }
+
     /// Dropping the sender ends the helper, which then gives its samples.
     type Helper = (Sender<()>, JoinHandle<Vec<(usize, usize)>>);
     static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
@@ -538,6 +547,7 @@ mod imp {
             return false;
         }
         let Ok(thread) = ThreadHandle::current() else { return false };
+        TAKEN.store(0, Ordering::Relaxed);
         let (alive, ended) = channel();
         let interval = Duration::from_micros(interval_us);
         let run = move || {
@@ -558,6 +568,7 @@ mod imp {
                     let _one = TALLY.lock().unwrap_or_else(|p| p.into_inner());
                     super::script::record_in(func);
                 }
+                TAKEN.fetch_add(1, Ordering::Relaxed);
                 if samples.len() < CAP {
                     // A guest's stack holds words of 32 bits.
                     let word = r.at_rsp.unwrap_or(0) as usize;
@@ -836,10 +847,11 @@ mod tests {
     #[test]
     fn a_busy_thread_collects_samples_at_its_cpu_rate() {
         let _g = lock();
+        let _alive = deadline("a_busy_thread_collects_samples_at_its_cpu_rate");
         assert!(super::start(1000));
         let t = thread_cpu();
         let mut x = 0u64;
-        while thread_cpu() - t < std::time::Duration::from_millis(300) {
+        while !long_enough(t) {
             x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
         }
         let s = super::stop();
@@ -849,12 +861,22 @@ mod tests {
         assert!(super::format(&s).lines().count() == s.len());
     }
 
-    /// The calling thread is busy all the time here, so the clock will do. It runs slower than that: on a PC
-    /// with other work the thread, or the helper, may not get its turn.
+    /// Whether the sampler has had its time: 300 ms of this thread's CPU.
+    #[cfg(target_os = "linux")]
+    fn long_enough(since: std::time::Duration) -> bool {
+        thread_cpu() - since >= std::time::Duration::from_millis(300)
+    }
+
+    /// Its helper has no fixed rate on a busy PC, so there the samples count; the deadline ends a test that
+    /// gets none.
+    #[cfg(windows)]
+    fn long_enough(_: std::time::Duration) -> bool {
+        super::imp::taken() >= 200
+    }
+
     #[cfg(windows)]
     fn thread_cpu() -> std::time::Duration {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START.get_or_init(std::time::Instant::now).elapsed() / 6
+        std::time::Duration::ZERO
     }
 
     /// CPU time the calling thread has used.
@@ -903,7 +925,7 @@ mod tests {
         let mut m = x86_jit::Machine::new_native(mem).unwrap();
         assert!(super::start(1000));
         let t = thread_cpu();
-        while thread_cpu() - t < std::time::Duration::from_millis(300) {
+        while !long_enough(t) {
             m.call(CODE, &[]).unwrap();
         }
         let s = super::stop();

@@ -23,7 +23,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_GUARD_PAGE,
+    EXCEPTION_ILLEGAL_INSTRUCTION,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW, EXCEPTION_PRIV_INSTRUCTION,
     EXCEPTION_SINGLE_STEP, STATUS_WX86_BREAKPOINT, STATUS_WX86_SINGLE_STEP,
 };
@@ -32,6 +33,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_POINTERS, EXCEPTION_RECORD,
 };
 
+use super::stack_guard;
 use crate::native::CpuidMode;
 use crate::native::clock::CLOCK_CELLS;
 use crate::native::cpuid::{is_patched_cpuid, mode};
@@ -134,7 +136,15 @@ fn kind(r: &EXCEPTION_RECORD) -> Kind {
 unsafe extern "system" fn handler(e: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: Windows hands over valid pointers that nothing else uses meanwhile.
     let (r, c) = unsafe { (&*(*e).ExceptionRecord, &mut *(*e).ContextRecord) };
+    let guard = r.ExceptionCode == EXCEPTION_GUARD_PAGE
+        && r.NumberParameters >= 2
+        && stack_guard::hit(r.ExceptionInformation[1]);
     if u32::from(c.SegCs) != USER32_CS {
+        if guard {
+            // A host function writes on the guest's stack. The guard is off now, so it can finish; the run loop
+            // ends the call after it.
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         return EXCEPTION_CONTINUE_SEARCH;
     }
     // SAFETY: only a native machine runs 32-bit code, and it keeps the context block mapped.

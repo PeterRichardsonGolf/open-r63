@@ -164,7 +164,7 @@ mod run;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use os::{Regs, ThreadHandle, fs_repairs, read_registers, read_registers_with};
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) use os::self_test;
+pub(crate) use os::{STACK_SPARE, guard_stack, self_test};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use os::{guest_esp, in_guest_code, with_host_fs};
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]

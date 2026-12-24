@@ -142,7 +142,9 @@ fn suspended<R>(thread: &ThreadHandle, c: &mut Context, f: impl FnOnce(&mut Cont
         if SuspendThread(thread.raw()) == u32::MAX {
             return None;
         }
-        let r = (GetThreadContext(thread.raw(), &raw mut c.0) != 0).then(|| f(c));
+        // What `f` holds is dropped after the thread goes on, also when `f` never runs.
+        let mut f = Some(f);
+        let r = if GetThreadContext(thread.raw(), &raw mut c.0) != 0 { f.take().map(|f| f(c)) } else { None };
         ResumeThread(thread.raw());
         r
     }
@@ -182,7 +184,7 @@ pub fn read(thread: &ThreadHandle) -> Option<Regs> {
 /// [`read`], and what `during` gives while the thread stands still.
 ///
 /// # Safety
-/// The thread may hold any lock of the process, the heap's too: `during` must not allocate, lock, print or
+/// The thread may hold any lock of the process, the heap's too: `during` must not allocate, free, lock, print or
 /// panic.
 pub unsafe fn read_with<T>(thread: &ThreadHandle, during: impl FnOnce() -> T) -> Option<(Regs, T)> {
     let mut c = Context::new();

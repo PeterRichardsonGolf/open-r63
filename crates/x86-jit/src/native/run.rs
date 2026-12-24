@@ -58,6 +58,8 @@ impl Drop for Native {
     fn drop(&mut self) {
         os::cpuid_teardown(self.cpuid);
         os::tsc_teardown(self.virtual_tsc);
+        #[cfg(windows)]
+        os::forget_guards();
         // SAFETY: moving the clock's cells home before the context page goes away.
         unsafe { crate::x87::relocate_virtual_clock(None) };
     }
@@ -227,6 +229,8 @@ impl Machine {
         if f.sig == fault::WATCHDOG {
             return Err(self.watchdog_error(eip));
         }
+        // Not for the guest's own handlers: they would need stack to work.
+        self.check_stack(eip, esp)?;
         let unhandled = self.seh_chain_head() == seh::CHAIN_END;
         match f.sig {
             fault::ACCESS | fault::BUS => {
@@ -316,6 +320,23 @@ impl Machine {
         ))
     }
 
+    /// An error when the guest has run off its stack (see `os/windows/stack_guard.rs`).
+    #[cfg(windows)]
+    fn check_stack(&self, eip: u32, esp: u32) -> Result<(), ExecError> {
+        if !os::stack_overflowed() {
+            return Ok(());
+        }
+        Err(ExecError::Host(format!("stack overflow in the game's code at 0x{eip:08x} (esp 0x{esp:08x})")))
+    }
+
+    /// Elsewhere the page below a stack is not mapped, and faults with a stack of its own for the handler.
+    #[cfg(not(windows))]
+    #[inline]
+    #[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "the same on every system")]
+    fn check_stack(&self, _: u32, _: u32) -> Result<(), ExecError> {
+        Ok(())
+    }
+
     /// Whether the armed watchdog has fired.
     fn watchdog_fired(&self) -> bool {
         self.native.as_ref().is_some_and(|n| n.watchdog.is_some()) && os::watchdog_fired()
@@ -364,6 +385,7 @@ impl Machine {
                 if let Some(n) = self.native.as_mut() {
                     n.crossings += 1;
                 }
+                self.check_stack(eip, self.cpu.gpr[cpu::ESP])?;
                 if self.watchdog_fired() {
                     return Err(self.watchdog_error(eip));
                 }

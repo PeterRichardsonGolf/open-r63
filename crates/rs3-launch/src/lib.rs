@@ -1234,7 +1234,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             let samples = devenv::sampler::stop();
             s.write_atomic("samples.txt", devenv::sampler::format(&samples).as_bytes());
             let stacks = devenv::sampler::stacks();
-            if !stacks.is_empty() {
+            if cfg!(target_os = "linux") {
                 s.write_atomic("stacks.txt", devenv::sampler::format_stacks(&stacks).as_bytes());
             }
             let guest = devenv::sampler::guest_stacks();

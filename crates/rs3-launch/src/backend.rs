@@ -156,7 +156,7 @@ pub fn with_memory(picked: (ExecMode, Option<String>), not_held: Option<String>)
 /// their preferred places (those that all want `0x10000000` settle around it), the main program, the
 /// first thread's stack and thread block, and native mode's own pages.
 pub const NEEDED: &[(u32, u32, &str)] = &[
-    (0x0010_0000, 0x10_0000, "the main stack"),
+    (0x000F_0000, 0x11_0000, "the main stack"), // with its spare, see `stack_guard.rs`
     (0x0040_0000, 0x1_1000, "the main program"),
     (0x1000_0000, 0x10_0000, "the game's small libraries"),
     (0x1010_0000, 0x17_9000, "Core.dll"),

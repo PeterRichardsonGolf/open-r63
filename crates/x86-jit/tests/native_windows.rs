@@ -496,3 +496,113 @@ fn reading_registers_a_thousand_times_a_second_changes_nothing() {
     });
     assert!(inside * 2 > looks, "{inside} of {looks} looks in the guest's code");
 }
+
+/// The main guest stack's limit.
+const LIMIT: u32 = 0x0010_0000;
+
+fn overflow(m: &mut Machine, at: u32) {
+    let e = m.call(at, &[]).unwrap_err().to_string();
+    assert!(e.contains("stack overflow") && e.contains(&format!("0x{:04x}", at >> 16)), "{e}");
+}
+
+/// Reported with the place in the game's code, and the process lives: it makes another machine.
+#[test]
+fn a_runaway_recursion_is_reported_as_a_stack_overflow() {
+    let _g = lock();
+    for _ in 0..2 {
+        let mut m = machine();
+        place(&mut m, CODE, |a| {
+            let mut top = a.create_label();
+            a.set_label(&mut top)?;
+            a.push(eax)?;
+            a.call(top)
+        });
+        overflow(&mut m, CODE);
+        let ctx = m.native_last_context().expect("for the crash bundle");
+        assert!((CODE..CODE + 0x10).contains(&ctx.eip), "{ctx:x?}");
+        assert!((LIMIT - 0x9000..LIMIT).contains(&ctx.gpr[4]), "{ctx:x?}");
+    }
+}
+
+/// The guest calls the host, which calls the guest again, as a window procedure does.
+#[test]
+fn a_recursion_through_the_host_is_reported_as_a_stack_overflow() {
+    let _g = lock();
+    let mut m = machine();
+    let host = m.register_host("test.dll", "again", |m| {
+        m.call(CODE, &[])?;
+        Ok(HostRet::Ret)
+    });
+    // A frame of 16 KiB whose pages are touched in order.
+    place(&mut m, CODE, |a| {
+        for _ in 0..4 {
+            a.sub(esp, 0xFFC)?;
+            a.push(eax)?;
+        }
+        a.mov(eax, host)?;
+        a.call(eax)?;
+        a.add(esp, 0x4000)?;
+        a.ret()
+    });
+    overflow(&mut m, CODE);
+}
+
+/// A guest thread's stack, as `win-api` makes one.
+#[test]
+fn a_guest_thread_has_the_same_guard() {
+    let _g = lock();
+    let mut m = machine();
+    let spare = m.stack_spare();
+    let (base, size) = (0x0500_0000, 0x1_0000);
+    m.mem_mut().map(base, spare + size, Prot::RW).unwrap();
+    m.guard_guest_stack(base + spare).unwrap();
+    place(&mut m, CODE, |a| {
+        let mut top = a.create_label();
+        a.mov(esp, base + spare + size)?;
+        a.set_label(&mut top)?;
+        a.push(eax)?;
+        a.jmp(top)
+    });
+    overflow(&mut m, CODE);
+}
+
+#[test]
+fn the_limit_the_guest_sees_is_unchanged() {
+    let _g = lock();
+    let mut m = machine();
+    let teb = m.cpu().fs_base;
+    assert_eq!(m.mem().read_u32(teb + 8), Ok(LIMIT));
+    // The whole stack down to the limit is the guest's.
+    place(&mut m, CODE, |a| {
+        a.mov(ecx, esp)?;
+        a.mov(esp, LIMIT + 4)?;
+        a.push(7)?;
+        a.pop(eax)?;
+        a.mov(esp, ecx)?;
+        a.ret()
+    });
+    assert_eq!(m.call(CODE, &[]), Ok(7));
+}
+
+/// The FS base is lost with the stack pointer near the limit, on both sides of it: Windows then writes its
+/// record of the fault into the spare.
+#[test]
+fn an_fs_repair_near_the_limit_works() {
+    let _g = lock();
+    let mut m = machine();
+    let teb = m.cpu().fs_base;
+    for at in (LIMIT - 0x4000..=LIMIT + 0x2000).step_by(0x100) {
+        place(&mut m, CODE, |a| {
+            a.mov(ecx, esp)?;
+            a.mov(esp, at)?;
+            a.mov(eax, 0x2B)?;
+            a.mov(fs, ax)?; // a selector whose base is 0
+            a.mov(eax, dword_ptr(0x18).fs())?;
+            a.mov(esp, ecx)?;
+            a.ret()
+        });
+        let before = fs_repairs();
+        assert_eq!(m.call(CODE, &[]), Ok(teb), "esp {at:#x}");
+        assert!(fs_repairs() > before, "esp {at:#x}: the base was not lost");
+    }
+}

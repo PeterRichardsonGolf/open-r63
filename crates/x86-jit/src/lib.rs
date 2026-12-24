@@ -499,7 +499,33 @@ impl Machine {
         native::check_available()?;
         let mut m = Self::new(mem)?;
         m.native = Some(native::NativeState::install(&mut m, opts)?);
+        let spare = m.stack_spare();
+        if spare != 0 {
+            m.mem.map(STACK_BASE - spare, spare, Prot::RW)?;
+            m.guard_guest_stack(STACK_BASE)?;
+        }
         Ok(m)
+    }
+
+    /// Bytes a guest stack needs below the limit the guest sees, mapped as the stack is: only for native
+    /// mode on Windows, whose reports of faults go on the guest's stack. No other mode's memory changes.
+    pub fn stack_spare(&self) -> u32 {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::STACK_SPARE;
+        }
+        0
+    }
+
+    /// Has an overflow of the stack that ends at `limit` reported as an error, once its
+    /// [`Self::stack_spare`] is mapped. Does nothing where there is no spare.
+    pub fn guard_guest_stack(&mut self, limit: u32) -> Result<(), ExecError> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::guard_stack(limit);
+        }
+        let _ = limit;
+        Ok(())
     }
 
     /// Runs a small guest function on a new native machine, before any module is loaded: whether it

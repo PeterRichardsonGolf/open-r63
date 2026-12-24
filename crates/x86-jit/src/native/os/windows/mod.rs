@@ -5,6 +5,7 @@
 mod cpuid;
 mod faults;
 mod probe;
+mod stack_guard;
 mod suspend;
 mod thread_block;
 mod watchdog;
@@ -13,6 +14,7 @@ pub(crate) use cpuid::{setup as cpuid_setup, teardown as cpuid_teardown, thread 
 pub use faults::fs_repairs;
 pub(crate) use faults::install as install_faults;
 pub(crate) use probe::{check_available, probe, self_test};
+pub(crate) use stack_guard::{SPARE as STACK_SPARE, forget as forget_guards, guard as guard_stack, overflowed as stack_overflowed};
 pub use suspend::{Regs, ThreadHandle, read as read_registers, read_with as read_registers_with};
 pub(crate) use thread_block::ThreadBlocks;
 pub(crate) use watchdog::{Watchdog, fired as watchdog_fired};
