@@ -77,14 +77,14 @@ fn the_relaunch_command_is_a_restart() {
     assert!(out.frames < 900, "the game closed itself: {} frames", out.frames);
 }
 
-/// The pack's Options > Mod Options: pick another hip position, then Save & Restart. The pack's
-/// menus are 640x480 in the middle of a 1920x1080 picture.
+/// The pack's Options > Mod Options: pick another hip position, then Save & Restart. The menus
+/// are drawn at 640x480, whatever the mission's size.
 const SAVE_AND_RESTART: &str = "\
-200 click 1192 555
-300 click 680 662
-380 click 908 535
-440 click 1115 526
-500 click 1161 690
+200 click 552 255
+300 click 40 362
+380 click 268 235
+440 click 475 226
+500 click 521 390
 ";
 
 #[test]

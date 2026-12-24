@@ -1716,6 +1716,7 @@ fn live_now(
         "set_res_calls": ns.map_or(0, |s| s.calls),
         "asked": ns.map(|s| [s.asked.0, s.asked.1]),
         "given": ns.map(|s| [s.given.0, s.given.1]),
+        "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
     });
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
@@ -2364,7 +2365,6 @@ fn run(
         settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
     };
     let mut native_tried = render_at.is_none();
-    let mut native_resized = native_tried;
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
@@ -2821,16 +2821,6 @@ fn run(
                 Ok(true) => eprintln!("[menu] side mouse buttons named in the key bindings"),
                 Ok(false) => eprintln!("[menu] Core.dll is not 1.60 build 412: key names skipped"),
                 Err(e) => eprintln!("[menu] key names failed: {e}"),
-            }
-        }
-        // The start size came from the ini before the hook: resize once a viewport exists.
-        if native_tried && !native_resized && (*frames).is_multiple_of(30) {
-            match nativesize::resize_once(m) {
-                Ok(done) => native_resized = done,
-                Err(e) => {
-                    native_resized = true;
-                    eprintln!("[display] native resize failed: {e}");
-                }
             }
         }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {

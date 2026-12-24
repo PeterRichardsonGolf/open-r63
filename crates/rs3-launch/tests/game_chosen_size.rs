@@ -1,63 +1,151 @@
-//! `render_size = 1280x720`: the game renders at that size in a window and borderless, whatever the
-//! host window's size, and the menu's mouse hits what is under it. GPU- and game-gated.
+//! `render_size = native` or a size: a mission is drawn at that size, the menus and the debriefing at
+//! their own 640x480 (the window scales them), and the mouse hits what is under it in each.
+//! GPU- and game-gated.
 
 use std::path::{Path, PathBuf};
 
 use rs3_launch::settings::{DisplayMode, RenderSize};
 use rs3_launch::{Backend, PlayConfig, RendererKind, Script, play};
 
+type Size = (u32, u32);
+const MENU: Size = (640, 480);
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn skip() -> bool {
-    std::env::var("RS3_SKIP_GAME_TESTS").as_deref() == Ok("1")
+fn game() -> Option<PathBuf> {
+    let off = std::env::var("RS3_SKIP_GAME_TESTS").as_deref() == Ok("1")
         || std::env::var_os("RS3_SKIP_GPU_TESTS").is_some()
-        || !d3d8::gpu_available()
+        || !d3d8::gpu_available();
+    let game = std::env::var_os("RS3_GAME_DIR").map(PathBuf::from);
+    (!off).then(|| game.unwrap_or_else(|| root().join("game")))
 }
 
-/// The main menu and the page behind its OPTIONS.
-fn shots(game: &Path, mode: DisplayMode, host: (u32, u32)) -> Vec<d3d8::Image> {
-    let overlay = root().join(format!(".run/tests/chosen-size-{}", mode.name()));
+/// `script`'s pictures by name; they are kept in the run's folder.
+fn shots(
+    game: &Path,
+    name: &str,
+    script: &str,
+    screen: Size,
+    set: impl Fn(&mut PlayConfig),
+) -> Vec<(String, d3d8::Image)> {
+    let overlay = root().join(".run/tests").join(name);
     let _ = std::fs::remove_dir_all(&overlay);
-    let script = Script::parse(include_str!("scripts/chosen_size.txt")).unwrap();
+    let script = Script::parse(script).unwrap();
     let mut cfg = PlayConfig::new(game, &overlay);
-    cfg.backend = Backend::Headless(host.0, host.1);
-    cfg.desktop = Some((1920, 1200));
+    cfg.backend = Backend::Headless(screen.0, screen.1);
+    cfg.desktop = Some(screen);
     cfg.renderer = RendererKind::Wgpu;
     cfg.audio = false;
-    cfg.settings.display_mode = mode;
-    cfg.settings.render_size = RenderSize::Size(1280, 720);
     cfg.max_frames = Some(script.last_frame() + 5);
     cfg.add_script(&script);
+    set(&mut cfg);
     let out = play(cfg);
     assert!(out.exit.is_ok(), "{:?}", out.exit);
-    let shots: Vec<d3d8::Image> = out.screenshots.into_iter().map(|s| s.1).collect();
-    for (img, name) in shots.iter().zip(["menu", "options"]) {
-        rs3_launch::save_png(&overlay.join(format!("{name}.png")), img).unwrap();
-    }
-    shots
+    let named = |(frame, img)| {
+        let name = script
+            .shots
+            .iter()
+            .find(|s| s.0 == frame)
+            .unwrap()
+            .1
+            .clone();
+        rs3_launch::save_png(&overlay.join(format!("{name}.png")), &img).unwrap();
+        (name, img)
+    };
+    out.screenshots.into_iter().map(named).collect()
+}
+
+/// A click at `(x, y)` of the picture. The game moves its own pointer by what the mouse moves and
+/// keeps it inside the picture, so this goes to the first corner, by way of the last, before.
+fn click(frame: u64, (x, y): (u32, u32)) -> String {
+    format!(
+        "{frame} move 9000 9000\n{} move 0 0\n{} click {x} {y}\n",
+        frame + 5,
+        frame + 10
+    )
+}
+
+/// How many pixels differ in `w` x `h` at `(x, y)`.
+fn changed(a: &d3d8::Image, b: &d3d8::Image, (x, y, w, h): (u32, u32, u32, u32)) -> usize {
+    assert_eq!((a.w, a.h), (b.w, b.h));
+    let at = |x: u32, y: u32| ((y * a.w + x) * 4) as usize;
+    (y..y + h)
+        .flat_map(|y| (x..x + w).map(move |x| at(x, y)))
+        .filter(|&i| (0..3).any(|c| a.rgba[i + c].abs_diff(b.rgba[i + c]) > 24))
+        .count()
+}
+
+/// The main menu, a mission with its Escape menu, the debriefing and the menus again.
+fn plays_through(name: &str, screen: Size, mission: Size, set: impl Fn(&mut PlayConfig)) {
+    let Some(game) = game() else { return };
+    // The Escape menu stands in the middle of the mission's picture, as large as ever.
+    let in_mission = (mission.0 / 2 + 2, mission.1 / 2 + 188);
+    let script = [
+        "400 shot menu\n",
+        &click(420, (550, 323)), // OPTIONS
+        "640 shot options\n",
+        "700 map Training plan (MP) Training/Terrorist Hunt/TRN_TERRORIST_ACTION.pln\n",
+        "1700 shot mission\n1710 key 0x1B down\n1713 key 0x1B up\n1760 shot escape\n",
+        &click(1770, in_mission), // the Escape menu's options
+        "1840 shot mission-options\n1850 key 0x1B down\n1853 key 0x1B up\n",
+        "1870 key 0x1B down\n1873 key 0x1B up\n",
+        "1900 console AbortMission\n2100 shot debriefing\n",
+        &click(2110, (70, 246)), // the last operative
+        "2200 shot operative\n2210 leave\n3400 shot back\n3410 quit\n",
+    ]
+    .concat();
+    let shots = shots(&game, name, &script, screen, set);
+    let sizes: Vec<(&str, Size)> = shots.iter().map(|(n, i)| (&n[..], (i.w, i.h))).collect();
+    let want = [
+        ("menu", MENU),
+        ("options", MENU),
+        ("mission", mission),
+        ("escape", mission),
+        ("mission-options", mission),
+        ("debriefing", MENU),
+        ("operative", MENU),
+        ("back", MENU),
+    ];
+    assert_eq!(sizes, want);
+    let img = |name: &str| &shots.iter().find(|s| s.0 == name).unwrap().1;
+    // Where the emblem was; the title above the Escape menu; the operative's face.
+    let n = changed(img("menu"), img("options"), (50, 60, 240, 220));
+    assert!(n > 240 * 220 / 4, "OPTIONS: {n}");
+    let above = (mission.0 / 2 + 100, mission.1 / 2 - 238, 210, 40);
+    let n = changed(img("escape"), img("mission-options"), above);
+    assert!(n > 210 * 40 / 2, "the Escape menu's options: {n}");
+    let n = changed(img("debriefing"), img("operative"), (330, 310, 150, 70));
+    assert!(n > 150 * 70 / 4, "the operative: {n}");
 }
 
 #[test]
-fn a_chosen_size_is_drawn_in_a_window_and_borderless() {
-    if skip() {
-        return;
-    }
-    let game = std::env::var_os("RS3_GAME_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("game"));
-    for (mode, host) in [(DisplayMode::Windowed, (1280, 720)), (DisplayMode::Borderless, (1920, 1200))] {
-        let shots = shots(&game, mode, host);
-        assert_eq!(shots.len(), 2);
-        for img in &shots {
-            assert_eq!((img.w, img.h), (1280, 720), "{mode:?}");
-        }
-        // The click opened the options: that page is another picture where the emblem was.
-        let changed = (370..610).flat_map(|x| (180..400).map(move |y| (x, y)));
-        let differs = |&(x, y): &(u32, u32)| {
-            let at = ((y * 1280 + x) * 4) as usize;
-            (0..3).any(|i| shots[0].rgba[at + i].abs_diff(shots[1].rgba[at + i]) > 24)
+fn the_menus_fill_a_4k_screen_and_the_mission_is_drawn_at_its_size() {
+    plays_through("chosen-size-screen", (3840, 2160), (3840, 2160), |cfg| {
+        cfg.settings.render_size = RenderSize::Native;
+    });
+}
+
+/// In a window, for a player whose resolution in the game is the menus' own.
+#[test]
+fn a_chosen_size_is_the_missions_also_for_a_640x480_player() {
+    plays_through("chosen-size-window", (1920, 1200), (1280, 720), |cfg| {
+        cfg.settings.display_mode = DisplayMode::Windowed;
+        cfg.settings.render_size = RenderSize::Size(1280, 720);
+        let user = std::fs::read(cfg.game_dir.join("system/DefUser.ini")).unwrap();
+        let line = |l: &str| match l.split_once('=') {
+            Some((k @ "R6ScreenSizeX", _)) => format!("{k}=640"),
+            Some((k @ "R6ScreenSizeY", _)) => format!("{k}=480"),
+            _ => l.to_owned(),
         };
-        let n = changed.filter(differs).count();
-        assert!(n > 240 * 220 / 4, "{mode:?}: the click did nothing, {n} pixels differ");
-    }
+        let user: Vec<String> = String::from_utf8_lossy(&user).lines().map(line).collect();
+        assert!(user.iter().any(|l| l == "R6ScreenSizeX=640"));
+        std::fs::create_dir_all(cfg.overlay_dir.join("Save/Profiles")).unwrap();
+        std::fs::write(
+            cfg.overlay_dir.join("Save/Profiles/user.ini"),
+            user.join("\r\n"),
+        )
+        .unwrap();
+    });
 }

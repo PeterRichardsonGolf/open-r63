@@ -66,9 +66,9 @@ const DISPLAY: [Item; 12] = [
         Choice,
         "Resolution",
         "resolution",
-        "Size of the screen is the sharpest. A lower size draws faster and is made larger to fit. \
-         With both, the game's menus are small, in the middle. Set in game: the one you pick in \
-         the game's Options, with menus that fill the screen.",
+        "How large the picture of a mission is. Size of the screen is the sharpest. A lower size \
+         draws faster and is made larger to fit. Set in game: the one you pick in the game's \
+         Options.",
     ),
     item(
         "fps_limit",
