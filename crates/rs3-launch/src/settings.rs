@@ -80,6 +80,8 @@ pub struct Settings {
     /// `fps_limit` applies there. On by default (60): uncapped menus run at hundreds of frames
     /// a second and only heat the machine.
     pub menu_fps_limit: u32,
+    /// Frames wait for the screen's refresh, so the picture does not tear. `rs3 play --vsync` wins.
+    pub vsync: bool,
     /// Skip the startup logos and the intro movie.
     pub skip_intros: bool,
     /// Image brightness as a percentage (100: neutral), 0 to 300.
@@ -179,6 +181,7 @@ impl Default for Settings {
             anisotropy: 16,
             fps_limit: 0,
             menu_fps_limit: 60,
+            vsync: true,
             skip_intros: false,
             brightness: 100,
             contrast: 100,
@@ -231,10 +234,11 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 37] = [
+const KEYS: [&str; 38] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
+    "vsync",
     "skip_intros",
     "brightness",
     "contrast",
@@ -365,11 +369,12 @@ impl Settings {
                 *slot = n;
                 Ok(w)
             }
-            "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
+            "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
             | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
+                    "vsync" => self.vsync = on,
                     "smaa" => self.smaa = on,
                     "skip_intros" => self.skip_intros = on,
                     "widescreen_reticle" => self.widescreen_reticle = on,
@@ -597,6 +602,7 @@ impl Settings {
             "anisotropy": self.anisotropy,
             "fps_limit": self.fps_limit,
             "menu_fps_limit": self.menu_fps_limit,
+            "vsync": self.vsync,
             "skip_intros": self.skip_intros,
             "brightness": self.brightness,
             "contrast": self.contrast,
@@ -636,10 +642,11 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
+            self.vsync,
             self.skip_intros,
             self.brightness,
             self.contrast,

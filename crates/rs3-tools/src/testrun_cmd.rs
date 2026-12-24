@@ -90,7 +90,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         pad: None,
         gyro: None,
         aim_assist: None,
-        vsync: "on".into(),
+        vsync: None,
         cpu_profile: false,
         profile: (profile != "vanilla").then(|| profile.clone()),
         map: None,

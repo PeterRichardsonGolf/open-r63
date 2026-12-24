@@ -715,3 +715,15 @@ fn the_mouse_aim_snap_is_the_games_own_or_a_level() {
     let (s, _) = parse("mouse_aim_snap = 2\n").0.with_env(env(&[("RS3_MOUSE_AIM_SNAP", "game")]));
     assert_eq!(s.mouse_aim_snap, None);
 }
+
+#[test]
+fn vsync_is_on_unless_the_file_or_the_variable_says_off() {
+    assert!(Settings::default().vsync);
+    let (s, w) = parse("vsync = false\n");
+    assert!(w.is_empty() && !s.vsync, "{w:?}");
+    assert_eq!(s.to_json()["vsync"], false);
+    assert!(s.summary().contains("vsync=false"));
+    for (var, on) in [("0", false), ("1", true), ("", false)] {
+        assert_eq!(s.with_env(env(&[("RS3_VSYNC", var)])).0.vsync, on, "{var:?}");
+    }
+}

@@ -1158,6 +1158,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     // The renderer reads these as it draws; set before it exists.
     d3d8::tuning::set_anisotropy(cfg.settings.anisotropy);
     d3d8::tuning::set_smaa(cfg.settings.smaa);
+    d3d8::tuning::set_vsync(cfg.settings.vsync);
     d3d8::tuning::set_msaa(u32::from(cfg.settings.msaa));
     d3d8::tuning::set_grade(d3d8::tuning::Grade {
         brightness: cfg.settings.brightness,
@@ -1727,6 +1728,8 @@ fn live_now(
         "given": ns.map(|s| [s.given.0, s.given.1]),
         "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
         "followed": ns.map_or(0, |s| s.followed),
+        "vsync": d3d8::tuning::vsync(),
+        "present_mode": d3d8::tuning::present_mode(),
     });
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({

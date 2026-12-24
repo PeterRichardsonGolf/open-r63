@@ -27,7 +27,7 @@ pub struct Options {
     pub pad: Option<String>,
     pub gyro: Option<String>,
     pub aim_assist: Option<u8>,
-    pub vsync: String,
+    pub vsync: Option<String>,
     pub cpu_profile: bool,
     pub profile: Option<String>,
     /// `--map`, `--game-type`, `--plan`: start a mission without the menus.
@@ -268,12 +268,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     cfg.record_audio = o.record_audio.clone();
     apply_pad_flags(&mut cfg.settings, o.pad.as_deref(), o.gyro.as_deref(), o.aim_assist)?;
     (cfg.pad, cfg.pad_gyro, cfg.pad_aim_assist) = (cfg.settings.pad, cfg.settings.gyro, cfg.settings.aim_assist);
-    match o.vsync.as_str() {
-        "on" => {}
-        // SAFETY: set before the renderer or any other thread starts.
-        "off" => unsafe { std::env::set_var("RS3_VSYNC", "0") },
-        other => return Err(format!("unknown --vsync {other:?} (on or off)")),
-    }
+    cfg.settings.vsync = vsync(cfg.settings.vsync, o.vsync.as_deref(), std::env::var("RS3_VSYNC").ok().as_deref())?;
     if o.headless {
         // A scripted or diagnostic run takes no live input.
         cfg.pad = PadMode::Off;
@@ -807,6 +802,18 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
     })
 }
 
+/// Whether to wait for the screen: `--vsync` over the settings, unless `RS3_VSYNC` is set (the
+/// settings have that already).
+fn vsync(set: bool, flag: Option<&str>, var: Option<&str>) -> Result<bool, String> {
+    let on = match flag {
+        None => set,
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => return Err(format!("unknown --vsync {other:?} (on or off)")),
+    };
+    Ok(if var.is_some_and(|v| !v.is_empty()) { set } else { on })
+}
+
 /// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
 fn apply_pad_flags(
     s: &mut rs3_launch::settings::Settings,
@@ -850,6 +857,19 @@ mod tests {
         assert_eq!(e, "unknown --gyro \"on\" (zoomed, always or off)");
         let e = apply_pad_flags(&mut s, None, None, Some(4)).unwrap_err();
         assert_eq!(e, "--aim-assist 4 (0 to 3)");
+    }
+
+    #[test]
+    fn vsync_is_the_variables_then_the_flags_then_the_settings() {
+        for set in [true, false] {
+            assert_eq!(vsync(set, None, None), Ok(set));
+            assert_eq!(vsync(set, Some("on"), None), Ok(true));
+            assert_eq!(vsync(set, Some("off"), Some("")), Ok(false));
+            // The settings were read with the variable over the file.
+            assert_eq!(vsync(set, Some("on"), Some("0")), Ok(set));
+        }
+        let e = vsync(true, Some("maybe"), None).unwrap_err();
+        assert_eq!(e, "unknown --vsync \"maybe\" (on or off)");
     }
 
     /// A game folder that is not there.

@@ -74,6 +74,7 @@ the session's `start` event.
 | `anisotropy` | `16` | Forced anisotropic filtering, 0 to 16 (0 or 1 leaves the game's own request alone). It applies where min, mag and mip filters are all linear. `live.json` `gpu.anisotropic_samplers` shows it reached the GPU. |
 | `fps_limit` | `0` | Frame-rate cap (0 is off; at least 10 otherwise; `auto` or `-1`: the monitor's refresh rate, rounded to whole hertz, less 3, as EnhancedRS3's -1; no rate known: off with a warning). Sleeps, then spins the last 1.5 ms, whatever vsync does. |
 | `menu_fps_limit` | `60` | Frame-rate cap while a menu is up (`menu_mode` on); the lower of it and `fps_limit` applies there. 0 is off; at least 10 otherwise. Off for scripted-pad runs. Uncapped menus ran at hundreds of fps and only heated the machine. |
+| `vsync` | `true` | Each frame waits for the screen's refresh (Fifo), so the picture does not tear. `false`: the first of Immediate and Mailbox that the system offers, else Fifo; with no `fps_limit` a mission then runs as fast as it can (menus keep `menu_fps_limit`). Read at the start. `RS3_VSYNC` wins over `rs3 play --vsync on|off`, which wins over the file. The log has the modes offered, `live.json` `display` has `vsync` and `present_mode`. |
 | `skip_intros` | `false` | Skip the startup logos and intro movie (the same as `RS3_SKIP_MOVIES=startup`, which wins when set). |
 | `brightness` | `100` | Image brightness as a percentage, 0 to 300 (100 is neutral). |
 | `contrast` | `100` | Contrast around mid grey, 0 to 300. |

@@ -118,10 +118,10 @@ enum Command {
         /// Without the flag, `aim_assist` in `settings.toml` counts (1 when it has none).
         #[arg(long)]
         aim_assist: Option<u8>,
-        /// Wait for the display's refresh at each frame: `on` (default) or `off` (uncapped,
-        /// for measuring frame rate; may tear).
-        #[arg(long, default_value = "on")]
-        vsync: String,
+        /// Wait for the display's refresh at each frame: `on` or `off` (uncapped; may tear).
+        /// Without the flag, `vsync` in `settings.toml` counts (on when it has none).
+        #[arg(long)]
+        vsync: Option<String>,
         /// Run under `samply` (CPU profile, translated code named by guest address); the
         /// profile goes to the player folder's `profiles/`.
         #[arg(long)]
