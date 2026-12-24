@@ -23,6 +23,7 @@ pub mod modprofile;
 pub mod names;
 mod pad;
 mod parity;
+mod pack_ini;
 mod profile_ini;
 pub mod smarttarget;
 pub mod ectfix;

@@ -662,6 +662,7 @@ fn an_import_shows_what_is_new_and_what_the_player_has() {
     let d = page_state("import-preview", Input::Pad);
     let v = mods(&d).detail;
     assert_eq!(v.heading, "3 new mods in this pack");
+    assert!(v.text.contains("the pack's key binds"), "{}", v.text);
     let want = [
         ("Merc2", "new"),
         ("PMCCommand", "new"),

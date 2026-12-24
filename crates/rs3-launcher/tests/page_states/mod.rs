@@ -355,7 +355,10 @@ pub fn look() -> PackLook {
             files,
             bytes: mb * MB,
         },
-        saves: Amount::default(),
+        saves: Amount {
+            files: 3,
+            bytes: 4000,
+        },
         there: false,
     };
     PackLook {

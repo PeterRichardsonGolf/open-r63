@@ -1679,6 +1679,10 @@ impl Mods {
                 let free = p.free.map_or(String::new(), |b| {
                     format!(" Free on that drive: {}.", size_text(b))
                 });
+                // The pack's file comes with its saves; a profile that is replaced keeps its own.
+                if to_make(&p.look).any(|m| m.saves.files > 0) {
+                    v.text = PACK_KEYS.into();
+                }
                 if make > 0 {
                     let up_to = if p.look.others().is_empty() {
                         ""
@@ -1864,6 +1868,10 @@ impl Mods {
         ]);
     }
 }
+
+/// Said before new profiles are made.
+pub(crate) const PACK_KEYS: &str = "New profiles use the pack's key binds and mod settings, so some keys may \
+                         not be the ones you know. HUD, mouse, sound and name stay your own.";
 
 /// What is shown for a profile of the mod that gets this name.
 fn shown_as(m: &PackMod, name: &str) -> String {

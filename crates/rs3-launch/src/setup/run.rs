@@ -763,16 +763,16 @@ fn copy_saves(
     let legacy_moved = crate::devenv::migrate_legacy(legacy, &vanilla_overlay)
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
-    let mut copy = |from: &Path, overlay: &Path| -> Result<(), String> {
+    let mut copy = |from: &Path, overlay: &Path, meter: &mut Meter<'_>| -> Result<(), String> {
         let mut r = copy_save(from, overlay, data, meter)?;
         // This run knows it already.
         r.already_there.retain(|p| !copies.copied.contains(p) && !copies.already_there.contains(p));
-        r.skipped_existing.retain(|p| !copies.skipped_existing.contains(p));
+        r.skipped_existing.retain(|p| !copies.copied.contains(p) && !copies.skipped_existing.contains(p));
         copies.extend(r);
         Ok(())
     };
     if let Some(save) = game_save {
-        copy(save, &vanilla_overlay)?;
+        copy(save, &vanilla_overlay, meter)?;
     }
     for (name, saves) in sources {
         let Ok(p) = ModProfile::load(data, name) else { continue };
@@ -781,8 +781,9 @@ fn copy_saves(
         }
         let overlay = p.overlay_dir(data);
         for save in saves {
-            copy(save, &overlay)?;
+            copy(save, &overlay, meter)?;
         }
+        crate::pack_ini::keep_own_settings(data, &p, saves, meter)?;
     }
     Ok(legacy_moved)
 }
@@ -2523,6 +2524,19 @@ mod tests {
         assert_eq!(read(o.join("Plan/Custom/Mission/Pack.pln")), "pack plan");
         assert_eq!(read(o.join("Plan/Peaks/Mission/Mine.pln")), "plan", "the game folder's fill the gaps");
         assert_eq!(read(f.data.join("overlay/Save/Profiles/user.ini")), "theirs");
+    }
+
+    #[test]
+    fn a_pack_profile_takes_the_players_settings_from_the_game_folder() {
+        let f = fixture();
+        let pack = make_pack(&f.lib, "CE");
+        write(&pack, "Save/Profiles/user.ini", "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\nHUDShowReticule=False\nHUDShowWeaponInfo=False\n".as_bytes());
+        write(&f.game, "Save/Profiles/user.ini", "[Engine.Input]\nR=Hold\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowWeaponInfo=False\n".as_bytes());
+        run(&f, &mut yes);
+        assert_eq!(
+            read(f.data.join("overlays/zombies/Save/Profiles/user.ini")),
+            "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowReticule=True\nHUDShowWeaponInfo=False\n"
+        );
     }
 
     #[test]

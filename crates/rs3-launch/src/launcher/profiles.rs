@@ -2632,6 +2632,7 @@ fn make_with_saves(
         for from in saves {
             copies.extend(copy_save(from, &overlay, data, meter)?);
         }
+        crate::pack_ini::keep_own_settings(data, p, saves, meter)?;
         // The last time that a stop is heard before the profile is there.
         meter.tell().map_err(|e| e.to_string())?;
         p.save_new(data)
@@ -4586,6 +4587,19 @@ mod tests {
         assert_eq!(
             fs::read(f.data.join(ZOMBIES_U)).unwrap(),
             package(2, 5, 412, 300)
+        );
+    }
+
+    #[test]
+    fn a_new_profile_gets_the_packs_key_binds_and_the_players_own_settings() {
+        let f = packs();
+        put(&f.pack, "Save/Profiles/user.ini", "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\nHUDShowReticule=False\nHUDShowWeaponInfo=False\n");
+        put(&f.data, "overlay/Save/Profiles/user.ini", "[Engine.Input]\nR=Hold\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowWeaponInfo=False\n");
+        import(&f, &not_asked).unwrap();
+        let file = f.data.join("overlays/zombies/Save/Profiles/user.ini");
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowReticule=True\nHUDShowWeaponInfo=False\n"
         );
     }
 

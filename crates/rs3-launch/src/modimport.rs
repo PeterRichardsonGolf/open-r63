@@ -984,6 +984,7 @@ pub(crate) fn import_metered(
         for from in plan.saves_of(p) {
             saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
         }
+        crate::pack_ini::keep_own_settings(data, p, plan.saves_of(p), meter)?;
         // The last time that a stop is heard before the profile is there.
         meter.tell().map_err(|e| e.to_string())?;
         let mut failed = |e: std::io::Error| {
