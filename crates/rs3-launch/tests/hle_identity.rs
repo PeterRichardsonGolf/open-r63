@@ -723,7 +723,7 @@ const ALLOWED_RUNS: [(&str, usize, &str); 17] = [
     ("crates/x86-jit/tests/review_fixes.rs", 1, "our own test code, hand-assembled with its mnemonics"),
     ("crates/x86-jit/tests/sse_lowering.rs", 1, "shuffle immediates (test inputs)"),
     ("crates/x86-jit/tests/wrap_fault.rs", 1, "our own test code, hand-assembled with its mnemonics"),
-    ("crates/rs3-launch/tests/hle_identity.rs", 0, "this test's own inputs are built, not written out"),
+    ("crates/rs3-launch/tests/hle_identity.rs", 0, "only the lists below are written out; this test's other inputs are built"),
 ];
 
 /// Byte runs that are public wherever they are written, by their exact value: a run that is one
@@ -740,14 +740,18 @@ const PUBLIC_BYTES: [(&[u8], &str); 3] = [
     (&[0xBD, 0xB9, 0x00, 0xC0, 0xF0, 0x2D, 0xDF, 0x87], "the last 8 bytes of the EAX 3 property-set GUIDs"),
 ];
 
-/// Our own test code, hand-assembled with its mnemonics, by its exact value.
-const OWN_CODE: [(&[u8], &str); 3] = [
+/// This file, which has the lists.
+const THIS_FILE: &str = "crates/rs3-launch/tests/hle_identity.rs";
+
+/// Our own test code, hand-assembled with its mnemonics: (file, exact value, function). It is let
+/// through in that file (and in this list) only.
+const OWN_CODE: [(&str, &[u8], &str); 3] = [
     // mov eax, [eax+ecx*4]; mov ecx, [eax+4]; inc [eax]; mov eax, [eax]; add eax, ecx; ret (opcode)
-    (&[0x8B, 0x04, 0x88, 0x8B, 0x48, 0x04, 0xFF, 0x00, 0x8B, 0x00, 0x01, 0xC8, 0xC2], "`bump_tls` in win-api's tests/imports.rs"),
+    ("crates/win-api/tests/imports.rs", &[0x8B, 0x04, 0x88, 0x8B, 0x48, 0x04, 0xFF, 0x00, 0x8B, 0x00, 0x01, 0xC8, 0xC2], "bump_tls"),
     // call eax; mov eax, [esp+8]; inc [eax]
-    (&[0xFF, 0xD0, 0x8B, 0x44, 0x24, 0x08, 0xFF, 0x00], "`once_routine` in win-api's tests/srw.rs"),
+    ("crates/win-api/tests/srw.rs", &[0xFF, 0xD0, 0x8B, 0x44, 0x24, 0x08, 0xFF, 0x00], "once_routine"),
     // mov eax, [esp+0Ch]; mov [eax], 1230h (its first bytes)
-    (&[0x8B, 0x44, 0x24, 0x0C, 0xC7, 0x00, 0x30, 0x12], "`once_routine` in win-api's tests/srw.rs"),
+    ("crates/win-api/tests/srw.rs", &[0x8B, 0x44, 0x24, 0x0C, 0xC7, 0x00, 0x30, 0x12], "once_routine"),
 ];
 
 /// Digit strings that are public wherever they are written, by their exact value.
@@ -766,7 +770,8 @@ const PUBLIC_DIGITS: [(&str, &str); 5] = [
 
 /// What a source has written out that no exact value above explains, a line of text for each.
 fn unexplained(rel: &str, text: &str) -> Vec<String> {
-    let known = |run: &Vec<u8>| PUBLIC_BYTES.iter().chain(&OWN_CODE).any(|(b, _)| b == run);
+    let own = |run: &Vec<u8>| OWN_CODE.iter().any(|(p, b, _)| b == run && (rel.ends_with(p) || rel.ends_with(THIS_FILE)));
+    let known = |run: &Vec<u8>| PUBLIC_BYTES.iter().any(|(b, _)| b == run) || own(run);
     let runs = byte_run_values(text).into_iter().filter(|(_, run)| !known(run));
     let digits = hex_string_values(text).into_iter().filter(|(_, s)| !PUBLIC_DIGITS.iter().any(|(d, _)| d == s));
     runs.map(|(line, run)| format!("{rel}:{line}: {} bytes", run.len()))
@@ -778,14 +783,19 @@ fn unexplained(rel: &str, text: &str) -> Vec<String> {
 #[test]
 fn only_the_exact_listed_values_are_let_through() {
     let list = |run: &[u8]| run.iter().map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(", ");
-    for (bytes, why) in PUBLIC_BYTES.into_iter().chain(OWN_CODE) {
+    let public = PUBLIC_BYTES.into_iter().map(|(bytes, why)| ("f", bytes, why));
+    for (f, bytes, why) in public.chain(OWN_CODE) {
         let n = bytes.len();
-        assert_eq!(unexplained("f", &format!("[{}]", list(bytes))), Vec::<String>::new(), "{why}");
+        assert_eq!(unexplained(f, &format!("[{}]", list(bytes))), Vec::<String>::new(), "{why}");
         let mut other = bytes.to_vec();
         other[7] ^= 1;
-        assert_eq!(unexplained("f", &format!("[{}]", list(&other))), [format!("f:1: {n} bytes")], "{why}");
+        assert_eq!(unexplained(f, &format!("[{}]", list(&other))), [format!("{f}:1: {n} bytes")], "{why}");
         let longer = [bytes, &[0x90]].concat();
-        assert_eq!(unexplained("f", &format!("[{}]", list(&longer))), [format!("f:1: {} bytes", n + 1)], "{why}");
+        assert_eq!(unexplained(f, &format!("[{}]", list(&longer))), [format!("{f}:1: {} bytes", n + 1)], "{why}");
+    }
+    for (_, bytes, why) in OWN_CODE {
+        let elsewhere = "crates/win-api/src/lib.rs";
+        assert_eq!(unexplained(elsewhere, &format!("[{}]", list(bytes))), [format!("{elsewhere}:1: {} bytes", bytes.len())], "{why}");
     }
     for (digits, why) in PUBLIC_DIGITS {
         assert_eq!(unexplained("f", &format!("\"{digits}\"")), Vec::<String>::new(), "{why}");
@@ -820,5 +830,9 @@ fn no_game_byte_runs_in_any_source() {
     for (p, n, why) in ALLOWED_RUNS {
         let have = counts.iter().find(|(k, _)| k.ends_with(p)).map_or(0, |(_, &v)| v);
         assert_eq!(have, n, "{p} ({why})");
+    }
+    for (p, bytes, why) in OWN_CODE {
+        let text = std::fs::read_to_string(root().join(p)).unwrap_or_default();
+        assert!(byte_run_values(&text).iter().any(|(_, run)| run == bytes), "{p} ({why}) no longer has {bytes:02x?}");
     }
 }
