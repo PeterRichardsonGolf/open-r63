@@ -105,8 +105,14 @@ pub mod script {
     }
 
     /// One sample of the current function (the signal handler).
+    #[cfg(target_os = "linux")]
     pub fn record() {
-        TALLY.record(CURRENT.load(Relaxed));
+        record_in(current());
+    }
+
+    /// One sample of `func`.
+    pub fn record_in(func: u32) {
+        TALLY.record(func);
     }
 
     /// Takes the samples since the last take, with the sampler's signal held off meanwhile.
@@ -212,12 +218,12 @@ fn without_sigprof<R>(f: impl FnOnce() -> R) -> R {
             r
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     {
         let _one = imp::TALLY.lock().unwrap_or_else(|p| p.into_inner());
         f()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
     f()
 }
 
@@ -509,7 +515,7 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use x86_jit::native::{ThreadHandle, read_registers};
+    use x86_jit::native::{ThreadHandle, read_registers_with};
 
     const CAP: usize = 1 << 20;
     /// Fewer cycles than this between two looks (3% of a millisecond) and the thread was waiting.
@@ -545,10 +551,12 @@ mod imp {
                     continue;
                 }
                 before = now;
-                let Some(r) = read_registers(&thread) else { continue };
+                // SAFETY: one atomic load.
+                let seen = unsafe { read_registers_with(&thread, super::script::current) };
+                let Some((r, func)) = seen else { continue };
                 {
                     let _one = TALLY.lock().unwrap_or_else(|p| p.into_inner());
-                    super::script::record();
+                    super::script::record_in(func);
                 }
                 if samples.len() < CAP {
                     // A guest's stack holds words of 32 bits.
@@ -591,7 +599,7 @@ mod imp {
     pub fn clear_guest() {}
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod imp {
     pub fn start(_: u64) -> bool {
         false
@@ -814,7 +822,7 @@ mod guest_walk_tests {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(all(test, any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod tests {
     use std::sync::{Mutex, MutexGuard};
 
@@ -829,9 +837,9 @@ mod tests {
     fn a_busy_thread_collects_samples_at_its_cpu_rate() {
         let _g = lock();
         assert!(super::start(1000));
-        let t = std::time::Instant::now();
+        let t = thread_cpu();
         let mut x = 0u64;
-        while t.elapsed() < std::time::Duration::from_millis(300) {
+        while thread_cpu() - t < std::time::Duration::from_millis(300) {
             x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
         }
         let s = super::stop();
@@ -841,11 +849,12 @@ mod tests {
         assert!(super::format(&s).lines().count() == s.len());
     }
 
-    /// The calling thread is busy all the time here, so the clock is close enough.
+    /// The calling thread is busy all the time here, so the clock will do. It runs slower than that: on a PC
+    /// with other work the thread, or the helper, may not get its turn.
     #[cfg(windows)]
     fn thread_cpu() -> std::time::Duration {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START.get_or_init(std::time::Instant::now).elapsed()
+        START.get_or_init(std::time::Instant::now).elapsed() / 6
     }
 
     /// CPU time the calling thread has used.

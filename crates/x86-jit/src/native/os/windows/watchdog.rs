@@ -26,6 +26,16 @@ pub(crate) fn fired() -> bool {
     call != 0 && FIRED.load(Ordering::Acquire) == call
 }
 
+/// `call` has used its allowance; false when it is not the one that runs now. Asked while the game's
+/// thread stands still, so the answer holds until that goes on.
+fn mark(call: u64) -> bool {
+    let same = ARMED.load(Ordering::Acquire) == call;
+    if same {
+        FIRED.store(call, Ordering::Release);
+    }
+    same
+}
+
 /// The watchdog of the thread that made it.
 #[derive(Debug)]
 pub(crate) struct Watchdog {
@@ -51,13 +61,7 @@ impl Watchdog {
                     if now != call {
                         (call, start) = (now, used);
                     } else if call != 0 && used.saturating_sub(start) >= limit {
-                        redirect_to_landing(&thread, || {
-                            let same = ARMED.load(Ordering::Acquire) == call;
-                            if same {
-                                FIRED.store(call, Ordering::Release);
-                            }
-                            same
-                        });
+                        redirect_to_landing(&thread, || mark(call));
                     }
                 }
             })
@@ -82,5 +86,26 @@ impl Drop for Watchdog {
         if let Some(helper) = self.helper.take() {
             let _ = helper.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_helper_does_not_stop_the_next_call() {
+        let w = Watchdog::new(Duration::from_secs(3600)).unwrap();
+        assert!(!fired());
+        w.arm();
+        let first = ARMED.load(Ordering::Acquire);
+        w.arm();
+        let second = ARMED.load(Ordering::Acquire);
+        assert!(!mark(first) && !fired());
+        assert!(mark(second) && fired());
+        w.arm();
+        assert!(!fired(), "a new call");
+        w.disarm();
+        assert!(!mark(second) && !fired());
     }
 }

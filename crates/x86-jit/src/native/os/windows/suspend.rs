@@ -17,8 +17,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT_FLOATING_POINT_AMD64, CONTEXT_INTEGER_AMD64, CONTEXT_SERVICE_ACTIVE_AMD64,
     GetThreadContext, ReadProcessMemory, SetThreadContext,
 };
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, GetThreadTimes, ResumeThread, SuspendThread,
+    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetThreadTimes, ResumeThread, SuspendThread,
     THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
@@ -29,7 +32,10 @@ use crate::native::stubs::USER32_CS;
 
 /// A thread of this process, for another one to look at.
 #[derive(Debug)]
-pub struct ThreadHandle(usize);
+pub struct ThreadHandle {
+    handle: usize,
+    id: u32,
+}
 
 impl ThreadHandle {
     /// The calling thread.
@@ -40,11 +46,15 @@ impl ThreadHandle {
         let ok = unsafe {
             DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &raw mut own, rights, 0, 0)
         };
-        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(Self(own as usize)) }
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: only asks.
+        Ok(Self { handle: own as usize, id: unsafe { GetCurrentThreadId() } })
     }
 
     fn raw(&self) -> HANDLE {
-        self.0 as HANDLE
+        self.handle as HANDLE
     }
 
     /// The CPU time the thread has used, in steps of up to 16 ms.
@@ -119,10 +129,14 @@ impl Context {
 }
 
 /// Runs `f` with the thread suspended and its context read into `c`; `None` when the system refuses.
+/// So it does when the thread is the calling one, which could never resume itself.
 /// `f` is bound by the rules at the top of this file.
 fn suspended<R>(thread: &ThreadHandle, c: &mut Context, f: impl FnOnce(&mut Context) -> R) -> Option<R> {
-    // SAFETY: the handle has these rights, and the thread is another one than this (its owner makes the
-    // handle, a helper uses it). It is resumed on every path: `f` does not panic. Reading the context waits
+    // SAFETY: only asks.
+    if thread.id == unsafe { GetCurrentThreadId() } {
+        return None;
+    }
+    // SAFETY: the handle has these rights, and the thread is another one than this. It is resumed on every path: `f` does not panic. Reading the context waits
     // until the thread really stands still.
     unsafe {
         if SuspendThread(thread.raw()) == u32::MAX {
@@ -134,33 +148,56 @@ fn suspended<R>(thread: &ThreadHandle, c: &mut Context, f: impl FnOnce(&mut Cont
     }
 }
 
-/// Where the thread is. Nothing of it is changed.
-pub fn read(thread: &ThreadHandle) -> Option<Regs> {
-    let mut c = Context::new();
+/// The word at `at`, if it can be read without a trace. A thread may have moved its stack pointer into the
+/// guard page of its stack and not have touched it yet: any read there, also one by the system, takes the
+/// guard away, and the thread then dies where its stack should have grown.
+fn word_at(at: u64) -> Option<u64> {
+    let (at, len) = (at as usize, size_of::<u64>());
+    // SAFETY: plain numbers.
+    let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: asks about an address, whatever it is, into `about`.
+    let said = unsafe { VirtualQuery(at as *const _, &raw mut about, size_of_val(&about)) };
+    let end = (about.BaseAddress as usize).wrapping_add(about.RegionSize);
+    if said == 0
+        || about.State != MEM_COMMIT
+        || about.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
+        || end.wrapping_sub(at) < len
+    {
+        return None;
+    }
     let (mut word, mut got) = (0u64, 0usize);
-    // The word at RSP is read by the system, which says no where a plain read would fault.
-    let ok = suspended(thread, &mut c, |c| {
-        // SAFETY: reads 8 bytes of this process into `word`.
-        unsafe {
-            ReadProcessMemory(
-                GetCurrentProcess(),
-                c.0.Rsp as usize as *const _,
-                (&raw mut word).cast(),
-                size_of::<u64>(),
-                &raw mut got,
-            )
-        }
-    })?;
+    // SAFETY: reads 8 bytes of this process into `word`; the system says no where a plain read would fault.
+    let ok = unsafe {
+        ReadProcessMemory(GetCurrentProcess(), at as *const _, (&raw mut word).cast(), len, &raw mut got)
+    };
+    (ok != 0 && got == len).then_some(word)
+}
+
+/// Where the thread is. Nothing of it is changed. `None` for the calling thread.
+pub fn read(thread: &ThreadHandle) -> Option<Regs> {
+    // SAFETY: nothing is done meanwhile.
+    unsafe { read_with(thread, || ()) }.map(|(r, ())| r)
+}
+
+/// [`read`], and what `during` gives while the thread stands still.
+///
+/// # Safety
+/// The thread may hold any lock of the process, the heap's too: `during` must not allocate, lock, print or
+/// panic.
+pub unsafe fn read_with<T>(thread: &ThreadHandle, during: impl FnOnce() -> T) -> Option<(Regs, T)> {
+    let mut c = Context::new();
+    let (at_rsp, extra) = suspended(thread, &mut c, |c| (word_at(c.0.Rsp), during()))?;
     let c = &c.0;
-    Some(Regs {
+    let regs = Regs {
         cs: c.SegCs,
         rip: c.Rip,
         gpr: [c.Rax, c.Rcx, c.Rdx, c.Rbx, c.Rsp, c.Rbp, c.Rsi, c.Rdi].map(|r| r as u32),
         eflags: c.EFlags,
         rsp: c.Rsp,
         rbp: c.Rbp,
-        at_rsp: (ok != 0 && got == size_of::<u64>()).then_some(word),
-    })
+        at_rsp,
+    };
+    Some((regs, extra))
 }
 
 /// While the thread stands still: when `still` says yes, takes it out of the guest's code to the landing, as

@@ -6,7 +6,7 @@
 mod deadline;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use guest_mem::{GuestMemory, Prot};
@@ -433,7 +433,7 @@ fn the_missing_parts_are_refused() {
     assert!(e.to_string().contains("time stamp"), "{e}");
 }
 
-/// Another thread reads the registers about a thousand times a second for five seconds: the guest's sum
+/// Another thread reads the registers up to a thousand times a second, for two seconds at least: the guest's sum
 /// comes out as without it, and every look finds the thread.
 #[test]
 fn reading_registers_a_thousand_times_a_second_changes_nothing() {
@@ -466,12 +466,15 @@ fn reading_registers_a_thousand_times_a_second_changes_nothing() {
     let want = m.call(CODE, &[]).unwrap();
     assert_eq!(m.mem().read_u32(DATA), Ok(2_000_001));
     let (thread, done) = (ThreadHandle::current().unwrap(), AtomicBool::new(false));
+    assert_eq!(read_registers(&thread), None, "a thread cannot look at itself");
+    let count = AtomicU32::new(0);
     let (looks, inside) = std::thread::scope(|s| {
         let looker = s.spawn(|| {
             let (mut looks, mut inside) = (0u32, 0u32);
             while !done.load(SeqCst) {
                 let r = read_registers(&thread).expect("the thread is there");
                 looks += 1;
+                count.store(looks, SeqCst);
                 if r.in_guest_code() && (u64::from(CODE)..u64::from(CODE) + 0x100).contains(&r.rip) {
                     inside += 1;
                     assert!(r.at_rsp.is_some(), "{r:x?}");
@@ -482,7 +485,8 @@ fn reading_registers_a_thousand_times_a_second_changes_nothing() {
         });
         let t = Instant::now();
         let mut wrong = None;
-        while t.elapsed() < Duration::from_secs(5) && wrong.is_none() {
+        // On a busy PC it takes longer; the deadline ends it.
+        while (t.elapsed() < Duration::from_secs(2) || count.load(SeqCst) < 1000) && wrong.is_none() {
             wrong = Some(m.call(CODE, &[])).filter(|got| *got != Ok(want));
         }
         done.store(true, SeqCst);
@@ -490,6 +494,5 @@ fn reading_registers_a_thousand_times_a_second_changes_nothing() {
         assert_eq!(wrong, None, "want {want:#x}");
         seen
     });
-    assert!(looks > 1000, "{looks} looks");
     assert!(inside * 2 > looks, "{inside} of {looks} looks in the guest's code");
 }

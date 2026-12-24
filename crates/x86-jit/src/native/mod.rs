@@ -162,7 +162,7 @@ mod os;
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod run;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use os::{Regs, ThreadHandle, fs_repairs, read_registers};
+pub use os::{Regs, ThreadHandle, fs_repairs, read_registers, read_registers_with};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use os::self_test;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
