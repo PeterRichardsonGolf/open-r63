@@ -49,9 +49,12 @@ function Get-GameReason {
         # Two samples a second apart; the load of each process on the 3D part of the graphics card.
         # This also stands for "holds the full screen", which another session cannot see.
         $load = @{}
-        # A process that ends between the samples spoils them all: then measure once more.
+        # A process that ends between the samples spoils them all: then measure again.
         $counter = '\GPU Engine(*engtype_3D)\Utilization Percentage'
-        try { $samples = (Get-Counter $counter).CounterSamples } catch { $samples = (Get-Counter $counter).CounterSamples }
+        $samples = $null
+        for ($try = 1; -not $samples; $try++) {
+            try { $samples = (Get-Counter $counter).CounterSamples } catch { if ($try -ge 4) { throw } }
+        }
         foreach ($s in $samples) {
             if ($s.InstanceName -match '^pid_(\d+)_') { $load[[int]$Matches[1]] += $s.CookedValue }
         }
@@ -101,6 +104,7 @@ foreach ($exe in $programs) {
     while (-not $p.WaitForExit(1000)) {
         $why = Get-GameReason
         if ($why) { $end = "STOPPED: $why" }
+        elseif ($p.HasExited) { break }
         elseif ($clock.Elapsed.TotalSeconds -gt $TimeoutSec) { $end = "HUNG after $TimeoutSec s" }
         if ($end) {
             try { $p.Kill() } catch { }   # it may have ended by itself

@@ -80,17 +80,30 @@ mod on_windows {
     fn the_self_test_passes_here_and_leaves_nothing_behind() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Machine::new_native(GuestMemory::new_identity().unwrap()).unwrap();
-        let before = (mapped_pages(&m), m.cpu().gpr, m.cpu().flags);
+        let handlers = |m: &Machine| m.mem().read_u32(m.cpu().fs_base).unwrap();
+        let before = (mapped_pages(&m), m.cpu().gpr, m.cpu().flags, handlers(&m));
         assert_eq!(m.native_self_test(), Ok(()));
-        assert_eq!((mapped_pages(&m), m.cpu().gpr, m.cpu().flags), before);
+        assert_eq!((mapped_pages(&m), m.cpu().gpr, m.cpu().flags, handlers(&m)), before);
         assert_eq!(m.native_last_context(), None, "its fault is not the game's");
         assert_eq!(m.native_self_test(), Ok(()), "a second time");
+    }
+
+    /// Set for the children only.
+    const CHILD: &str = "RS3_TEST_PROBE_CHILD";
+
+    /// Whether the processor has shadow stacks: without them Windows ignores the rule.
+    fn has_shadow_stacks() -> bool {
+        std::arch::x86_64::__cpuid(0).eax >= 7 && std::arch::x86_64::__cpuid_count(7, 0).ecx & (1 << 7) != 0
     }
 
     /// Not a test: what the children below run. Says by its exit code what the probe said.
     #[test]
     #[ignore = "only as a child of each_forced_rule_is_named"]
     fn child_probe() {
+        // With `--include-ignored` it would end the whole test program.
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
         std::process::exit(match native::probe() {
             Ok(()) => 40,
             Err(NativeUnavailable::ProcessRule("forced shadow stacks")) => 41,
@@ -163,9 +176,15 @@ mod on_windows {
         const NO_DYNAMIC_CODE: u64 = 1 << 36;
         const CONTROL_FLOW_GUARD: u64 = 1 << 40;
         const SHADOW_STACKS: u64 = 1 << 28; // in the second word
+        // SAFETY: the tests here run one at a time or do not read the environment.
+        unsafe { std::env::set_var(CHILD, "1") };
         assert_eq!(probe_under([0, 0]), 40, "no rule");
         assert_eq!(probe_under([NO_DYNAMIC_CODE, 0]), 43);
         assert_eq!(probe_under([CONTROL_FLOW_GUARD, 0]), 42);
-        assert_eq!(probe_under([0, SHADOW_STACKS]), 41);
+        if has_shadow_stacks() {
+            assert_eq!(probe_under([0, SHADOW_STACKS]), 41);
+        } else {
+            println!("no shadow stacks here: that rule is not tested");
+        }
     }
 }

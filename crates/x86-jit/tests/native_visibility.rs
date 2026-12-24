@@ -64,7 +64,7 @@ fn fault_context_keeps_the_guest_registers() {
     });
     assert!(m.call(CODE, &[]).is_err());
     let ctx = m.native_last_context().unwrap();
-    assert_eq!(ctx.signal, libc::SIGSEGV);
+    assert_eq!(ctx.signal, fault::ACCESS);
     assert_eq!(ctx.gpr[5], 0x1234_5678, "EBP");
     assert_eq!(ctx.eip, CODE + 5, "the faulting load");
 }
@@ -88,7 +88,7 @@ fn jumps_to_unmapped(opts: NativeOptions) {
         "{err:?}"
     );
     let ctx = m.native_last_context().expect("the context for the crash bundle");
-    assert_eq!((ctx.signal, ctx.eip, ctx.gpr[1]), (libc::SIGSEGV, UNMAPPED, 0x1234_5678));
+    assert_eq!((ctx.signal, ctx.eip, ctx.gpr[1]), (fault::ACCESS, UNMAPPED, 0x1234_5678));
     let ret = m.mem().read_u32(ctx.gpr[4]).unwrap();
     assert_eq!(ret, CODE + 12, "the return address on the stack names the caller");
 }

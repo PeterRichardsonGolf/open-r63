@@ -165,7 +165,7 @@ pub fn first_taken<'a>(
     taken: impl IntoIterator<Item = (u32, u32, &'a str)>,
 ) -> Option<String> {
     let end = |start: u32, len: u32| u64::from(start) + u64::from(len);
-    taken.into_iter().find_map(|(at, len, holder)| {
+    taken.into_iter().filter(|t| t.1 > 0).find_map(|(at, len, holder)| {
         let (start, _, what) =
             needed.iter().find(|&&(s, l, _)| u64::from(s) < end(at, len) && u64::from(at) < end(s, l))?;
         let first = at.max(*start);

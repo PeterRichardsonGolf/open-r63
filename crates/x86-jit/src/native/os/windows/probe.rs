@@ -7,8 +7,9 @@ use std::ffi::c_void;
 use guest_mem::Prot;
 use iced_x86::IcedError;
 use iced_x86::code_asm::*;
+use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessMitigationPolicy, IsProcessorFeaturePresent,
+    GetCurrentProcess, GetProcessMitigationPolicy, IsProcessorFeaturePresent, IsWow64Process2,
     PF_RDWRFSGSBASE_AVAILABLE, PROCESS_MITIGATION_POLICY, ProcessControlFlowGuardPolicy,
     ProcessDynamicCodePolicy, ProcessUserShadowStackPolicy,
 };
@@ -24,8 +25,7 @@ pub(crate) fn probe() -> Result<(), NativeUnavailable> {
 
 pub(crate) fn check_available() -> Result<(), NativeUnavailable> {
     // Windows on other processors runs x86-64 programs through a translator of its own.
-    let v = std::arch::x86_64::__cpuid(0);
-    if !real_processor([v.ebx, v.edx, v.ecx]) {
+    if native_processor() != Some(IMAGE_FILE_MACHINE_AMD64) {
         return Err(NativeUnavailable::Processor);
     }
     // SAFETY: reads a flag of the running system.
@@ -39,10 +39,12 @@ pub(crate) fn check_available() -> Result<(), NativeUnavailable> {
     })
 }
 
-/// Whether `cpuid`'s maker (EBX, EDX, ECX of leaf 0) is Intel or AMD.
-fn real_processor(maker: [u32; 3]) -> bool {
-    let name: Vec<u8> = maker.iter().flat_map(|r| r.to_le_bytes()).collect();
-    matches!(name.as_slice(), b"GenuineIntel" | b"AuthenticAMD")
+/// The kind of processor this Windows really runs on: `cpuid` would show what a translator claims.
+fn native_processor() -> Option<u16> {
+    let (mut of_process, mut native) = (0, 0);
+    // SAFETY: both results are written before it returns.
+    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &mut of_process, &mut native) };
+    (ok != 0).then_some(native)
 }
 
 /// The flags of the process rules that native mode cannot live with; bit 0 is "on" in each.
@@ -86,7 +88,8 @@ const CTX_ECX: i32 = 0xAC;
 const PAGE: u32 = 0x1000;
 
 /// Runs three small guest functions: one computes, one loses its FS base and reads its thread block,
-/// one divides by zero and has its own handler mend that. Leaves the machine as it was.
+/// one divides by zero and has its own handler mend that. Leaves the machine as it was, except that its
+/// counters show that one exception.
 pub(crate) fn self_test(m: &mut Machine) -> Result<(), NativeUnavailable> {
     let no_page = NativeUnavailable::SelfTest("no page for it");
     let at = m
@@ -95,7 +98,13 @@ pub(crate) fn self_test(m: &mut Machine) -> Result<(), NativeUnavailable> {
         .ok_or(no_page)?;
     m.mem_mut().map(at, PAGE, Prot::RX).map_err(|_| no_page)?;
     let (gpr, flags) = (m.cpu.gpr, m.cpu.flags);
+    let teb = m.cpu.fs_base;
+    let handlers = m.mem().read_u32(teb);
     let r = run(m, at);
+    // A part that failed half way leaves its handler in the chain.
+    if let Ok(first) = handlers {
+        let _ = m.mem_mut().write_u32(teb, first);
+    }
     (m.cpu.gpr, m.cpu.flags) = (gpr, flags);
     if let Some(n) = m.native.as_mut() {
         n.forget_context();
@@ -213,11 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn only_intel_and_amd_count() {
-        let maker =
-            |s: &[u8; 12]| [0, 4, 8].map(|i| u32::from_le_bytes(s[i..i + 4].try_into().unwrap()));
-        assert!(real_processor(maker(b"GenuineIntel")));
-        assert!(real_processor(maker(b"AuthenticAMD")));
-        assert!(!real_processor(maker(b"Virtual CPU ")));
+    fn this_windows_names_its_processor() {
+        assert_eq!(native_processor(), Some(IMAGE_FILE_MACHINE_AMD64));
     }
 }

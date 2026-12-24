@@ -46,6 +46,8 @@ impl PartialEq for DirEntry {
     }
 }
 
+impl Eq for DirEntry {}
+
 impl DirEntry {
     /// Size and time of the file or folder, through a link.
     pub fn metadata(&self) -> Option<std::fs::Metadata> {
@@ -693,15 +695,17 @@ mod listing_tests {
 
     #[test]
     fn lookups_ignore_case_and_see_new_entries() {
+        // Where the system ignores case itself, the name comes back as it was asked for.
+        let name = |on_disk: &str, asked: &str| Some(if cfg!(windows) { asked } else { on_disk }.to_owned());
         let dir = std::env::temp_dir().join(format!("rs3-vfs-listing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Engine.INI"), b"").unwrap();
-        assert_eq!(find_name(&dir, "engine.ini").as_deref(), Some("Engine.INI"));
+        assert_eq!(find_name(&dir, "engine.ini"), name("Engine.INI", "engine.ini"));
         assert_eq!(find_name(&dir, "User.ini"), None);
         forget_parent(&dir.join("User.ini"));
         std::fs::write(dir.join("User.ini"), b"").unwrap();
-        assert_eq!(find_name(&dir, "USER.INI").as_deref(), Some("User.ini"));
+        assert_eq!(find_name(&dir, "USER.INI"), name("User.ini", "USER.INI"));
         // The guest's own changes drop the listing (outside ones are seen once the
         // directory's modification time moves).
         forget_parent(&dir.join("Engine.INI"));
@@ -751,6 +755,17 @@ mod hidden_tests {
         assert_eq!(vfs.canonical_path(r"C:\RS3\System\winmm.dll"), None);
         assert_eq!(vfs.missing_error(r"C:\RS3\System\winmm.dll"), Win32Error::FILE_NOT_FOUND);
         assert_eq!(vfs.resolve_read(r"C:\RS3\System\Core.u"), Some(game.join("System/Core.u")));
+    }
+
+    #[test]
+    fn an_entry_has_the_size_and_time_of_its_file() {
+        let (game, _, overlay, _clean) = trees("sizes");
+        let file = game.join("System/file.u");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        let list = Vfs::new(&game, &overlay).read_dir(r"C:\RS3\System").unwrap();
+        let got = list.iter().find(|e| e.name == "file.u").unwrap().metadata().unwrap();
+        let want = std::fs::metadata(&file).unwrap();
+        assert_eq!((got.len(), got.modified().unwrap()), (12, want.modified().unwrap()));
     }
 
     #[cfg(unix)]
