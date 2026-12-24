@@ -17,6 +17,7 @@ use rs3_launch::setup::releases::{LastCheck, fetch_releases};
 use rs3_launch::setup::run::{SetupError, check_again};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
+use slint::winit_030::WinitWindowAccessor as _;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
 
 use crate::art::{self, Art, Ground};
@@ -98,6 +99,16 @@ impl View {
         let window = self.app.window();
         let size = window.size().to_logical(window.scale_factor());
         scale::stacked(size.width, size.height)
+    }
+
+    /// The size of the screen that the window is on.
+    pub fn screen_size(&self) -> Option<(u32, u32)> {
+        let of = |w: &slint::winit_030::winit::window::Window| {
+            let on = w.current_monitor().or_else(|| w.primary_monitor());
+            let size = on.or_else(|| w.available_monitors().next())?.size();
+            (size.width > 0 && size.height > 0).then_some((size.width, size.height))
+        };
+        self.app.window().with_winit_window(of).flatten()
     }
 
     /// Where Setup's page is and what is where on it.
@@ -693,6 +704,7 @@ impl Launcher {
     fn refresh(&self) {
         let mut state = self.state.borrow_mut();
         state.set_stacked(self.view.stacked());
+        state.set_screen_size(self.view.screen_size());
         self.view.show(&state);
     }
 

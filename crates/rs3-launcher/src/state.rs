@@ -546,6 +546,11 @@ impl State {
         self.mods.settle(&self.facts);
     }
 
+    /// The size of the screen that the window is on, when it is known.
+    pub fn set_screen_size(&mut self, size: Option<(u32, u32)>) {
+        self.settings.screen = size;
+    }
+
     pub fn set_stacked(&mut self, stacked: bool) {
         self.stacked = stacked;
         if !stacked {

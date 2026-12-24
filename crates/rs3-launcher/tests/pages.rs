@@ -1234,8 +1234,8 @@ const ROWS: [(usize, &str, &str, &str, &str); 18] = [
         0,
         "Resolution",
         "Set in game",
-        "render_size = \"native\"",
-        "Size of the screen",
+        "render_size = 1600x900",
+        "1600x900",
     ),
     (0, "Frame-rate cap", "Off", "fps_limit = 60", "60 fps"),
     (
@@ -1636,6 +1636,49 @@ fn an_open_list_keeps_the_page_behind_it_still() {
         assert!(d.state.dialog_view().open);
         assert_eq!(settings(&d).open, -1);
     }
+}
+
+#[test]
+fn the_resolutions_are_the_ones_of_the_screen() {
+    let list = |screen, text: &str| {
+        let mut f = facts();
+        f.settings = Ok(text.into());
+        let mut d = Desk::new(f, Input::Mouse);
+        d.state.set_screen_size(screen);
+        d.page(Screen::Settings);
+        d.click(Area::More, 1);
+        let v = settings(&d);
+        let row = v.rows.row_data(1).unwrap().value.to_string();
+        let all = texts(&v.choices);
+        (row, all[v.chosen as usize].clone(), all)
+    };
+    let (row, chosen, all) = list(Some((1920, 1080)), "render_size = native\n");
+    assert_eq!(chosen, "Size of the screen (1920x1080)");
+    assert_eq!(row, "Size of the screen");
+    let sizes = [
+        "1280x720",
+        "1280x800",
+        "1600x900",
+        "1920x1080",
+        "1024x768",
+        "1280x960",
+    ];
+    assert_eq!(all[1..7], sizes);
+    assert_eq!(all[7..], ["Set in game"]);
+    // The very wide ones only on such a screen; nothing larger than the screen.
+    let (.., all) = list(Some((3840, 2160)), "");
+    assert_eq!(all.len(), 2 + 11);
+    assert!(!all.contains(&"3440x1440".into()));
+    let (.., all) = list(Some((3440, 1440)), "");
+    assert!(all.contains(&"3440x1440".into()) && !all.contains(&"3840x2160".into()));
+    // Without a known screen: all of them.
+    let (_, chosen, all) = list(None, "");
+    assert_eq!((all.len(), all[0].as_str()), (2 + 12, "Size of the screen"));
+    assert_eq!(chosen, "Set in game");
+    // One that was written by hand.
+    let (row, chosen, all) = list(Some((1280, 800)), "render_size = 1000x700\n");
+    assert_eq!((row.as_str(), chosen.as_str()), ("1000x700", "1000x700"));
+    assert_eq!(all.last().unwrap(), "Set in game");
 }
 
 /// The player's own value is in the list, and settings that cannot be read are not written over.

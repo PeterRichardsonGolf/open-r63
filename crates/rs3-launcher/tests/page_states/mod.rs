@@ -681,6 +681,7 @@ fn settings_state(name: &str, from: Input) -> Desk {
     };
     let mut d = Desk::new(f, from);
     d.state.set_last_check(last(false));
+    d.state.set_screen_size(Some((3840, 2160)));
     d.page(Screen::Settings);
     match name {
         "settings" | "settings-mouse" | "settings-unreadable" => {}

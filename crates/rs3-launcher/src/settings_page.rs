@@ -57,16 +57,17 @@ const DISPLAY: [Item; 12] = [
         Choice,
         "Display mode",
         "display mode",
-        "Borderless fills the whole screen. Window opens a window as large as the game's own \
-         resolution. F11 changes between the two while you play.",
+        "Borderless fills the whole screen. Window opens a window as large as the resolution, or \
+         smaller when that does not fit on the screen. F11 changes between the two while you play.",
     ),
     item(
         "render_size",
         Choice,
         "Resolution",
         "resolution",
-        "Set in game: the one you pick in the game's Options. Size of the screen: always as sharp \
-         as your screen or the game's window.",
+        "Size of the screen is the sharpest. A lower size draws faster and is made larger to fit. \
+         With both, the game's menus are small, in the middle. Set in game: the one you pick in \
+         the game's Options, with menus that fill the screen.",
     ),
     item(
         "fps_limit",
@@ -224,6 +225,45 @@ const SECTIONS: [Section; 4] = [
 ];
 const LAST: usize = SECTIONS.len() - 1;
 
+/// The sizes that games are played at.
+const SIZES: [(u32, u32); 12] = [
+    (1280, 720),
+    (1280, 800),
+    (1600, 900),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+    (2560, 1600),
+    (3440, 1440),
+    (3840, 2160),
+    (1024, 768),
+    (1280, 960),
+    (1600, 1200),
+];
+
+/// Width and height of a screen, when it is known.
+type Size = Option<(u32, u32)>;
+
+/// The resolutions: the screen's, the usual ones that fit on it, and the game's own. The very wide
+/// ones are only for such a screen.
+fn resolutions(screen: Size) -> Vec<Stop> {
+    let whole = match screen {
+        Some((w, h)) => format!("{SCREEN} ({w}x{h})"),
+        None => SCREEN.into(),
+    };
+    let is_wide = |(w, h): (u32, u32)| w > 2 * h;
+    let fits = |s: &&(u32, u32)| {
+        screen.is_none_or(|on| s.0 <= on.0 && s.1 <= on.1 && (is_wide(on) || !is_wide(**s)))
+    };
+    let sizes = SIZES.iter().filter(fits).map(|(w, h)| format!("{w}x{h}"));
+    let mut out = vec![("native".into(), whole)];
+    out.extend(sizes.map(|s| (s.clone(), s)));
+    out.push(("game".into(), "Set in game".into()));
+    out
+}
+
+const SCREEN: &str = "Size of the screen";
+
 /// What a setting can be: the text in the file, and what the player reads.
 type Stop = (String, String);
 
@@ -232,7 +272,7 @@ fn number(range: std::ops::RangeInclusive<u32>, step: usize) -> impl Iterator<It
 }
 
 /// The choices of a setting, in order.
-fn stops(key: &str) -> Vec<Stop> {
+fn stops(key: &str, screen: Size) -> Vec<Stop> {
     let named = |all: &[(&str, &str)]| {
         let own = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
         all.iter().map(own).collect::<Vec<_>>()
@@ -240,7 +280,7 @@ fn stops(key: &str) -> Vec<Stop> {
     let numbers = |all: &mut dyn Iterator<Item = u32>| all.map(|n| shown(key, n)).collect();
     match key {
         "display_mode" => named(&[("borderless", "Borderless"), ("windowed", "Window")]),
-        "render_size" => named(&[("game", "Set in game"), ("native", "Size of the screen")]),
+        "render_size" => resolutions(screen),
         "fps_limit" => {
             let mut out = named(&[("0", "Off"), ("auto", "Auto")]);
             out.extend([30, 60, 90, 120, 144, 165, 240].map(|n| shown(key, n)));
@@ -287,7 +327,7 @@ fn shown(key: &str, n: u32) -> Stop {
 fn value(key: &str, s: &Settings) -> Stop {
     let number = |n: u32| shown(key, n);
     let word = |w: &str| {
-        let all = stops(key).into_iter();
+        let all = stops(key, None).into_iter();
         let mut all = all.filter(|(v, _)| v == w);
         all.next().unwrap_or((w.into(), w.into()))
     };
@@ -323,15 +363,20 @@ fn on(yes: bool) -> &'static str {
 
 /// The choices, with the one that is set when the player wrote another one into the file. Returns
 /// also where that is.
-fn stops_with(key: &str, now: &Stop) -> (Vec<Stop>, usize) {
-    let mut all = stops(key);
+fn stops_with(key: &str, now: &Stop, screen: Size) -> (Vec<Stop>, usize) {
+    let mut all = stops(key, screen);
     if let Some(i) = all.iter().position(|(v, _)| *v == now.0) {
         return (all, i);
     }
     let as_number = |s: &Stop| s.0.parse::<f64>().ok();
     let mine = as_number(now);
     let after = |s: &Stop| matches!((as_number(s), mine), (Some(a), Some(b)) if a > b);
-    let i = all.iter().position(after).unwrap_or(all.len());
+    let end = match key {
+        // Before "Set in game".
+        "render_size" => all.len() - 1,
+        _ => all.len(),
+    };
+    let i = all.iter().position(after).unwrap_or(end);
     all.insert(i, now.clone());
     (all, i)
 }
@@ -409,6 +454,8 @@ pub struct SettingsPage {
     section: usize,
     spot: Spot,
     list: Option<List>,
+    /// The screen that the launcher is on.
+    pub(crate) screen: Size,
     said: Option<Said>,
     /// How the last change is called, until it is saved.
     saving: Option<String>,
@@ -559,7 +606,7 @@ impl SettingsPage {
     /// What is set now; without a file that can be read, the defaults.
     fn now(item: &Item, f: &Facts) -> Stop {
         if item.key == CHECK {
-            let all = stops(CHECK);
+            let all = stops(CHECK, None);
             return all[usize::from(f.update_check)].clone();
         }
         let text = f.settings.as_deref().unwrap_or_default();
@@ -572,7 +619,7 @@ impl SettingsPage {
             return self.unreadable(why);
         }
         let item = &self.items()[row];
-        let (all, chosen) = stops_with(item.key, &Self::now(item, f));
+        let (all, chosen) = stops_with(item.key, &Self::now(item, f), self.screen);
         self.list = Some(List {
             row,
             all,
@@ -624,7 +671,7 @@ impl SettingsPage {
     /// The steps of the number in this row, and the one nearest to `share`.
     fn steps(&self, i: usize, share: f32, f: &Facts) -> Option<(Vec<Stop>, usize)> {
         let item = self.items().get(i).filter(|item| item.looks == Number)?;
-        let (all, _) = stops_with(item.key, &Self::now(item, f));
+        let (all, _) = stops_with(item.key, &Self::now(item, f), self.screen);
         let off = |at: &usize| (share_of(item.key, &all, *at) - share).abs();
         let at = (0..all.len()).min_by(|a, b| off(a).total_cmp(&off(b)))?;
         Some((all, at))
@@ -638,7 +685,7 @@ impl SettingsPage {
         {
             return self.unreadable(why);
         }
-        let (all, at) = stops_with(item.key, &Self::now(item, f));
+        let (all, at) = stops_with(item.key, &Self::now(item, f), self.screen);
         let to = match (more, at) {
             // A box has two sides, and every way leads to the other one.
             _ if item.looks == Check => 1 - at.min(1),
@@ -800,7 +847,7 @@ impl SettingsPage {
         let section = &SECTIONS[self.section];
         let row = |item: &Item| {
             let now = Self::now(item, f);
-            let (all, at) = stops_with(item.key, &now);
+            let (all, at) = stops_with(item.key, &now, self.screen);
             ui::SettingRow {
                 label: item.label.into(),
                 kind: match item.looks {
@@ -893,7 +940,7 @@ impl SettingsPage {
             more.push(("YOUR BUILD", crate::news::OUR_BUILD.into()));
             more.push(("RELEASE NOTES", "Under News".into()));
         } else {
-            let all = stops(item.key);
+            let all = stops(item.key, self.screen);
             let names: Vec<&str> = all.iter().map(|(_, t)| t.as_str()).collect();
             more.push((
                 "CHOICES",
@@ -902,6 +949,13 @@ impl SettingsPage {
                         format!("{first}, {next} to {last}")
                     }
                     (Number, [first, .., last]) => format!("{first} to {last}"),
+                    _ if item.key == "render_size" => {
+                        format!(
+                            "{}, {} sizes up to it, Set in game",
+                            names[0],
+                            names.len() - 2
+                        )
+                    }
                     _ => names.join(", ").replace(" fps, ", ", "),
                 },
             ));
