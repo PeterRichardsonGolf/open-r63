@@ -3,13 +3,17 @@
 //! it takes away at its end; one that is left behind is a death, and the next run uses the
 //! translator. After the second death with the same program and the same Windows the translator stays.
 //!
-//! A run holds a lock on its file, so a game that still runs is not taken for a dead one.
+//! A run holds a lock on its file, so a game that still runs is not taken for a dead one. Two games can
+//! share the data folder, so whoever changes these files holds the lock of `native-run.lock`.
 
+use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::setup::copy::write_whole;
 
 /// What a death is remembered for: something else gets a new chance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,8 +56,12 @@ struct Deaths {
     #[serde(flatten)]
     key: Key,
     deaths: u32,
+    /// The files of these deaths: one that could not be taken away does not count again.
+    #[serde(default)]
+    counted: BTreeSet<String>,
 }
 
+const LOCK: &str = "native-run.lock";
 const DEATHS: &str = "native-deaths.json";
 const START: &str = "native-run-";
 const END: &str = ".mark";
@@ -67,69 +75,83 @@ fn markers(data: &Path) -> Vec<PathBuf> {
     dir.flatten().map(|e| e.path()).filter(is_one).collect()
 }
 
-/// Counts each marker that a dead run left behind, once, and says what the next run may do.
-pub fn check(data: &Path, key: &Key) -> Verdict {
-    let file = data.join(DEATHS);
-    // A damaged file stands for one death: something was written there.
-    let (mut deaths, damaged) = match std::fs::read(&file) {
-        Ok(b) => match serde_json::from_slice::<Deaths>(&b) {
-            Ok(d) => (if d.key == *key { d.deaths } else { 0 }, false),
-            Err(_) => (1, true),
-        },
-        Err(_) => (0, false),
-    };
-    let mut dead = Vec::new();
-    let mut new = u32::from(damaged);
-    for path in markers(data) {
-        let Ok(mut f) = File::options().read(true).write(true).open(&path) else {
-            // It cannot be told whose it is.
-            new += 1;
-            deaths += 1;
-            continue;
-        };
-        match f.try_lock() {
-            Err(TryLockError::WouldBlock) => continue, // that game still runs
-            Err(TryLockError::Error(_)) | Ok(()) => {}
-        }
-        let mut text = Vec::new();
-        let _ = f.read_to_end(&mut text);
-        // Cut short: the run died as it wrote it.
-        if serde_json::from_slice::<Key>(&text).map_or(true, |k| k == *key) {
-            new += 1;
-            deaths += 1;
-        }
-        dead.push(path);
-    }
-    if new > 0 {
-        // The count first: when it cannot be kept the marker stays, and says so again.
-        if write_whole(&file, &Deaths { key: key.clone(), deaths }).is_err() {
-            return Verdict::LastRunDied;
-        }
-    }
-    for path in dead {
-        let _ = std::fs::remove_file(path);
-    }
-    match (deaths, new) {
-        (2.., _) => Verdict::StayWithTranslator { deaths },
-        (_, 1..) => Verdict::LastRunDied,
-        _ => Verdict::Go,
-    }
+/// Nobody else changes the files until this is dropped.
+fn lock(data: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(data)?;
+    let f = File::options().read(true).write(true).create(true).truncate(false).open(data.join(LOCK))?;
+    f.lock()?;
+    Ok(f)
 }
 
-fn write_whole(file: &Path, deaths: &Deaths) -> io::Result<()> {
-    let part = file.with_extension(format!("{}.part", std::process::id()));
-    std::fs::write(&part, serde_json::to_vec(deaths)?)
-        .and_then(|()| std::fs::rename(&part, file))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })
+/// Whose marker a dead run left at `path`: `None` when that game still runs or the file is gone.
+fn dead(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut f = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    match f.try_lock() {
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(e)) => return Err(e),
+        Ok(()) => {}
+    }
+    let mut text = Vec::new();
+    f.read_to_end(&mut text)?;
+    Ok(Some(text))
+}
+
+/// Counts each marker that a dead run left behind, once, and says what the next run may do.
+/// What cannot be told is not counted, but it keeps this run in the translator.
+pub fn check(data: &Path, key: &Key) -> Verdict {
+    checked(data, key).unwrap_or(Verdict::LastRunDied)
+}
+
+fn checked(data: &Path, key: &Key) -> io::Result<Verdict> {
+    let _lock = lock(data)?;
+    let file = data.join(DEATHS);
+    // A damaged file stands for one death: something was written there.
+    let (mut deaths, mut counted, mut new) = match std::fs::read(&file) {
+        Ok(b) => match serde_json::from_slice::<Deaths>(&b) {
+            Ok(d) => (if d.key == *key { d.deaths } else { 0 }, d.counted, false),
+            Err(_) => (1, BTreeSet::new(), true),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, BTreeSet::new(), false),
+        Err(e) => return Err(e),
+    };
+    let there = markers(data);
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let names: BTreeSet<String> = there.iter().map(|p| name(p)).collect();
+    counted.retain(|n| names.contains(n));
+    let mut gone = Vec::new();
+    for path in &there {
+        let Some(text) = dead(path)? else { continue };
+        gone.push(path);
+        // Cut short: the run died as it wrote it.
+        let ours = serde_json::from_slice::<Key>(&text).map_or(true, |k| k == *key);
+        if ours && counted.insert(name(path)) {
+            new = true;
+            deaths = deaths.saturating_add(1);
+        }
+    }
+    if new {
+        // The count first: when it cannot be kept the marker stays, and says so again.
+        write_whole(&file, &serde_json::to_vec(&Deaths { key: key.clone(), deaths, counted })?)?;
+    }
+    for path in gone {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(match (deaths, new) {
+        (2.., _) => Verdict::StayWithTranslator { deaths },
+        (_, true) => Verdict::LastRunDied,
+        _ => Verdict::Go,
+    })
 }
 
 /// The player chose again: the deaths so far do not count.
 pub fn forget(data: &Path) {
+    let Ok(_lock) = lock(data) else { return };
     let _ = std::fs::remove_file(data.join(DEATHS));
     for path in markers(data) {
-        if File::open(&path).is_ok_and(|f| f.try_lock().is_ok()) {
+        if dead(&path).is_ok_and(|d| d.is_some()) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -139,15 +161,17 @@ pub fn forget(data: &Path) {
 #[must_use = "a run that ends well has to say so"]
 pub struct Marker {
     path: PathBuf,
-    _locked: File,
+    locked: File,
 }
 
 impl Marker {
     /// It is on the disk when this returns, so not even a power cut looks like a clean end.
     pub fn write(data: &Path, key: &Key) -> io::Result<Self> {
-        std::fs::create_dir_all(data)?;
-        let path = data.join(format!("{START}{}{END}", std::process::id()));
-        let mut f = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
+        let _lock = lock(data)?;
+        // A process number comes again; a time with it does not.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let path = data.join(format!("{START}{}-{}{END}", std::process::id(), now.as_nanos()));
+        let mut f = File::options().read(true).write(true).create_new(true).open(&path)?;
         // Without a lock a second game would count this one as dead: then no direct mode.
         let written = f
             .try_lock()
@@ -158,11 +182,13 @@ impl Marker {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
-        Ok(Self { path, _locked: f })
+        Ok(Self { path, locked: f })
     }
 
     /// The run ended in a way that the player or a crash bundle can tell.
     pub fn finish(self) {
+        let _lock = self.path.parent().map(lock);
+        drop(self.locked); // Windows keeps the name of an open file
         let _ = std::fs::remove_file(self.path);
     }
 }
@@ -272,6 +298,39 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(check(d.path(), &k), Verdict::LastRunDied);
         }
+    }
+
+    #[test]
+    fn a_marker_that_stays_counts_once() {
+        let (d, k) = (tempfile::tempdir().unwrap(), key("a"));
+        die(d.path(), &k);
+        let marker = markers(d.path()).remove(0);
+        let text = std::fs::read(&marker).unwrap();
+        assert_eq!(check(d.path(), &k), Verdict::LastRunDied);
+        assert!(!marker.exists());
+        // As if it could not have been taken away.
+        std::fs::write(&marker, &text).unwrap();
+        assert_eq!(check(d.path(), &k), Verdict::Go);
+        assert!(!marker.exists(), "tried again");
+        die(d.path(), &k);
+        assert_eq!(check(d.path(), &k), Verdict::StayWithTranslator { deaths: 2 });
+    }
+
+    #[test]
+    fn games_at_once_count_each_death_once() {
+        let (d, k) = (tempfile::tempdir().unwrap(), key("a"));
+        die(d.path(), &k);
+        let one = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..8).map(|_| s.spawn(|| {
+                let v = check(d.path(), &k);
+                Marker::write(d.path(), &k).unwrap().finish();
+                v
+            })).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).filter(|v| *v == Verdict::LastRunDied).count()
+        });
+        assert_eq!(one, 1);
+        assert_eq!(check(d.path(), &k), Verdict::Go);
+        assert!(markers(d.path()).is_empty());
     }
 
     #[test]

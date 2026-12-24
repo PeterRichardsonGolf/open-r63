@@ -31,13 +31,15 @@ fn run(data: &Path, kill: bool) -> String {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let said = lines.map(Result::unwrap).find_map(|l| l.split_once("runs: ").map(|(_, s)| s.to_owned()));
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let said = lines.by_ref().map(Result::unwrap).find_map(|l| l.split_once("runs: ").map(|(_, s)| s.to_owned()));
     if kill {
-        child.kill().unwrap();
+        let _ = child.kill();
     }
     drop(child.stdin.take()); // it goes on, to its end
-    child.wait().unwrap();
+    lines.for_each(drop); // a closed pipe would fail the child
+    let end = child.wait().unwrap();
+    assert!(kill || end.success(), "{end}");
     said.expect("the child says what runs")
 }
 
@@ -45,11 +47,13 @@ fn run(data: &Path, kill: bool) -> String {
 fn a_killed_run_makes_the_next_one_use_the_translator() {
     let data = tempfile::tempdir().unwrap();
     let first = run(data.path(), true);
-    if !first.starts_with("Native") {
-        println!("no native mode here, nothing to test: {first}");
-        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0, "no marker for the translator");
+    if let Err(why) = x86_jit::native::probe() {
+        println!("no native mode here, nothing to test: {why}");
+        let mut left = std::fs::read_dir(data.path()).unwrap().map(|e| e.unwrap().file_name());
+        assert!(!left.any(|n| n.to_string_lossy().ends_with(".mark")), "no marker for the translator");
         return;
     }
+    assert!(first.starts_with("Native"), "{first}");
     let died = "the last run in direct mode ended without a report";
     assert_eq!(run(data.path(), false), format!("Jit {died}"));
     assert!(run(data.path(), false).starts_with("Native"), "one death: it gets another chance");

@@ -1265,7 +1265,8 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     };
     // An error without a bundle on the disk is as good as no word at all.
     if let Some(marker) = marker
-        && (exit.is_ok() || crash.as_ref().is_some_and(|c| c.is_file()))
+        // The game's own `ExitProcess` is an end in order too.
+        && (matches!(exit, Ok(_) | Err(ExecError::Exit(_))) || crash.as_ref().is_some_and(|c| c.is_file()))
     {
         marker.finish();
     }

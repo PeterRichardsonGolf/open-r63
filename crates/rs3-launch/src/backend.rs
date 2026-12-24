@@ -200,7 +200,7 @@ pub fn new_machine(choice: Choice, opts: NativeOptions) -> (Machine, Option<Stri
 
 /// [`new_machine`], but with the translator when the last native run died without a report (see
 /// [`native_marker`]). The marker is for the caller to finish; there is none for the translator, a
-/// run without a data folder, or one that asked for `native` by name. `mark` turns it on.
+/// run without a data folder, or one that asked for `native` by name or refuses anything else. `mark` turns it on.
 pub fn marked_machine(
     choice: Choice,
     opts: NativeOptions,
@@ -208,7 +208,7 @@ pub fn marked_machine(
     program: &str,
     mark: bool,
 ) -> (Machine, Option<String>, Option<Marker>) {
-    let Some(data) = data.filter(|_| mark && choice == Choice::Auto) else {
+    let Some(data) = data.filter(|_| mark && choice == Choice::Auto && !required()) else {
         let (m, why) = new_machine(choice, opts);
         return (m, why, None);
     };
@@ -234,6 +234,11 @@ pub fn marks_native() -> bool {
     cfg!(windows) || std::env::var("RS3_NATIVE_MARKER").as_deref() == Ok("1")
 }
 
+/// A run that gets no native mode is an error (for tests).
+fn required() -> bool {
+    std::env::var("RS3_EXEC_REQUIRE").as_deref() == Ok("1")
+}
+
 /// `stop` is a reason to use the translator whatever the machine can do.
 fn machine_unless(choice: Choice, opts: NativeOptions, stop: Option<String>) -> (Machine, Option<String>) {
     let probe = if choice == Choice::Jit { Ok(()) } else { x86_jit::native::probe() };
@@ -257,8 +262,7 @@ fn machine_unless(choice: Choice, opts: NativeOptions, stop: Option<String>) -> 
     if let Some(w) = &why {
         eprintln!("[backend] native execution refused, the JIT runs the game: {w}");
     }
-    let require = std::env::var("RS3_EXEC_REQUIRE").as_deref() == Ok("1");
-    if let Err(e) = check_required(choice, why.as_deref(), require) {
+    if let Err(e) = check_required(choice, why.as_deref(), required()) {
         panic!("{e}");
     }
     *FALLBACK.lock().unwrap_or_else(|p| p.into_inner()) = why.clone();

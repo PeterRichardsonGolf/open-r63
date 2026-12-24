@@ -385,7 +385,7 @@ the machine allows it. Unset it is `auto` on Linux and `jit` elsewhere. A machin
 the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
 `exec.backend` says what runs. `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
 
-On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>.mark` in the data folder while it runs natively and
+On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
 takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
 the same program and the same build of Windows it stays with the translator (`native-deaths.json`; delete it to try again).
@@ -393,7 +393,7 @@ the same program and the same build of Windows it stays with the translator (`na
 
 On Windows native mode is still being built: there is no hang watchdog, and a run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:
 
-1. the processor (Intel or AMD), whether programs may set the FS base, and the rules Windows set for the process;
+1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
 2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what
    the address is for and who holds it;
 3. a small 32-bit function that computes, loses its FS base and divides by zero.
