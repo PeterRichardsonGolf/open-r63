@@ -90,9 +90,19 @@ pub struct Removed {
     /// Days until it is deleted.
     pub days_left: u32,
     pub bytes: u64,
-    pub plans: usize,
+    pub saves: Saves,
     /// Its folder's name in the holding folder.
     id: String,
+}
+
+/// What of the player's is in a profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saves {
+    pub plans: usize,
+    pub campaigns: usize,
+    pub key_binds: bool,
+    /// The files that are none of these: settings, screenshots and what else was written.
+    pub other: usize,
 }
 
 /// The names to show for the removed profiles in their list.
@@ -954,7 +964,7 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
             when: UNIX_EPOCH + Duration::from_secs(e.when),
             days_left: KEEP_DAYS.saturating_sub(days_since(&e, now)) as u32,
             bytes: amount_in(&dir).bytes,
-            plans: plans_in(&dir.join(OVERLAY)),
+            saves: saves_in(&dir.join(OVERLAY)),
             id: file_name(&dir),
             title: read_profile(&dir.join(PROFILE)).ok().and_then(|p| p.title),
             name: e.name,
@@ -964,24 +974,34 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
     out
 }
 
-/// The plans in an overlay.
-fn plans_in(overlay: &Path) -> usize {
-    fn count(dir: &Path) -> usize {
+/// What of the player's is in an overlay.
+pub fn saves_in(overlay: &Path) -> Saves {
+    fn count(dir: &Path, end: &str) -> usize {
         let items = std::fs::read_dir(dir).into_iter().flatten().flatten();
         items
             .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() => count(&e.path()),
+                Ok(t) if t.is_dir() => count(&e.path(), end),
                 Ok(t) if t.is_file() => {
                     let name = e.file_name().to_string_lossy().to_lowercase();
-                    usize::from(name.ends_with(".pln"))
+                    usize::from(name.ends_with(end))
                 }
                 _ => 0,
             })
             .sum()
     }
-    child_ci(overlay, "Save")
-        .and_then(|s| child_ci(&s, "Plan"))
-        .map_or(0, |d| count(&d))
+    let save = child_ci(overlay, "Save");
+    let part = |name: &str| save.as_ref().and_then(|s| child_ci(s, name));
+    let plans = part("Plan").map_or(0, |d| count(&d, ".pln"));
+    let campaigns = part("campaigns").map_or(0, |d| count(&d, ".cmp"));
+    let binds = part("Profiles").and_then(|d| child_ci(&d, "user.ini"));
+    let key_binds = binds.is_some_and(|f| f.is_file());
+    let known = plans + campaigns + usize::from(key_binds);
+    Saves {
+        plans,
+        campaigns,
+        key_binds,
+        other: amount_in(overlay).files.saturating_sub(known),
+    }
 }
 
 /// How many days ago it was removed; 0 when that time cannot be right.
@@ -4107,7 +4127,7 @@ mod tests {
             when: at_day(0),
             days_left: 0,
             bytes: 0,
-            plans: 0,
+            saves: Saves::default(),
             id,
         };
         assert!(removed(data).is_empty());
@@ -5366,11 +5386,15 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_profile_says_how_many_plans_it_has() {
+    fn a_removed_profile_says_what_of_the_players_it_has() {
         let d = two_profiles();
+        put(d.path(), "overlays/zombies/ScreenShots/a.bmp", "x");
+        let before = saves_in(&d.path().join("overlays/zombies"));
         put(d.path(), "overlays/zombies/Save/Plan/Peaks/More.PLN", "x");
         put(d.path(), "overlays/zombies/Save/Plan/Peaks/notes.txt", "x");
         remove(d.path(), "zombies", false, SystemTime::now()).unwrap();
-        assert_eq!(removed(d.path())[0].plans, 2);
+        let r = &removed(d.path())[0].saves;
+        assert_eq!((r.plans, r.other), (2, before.other + 1));
+        assert_eq!((r.campaigns, r.key_binds), (1, true), "{r:?}");
     }
 }

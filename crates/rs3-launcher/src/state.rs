@@ -1447,11 +1447,7 @@ impl State {
                 name: p.title().into(),
                 parts: parts(p.title()),
                 author: p.author().unwrap_or_default().into(),
-                tag: if f.unread {
-                    "".into()
-                } else {
-                    plans(p.plans).into()
-                },
+                tag: if f.unread { "".into() } else { tag(p).into() },
                 status: status.into(),
                 status_short: status_short.into(),
                 what: p.what.as_str().into(),
@@ -1949,13 +1945,40 @@ pub(crate) fn plans(n: usize) -> String {
     }
 }
 
-pub(crate) fn saves(p: &Profile) -> String {
-    match (p.plans, p.key_binds) {
-        (0, false) => "No saves yet".into(),
-        (0, true) => "Your key binds".into(),
-        (n, false) => count(n, "plan"),
-        (n, true) => format!("{} and your key binds", count(n, "plan")),
+/// For Home, in one line: campaign saves are named when there are no plans.
+fn saves(p: &Profile) -> String {
+    let campaigns = if p.plans == 0 { p.campaigns } else { 0 };
+    let all = saves_of(p.plans, campaigns, p.key_binds, false);
+    all.unwrap_or_else(|| "No saves yet".into())
+}
+
+/// What of the player's is in a profile, for a list of profiles: the first that it has.
+pub(crate) fn tag(p: &Profile) -> String {
+    match () {
+        () if p.plans > 0 => plans(p.plans),
+        () if p.campaigns > 0 => count(p.campaigns, "save"),
+        () if p.key_binds => "Key binds".into(),
+        () if p.saves.files > 0 => "Settings".into(),
+        () => plans(0),
     }
+}
+
+/// These things of the player's in one line; none for nothing.
+pub(crate) fn saves_of(plans: usize, campaigns: usize, binds: bool, other: bool) -> Option<String> {
+    let mut all = Vec::new();
+    all.extend((plans > 0).then(|| count(plans, "plan")));
+    all.extend((campaigns > 0).then(|| count(campaigns, "campaign save")));
+    all.extend(binds.then(|| "your key binds".to_string()));
+    all.extend(other.then(|| "other files of yours".to_string()));
+    let last = all.pop()?;
+    let line = if all.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", all.join(", "))
+    };
+    let mut letters = line.chars();
+    let first = letters.next()?.to_uppercase();
+    Some(first.chain(letters).collect())
 }
 
 /// A path for the player to read.

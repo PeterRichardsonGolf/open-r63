@@ -33,6 +33,7 @@ pub struct Profile {
     /// The folder its files came from, as in "if ... still has them".
     pub source: String,
     pub plans: usize,
+    pub campaigns: usize,
     pub key_binds: bool,
     pub last_played: Option<SystemTime>,
     pub layers: Vec<Layer>,
@@ -336,11 +337,7 @@ fn profile(data: &Path, name: &str) -> Profile {
         };
     };
     let overlay = p.overlay_dir(data);
-    let save = child_ci(&overlay, "Save");
-    let plans = save.as_ref().and_then(|s| child_ci(s, "Plan"));
-    let binds = save
-        .as_ref()
-        .and_then(|s| child_ci(&child_ci(s, "Profiles")?, "user.ini"));
+    let has = profiles::saves_in(&overlay);
     let from = profiles::origin(data, &p);
     let (source, made) = match &from {
         _ if name == VANILLA => (
@@ -390,8 +387,9 @@ fn profile(data: &Path, name: &str) -> Profile {
         what,
         made,
         source,
-        plans: plans.map_or(0, |d| count_files(&d, &is_plan)),
-        key_binds: binds.is_some_and(|f| f.is_file()),
+        plans: has.plans,
+        campaigns: has.campaigns,
+        key_binds: has.key_binds,
         last_played: last_played(&overlay),
         layers: profiles::parts(data, &p)
             .into_iter()
@@ -413,25 +411,6 @@ fn profile(data: &Path, name: &str) -> Profile {
             data.to_path_buf()
         },
     }
-}
-
-fn is_plan(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pln"))
-}
-
-/// The files under `dir`; links are not followed.
-fn count_files(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> usize {
-    let Ok(items) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    items
-        .flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => count_files(&e.path(), wanted),
-            Ok(t) if t.is_file() && wanted(&e.path()) => 1,
-            _ => 0,
-        })
-        .sum()
 }
 
 /// A layer's folder name in the player's words.

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::profiles::{
-    self, Answer, ModHave, Newer, PackLook, PackMod, Removed, RenameError,
+    self, Answer, ModHave, Newer, PackLook, PackMod, Removed, RenameError, Saves,
 };
 use rs3_launch::modimport::ImportReport;
 use rs3_launch::names;
@@ -20,7 +20,7 @@ use crate::osk::TextAsk;
 use crate::page::{Lie, Out, column, pairs, parts, round, row, sheet};
 use crate::setup_flow::{Copied, listed, percent, short_size, time_left};
 use crate::state::{
-    Act, Action, Dialog, Effect, Input, count, model, plans, saves, shown_path, strings,
+    Act, Action, Dialog, Effect, Input, count, model, plans, saves_of, shown_path, strings, tag,
 };
 use crate::ui;
 
@@ -799,7 +799,7 @@ impl Mods {
                             ("PROFILE".into(), name.clone()),
                             ("FILE NAME".into(), r.name.clone()),
                             ("REMOVED".into(), local_date(r.when)),
-                            ("SAVES".into(), plans(r.plans)),
+                            ("SAVES".into(), saves_removed(&r.saves)),
                         ],
                         tail: "Your Steam folder and pack folders are not changed.".into(),
                         buttons: vec![Action::Mods(Do::Delete), Action::Cancel],
@@ -1431,11 +1431,7 @@ impl Mods {
         let rows = f.mods().into_iter().map(|p| ui::Row {
             name: p.title().into(),
             parts: parts(p.title()),
-            tag: if f.unread {
-                "".into()
-            } else {
-                plans(p.plans).into()
-            },
+            tag: if f.unread { "".into() } else { tag(p).into() },
             ..ui::Row::default()
         });
         let gone = f.removed.len();
@@ -1586,13 +1582,7 @@ impl Mods {
         });
         let mut more = Vec::new();
         if let Some((r, _)) = self.gone(f) {
-            more.push((
-                "ITS PLANS",
-                match r.plans {
-                    0 => "None".into(),
-                    n => plans(n),
-                },
-            ));
+            more.push(("ITS SAVES", saves_removed(&r.saves)));
             let days = count(r.days_left as usize, "more day");
             more.push((
                 "USES",
@@ -1903,6 +1893,11 @@ fn is_same(a: &Removed, b: &Removed) -> bool {
     (&a.name, a.when) == (&b.name, b.when)
 }
 
+fn saves_removed(s: &Saves) -> String {
+    let all = saves_of(s.plans, s.campaigns, s.key_binds, s.other > 0);
+    all.unwrap_or_else(|| "None".into())
+}
+
 fn ask_remove(p: &Profile, f: &Facts) -> Dialog {
     // Only its own layers go; one that another profile uses stays.
     let own: Vec<_> = p.layers.iter().filter(|l| !l.shared).collect();
@@ -1964,7 +1959,10 @@ fn profile_sheet(p: &Profile, f: &Facts, stacked: bool) -> ui::SheetView {
             &[&cells[0], &cells[1], &cells[2]],
         )
     });
-    let mut more = vec![("SAVES", saves(p))];
+    let mut more = vec![(
+        "SAVES",
+        saves_of(p.plans, p.campaigns, p.key_binds, false).unwrap_or("No saves yet".into()),
+    )];
     if let Some(on) = p.made_on {
         let place = match p.from {
             Source::Game => "from your Steam folder",

@@ -533,7 +533,7 @@ fn a_removed_profile_is_restored_or_deleted() {
     let rows = table(&v.detail);
     assert_eq!(rows.len(), 2);
     assert_eq!(d.focus(), (Area::Table, 0));
-    assert_eq!(pair(&v.detail.pairs, "ITS PLANS"), "3 plans");
+    assert_eq!(pair(&v.detail.pairs, "ITS SAVES"), "3 plans");
     assert!(pair(&v.detail.pairs, "USES").ends_with("for 23 more days"));
     d.acts(&[Act::Down, Act::Right, Act::Activate]);
     assert_eq!(d.jobs(), [Job::Restore(gone[1].clone())]);
