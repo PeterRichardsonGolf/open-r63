@@ -1598,6 +1598,7 @@ mod tests {
 
         // A setting is in the file when the next key comes.
         act(&l, &[Act::Tab(2), Act::Right, Act::Activate]);
+        act(&l, &[Act::Down, Act::Activate]);
         let text = std::fs::read_to_string(d.path().join("settings.toml")).unwrap();
         assert!(text.contains("display_mode = windowed"), "{text}");
         let help = l.state.borrow().settings_view().help;
