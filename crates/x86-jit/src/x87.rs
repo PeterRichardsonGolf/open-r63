@@ -802,18 +802,24 @@ pub fn virtual_clock_now() -> Option<u64> {
 /// reads it thousands of times a frame (stats clocks), so on a CPU with an invariant TSC it is the host
 /// TSC scaled by a rate measured once (10 ms at the first read) instead of a clock call.
 pub fn guest_ns() -> u64 {
-    {
-        use std::sync::atomic::Ordering::Relaxed;
-        let v = clock().ns.load(Relaxed);
-        if v != u64::MAX {
-            let off = clock().reads.fetch_add(1, Relaxed) * VIRTUAL_READ_NS;
-            if off > clock().cap.load(Relaxed) {
-                clock().overruns.fetch_add(1, Relaxed);
-            }
-            return v + off;
-        }
+    virtual_ns().unwrap_or_else(host_ns)
+}
+
+/// One guest read of the virtual clock, or `None` when the clock is the host's. Whether there is a
+/// virtual clock is read once: another thread may change it at any time. Atomics alone, so a
+/// signal handler may call it.
+#[inline]
+pub(crate) fn virtual_ns() -> Option<u64> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = clock().ns.load(Relaxed);
+    if v == u64::MAX {
+        return None;
     }
-    host_ns()
+    let off = clock().reads.fetch_add(1, Relaxed) * VIRTUAL_READ_NS;
+    if off > clock().cap.load(Relaxed) {
+        clock().overruns.fetch_add(1, Relaxed);
+    }
+    Some(v + off)
 }
 
 /// Measures the host's clock now, if no read did yet, so that a later [`guest_ns`] only reads. The
@@ -824,7 +830,7 @@ pub(crate) fn calibrate_clock() {
 }
 
 /// [`guest_ns`] on the host's clock, also while a virtual one is set.
-fn host_ns() -> u64 {
+pub(crate) fn host_ns() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         // (TSC at the start, nanoseconds per tick); None without an invariant TSC.

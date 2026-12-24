@@ -89,15 +89,16 @@ pub(crate) unsafe fn emulate(uc: *mut libc::ucontext_t) -> bool {
         GUEST_TRAPS.fetch_add(1, Ordering::Relaxed);
         // A virtual clock is read with atomics alone. Before the frame loop sets one, the guest
         // clock is the host's, read from the TSC ([`setup`] calibrated it): let it run as host
-        // code (host FS base, TSC enabled) for this call.
-        let t = if crate::virtual_clock_now().is_some() {
-            crate::guest_ns()
+        // code (host FS base, TSC enabled) for this call. The one read of the clock's mode decides:
+        // another thread may change it meanwhile.
+        let t = if let Some(t) = crate::x87::virtual_ns() {
+            t
         } else {
             // SAFETY: `uc` is this signal's context (caller contract).
             unsafe {
                 super::signals::with_host_fs(uc.cast(), || {
                     set_trapping(false);
-                    let t = crate::guest_ns();
+                    let t = crate::x87::host_ns();
                     set_trapping(true);
                     t
                 })

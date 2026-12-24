@@ -128,6 +128,47 @@ fn a_second_machine_after_the_first_starts_clean() {
     assert_eq!(x86_jit::native::virtual_tsc_reads(), trapped, "no read trapped");
 }
 
+/// Another thread may take the virtual clock away, or give it back, while a trapped `rdtsc` is being
+/// answered. The answer comes from one of the two clocks; the handler never reads a trapped counter.
+#[test]
+fn a_clock_that_changes_during_a_trapped_read_is_harmless() {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    const READS: u32 = 300_000;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _d = deadline::Deadline::new();
+    // 0: wait, 1: change the clock, 2: end. The thread starts before the machine exists, so its own
+    // counter is not trapped, and stops before the machine (which holds the clock) goes away.
+    static PHASE: AtomicU8 = AtomicU8::new(0);
+    let changer = std::thread::spawn(|| {
+        while PHASE.load(SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        while PHASE.load(SeqCst) == 1 {
+            x86_jit::set_virtual_clock(Some(1));
+            x86_jit::set_virtual_clock(None);
+        }
+    });
+    let mut m = machine(true);
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut top = a.create_label();
+    a.mov(ecx, READS).unwrap();
+    a.set_label(&mut top).unwrap();
+    a.rdtsc().unwrap();
+    a.dec(ecx).unwrap();
+    a.jnz(top).unwrap();
+    a.mov(eax, 77).unwrap();
+    a.ret().unwrap();
+    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    let before = x86_jit::native::virtual_tsc_reads();
+    PHASE.store(1, SeqCst);
+    let r = m.call(CODE, &[]);
+    PHASE.store(2, SeqCst);
+    changer.join().unwrap();
+    x86_jit::set_virtual_clock(None);
+    assert_eq!(r, Ok(77));
+    assert_eq!(x86_jit::native::virtual_tsc_reads() - before, u64::from(READS));
+}
+
 fn host_clocks(m: &mut Machine) -> Result<HostRet, ExecError> {
     let t0 = std::time::Instant::now();
     // SAFETY: rdtsc has no preconditions.
