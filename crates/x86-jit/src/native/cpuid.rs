@@ -142,3 +142,68 @@ pub(crate) fn is_site(at: u32) -> bool {
     let n = SITE_COUNT.load(Ordering::Acquire);
     SITES[..n].iter().any(|s| s.load(Ordering::Relaxed) == at)
 }
+
+/// Whether the illegal instruction at `at` is a patched `cpuid`: a recorded site that still holds
+/// the `ud2`. Sites stay recorded when their module is gone, and other code may lie there by then.
+///
+/// The second byte is read only after a first one that needs it: a one-byte instruction may end
+/// its page.
+///
+/// # Safety
+/// The CPU has fetched the instruction at `at` and found it illegal.
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(dead_code, reason = "Linux reads the bytes itself")
+)]
+pub(crate) unsafe fn is_patched_cpuid(at: u32) -> bool {
+    let p = at as usize as *const u8;
+    // SAFETY: caller contract; `0F` is never a whole instruction, so the CPU fetched the next byte.
+    is_site(at) && unsafe { p.read() == 0x0F && p.add(1).read() == 0x0B }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_site_that_still_holds_its_ud2_is_a_cpuid() {
+        const PAGE: usize = 0x1000;
+        // SAFETY: two fresh pages below 2 GiB; the second is then made inaccessible.
+        let page = unsafe {
+            let p = libc::mmap(
+                std::ptr::null_mut(),
+                2 * PAGE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_32BIT,
+                -1,
+                0,
+            );
+            assert_ne!(p, libc::MAP_FAILED);
+            assert_eq!(libc::mprotect(p.add(PAGE), PAGE, libc::PROT_NONE), 0);
+            p.cast::<u8>()
+        };
+        let base = page as usize as u32;
+        let (first, last) = (base, base + PAGE as u32 - 1);
+        for at in [first, last] {
+            let n = SITE_COUNT.fetch_add(1, Ordering::AcqRel);
+            SITES[n].store(at, Ordering::Release);
+        }
+        let holds = |at: u32, code: &[u8]| {
+            // SAFETY: the bytes lie in the first page, and `is_patched_cpuid` reads what is there.
+            unsafe {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), at as usize as *mut u8, code.len());
+                is_patched_cpuid(at)
+            }
+        };
+        assert!(holds(first, &[0x0F, 0x0B]), "the patch");
+        assert!(!holds(first, &[0x0F, 0xFF]), "another illegal instruction");
+        assert!(!holds(first + 0x10, &[0x0F, 0x0B]), "the game's own `ud2`");
+        // At the end of the page: reading on would end the process.
+        assert!(
+            !holds(last, &[0xC4]),
+            "a first byte that is not the patch's"
+        );
+        // SAFETY: the mapping made above.
+        unsafe { libc::munmap(page.cast(), 2 * PAGE) };
+    }
+}

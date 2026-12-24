@@ -16,8 +16,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
     EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
 };
-use x86_jit::native::fs_repairs;
-use x86_jit::{ExecError, HostRet, Machine, seh};
+use x86_jit::native::{CpuidMode, fs_repairs, patch_cpuid_range};
+use x86_jit::{ExecError, HostRet, Machine, cpuid_table, seh};
 
 const CODE: u32 = 0x0040_0000;
 const HANDLER: u32 = 0x0040_1000;
@@ -374,6 +374,26 @@ fn a_breakpoint_is_reported_by_its_code() {
         .write_bytes(CODE, &[0xB8, 42, 0, 0, 0, 0xC3])
         .unwrap();
     assert_eq!(m.call(CODE, &[]), Ok(42));
+}
+
+/// A patched `cpuid` answers from the table; other illegal code at the same place is the guest's.
+#[test]
+fn only_a_patched_cpuid_is_answered() {
+    let _g = lock();
+    let mut m = machine();
+    assert_eq!(m.native_cpuid_mode(), Some(CpuidMode::Patched));
+    // mov eax, 1; cpuid; ret, with an instruction no CPU knows in the second round.
+    m.mem_mut()
+        .write_bytes(CODE, &[0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0xC3])
+        .unwrap();
+    assert_eq!(patch_cpuid_range(&mut m, CODE, 8), Ok(1));
+    assert_eq!(m.call(CODE, &[]), Ok(cpuid_table(1)[0]));
+    m.mem_mut().write_bytes(CODE + 5, &[0x0F, 0xFF]).unwrap();
+    let e = m.call(CODE, &[]);
+    assert!(
+        matches!(e, Err(ExecError::Unsupported { eip, .. }) if eip == CODE + 5),
+        "{e:?}"
+    );
 }
 
 /// What Windows cannot do yet is refused, not ignored.

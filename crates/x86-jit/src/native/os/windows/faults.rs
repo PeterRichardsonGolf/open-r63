@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 
 use crate::native::CpuidMode;
 use crate::native::clock::CLOCK_CELLS;
-use crate::native::cpuid::{is_site, mode};
+use crate::native::cpuid::{is_patched_cpuid, mode};
 use crate::native::fault::{self, FAULT_EXIT};
 use crate::native::run::CTX_PAGE;
 use crate::native::stubs::{Ctx, Stubs, USER_CS, USER32_CS};
@@ -147,7 +147,8 @@ unsafe extern "system" fn handler(e: *mut EXCEPTION_POINTERS) -> i32 {
     }
     if r.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION
         && mode() == Some(CpuidMode::Patched)
-        && is_site(eip)
+        // SAFETY: the CPU has just reported the instruction at EIP as illegal.
+        && unsafe { is_patched_cpuid(eip) }
     {
         let [a, b, cx, d] = crate::cpuid_table(c.Rax as u32);
         c.Rax = u64::from(a);
