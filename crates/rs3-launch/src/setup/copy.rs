@@ -311,7 +311,9 @@ pub struct CopyReport {
 }
 
 impl CopyReport {
-    pub fn extend(&mut self, other: CopyReport) {
+    pub fn extend(&mut self, mut other: CopyReport) {
+        // The file of an earlier folder won, in the same run: nothing of the player's was kept there.
+        other.skipped_existing.retain(|p| !self.copied.contains(p));
         self.copied.extend(other.copied);
         self.skipped_existing.extend(other.skipped_existing);
         self.already_there.extend(other.already_there);

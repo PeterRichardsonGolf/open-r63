@@ -2611,11 +2611,13 @@ impl Flow {
             state_room: 2,
             ..ui::SetupTable::default()
         };
+        let new = look.profiles.iter().any(|p| p.have == Have::Nothing);
+        let keys = new && rs3_launch::pack_ini::has_key_binds(&self.pack);
         v.after = format!(
             "Copies {}. Mods you already have are skipped; this folder is only read.{}{}",
             size_text(look.to_copy.bytes),
-            if look.saves.files > 0 { " " } else { "" },
-            if look.saves.files > 0 { crate::mods::PACK_KEYS } else { "" }
+            if keys { " " } else { "" },
+            if keys { crate::mods::PACK_KEYS } else { "" }
         )
         .into();
         if self.short().is_some() {

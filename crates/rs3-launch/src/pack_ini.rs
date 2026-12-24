@@ -113,13 +113,23 @@ fn decoded(bytes: &[u8]) -> (String, bool) {
     }
 }
 
-/// The bytes of the file, as [`decoded`] found it. A letter that does not fit makes it UTF-16.
+/// The bytes of the file, as [`decoded`] found it.
 fn encoded(text: &str, utf16: bool) -> Vec<u8> {
-    let bytes: Result<Vec<u8>, _> = text.chars().map(u8::try_from).collect();
-    match bytes {
-        Ok(bytes) if !utf16 => bytes,
-        _ => [0xfe_ff].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
+    if utf16 {
+        [0xfe_ff].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
+    } else {
+        text.chars().map(|c| c as u8).collect() // each of them was a byte
     }
+}
+
+/// `text` without the lines that have other letters than ASCII ones.
+fn ascii_lines(text: &str) -> String {
+    text.split_inclusive('\n').filter(|l| l.is_ascii()).collect()
+}
+
+/// Whether the pack in the folder `pack` has key binds for new profiles.
+pub fn has_key_binds(pack: &Path) -> bool {
+    child_ci(pack, "Save").and_then(|s| child_ci(&s, "Profiles")).and_then(|p| child_ci(&p, "user.ini")).is_some()
 }
 
 /// Gives the profile `p` the player's own settings while its `user.ini` is still, byte for byte, the
@@ -135,6 +145,12 @@ pub(crate) fn keep_own_settings(
     let under = |save: &Path| child_ci(&child_ci(save, "Profiles")?, "user.ini");
     let save_of = |p: &ModProfile| child_ci(&p.overlay_dir(data), "Save");
     let Some(path) = save_of(p).and_then(|s| under(&s)) else { return Ok(()) };
+    // What a link leads to is not the profile's. The folders are `Profiles`, `Save` and the overlay.
+    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let is_file = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+    if !is_file || path.ancestors().skip(1).take(3).any(link) {
+        return Ok(());
+    }
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
     let bytes = std::fs::read(&path).map_err(failed)?;
     let read = |save: &PathBuf| std::fs::read(under(save)?).ok();
@@ -143,9 +159,11 @@ pub(crate) fn keep_own_settings(
     }
     let (pack, utf16) = decoded(&bytes);
     // A file without a name in it has none of these settings.
-    let is_own = |t: &String| value(t, OPTIONS, "CharacterName").is_some() && !is_the_authors(t);
+    let is_own = |t: &str| value(t, OPTIONS, "CharacterName").is_some() && !is_the_authors(t);
     let vanilla = save_of(&ModProfile::vanilla());
-    let own = vanilla.iter().chain(saves).filter_map(|s| Some(decoded(&read(s)?).0)).find(is_own);
+    let own = vanilla.iter().chain(saves).filter_map(|s| Some(decoded(&read(s)?))).find(|(t, _)| is_own(t));
+    // Which letters the bytes of a file stand for is not known, so none go from one kind to the other.
+    let own = own.map(|(t, wide)| if wide == utf16 { t } else { ascii_lines(&t) });
     let Some(text) = with_own_settings(&pack, own.as_deref()) else { return Ok(()) };
     write_whole(&path, &encoded(&text, utf16)).inspect_err(|e| meter.write_failed(e)).map_err(failed)
 }
@@ -242,7 +260,7 @@ mod tests {
             (pack().into_bytes(), ("Ren\u{e9}", false)),
             (b"[Engine.Input]\r\nR=Hold\r\n".to_vec(), ("Ren\u{e9}", false)),
             (named("Ding").into_bytes(), ("Ding", false)),
-            (encoded(&named("\u{41b}\u{435}\u{432}"), true), ("\u{41b}\u{435}\u{432}", true)),
+            (encoded(&named("\u{41b}\u{435}\u{432}"), true), ("JOHNDOE", false)),
         ] {
             put(&plain, &own);
             put(&to, pack().as_bytes());
@@ -257,5 +275,48 @@ mod tests {
         }
         keep();
         assert_eq!(name(), ("Ding".into(), true));
+        put(&plain, &encoded(&named("\u{41b}\u{435}\u{432}"), true));
+        put(&to, &encoded(&pack(), true));
+        keep();
+        assert_eq!(name(), ("\u{41b}\u{435}\u{432}".into(), true));
+    }
+
+    /// The lines as the Community Edition 2.6 has them, not made from the lists.
+    #[test]
+    fn the_lines_of_the_pack_are_known() {
+        let text = "[Engine.PlayerInput]\nMouseSensitivity=1.000000\nMouseSmoothingMode=0\nMouseSamplingTime=0.002000\n\
+                    [R6Weapons.R6Reticule]\nm_Color=(R=127,G=127,B=127,A=127)\n[Engine.R6GameOptions]\n\
+                    MouseSensitivity=0.000000\nHUDShowReticule=False\nInvertMouse=False\nCharacterName=XX\n";
+        let own = "[Engine.PlayerInput]\nMouseSensitivity=2.500000\nMouseSmoothingMode=1\nMouseSamplingTime=0.009000\n\
+                   [Engine.R6GameOptions]\nMouseSensitivity=9.000000\nInvertMouse=True\nCharacterName=Ding\n";
+        let want = "[Engine.PlayerInput]\nMouseSensitivity=2.500000\nMouseSmoothingMode=1\nMouseSamplingTime=0.009000\n\
+                    [R6Weapons.R6Reticule]\nm_Color=(R=255,G=0,B=0)\n[Engine.R6GameOptions]\n\
+                    MouseSensitivity=9.000000\nHUDShowReticule=True\nInvertMouse=True\nCharacterName=Ding\n";
+        assert_eq!(with_own_settings(text, Some(own)).as_deref(), Some(want));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_left_alone_with_what_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("pack/Save");
+        std::fs::create_dir_all(from.join("Profiles")).unwrap();
+        let file = from.join("Profiles/user.ini");
+        std::fs::write(&file, pack()).unwrap();
+        let p = ModProfile { name: "merc".into(), ..ModProfile::vanilla() };
+        for link in ["Save", "Save/Profiles", "Save/Profiles/user.ini"] {
+            let data = dir.path().join(link.replace('/', "-"));
+            let at = p.overlay_dir(&data).join(link);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(from.parent().unwrap().join(link), &at).unwrap();
+            keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), pack(), "{link}");
+            assert!(std::fs::symlink_metadata(&at).unwrap().file_type().is_symlink(), "{link}");
+        }
+        // A folder of that name is no error either.
+        let data = dir.path().join("folder");
+        std::fs::create_dir_all(p.overlay_dir(&data).join("Save/Profiles/user.ini")).unwrap();
+        keep_own_settings(&data, &p, &[from], &mut Meter::new(&mut |_| true)).unwrap();
     }
 }

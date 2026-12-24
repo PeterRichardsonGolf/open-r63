@@ -767,7 +767,7 @@ fn copy_saves(
         let mut r = copy_save(from, overlay, data, meter)?;
         // This run knows it already.
         r.already_there.retain(|p| !copies.copied.contains(p) && !copies.already_there.contains(p));
-        r.skipped_existing.retain(|p| !copies.copied.contains(p) && !copies.skipped_existing.contains(p));
+        r.skipped_existing.retain(|p| !copies.skipped_existing.contains(p));
         copies.extend(r);
         Ok(())
     };
@@ -2532,7 +2532,9 @@ mod tests {
         let pack = make_pack(&f.lib, "CE");
         write(&pack, "Save/Profiles/user.ini", "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\nHUDShowReticule=False\nHUDShowWeaponInfo=False\n".as_bytes());
         write(&f.game, "Save/Profiles/user.ini", "[Engine.Input]\nR=Hold\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowWeaponInfo=False\n".as_bytes());
-        run(&f, &mut yes);
+        let r = run(&f, &mut yes);
+        let left: Vec<_> = r.copies.skipped_existing.iter().filter(|p| p.ends_with("Save/Profiles/user.ini")).collect();
+        assert_eq!(left, Vec::<&PathBuf>::new(), "this run made it");
         assert_eq!(
             read(f.data.join("overlays/zombies/Save/Profiles/user.ini")),
             "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=Ding\nHUDShowReticule=True\nHUDShowWeaponInfo=False\n"
