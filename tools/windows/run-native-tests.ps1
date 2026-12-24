@@ -2,6 +2,9 @@
 Runs our native test programs on a Windows PC that other people use.
 
   run-native-tests.ps1 -Folder <our folder> [-Only name,...] [-TimeoutSec 60]
+  run-native-tests.ps1 -CheckOnly
+
+-CheckOnly runs no program: it says whether one may run now.
 
 It runs every test program (*.exe) in -Folder; -Only picks programs by the start of their name. One
 line is printed for each test. Nothing runs while a game may be running: that is checked before
@@ -12,16 +15,19 @@ here are ever ended, and no setting is changed.
 Exit code: 0 all passed, 1 a test failed or hung, 2 refused to start, 3 stopped by a game.
 #>
 param(
-    [Parameter(Mandatory = $true)][string]$Folder,
+    [string]$Folder,
     [string[]]$Only = @(),
-    [int]$TimeoutSec = 60
+    [int]$TimeoutSec = 60,
+    [switch]$CheckOnly
 )
 $ErrorActionPreference = 'Stop'
+$Only = @($Only -split ',' | Where-Object { $_ })   # powershell -File hands a list over as one text
 
 # Folders of game libraries, and the parts of Windows whose program file cannot be read.
 $GameFolders = '\\steamapps\\common\\|\\XboxGames\\|\\ModifiableWindowsApps\\|\\GOG Galaxy\\Games\\|\\GOG Games\\|' +
-    '\\Epic Games\\(?!Launcher\\)|\\EA Games\\|\\Ubisoft Game Launcher\\games\\|\\Riot Games\\|\\Games\\'
-$Hidden = 'csrss', 'winlogon', 'dwm', 'fontdrvhost', 'LogonUI', 'ctfmon'
+    '\\Epic Games\\(?!Launcher\\)|\\EA Games\\|\\Ubisoft Game Launcher\\games\\|\\Riot Games\\|\\Games\\|' +
+    '\\QuiverLauncher[^\\]*\\data\\apps\\|\\RetroBat\\emulators\\(?!QuiverLauncher)'
+$Hidden = 'csrss', 'winlogon', 'dwm', 'fontdrvhost', 'LogonUI', 'ctfmon', 'DefenderSessionHelper'
 $DrawsTheDesktop = 'dwm', 'explorer', 'csrss', 'LogonUI', 'LockApp'
 
 # Why a game may be running, or nothing. What cannot be told counts as a game.
@@ -58,6 +64,14 @@ function Get-GameReason {
         return "cannot tell whether a game runs: $($_.Exception.Message)"
     }
 }
+
+if ($CheckOnly) {
+    $why = Get-GameReason
+    if ($why) { Write-Output "REFUSED: $why"; exit 2 }
+    Write-Output 'CLEAR: no game found'
+    exit 0
+}
+if (-not $Folder) { Write-Output 'REFUSED: no -Folder given'; exit 2 }
 
 $programs = @(Get-ChildItem -LiteralPath $Folder -Filter *.exe | Sort-Object Name | Where-Object {
         $name = $_.Name
