@@ -505,6 +505,11 @@ fn no_game_hash_constants_in_source() {
 /// Byte literals (`0xNN`, `0xNNu8`, `0xNN_u8`) in `text` that come in runs of 8 or more, split
 /// only by commas and blanks: (line, run length). Comments are taken out first.
 fn byte_runs(text: &str) -> Vec<(usize, usize)> {
+    byte_run_values(text).into_iter().map(|(line, run)| (line, run.len())).collect()
+}
+
+/// [`byte_runs`] with the bytes: (line, run).
+fn byte_run_values(text: &str) -> Vec<(usize, Vec<u8>)> {
     let mut kept = String::new();
     let mut lines = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -536,6 +541,9 @@ fn byte_runs(text: &str) -> Vec<(usize, usize)> {
         }
         k += 1;
     }
+    let values = |run: &[(usize, usize)]| {
+        run.iter().map(|&(at, _)| u8::from_str_radix(&kept[at + 2..at + 4], 16).unwrap()).collect()
+    };
     let mut runs = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     for t in tokens {
@@ -544,14 +552,14 @@ fn byte_runs(text: &str) -> Vec<(usize, usize)> {
         });
         if !joined {
             if run.len() >= 8 {
-                runs.push((lines[run[0].0], run.len()));
+                runs.push((lines[run[0].0], values(&run)));
             }
             run.clear();
         }
         run.push(t);
     }
     if run.len() >= 8 {
-        runs.push((lines[run[0].0], run.len()));
+        runs.push((lines[run[0].0], values(&run)));
     }
     runs
 }
@@ -559,13 +567,18 @@ fn byte_runs(text: &str) -> Vec<(usize, usize)> {
 /// String literals of 16 or more hex digits (8 or more bytes written as hex text): (line,
 /// digits).
 fn hex_strings(text: &str) -> Vec<(usize, usize)> {
+    hex_string_values(text).into_iter().map(|(line, s)| (line, s.len())).collect()
+}
+
+/// [`hex_strings`] with the digits: (line, string).
+fn hex_string_values(text: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         for (k, part) in code.split('"').enumerate() {
             // Odd parts are inside quotes.
             if k % 2 == 1 && part.len() >= 16 && part.chars().all(|c| c.is_ascii_hexdigit()) {
-                out.push((i + 1, part.len()));
+                out.push((i + 1, part));
             }
         }
     }
@@ -693,12 +706,9 @@ fn sources() -> Vec<PathBuf> {
 
 /// The byte runs and hex strings that are ours or public data, not game code: (file, how many,
 /// why). Anything else of 8 bytes or more written out in a source fails the test below.
-const ALLOWED_RUNS: [(&str, usize, &str); 20] = [
+const ALLOWED_RUNS: [(&str, usize, &str); 17] = [
     ("crates/d3d8/src/drawlog.rs", 1, "the hex digit alphabet, for printing"),
     ("crates/d3d8/src/gpu/texture.rs", 1, "a made-up DXT1 block in a decoder test"),
-    ("crates/dsound/tests/device.rs", 4, "DirectSound and EAX property-set GUID tails (public API)"),
-    ("crates/dsound/tests/golden.rs", 1, "an EAX property-set GUID tail (public API)"),
-    ("crates/dsound/tests/eax_com.rs", 3, "the EAX 3 property-set and IKsPropertySet GUID tails (public API)"),
     ("crates/rs3-launch/src/hle.rs", 2, "our own guest stubs: BLOCK_COPY_STUB and vector_ctor_stub"),
     ("crates/rs3-launch/src/script.rs", 1, "PC/AT set-1 scancodes of the letters"),
     ("crates/win-api/src/dinput8.rs", 1, "the DirectInput system-device GUID tail (public API)"),
@@ -716,9 +726,78 @@ const ALLOWED_RUNS: [(&str, usize, &str); 20] = [
     ("crates/rs3-launch/tests/hle_identity.rs", 0, "this test's own inputs are built, not written out"),
 ];
 
+/// Byte runs that are public wherever they are written, by their exact value: a run that is one
+/// byte longer, shorter or different is still found.
+const PUBLIC_BYTES: [(&[u8], &str); 3] = [
+    // The Windows header `dsound.h` (Wine's and MinGW-w64's too): IID_IDirectSound3DListener
+    // {279AFA84-4981-11CE-A521-0020AF0BE560} and IID_IDirectSound3DBuffer {279AFA86-...}.
+    (&[0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60], "the last 8 bytes of DirectSound's 3D interface GUIDs"),
+    // `dsound.h` again: IID_IKsPropertySet {31EFAC30-515C-11D0-A9AA-00AA0061BE93}.
+    (&[0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE, 0x93], "the last 8 bytes of IKsPropertySet's GUID"),
+    // Creative's EAX 3 interface, in the open-source DSOAL's `src/eax.h`:
+    // DSPROPSETID_EAX30_ListenerProperties {A8FA6882-B476-11D3-BDB9-00C0F02DDF87} and
+    // DSPROPSETID_EAX30_BufferProperties {A8FA6881-...}.
+    (&[0xBD, 0xB9, 0x00, 0xC0, 0xF0, 0x2D, 0xDF, 0x87], "the last 8 bytes of the EAX 3 property-set GUIDs"),
+];
+
+/// Our own test code, hand-assembled with its mnemonics, by its exact value.
+const OWN_CODE: [(&[u8], &str); 3] = [
+    // mov eax, [eax+ecx*4]; mov ecx, [eax+4]; inc [eax]; mov eax, [eax]; add eax, ecx; ret (opcode)
+    (&[0x8B, 0x04, 0x88, 0x8B, 0x48, 0x04, 0xFF, 0x00, 0x8B, 0x00, 0x01, 0xC8, 0xC2], "`bump_tls` in win-api's tests/imports.rs"),
+    // call eax; mov eax, [esp+8]; inc [eax]
+    (&[0xFF, 0xD0, 0x8B, 0x44, 0x24, 0x08, 0xFF, 0x00], "`once_routine` in win-api's tests/srw.rs"),
+    // mov eax, [esp+0Ch]; mov [eax], 1230h (its first bytes)
+    (&[0x8B, 0x44, 0x24, 0x0C, 0xC7, 0x00, 0x30, 0x12], "`once_routine` in win-api's tests/srw.rs"),
+];
+
+/// Digit strings that are public wherever they are written, by their exact value.
+const PUBLIC_DIGITS: [(&str, &str); 5] = [
+    // `limits.h`: LLONG_MAX is 2^63 - 1, so this is the least number `strtoll` cannot return.
+    ("9223372036854775808", "2^63 in decimal"),
+    // `limits.h`: ULLONG_MAX, the greatest number `strtoull` can return.
+    ("18446744073709551615", "2^64 - 1 in decimal"),
+    // FIPS 180-2, appendix B.1 and B.2: the SHA-256 example messages of one block ("abc") and of
+    // two ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"). `sha256sum` agrees.
+    ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "the FIPS 180-2 digest of `abc`"),
+    ("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "the FIPS 180-2 digest of its two-block message"),
+    // RFC 4291, section 2.5.3: the loopback address ::1, all 16 bytes of it.
+    ("00000000000000000000000000000001", "the IPv6 loopback address"),
+];
+
+/// What a source has written out that no exact value above explains, a line of text for each.
+fn unexplained(rel: &str, text: &str) -> Vec<String> {
+    let known = |run: &Vec<u8>| PUBLIC_BYTES.iter().chain(&OWN_CODE).any(|(b, _)| b == run);
+    let runs = byte_run_values(text).into_iter().filter(|(_, run)| !known(run));
+    let digits = hex_string_values(text).into_iter().filter(|(_, s)| !PUBLIC_DIGITS.iter().any(|(d, _)| d == s));
+    runs.map(|(line, run)| format!("{rel}:{line}: {} bytes", run.len()))
+        .chain(digits.map(|(line, s)| format!("{rel}:{line}: {} hex digits", s.len())))
+        .chain(split_consts(text).map(|(line, n)| format!("{rel}:{line}: {n} bytes in byte constants")))
+        .collect()
+}
+
+#[test]
+fn only_the_exact_listed_values_are_let_through() {
+    let list = |run: &[u8]| run.iter().map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(", ");
+    for (bytes, why) in PUBLIC_BYTES.into_iter().chain(OWN_CODE) {
+        let n = bytes.len();
+        assert_eq!(unexplained("f", &format!("[{}]", list(bytes))), Vec::<String>::new(), "{why}");
+        let mut other = bytes.to_vec();
+        other[7] ^= 1;
+        assert_eq!(unexplained("f", &format!("[{}]", list(&other))), [format!("f:1: {n} bytes")], "{why}");
+        let longer = [bytes, &[0x90]].concat();
+        assert_eq!(unexplained("f", &format!("[{}]", list(&longer))), [format!("f:1: {} bytes", n + 1)], "{why}");
+    }
+    for (digits, why) in PUBLIC_DIGITS {
+        assert_eq!(unexplained("f", &format!("\"{digits}\"")), Vec::<String>::new(), "{why}");
+        let n = digits.len() + 1;
+        assert_eq!(unexplained("f", &format!("\"{digits}0\"")), [format!("f:1: {n} hex digits")], "{why}");
+    }
+}
+
 /// No literal game code in any source: a hook's or a port's gate is the module's identity,
 /// structural facts and decoded instructions, never a run of the original's bytes; test code is
-/// built with the assembler. Only [`ALLOWED_RUNS`] (our own stubs and public data) is written out.
+/// built with the assembler. Only [`ALLOWED_RUNS`] (our own stubs and public data), [`PUBLIC_BYTES`],
+/// [`OWN_CODE`] and [`PUBLIC_DIGITS`] are written out.
 #[test]
 fn no_game_byte_runs_in_any_source() {
     let mut found = Vec::new();
@@ -727,12 +806,7 @@ fn no_game_byte_runs_in_any_source() {
         let rel = f.strip_prefix(root()).unwrap_or(&f).to_string_lossy().replace('\\', "/");
         let rel = rel.trim_start_matches("./").to_string();
         let text = std::fs::read_to_string(&f).unwrap();
-        let hits: Vec<String> = byte_runs(&text)
-            .into_iter()
-            .map(|(line, n)| format!("{rel}:{line}: {n} bytes"))
-            .chain(hex_strings(&text).into_iter().map(|(line, n)| format!("{rel}:{line}: {n} hex digits")))
-            .chain(split_consts(&text).map(|(line, n)| format!("{rel}:{line}: {n} bytes in byte constants")))
-            .collect();
+        let hits = unexplained(&rel, &text);
         if hits.is_empty() {
             continue;
         }
