@@ -150,6 +150,10 @@ unsafe extern "system" fn handler(e: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: only a native machine runs 32-bit code, and it keeps the context block mapped.
     let x = unsafe { &mut *(CTX_PAGE as usize as *mut Ctx) };
     let eip = c.Rip as u32;
+    if guard || stack_guard::late(c.Rsp as u32) {
+        leave(kind(r), c, x, eip);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && r.NumberParameters >= 2
         && r.ExceptionInformation[1] < NULL_AREA

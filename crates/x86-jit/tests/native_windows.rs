@@ -511,6 +511,15 @@ fn a_runaway_recursion_is_reported_as_a_stack_overflow() {
     let _g = lock();
     for _ in 0..2 {
         let mut m = machine();
+        // Nothing of the machine before it is left: a call through the host works.
+        let host = m.register_host("test.dll", "nothing", |_| Ok(HostRet::Ret));
+        place(&mut m, CODE, |a| {
+            a.mov(eax, host)?;
+            a.call(eax)?;
+            a.mov(eax, 7)?;
+            a.ret()
+        });
+        assert_eq!(m.call(CODE, &[]), Ok(7));
         place(&mut m, CODE, |a| {
             let mut top = a.create_label();
             a.set_label(&mut top)?;
@@ -545,6 +554,9 @@ fn a_recursion_through_the_host_is_reported_as_a_stack_overflow() {
         a.ret()
     });
     overflow(&mut m, CODE);
+    // Whoever goes on after the error hears of the same place again.
+    let again = m.call(CODE, &[]).unwrap_err().to_string();
+    assert_eq!(m.call(HANDLER, &[]).unwrap_err().to_string(), again);
 }
 
 /// A guest thread's stack, as `win-api` makes one.

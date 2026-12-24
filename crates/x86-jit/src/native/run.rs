@@ -323,9 +323,7 @@ impl Machine {
     /// An error when the guest has run off its stack (see `os/windows/stack_guard.rs`).
     #[cfg(windows)]
     fn check_stack(&self, eip: u32, esp: u32) -> Result<(), ExecError> {
-        if !os::stack_overflowed() {
-            return Ok(());
-        }
+        let Some((eip, esp)) = os::stack_overflowed(eip, esp) else { return Ok(()) };
         Err(ExecError::Host(format!("stack overflow in the game's code at 0x{eip:08x} (esp 0x{esp:08x})")))
     }
 
@@ -343,6 +341,8 @@ impl Machine {
     }
 
     fn run_native_loop(&mut self) -> Result<(), ExecError> {
+        // The host has just written the arguments of this call on the guest's stack.
+        self.check_stack(self.cpu.eip, self.cpu.gpr[cpu::ESP])?;
         loop {
             let eip = self.cpu.eip;
             if eip == SENTINEL_RET {
