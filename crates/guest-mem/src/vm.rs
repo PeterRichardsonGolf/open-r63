@@ -32,11 +32,56 @@ pub unsafe fn decommit(p: *mut u8, n: usize) {
     unsafe { imp::decommit(p, n) }
 }
 
-/// Reserves `len` inaccessible bytes at exactly `addr`, never replacing a mapping: an
-/// overlap fails with `EEXIST`. Linux only (`MAP_FIXED_NOREPLACE`).
+/// The guest space reserved at its real addresses.
+pub struct Identity {
+    /// Guest address 0. Nothing below `low` is ours.
+    pub base: *mut u8,
+    /// The first reserved address.
+    pub low: usize,
+    /// The 4 KiB pages (by number) that something else holds; empty on Linux, which gets all or
+    /// nothing.
+    pub taken: Vec<std::ops::Range<u32>>,
+}
+
+/// Reserves the guest space at its real addresses, inaccessible: from `vm.mmap_min_addr` (rounded
+/// up to 64 KiB) to [`crate::RESERVATION`]. [`crate::MemError::Reserved`] if anything lives there.
 #[cfg(target_os = "linux")]
-pub fn reserve_at(addr: usize, len: usize) -> io::Result<*mut u8> {
-    imp::reserve_at(addr, len)
+pub fn reserve_identity() -> Result<Identity, crate::MemError> {
+    use crate::MemError;
+    let min = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0x1_0000);
+    let low = min.max(0x1_0000).div_ceil(0x1_0000) * 0x1_0000;
+    let p = imp::reserve_at(low, crate::RESERVATION - low).map_err(|e| {
+        if e.raw_os_error() == Some(libc::EEXIST) {
+            MemError::Reserved
+        } else {
+            MemError::Os(e.to_string())
+        }
+    })?;
+    Ok(Identity {
+        base: p.wrapping_sub(low),
+        low,
+        taken: Vec::new(),
+    })
+}
+
+/// Only Linux can do this so far.
+#[cfg(not(target_os = "linux"))]
+pub fn reserve_identity() -> Result<Identity, crate::MemError> {
+    Err(crate::MemError::Os(
+        "identity guest memory needs Linux".into(),
+    ))
+}
+
+/// Releases what [`reserve_identity`] reserved, given its `base` and `low`.
+///
+/// # Safety
+/// Nothing uses the memory any more.
+pub unsafe fn release_identity(base: *mut u8, low: usize) {
+    // SAFETY: caller contract; this is exactly the reservation.
+    unsafe { imp::release(base.wrapping_add(low), crate::RESERVATION - low) }
 }
 
 /// Commits `[p, p + n)` with the guest's protection (identity memory: native guest code is held
@@ -127,6 +172,8 @@ mod imp {
         map(len, libc::PROT_NONE)
     }
 
+    /// Reserves `len` inaccessible bytes at exactly `addr`, never replacing a mapping: an
+    /// overlap fails with `EEXIST`.
     #[cfg(target_os = "linux")]
     pub fn reserve_at(addr: usize, len: usize) -> io::Result<*mut u8> {
         // SAFETY: MAP_FIXED_NOREPLACE never clobbers an existing mapping; result checked.

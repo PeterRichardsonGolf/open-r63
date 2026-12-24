@@ -84,32 +84,23 @@ impl GuestMemory {
     /// (rounded up to 64 KiB) stays unmappable. Returns [`MemError::Reserved`] if anything
     /// already lives in that range, including another identity reservation. Linux only;
     /// elsewhere it returns [`MemError::Os`].
-    #[cfg(not(target_os = "linux"))]
     pub fn new_identity() -> Result<Self, MemError> {
-        Err(MemError::Os("identity guest memory needs Linux".into()))
-    }
-
-    /// See the other-platform variant above for the contract.
-    #[cfg(target_os = "linux")]
-    pub fn new_identity() -> Result<Self, MemError> {
-        let min = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(0x1_0000);
-        let low = min.max(0x1_0000).div_ceil(0x1_0000) * 0x1_0000;
-        let p = vm::reserve_at(low, RESERVATION - low).map_err(|e| {
-            if e.raw_os_error() == Some(libc::EEXIST) {
-                MemError::Reserved
-            } else {
-                MemError::Os(e.to_string())
-            }
-        })?;
-        Ok(Self {
-            base: p.wrapping_sub(low),
+        let vm::Identity { base, low, taken } = vm::reserve_identity()?;
+        let mut m = Self {
+            base,
             page_map: vec![0u8; PAGES / 8].into_boxed_slice(),
             prot: vec![0u8; PAGES].into_boxed_slice(),
             identity_low: Some(low),
-        })
+        };
+        m.mark_taken(&taken);
+        Ok(m)
+    }
+
+    /// Marks pages that something else holds as in use, so that nothing is ever mapped there.
+    fn mark_taken(&mut self, taken: &[std::ops::Range<u32>]) {
+        for p in taken.iter().cloned().flatten().map(|p| p as usize) {
+            self.page_map[p / 8] |= 1 << (p % 8);
+        }
     }
 
     /// Whether this memory sits at the guest's real addresses ([`GuestMemory::new_identity`]).
@@ -482,7 +473,7 @@ impl Drop for GuestMemory {
     fn drop(&mut self) {
         // SAFETY: unmapping exactly the reservation made in `new` or `new_identity`.
         match self.identity_low {
-            Some(low) => unsafe { vm::release(self.base.wrapping_add(low), RESERVATION - low) },
+            Some(low) => unsafe { vm::release_identity(self.base, low) },
             None => unsafe { vm::release(self.base, (1usize << 32) + SLACK) },
         }
     }
@@ -498,6 +489,20 @@ mod tests {
         m.map(0x1000_0000, 0x3000, Prot::RW).unwrap();
         m.write_u32(0x1000_2FFC, 0xDEAD_BEEF).unwrap();
         assert_eq!(m.read_u32(0x1000_2FFC).unwrap(), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn pages_that_something_else_holds_are_never_given_out() {
+        let mut m = GuestMemory::new().unwrap();
+        m.mark_taken(&[0x1_0001..0x1_0003, 0x1_0007..0x1_0008]);
+        assert_eq!(
+            m.map(0x1000_0000, 0x2000, Prot::RW),
+            Err(MemError::Overlap { addr: 0x1000_1000 })
+        );
+        assert_eq!(m.find_free(0x1000, 0x1000, 0x1000_1000), Some(0x1000_3000));
+        assert_eq!(m.find_free(0x5000, 0x1000, 0x1000_0000), Some(0x1000_8000));
+        m.map(0x1000_0000, 0x1000, Prot::RW).unwrap();
+        m.map(0x1000_3000, 0x4000, Prot::RW).unwrap();
     }
 
     #[test]
