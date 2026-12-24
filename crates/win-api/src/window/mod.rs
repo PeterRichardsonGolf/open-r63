@@ -49,11 +49,17 @@ pub enum HostEvent {
     Close,
 }
 
+/// The size of the first of these screens that has one: a screen can say 0x0 for a moment, while it
+/// wakes up or is plugged in.
+pub fn screen_size(screens: impl IntoIterator<Item = (u32, u32)>) -> Option<(u32, u32)> {
+    screens.into_iter().find(|s| s.0 > 0 && s.1 > 0)
+}
+
 /// The host window's default size: 4:3 at 85% of the monitor's height (even sizes), or
 /// 1280x960 when the monitor is unknown. The game's own client area (640x480 menus, the
 /// chosen resolution in missions) is scaled into it.
 pub fn default_host_size(monitor: Option<(u32, u32)>) -> (u32, u32) {
-    let Some((mw, mh)) = monitor else {
+    let Some((mw, mh)) = screen_size(monitor) else {
         return (1280, 960);
     };
     let h = ((mh as f32 * 0.85) as u32).min(mw * 3 / 4) & !1;
@@ -71,7 +77,7 @@ pub fn is_fullscreen_toggle(vk: u8, alt: bool) -> bool {
 /// The size of a window for a picture of the size `chosen`: that size, or smaller in the same shape
 /// when it does not fit on the screen with its title bar.
 pub fn chosen_host_size(chosen: (u32, u32), monitor: Option<(u32, u32)>) -> (u32, u32) {
-    let Some((mw, mh)) = monitor else {
+    let Some((mw, mh)) = screen_size(monitor) else {
         return chosen;
     };
     let (w, h) = (f64::from(chosen.0), f64::from(chosen.1));
@@ -80,7 +86,7 @@ pub fn chosen_host_size(chosen: (u32, u32), monitor: Option<(u32, u32)>) -> (u32
         return chosen;
     }
     let s = (mw * 0.9 / w).min(mh * 0.85 / h);
-    let even = |v: f64| (v + 0.001) as u32 & !1;
+    let even = |v: f64| ((v + 0.001) as u32 & !1).max(2);
     (even(w * s), even(h * s))
 }
 

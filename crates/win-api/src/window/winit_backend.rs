@@ -12,6 +12,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
+use winit::monitor::MonitorHandle;
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
@@ -60,6 +61,11 @@ struct App {
     refresh: Option<u32>,
 }
 
+/// The size of the first of these screens that has one.
+fn first_screen(screens: impl Iterator<Item = MonitorHandle>) -> Option<(u32, u32)> {
+    super::screen_size(screens.map(|m| (m.size().width, m.size().height)))
+}
+
 impl App {
     /// The size of a window that was asked for: on the command line, or as the picture's.
     fn window_size(&self, monitor: Option<(u32, u32)>) -> Option<(u32, u32)> {
@@ -75,9 +81,12 @@ impl App {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
         } else {
             win.set_fullscreen(None);
-            let monitor = win
-                .current_monitor()
-                .map(|m| (m.size().width, m.size().height));
+            let monitor = first_screen(
+                win.current_monitor()
+                    .into_iter()
+                    .chain(win.primary_monitor())
+                    .chain(win.available_monitors()),
+            );
             let (w, h) = self
                 .window_size(monitor)
                 .unwrap_or_else(|| super::default_host_size(monitor));
@@ -151,12 +160,17 @@ impl App {
         let Some((title, w, h, borderless)) = self.request.clone() else {
             return;
         };
-        let monitor = el
-            .primary_monitor()
-            .or_else(|| el.available_monitors().next())
-            .map(|m| (m.size().width, m.size().height));
+        let monitor = first_screen(
+            el.primary_monitor()
+                .into_iter()
+                .chain(el.available_monitors()),
+        );
         let host = self.window_size(monitor).unwrap_or_else(|| {
-            if self.windowed { (w, h) } else { super::default_host_size(monitor) }
+            if self.windowed {
+                super::chosen_host_size((w, h), monitor)
+            } else {
+                super::default_host_size(monitor)
+            }
         });
         let attrs = Window::default_attributes()
             .with_title(title)

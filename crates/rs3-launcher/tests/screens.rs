@@ -1667,3 +1667,91 @@ fn the_knobs_stand_in_line_and_are_dragged() {
         assert!(at_x.iter().all(|x| *x == at_x[0]), "{at_x:?} at {w}x{h}");
     }
 }
+
+/// Settings with the focus on this row of the Display section, and where its knobs are.
+fn sliders(w: u32, h: u32, row: usize) -> (page_states::Desk, Vec<(f32, f32)>) {
+    let mut d = page_states::Desk::new(facts(), Input::Keys);
+    d.page(Screen::Settings);
+    page_opened(&mut d, w, h);
+    d.act(Act::Right);
+    d.acts(&vec![Act::Down; row]);
+    draw(Screen::Settings, &mut d.state, w, h);
+    let p = draw(Screen::Settings, &mut d.state, w, h);
+    let u = rs3_launcher::scale::unit(w as f32, h as f32);
+    let at = |(x, y): (u32, u32)| (x as f32 + 11.0 * u, y as f32);
+    let all = knobs(&p, u).into_iter().map(at).collect();
+    (d, all)
+}
+
+fn pointer_at((x, y): (f32, f32)) {
+    use slint::platform::WindowEvent;
+    let position = slint::LogicalPosition::new(x, y);
+    let b = bench();
+    b.window
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    CLOCK.set(CLOCK.get() + 1000);
+    slint::platform::update_timers_and_animations();
+}
+
+/// The wheel is the list's or the page's also where a slider is.
+#[test]
+fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
+    for (w, h) in [(1280, 720), (390, 844)] {
+        let (mut d, all) = sliders(w, h, 5);
+        let before = draw(Screen::Settings, &mut d.state, w, h);
+        pointer_at(all[0]);
+        let mut moved = false;
+        for by in [-60.0, 120.0] {
+            wheel(all[0].0, all[0].1, by);
+            let u = rs3_launcher::scale::unit(w as f32, h as f32);
+            let now = draw(Screen::Settings, &mut d.state, w, h);
+            moved |= knobs(&now, u) != knobs(&before, u);
+        }
+        assert!(moved, "{w}x{h}");
+        pointer_at((0.0, 0.0));
+    }
+}
+
+/// The pointer rests where a slider was: the next page or section is dragged as always.
+#[test]
+fn nothing_is_left_of_a_slider_on_the_next_page() {
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    for (w, h) in [(1280, 720), (390, 844)] {
+        for section in [false, true] {
+            let (mut d, all) = sliders(w, h, 5);
+            pointer_at(all[0]);
+            assert!(logic.get_on_slider(), "{w}x{h}");
+            let page = if section {
+                d.click(ui::Area::List, 1);
+                Screen::Settings
+            } else {
+                d.page(Screen::News);
+                Screen::News
+            };
+            draw(page, &mut d.state, w, h);
+            draw(page, &mut d.state, w, h);
+            assert!(!logic.get_on_slider(), "section {section} at {w}x{h}");
+            pointer_at((0.0, 0.0));
+        }
+    }
+}
+
+/// A button that went down elsewhere and comes up on a slider does not set it.
+#[test]
+fn a_slider_wants_its_own_button_down() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let slid: Rc<RefCell<Vec<(i32, f32)>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = slid.clone();
+    logic.on_slid(move |i, share| to.borrow_mut().push((i, share)));
+    let (_d, all) = sliders(1280, 720, 5);
+    pointer_at(all[0]);
+    b.window.dispatch_event(WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(all[0].0, all[0].1),
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(slid.take(), []);
+    pointer_at((0.0, 0.0));
+}

@@ -769,7 +769,7 @@ export component SetupPage inherits Rectangle {
         color: Theme.label;
     }
     if !root.view.done: Caps {
-        x: root.width - self.width - Theme.px(Theme.stacked ? 12 : 20);
+        x: root.width - root.m - self.width;
         y: Theme.snap(Theme.px(36) - self.height / 2);
         width: self.preferred-width;
         height: self.preferred-height;

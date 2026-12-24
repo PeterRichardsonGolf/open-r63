@@ -104,9 +104,10 @@ impl View {
     /// The size of the screen that the window is on.
     pub fn screen_size(&self) -> Option<(u32, u32)> {
         let of = |w: &slint::winit_030::winit::window::Window| {
-            let on = w.current_monitor().or_else(|| w.primary_monitor());
-            let size = on.or_else(|| w.available_monitors().next())?.size();
-            (size.width > 0 && size.height > 0).then_some((size.width, size.height))
+            let on = w.current_monitor().into_iter().chain(w.primary_monitor());
+            on.chain(w.available_monitors())
+                .map(|m| (m.size().width, m.size().height))
+                .find(|s| s.0 > 0 && s.1 > 0)
         };
         self.app.window().with_winit_window(of).flatten()
     }

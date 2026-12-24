@@ -253,21 +253,31 @@ component Setting inherits Rectangle {
                     /// From the middle of the knob to where it was taken.
                     property <length> off;
                     function share() -> float {
-                        clamp((self.mouse-x - self.off - knob.inset - knob.width / 2) / knob.way, 0, 1)
+                        clamp((self.mouse-x - self.off - knob.inset - knob.width / 2) / max(1phx, knob.way), 0, 1)
                     }
+                    /// The button went down here and is still down.
+                    property <bool> dragging;
                     changed has-hover => { Logic.on-slider = self.has-hover; }
                     pointer-event(e) => {
+                        if (self.has-hover && (e.kind == PointerEventKind.move || e.kind == PointerEventKind.down)) {
+                            // Again, for a pointer that rested here while the page changed.
+                            Logic.on-slider = true;
+                        }
                         if (e.kind == PointerEventKind.move) {
                             Logic.pointer(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                         if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            self.dragging = true;
                             self.off = self.mouse-x - knob.x - knob.width / 2;
                             if (abs(self.off / 1px) > knob.width / 2 / 1px) {
                                 self.off = 0px;
                             }
                             self.held = Logic.slide(root.index, self.share());
-                        } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                        } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.dragging) {
+                            self.dragging = false;
                             Logic.slid(root.index, self.share());
+                        } else if (e.kind == PointerEventKind.cancel) {
+                            self.dragging = false;
                         }
                     }
                     moved => { self.held = Logic.slide(root.index, self.share()); }
@@ -399,12 +409,18 @@ component Rows inherits Panel {
         if (top < rows.absolute-position.y + list.first * list.step) {
             list.go(floor((top - rows.absolute-position.y) / list.step));
         } else if (top + high + Theme.px(4) > list.absolute-position.y + list.height) {
-            list.go(list.first + ceil((top + high + Theme.px(4) - list.absolute-position.y - list.height) / list.step));
+            // Not past the row itself, where the list is lower than a row.
+            list.go(min(floor((top - rows.absolute-position.y) / list.step),
+                list.first + ceil((top + high + Theme.px(4) - list.absolute-position.y - list.height) / list.step)));
         }
         root.reveal(top, high);
     }
     property <int> section: root.view.section;
-    changed section => { list.content-y = 0px; }
+    changed section => {
+        list.content-y = 0px;
+        // The slider under the pointer is gone, and nothing says that the pointer left it.
+        Logic.on-slider = false;
+    }
     /// Goes up when the row with the focus has to be shown again.
     property <int> again;
     property <length> list-h: list.height;
@@ -526,6 +542,7 @@ export component SettingsPage inherits Rectangle {
     in property <Focus> focus-on;
     in property <bool> pad;
     in property <bool> shadow;
+    changed visible => { Logic.on-slider = false; }
     /// As on the Mods page.
     out property <[length]> lie: Theme.stacked
         ? [all.scrolled, all.beyond, all.height, 0px, 0px]
