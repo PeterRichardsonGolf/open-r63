@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use rs3_launch::settings::{DisplayMode, RenderSize};
-use rs3_launch::{Backend, PlayConfig, RendererKind, Script, play};
+use rs3_launch::{Backend, FrameProbe, PlayConfig, RendererKind, Script, play};
 
 type Size = (u32, u32);
 const MENU: Size = (640, 480);
@@ -148,6 +148,40 @@ fn a_chosen_size_is_the_missions_also_for_a_640x480_player() {
         )
         .unwrap();
     });
+}
+
+/// The size to follow changes while a mission runs, and the window system sends no message for it (a
+/// screen that says its size late): the picture has the new size, and the game goes on. In the menus
+/// nothing changes.
+#[test]
+fn a_running_mission_follows_a_size_that_comes_late() {
+    let Some(game) = game() else { return };
+    let script = format!(
+        "300 shot menu\n400 map {HUNT}\n1200 shot before\n1400 shot after\n1700 shot later\n1710 quit\n"
+    );
+    let (small, large) = ((1280, 720), (1600, 900));
+    let shots = shots(&game, "chosen-size-late", &script, small, |cfg| {
+        cfg.settings.render_size = RenderSize::Native;
+        cfg.frame_probe = Some(FrameProbe::new(move |frame, m| match frame {
+            // For a moment in the menus, and then in the mission.
+            200 => win_api::window::set_desktop(m, large),
+            260 => win_api::window::set_desktop(m, small),
+            1300 => win_api::window::set_desktop(m, large),
+            _ => {}
+        }));
+    });
+    let sizes: Vec<(&str, Size)> = shots.iter().map(|(n, i)| (&n[..], (i.w, i.h))).collect();
+    let want = [("menu", MENU), ("before", small), ("after", large), ("later", large)];
+    assert_eq!(sizes, want);
+    // It is drawn over the whole picture, not only over the old size's corner.
+    let last = &shots[3].1;
+    for (x, y) in [(0, 0), (800, 0), (0, 450), (800, 450)] {
+        let lit = (y..y + 450)
+            .flat_map(|y| (x..x + 800).map(move |x| ((y * 1600 + x) * 4) as usize))
+            .filter(|&i| last.rgba[i..i + 3].iter().any(|&c| c > 16))
+            .count();
+        assert!(lit > 800 * 450 / 4, "the quarter at {x}, {y}: {lit}");
+    }
 }
 
 /// The debriefing's own buttons, from left to right.

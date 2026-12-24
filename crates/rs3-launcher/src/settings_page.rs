@@ -59,7 +59,8 @@ const DISPLAY: [Item; 12] = [
         "Display mode",
         "display mode",
         "Borderless fills the whole screen. Window opens a window as large as the resolution, or \
-         smaller when that does not fit on the screen. F11 changes between the two while you play.",
+         smaller when that does not fit on the screen. With Set in game, the window is almost as \
+         high as the screen. F11 changes between the two while you play.",
     ),
     item(
         "render_size",

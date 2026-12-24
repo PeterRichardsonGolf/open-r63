@@ -28,18 +28,19 @@ pub const FILE: &str = "settings.toml";
 pub enum DisplayMode {
     /// Borderless fullscreen on the monitor (F11 / Alt+Enter toggles).
     Borderless,
-    /// A window at the game's resolution.
+    /// A window as large as the mission's picture, or smaller in its shape when it does not fit.
     Windowed,
 }
 
-/// What size the game renders at (`render_size`).
+/// What size a mission is rendered at (`render_size`). The menus and the debriefing are 640x480
+/// with each of them, scaled into the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderSize {
     /// The game's own resolution (its ini and menu).
     Game,
-    /// The host window's size, whatever the game asks (EnhancedRS3's borderless mode).
+    /// The host window's size, whatever the game has set (EnhancedRS3's borderless mode).
     Native,
-    /// This size, whatever the game asks: [`RENDER_MIN`] to [`RENDER_MAX`].
+    /// This size, whatever the game has set: [`RENDER_MIN`] to [`RENDER_MAX`].
     Size(u32, u32),
 }
 

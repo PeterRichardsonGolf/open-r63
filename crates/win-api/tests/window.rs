@@ -681,6 +681,42 @@ fn a_screen_without_a_size_is_passed_over() {
     // Such a one is as good as none.
     assert_eq!(chosen_host_size((1280, 720), Some((0, 0))), (1280, 720));
     assert_eq!(default_host_size(Some((0, 1080))), (1280, 960));
+    for tiny in [(1, 1), (2, 2), (1, 4000)] {
+        let (w, h) = default_host_size(Some(tiny));
+        assert!(w > 0 && h > 0, "{tiny:?}");
+    }
+}
+
+#[test]
+fn a_window_is_as_large_as_the_missions_picture() {
+    use win_api::window::Picture;
+    let full_hd = Some((1920, 1080));
+    assert_eq!(Picture::Size(1280, 720).window(full_hd), (1280, 720));
+    // The size of the screen: its shape, with room for the title bar.
+    assert_eq!(Picture::Screen.window(full_hd), (1632, 918));
+    assert_eq!(Picture::Screen.window(Some((1280, 800))), (1088, 680));
+    // The game's own size is not known here: a comfortable 4:3 window.
+    assert_eq!(Picture::Game.window(full_hd), (1224, 918));
+    for monitor in [None, Some((0, 0))] {
+        assert_eq!(Picture::Size(1280, 720).window(monitor), (1280, 720));
+        assert_eq!(Picture::Screen.window(monitor), (1280, 960));
+    }
+}
+
+/// A monitor that wakes up says 0x0 for a moment.
+#[test]
+fn a_screen_of_0x0_is_never_the_desktop() {
+    use win_api::window::{DEFAULT_DESKTOP, desktop};
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let mut here = screen(0, 0);
+    here.holds_window = true;
+    let only = HeadlessBackend::new(800, 600).with_screens(vec![here.clone()], 0);
+    win_api::install_window(&mut m, Box::new(only));
+    assert_eq!(desktop(&m), DEFAULT_DESKTOP);
+    let two = HeadlessBackend::new(800, 600).with_screens(vec![here, screen(1280, 800)], 0);
+    win_api::install_window(&mut m, Box::new(two));
+    assert_eq!(desktop(&m), (1280, 800));
 }
 
 #[test]

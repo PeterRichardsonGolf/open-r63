@@ -1717,6 +1717,7 @@ fn live_now(
         "asked": ns.map(|s| [s.asked.0, s.asked.1]),
         "given": ns.map(|s| [s.given.0, s.given.1]),
         "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
+        "followed": ns.map_or(0, |s| s.followed),
     });
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
@@ -2100,8 +2101,9 @@ fn run(
                 cfg.window_size,
                 cfg.settings.display_mode == settings::DisplayMode::Windowed,
                 match cfg.settings.render_size {
-                    settings::RenderSize::Size(w, h) => Some((w, h)),
-                    _ => None,
+                    settings::RenderSize::Size(w, h) => win_api::window::Picture::Size(w, h),
+                    settings::RenderSize::Native => win_api::window::Picture::Screen,
+                    settings::RenderSize::Game => win_api::window::Picture::Game,
                 },
             )
                 .map_err(ExecError::Host)?,
@@ -2353,7 +2355,7 @@ fn run(
     let mut zoom_error_seen = false;
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
-    // `render_size` as `native` or a size: the game renders at the host window's size, or at that one.
+    // `render_size` as `native` or a size: a mission is rendered at the host window's size, or at that one.
     let render_at = match cfg.settings.render_size {
         settings::RenderSize::Game => None,
         settings::RenderSize::Native
@@ -2839,11 +2841,12 @@ fn run(
             match nativesize::install(m, d3ddrv, at) {
                 Ok(true) => eprintln!("[display] render size: {name}"),
                 Ok(false) => eprintln!(
-                    "[display] D3DDrv.dll is not 1.60 build 412: render size {name} skipped"
+                    "[display] D3DDrv.dll or Engine.dll is not 1.60 build 412: render size {name} skipped"
                 ),
                 Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
+        nativesize::follow_window(m)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
             let (size, detail) = (cfg.settings.shadow_resolution, cfg.settings.shadow_detail);
