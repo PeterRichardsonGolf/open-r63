@@ -41,13 +41,16 @@ component List inherits Panel {
     changed selected => { root.show(); }
     changed focused => { root.show(); }
     changed height => { root.show(); }
+    property <int> last: rows.last;
+    changed last => { root.show(); }
+    changed n => { root.show(); }
 
     Ends { x: rows.x; y: rows.y; width: rows.width; height: rows.height; }
     rows := WholeRows {
         x: 0;
         y: root.strip-height;
         width: root.width;
-        height: root.height - root.strip-height - root.foot-h;
+        height: max(0px, root.height - root.strip-height - root.foot-h);
         n: root.n;
         row-h: root.row-h;
         tail1: root.none-h + root.gone-h;

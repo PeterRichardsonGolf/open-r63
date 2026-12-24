@@ -1114,6 +1114,22 @@ const WINDOWS: [(u32, u32); 10] = [
     (390, 844),
 ];
 
+/// The boxes are drawn as long as this is there: another test may follow on the same thread.
+struct Measure;
+
+impl Measure {
+    fn on() -> Self {
+        bench().view.app.global::<ui::Theme>().set_measure(true);
+        Self
+    }
+}
+
+impl Drop for Measure {
+    fn drop(&mut self) {
+        bench().view.app.global::<ui::Theme>().set_measure(false);
+    }
+}
+
 /// With `OPEN_R63_FAULTS` set to a folder, a picture of each size with a fault is written there.
 /// What is wrong in a picture with the boxes of its texts and buttons: two in one place, or one
 /// that is cut where a list ends.
@@ -1170,7 +1186,7 @@ fn long_facts(profiles: usize, chosen: usize) -> Facts {
 
 #[test]
 fn nothing_on_home_overlaps_or_is_cut() {
-    bench().view.app.global::<ui::Theme>().set_measure(true);
+    let _measure = Measure::on();
     let mut bad = Vec::new();
     for (w, h) in WINDOWS {
         for profiles in [6, 8, 9, 12] {
@@ -1193,7 +1209,7 @@ fn nothing_on_home_overlaps_or_is_cut() {
 /// The facts beside the list are the same ones on every wide window.
 #[test]
 fn home_says_the_same_on_every_screen() {
-    bench().view.app.global::<ui::Theme>().set_measure(true);
+    let _measure = Measure::on();
     for (w, h) in WINDOWS.into_iter().filter(|(w, h)| w > h) {
         let p = shot(Screen::Home, &mut State::new(long_facts(9, 6)), w, h);
         let boxes: Vec<f32> = bench().view.app.get_boxes().iter().collect();
@@ -1214,7 +1230,7 @@ fn home_says_the_same_on_every_screen() {
 
 #[test]
 fn nothing_on_the_other_pages_overlaps_or_is_cut() {
-    bench().view.app.global::<ui::Theme>().set_measure(true);
+    let _measure = Measure::on();
     let mut bad = Vec::new();
     for (w, h) in WINDOWS {
         let mut look = |what: String, p: &Rgba| {
@@ -1224,7 +1240,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
                 "setup-short-space",
                 "setup-refresh-only",
             ];
-            let fades = w < h || longer.contains(&what.as_str());
+            let fades = longer.contains(&what.as_str());
             let found = faults(p).into_iter();
             let found = found.filter(|f| !(fades && f.starts_with("cut")));
             bad.extend(found.map(|f| format!("{what} at {w}x{h}: {f}")));
@@ -1246,7 +1262,8 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             look(name.into(), &page_shot(name, w, h));
         }
         for profiles in [8, 12] {
-            for chosen in [0, profiles - 2, profiles - 1, profiles] {
+            // The last one is the removed profiles.
+            for chosen in [0, profiles - 2, profiles - 1] {
                 let mut f = long_facts(profiles, 1);
                 f.removed = page_states::removed(&["Merc2", "Athena Sword"]);
                 let mut d = page_states::Desk::new(f, Input::Keys);
@@ -1271,21 +1288,13 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
 /// The wheel goes through a long list to its end, and the list shows whole rows wherever it stops.
 #[test]
 fn the_wheel_moves_a_long_list_by_whole_rows() {
-    use slint::LogicalPosition;
-    use slint::platform::WindowEvent;
-    let b = bench();
-    b.view.app.global::<ui::Theme>().set_measure(true);
+    let _measure = Measure::on();
     let mut s = State::new(long_facts(12, 0));
     s.input = Input::Mouse;
     let first = shot(Screen::Home, &mut s, 1280, 720);
     let mut seen = vec![first.px];
     for _ in 0..12 {
-        b.window.dispatch_event(WindowEvent::PointerScrolled {
-            position: LogicalPosition::new(200.0, 400.0),
-            delta_x: 0.0,
-            delta_y: -30.0,
-        });
-        CLOCK.set(CLOCK.get() + 1000);
+        wheel(200.0, 400.0, -30.0);
         let p = shot(Screen::Home, &mut s, 1280, 720);
         assert_eq!(faults(&p), [""; 0]);
         if !seen.contains(&p.px) {
@@ -1294,4 +1303,145 @@ fn the_wheel_moves_a_long_list_by_whole_rows() {
     }
     // Eight of the twelve rows are seen at a time.
     assert_eq!(seen.len(), 5);
+}
+
+fn wheel(x: f32, y: f32, by: f32) {
+    use slint::platform::WindowEvent;
+    bench().window.dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(x, y),
+        delta_x: 0.0,
+        delta_y: by,
+    });
+    CLOCK.set(CLOCK.get() + 1000);
+}
+
+/// Windows for the lists: also two that are hardly higher than wide, where a list has room for a
+/// row or two.
+const LISTS: [(u32, u32); 6] = [
+    (1280, 720),
+    (1916, 1007),
+    (3840, 2040),
+    (390, 844),
+    (800, 830),
+    (800, 980),
+];
+
+/// Rows of pixels in this part of the picture that have a pixel like this.
+fn rows_with(
+    p: &Rgba,
+    xs: std::ops::Range<f32>,
+    ys: std::ops::Range<f32>,
+    is: impl Fn([u8; 3]) -> bool,
+) -> Vec<u32> {
+    let xs = xs.start as u32..(xs.end as u32).min(p.w);
+    let some = |y: &u32| xs.clone().any(|x| is(at(p, x, *y)));
+    (ys.start as u32..(ys.end as u32).min(p.h))
+        .filter(some)
+        .collect()
+}
+
+/// The brackets around what has the focus.
+fn is_bracket([r, g, b]: [u8; 3]) -> bool {
+    [r, g, b] == [0x81, 0xD1, 0xEF]
+}
+
+#[test]
+fn a_list_is_never_blank_and_shows_the_chosen_row() {
+    let mut bad = Vec::new();
+    for (w, h) in LISTS {
+        for profiles in [0, 1, 8, 12] {
+            for chosen in [0, profiles / 2, profiles.max(1) - 1] {
+                let mut f = if profiles == 0 {
+                    Facts::default()
+                } else {
+                    long_facts(profiles, chosen)
+                };
+                f.set_up = true;
+                f.folder_changed = false;
+                let mut s = State::new(f.clone());
+                s.input = Input::Keys;
+                let what = format!("{chosen} of {profiles} at {w}x{h}");
+                let mut look = |s: &mut State, when: &str, bracket: bool| {
+                    let p = shot(Screen::Home, s, w, h);
+                    let b: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+                    let u = rs3_launcher::scale::unit(w as f32, h as f32);
+                    // Under the title, and the notice.
+                    let top = b[1] + if when.is_empty() { 31.0 } else { 71.0 } * u;
+                    let (xs, ys) = (b[0]..b[0] + b[2], top..b[1] + b[3] - 3.0 * u);
+                    let text = |[_, g, b]: [u8; 3]| g > 150 && b > 150;
+                    if rows_with(&p, xs.start + 20.0 * u..xs.end - 20.0 * u, ys.clone(), text)
+                        .is_empty()
+                    {
+                        bad.push(format!("blank, {what}{when}"));
+                        if let Some(to) = std::env::var_os("OPEN_R63_FAULTS") {
+                            write_ppm(&Path::new(&to).join("blank.ppm"), &p);
+                        }
+                    }
+                    if bracket && rows_with(&p, xs, ys, is_bracket).is_empty() {
+                        bad.push(format!("no chosen row, {what}{when}"));
+                    }
+                };
+                look(&mut s, "", profiles > 0);
+                // The disk was read, and the list gets lower.
+                f.folder_changed = true;
+                f.new_mods = vec!["Zombies 2".into()];
+                s.set_facts(f);
+                look(&mut s, ", with a notice", profiles > 0);
+                s.input = Input::Mouse;
+                let b: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+                for _ in 0..4 {
+                    wheel(b[0] + b[2] / 2.0, b[1] + b[3] - 12.0, -2000.0);
+                }
+                look(&mut s, ", scrolled to the end", false);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn the_settings_scroll_by_whole_rows() {
+    for (w, h) in [(1280, 720), (1916, 1007), (3840, 2040)] {
+        let _measure = Measure::on();
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let mut d = page_states::Desk::new(facts(), Input::Mouse);
+        d.page(Screen::Settings);
+        page_opened(&mut d, w, h);
+        wheel(500.0 * u, 400.0 * u, 2000.0);
+        let mut ends = Vec::new();
+        for step in 0..12 {
+            let p = shot(Screen::Settings, &mut d.state, w, h);
+            assert_eq!(faults(&p), [""; 0], "after {step} at {w}x{h}");
+            let (top, end) = (163.0 * u, h as f32 - 157.0 * u);
+            let green = |[r, g, b]: [u8; 3]| r <= 70 && g >= 110 && b <= 110;
+            let ys = rows_with(&p, 295.0 * u..340.0 * u, top..end, green);
+            let gap = (ys[0] as f32 - top) / u;
+            assert!(gap < 20.0, "{gap} above the rows after {step} at {w}x{h}");
+            ends.push(p.px);
+            wheel(500.0 * u, 400.0 * u, -12.0 * u);
+        }
+        ends.dedup();
+        assert_eq!(ends.len(), 4, "12 rows, 9 at a time, at {w}x{h}");
+    }
+}
+
+#[test]
+fn the_focused_setting_is_seen_in_every_window() {
+    let mut d = page_states::Desk::new(facts(), Input::Keys);
+    d.page(Screen::Settings);
+    d.act(Act::Activate);
+    for i in 0..12 {
+        // The window gets another size under it.
+        for (w, h) in LISTS {
+            let p = shot(Screen::Settings, &mut d.state, w, h);
+            let xs = if w < h {
+                0.0..w as f32
+            } else {
+                w as f32 * 0.21..w as f32 * 0.7
+            };
+            let ys = rows_with(&p, xs, 0.0..h as f32, is_bracket);
+            assert!(!ys.is_empty(), "row {i} at {w}x{h}");
+        }
+        d.act(Act::Down);
+    }
 }

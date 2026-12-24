@@ -830,8 +830,8 @@ export component SetupPage inherits Rectangle {
         x: root.main-x;
         y: Theme.stacked ? (root.view.done ? Theme.px(134) : Theme.px(84)) : panel.y + panel.strip-height;
         width: root.main-w;
-        height: Theme.stacked ? root.height - Theme.px(66) - self.y - root.foot-h
-            : panel.height - panel.strip-height - root.foot-h - Theme.line(1);
+        height: max(0px, Theme.stacked ? root.height - Theme.px(66) - self.y - root.foot-h
+            : panel.height - panel.strip-height - root.foot-h - Theme.line(1));
         content-height: max(self.height, Theme.stacked ? files2.y + files2.height + Theme.px(6)
             : root.view.done ? done.y + done.wanted + Theme.px(6) : content.y + content.wanted + Theme.px(12));
 

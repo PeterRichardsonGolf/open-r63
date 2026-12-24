@@ -964,7 +964,7 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
             when: UNIX_EPOCH + Duration::from_secs(e.when),
             days_left: KEEP_DAYS.saturating_sub(days_since(&e, now)) as u32,
             bytes: amount_in(&dir).bytes,
-            saves: saves_in(&dir.join(OVERLAY)),
+            saves: saves_to_delete(&dir.join(OVERLAY)),
             id: file_name(&dir),
             title: read_profile(&dir.join(PROFILE)).ok().and_then(|p| p.title),
             name: e.name,
@@ -974,8 +974,18 @@ fn removed_at(data: &Path, now: SystemTime) -> Vec<Removed> {
     out
 }
 
-/// What of the player's is in an overlay.
+/// What of the player's is in an overlay. A folder of saves that is a link counts too: the game
+/// uses it.
 pub fn saves_in(overlay: &Path) -> Saves {
+    saves(overlay, true)
+}
+
+/// The same without what a link leads to: that stays when the overlay is deleted.
+fn saves_to_delete(overlay: &Path) -> Saves {
+    saves(overlay, false)
+}
+
+fn saves(overlay: &Path, links: bool) -> Saves {
     fn count(dir: &Path, end: &str) -> usize {
         let items = std::fs::read_dir(dir).into_iter().flatten().flatten();
         items
@@ -989,11 +999,13 @@ pub fn saves_in(overlay: &Path) -> Saves {
             })
             .sum()
     }
-    let save = child_ci(overlay, "Save");
-    let part = |name: &str| save.as_ref().and_then(|s| child_ci(s, name));
+    let own = |p: &PathBuf| links || !p.is_symlink();
+    let save = child_ci(overlay, "Save").filter(own);
+    let part = |name: &str| save.as_ref().and_then(|s| child_ci(s, name)).filter(own);
     let plans = part("Plan").map_or(0, |d| count(&d, ".pln"));
     let campaigns = part("campaigns").map_or(0, |d| count(&d, ".cmp"));
     let binds = part("Profiles").and_then(|d| child_ci(&d, "user.ini"));
+    let binds = binds.filter(own);
     let key_binds = binds.is_some_and(|f| f.is_file());
     let known = plans + campaigns + usize::from(key_binds);
     Saves {
@@ -5390,11 +5402,33 @@ mod tests {
         let d = two_profiles();
         put(d.path(), "overlays/zombies/ScreenShots/a.bmp", "x");
         let before = saves_in(&d.path().join("overlays/zombies"));
+        assert_eq!(before.other, 1, "{before:?}");
         put(d.path(), "overlays/zombies/Save/Plan/Peaks/More.PLN", "x");
         put(d.path(), "overlays/zombies/Save/Plan/Peaks/notes.txt", "x");
         remove(d.path(), "zombies", false, SystemTime::now()).unwrap();
         let r = &removed(d.path())[0].saves;
         assert_eq!((r.plans, r.other), (2, before.other + 1));
         assert_eq!((r.campaigns, r.key_binds), (1, true), "{r:?}");
+    }
+
+    /// What a link leads to stays, so it is not among what would be deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_profile_does_not_count_what_a_link_leads_to() {
+        use std::os::unix::fs::symlink;
+        let d = two_profiles();
+        let save = d.path().join("overlays/zombies/Save");
+        for n in 0..3 {
+            put(d.path(), &format!("elsewhere/{n}.pln"), "x");
+        }
+        put(d.path(), "elsewhere/user.ini", "x");
+        for (part, to) in [("Plan", "elsewhere"), ("Profiles", "elsewhere")] {
+            std::fs::remove_dir_all(save.join(part)).unwrap();
+            symlink(d.path().join(to), save.join(part)).unwrap();
+        }
+        remove(d.path(), "zombies", false, SystemTime::now()).unwrap();
+        let r = &removed(d.path())[0].saves;
+        assert_eq!((r.plans, r.campaigns, r.key_binds), (0, 1, false), "{r:?}");
+        assert_eq!(r.other, 2, "the two links");
     }
 }

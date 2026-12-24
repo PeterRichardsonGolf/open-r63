@@ -553,8 +553,8 @@ export component ScrollMark inherits Rectangle {
     in property <length> beyond;
     property <length> way: root.height - 2 * Theme.px(6);
     width: Theme.px(3);
-    if root.beyond >= Theme.px(4): Rectangle {
-        height: max(Theme.px(24), root.way * (root.height / (root.height + root.beyond)));
+    if root.beyond >= Theme.px(4) && root.way > 0px: Rectangle {
+        height: min(root.way, max(Theme.px(24), root.way * (root.height / (root.height + root.beyond))));
         y: Theme.px(6) + (root.way - self.height) * clamp(root.at / root.beyond, 0, 1);
         background: Theme.rule;
     }
@@ -590,6 +590,8 @@ export component WholeRows inherits Flickable {
     property <length> edge: Theme.px(8);
     // The brackets of the last row need room too.
     property <length> room: root.height - root.edge - Theme.px(4);
+    /// The higher row, when there is one.
+    property <int> high: root.open < root.n ? root.open : -1;
     property <int> items: root.n + (root.tail1 > 0 ? 1 : 0) + (root.tail2 > 0 ? 1 : 0);
     /// The height of all of it, without its margins.
     out property <length> total: root.top(root.items);
@@ -598,20 +600,20 @@ export component WholeRows inherits Flickable {
     content-height: root.height + root.last * root.row-h;
 
     pure function top(i: int) -> length {
-        return min(i, root.n) * root.row-h + (root.open >= 0 && i > root.open ? root.open-more : 0px)
+        return min(i, root.n) * root.row-h + (root.high >= 0 && i > root.high ? root.open-more : 0px)
             + (i > root.n ? (root.tail1 > 0 ? root.tail1 : root.tail2) : 0px)
             + (i > root.n + 1 ? root.tail2 : 0px);
     }
-    /// The first row that begins at `y` or below.
+    /// The first row that begins at `y` or below, or the last one.
     pure function from(y: length) -> int {
         if (y <= 0px) {
             return 0;
         }
-        if ((y / root.row-h - 0.001).ceil() <= (root.open >= 0 ? min(root.open, root.n) : root.n)) {
-            return (y / root.row-h - 0.001).ceil();
+        if ((y / root.row-h - 0.001).ceil() <= (root.high >= 0 ? root.high : root.n)) {
+            return max(0, min(root.items - 1, (y / root.row-h - 0.001).ceil()));
         }
-        if (root.open >= 0 && max(root.open + 1, ((y - root.open-more) / root.row-h - 0.001).ceil()) <= root.n) {
-            return max(root.open + 1, ((y - root.open-more) / root.row-h - 0.001).ceil());
+        if (root.high >= 0 && max(root.high + 1, ((y - root.open-more) / root.row-h - 0.001).ceil()) <= root.n) {
+            return min(root.items - 1, max(root.high + 1, ((y - root.open-more) / root.row-h - 0.001).ceil()));
         }
         return max(0, root.items - 1);
     }

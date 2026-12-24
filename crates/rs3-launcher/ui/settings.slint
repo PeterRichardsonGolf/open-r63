@@ -105,6 +105,7 @@ component Setting inherits Rectangle {
     in property <int> index;
     in property <bool> focused;
     in property <bool> narrow;
+    in property <int> again;
     callback reveal(top: length, high: length);
     property <bool> check: root.entry.kind == SettingKind.check;
     property <length> control-w: root.check ? Theme.px(18) : Theme.px(250);
@@ -112,6 +113,11 @@ component Setting inherits Rectangle {
     /// The control stands under the label.
     property <bool> below: root.narrow && !root.check;
     init => {
+        if (root.focused) {
+            root.reveal(self.absolute-position.y, self.height);
+        }
+    }
+    changed again => {
         if (root.focused) {
             root.reveal(self.absolute-position.y, self.height);
         }
@@ -226,35 +232,52 @@ component Rows inherits Panel {
     property <length> pad: Theme.px(20);
     out property <length> wanted: root.strip-height + Theme.px(6) + rows.preferred-height
         + (root.has-strip ? Theme.px(8) + root.strip-h : place.preferred-height + root.pad);
+    /// Where a part is in the window. The rows move by whole ones, as in the other lists.
     function show(top: length, high: length) {
-        if (top < list.absolute-position.y + Theme.px(6)) {
-            list.content-y += list.absolute-position.y + Theme.px(6) - top;
-        } else if (top + high + Theme.px(6) > list.absolute-position.y + list.height) {
-            list.content-y -= top + high + Theme.px(6) - list.absolute-position.y - list.height;
+        if (top < rows.absolute-position.y + list.first * list.step) {
+            list.go(floor((top - rows.absolute-position.y) / list.step));
+        } else if (top + high + Theme.px(4) > list.absolute-position.y + list.height) {
+            list.go(list.first + ceil((top + high + Theme.px(4) - list.absolute-position.y - list.height) / list.step));
         }
         root.reveal(top, high);
     }
     property <int> section: root.view.section;
     changed section => { list.content-y = 0px; }
+    /// Goes up when the row with the focus has to be shown again.
+    property <int> again;
+    property <length> list-h: list.height;
+    changed list-h => { self.again += 1; }
+    changed width => { self.again += 1; }
     Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
     list := Flickable {
         x: 0;
         y: root.strip-height;
         width: root.width;
-        height: root.height - root.strip-height - root.strip-h - (root.has-strip ? 0px : Theme.line(1));
-        content-height: max(self.height, rows.y + rows.preferred-height + (root.has-strip ? Theme.px(6) : place.preferred-height + root.pad));
+        height: max(0px, root.height - root.strip-height - root.strip-h - (root.has-strip ? 0px : Theme.line(1)));
+        /// From one row to the next. In the one column the rows differ, but there the page scrolls.
+        property <length> step: Theme.px(36) + rows.spacing;
+        property <length> total: rows.pad + rows.preferred-height
+            + (root.has-strip ? Theme.px(4) : place.preferred-height + root.pad);
+        property <int> last: clamp(ceil((self.total - self.height) / self.step - 0.001), 0, max(0, root.view.rows.length - 1));
+        property <int> first: clamp((-self.content-y / self.step).round(), 0, self.last);
+        content-height: self.height + self.last * self.step;
+        function go(i: int) {
+            self.content-y = -clamp(i, 0, self.last) * self.step;
+        }
         rows := VerticalLayout {
             x: Theme.px(8);
-            y: Theme.px(6) + Theme.px(2);
+            property <length> pad: Theme.px(6) + Theme.px(2);
+            y: self.pad - list.first * list.step - list.content-y;
             width: root.width - 2 * Theme.px(8);
             height: self.preferred-height;
             spacing: 2 * Theme.px(2);
             for row[i] in root.view.rows: Setting {
                 entry: row;
                 index: i;
-                // Whole rows only.
-                visible: rows.y + self.y + list.content-y >= 0px
-                    && rows.y + self.y + self.height + list.content-y <= list.height;
+                // Whole rows only; the first one is there in any case.
+                visible: i == list.first
+                    || (i > list.first && rows.y + self.y + self.height + list.content-y <= list.height);
+                again: root.again;
                 narrow: root.width < Theme.px(480);
                 focused: root.focus-on.shown && root.focus-on.area == Area.table && i == root.focus-on.index;
                 reveal(t, h) => { root.show(t, h); }
@@ -305,7 +328,7 @@ component Rows inherits Panel {
             }
         }
     }
-    ScrollMark { x: root.width - Theme.px(6); y: list.y; height: list.height; at: -list.content-y; beyond: list.content-height - list.height; }
+    ScrollMark { x: root.width - Theme.px(6); y: list.y; height: list.height; at: list.first * list.step; beyond: list.last * list.step; }
     if root.has-strip: strip := Rectangle {
         property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.add;
         x: Theme.line(1);

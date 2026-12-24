@@ -64,7 +64,13 @@ component ProfileList inherits Panel {
         list.show(root.focus-at >= 0 ? root.focus-at : root.view.selected);
     }
     changed selected => { root.reveal(); }
-    changed height => { root.reveal(); }
+    // A notice over the list makes it lower too, and other profiles can come into it.
+    property <length> list-h: list.height;
+    property <int> last: list.last;
+    property <int> n: list.n;
+    changed list-h => { root.reveal(); }
+    changed last => { root.reveal(); }
+    changed n => { root.reveal(); }
     // When the focus leaves the list, the list stays where it is.
     changed focus-at => {
         if (root.focus-at >= 0) {
@@ -84,7 +90,7 @@ component ProfileList inherits Panel {
         x: 0;
         y: root.strip-height + root.notice-h;
         width: root.width;
-        height: root.height - self.y - Theme.line(1);
+        height: max(0px, root.height - self.y - Theme.line(1));
         n: root.view.rows.length;
         row-h: Theme.stacked ? Theme.px(50) : Theme.px(46);
         open: root.view.selected;
