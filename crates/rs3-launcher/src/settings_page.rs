@@ -293,7 +293,7 @@ fn value(key: &str, s: &Settings) -> Stop {
     };
     match key {
         "display_mode" => word(s.display_mode.name()),
-        "render_size" => word(s.render_size.name()),
+        "render_size" => word(&s.render_size.name()),
         "fps_limit" if s.fps_limit_auto => word("auto"),
         "fps_limit" => number(s.fps_limit),
         "fov" => number(s.fov),

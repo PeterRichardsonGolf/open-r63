@@ -39,7 +39,14 @@ pub enum RenderSize {
     Game,
     /// The host window's size, whatever the game asks (EnhancedRS3's borderless mode).
     Native,
+    /// This size, whatever the game asks: [`RENDER_MIN`] to [`RENDER_MAX`].
+    Size(u32, u32),
 }
+
+/// The least and the most of a `render_size` of its own. The game's menus need 640x480, and every
+/// graphics card draws up to 8192x8192.
+pub const RENDER_MIN: (u32, u32) = (640, 480);
+pub const RENDER_MAX: (u32, u32) = (8192, 8192);
 
 impl DisplayMode {
     pub fn name(self) -> &'static str {
@@ -51,10 +58,12 @@ impl DisplayMode {
 }
 
 impl RenderSize {
-    pub fn name(self) -> &'static str {
+    /// As the settings file has it.
+    pub fn name(self) -> String {
         match self {
-            RenderSize::Game => "game",
-            RenderSize::Native => "native",
+            RenderSize::Game => "game".into(),
+            RenderSize::Native => "native".into(),
+            RenderSize::Size(w, h) => format!("{w}x{h}"),
         }
     }
 }
@@ -141,7 +150,7 @@ pub struct Settings {
     pub eax: bool,
     /// `display_mode`: borderless (default) or windowed.
     pub display_mode: DisplayMode,
-    /// `render_size`: game (default) or native.
+    /// `render_size`: game (default), native or a size.
     pub render_size: RenderSize,
     /// `fps_limit = auto` (or EnhancedRS3's -1): the monitor's refresh rate minus 3.
     pub fps_limit_auto: bool,
@@ -313,7 +322,22 @@ impl Settings {
                 self.render_size = match value.to_ascii_lowercase().as_str() {
                     "game" => RenderSize::Game,
                     "native" => RenderSize::Native,
-                    _ => return Err(format!("{key} = {value:?} is not game or native; ignored")),
+                    text => {
+                        let (min, max) = (RENDER_MIN, RENDER_MAX);
+                        let size = text
+                            .split_once('x')
+                            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                        let fits = |s: &(u32, u32)| {
+                            (min.0..=max.0).contains(&s.0) && (min.1..=max.1).contains(&s.1)
+                        };
+                        let Some((w, h)) = size.filter(fits) else {
+                            return Err(format!(
+                                "{key} = {value:?} is not game, native or a size from {}x{} to {}x{}; ignored",
+                                min.0, min.1, max.0, max.1
+                            ));
+                        };
+                        RenderSize::Size(w, h)
+                    }
                 };
                 Ok(None)
             }

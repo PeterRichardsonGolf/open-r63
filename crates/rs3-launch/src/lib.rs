@@ -2098,6 +2098,10 @@ fn run(
             win_api::window::WinitBackend::with_options(
                 cfg.window_size,
                 cfg.settings.display_mode == settings::DisplayMode::Windowed,
+                match cfg.settings.render_size {
+                    settings::RenderSize::Size(w, h) => Some((w, h)),
+                    _ => None,
+                },
             )
                 .map_err(ExecError::Host)?,
         ),
@@ -2348,8 +2352,18 @@ fn run(
     let mut zoom_error_seen = false;
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
-    // `render_size = native`: the game renders at the host window's size.
-    let mut native_tried = cfg.settings.render_size != settings::RenderSize::Native;
+    // `render_size` as `native` or a size: the game renders at the host window's size, or at that one.
+    let render_at = match cfg.settings.render_size {
+        settings::RenderSize::Game => None,
+        settings::RenderSize::Native
+            if cfg.settings.display_mode == settings::DisplayMode::Borderless =>
+        {
+            Some(nativesize::RenderAt::Screen)
+        }
+        settings::RenderSize::Native => Some(nativesize::RenderAt::Window),
+        settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
+    };
+    let mut native_tried = render_at.is_none();
     let mut native_resized = native_tried;
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
@@ -2827,12 +2841,17 @@ fn run(
                 Err(e) => eprintln!("[sparks] spark timer reset failed: {e}"),
             }
         }
-        if !native_tried && let Some(d3ddrv) = m.module_handle(Some("d3ddrv.dll")) {
+        if !native_tried
+            && let (Some(d3ddrv), Some(at)) = (m.module_handle(Some("d3ddrv.dll")), render_at)
+        {
             native_tried = true;
-            match nativesize::install(m, d3ddrv, cfg.settings.display_mode == settings::DisplayMode::Borderless) {
-                Ok(true) => eprintln!("[display] render size: native (the host window's)"),
-                Ok(false) => eprintln!("[display] D3DDrv.dll is not 1.60 build 412: native render size skipped"),
-                Err(e) => eprintln!("[display] native render size failed: {e}"),
+            let name = cfg.settings.render_size.name();
+            match nativesize::install(m, d3ddrv, at) {
+                Ok(true) => eprintln!("[display] render size: {name}"),
+                Ok(false) => eprintln!(
+                    "[display] D3DDrv.dll is not 1.60 build 412: render size {name} skipped"
+                ),
+                Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {

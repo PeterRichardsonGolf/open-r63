@@ -655,6 +655,19 @@ fn the_host_window_fits_the_screen_and_the_game_scales_into_it() {
 }
 
 #[test]
+fn a_window_has_the_chosen_size_when_it_fits_on_the_screen() {
+    use win_api::window::chosen_host_size as size;
+    assert_eq!(size((1280, 720), Some((1920, 1080))), (1280, 720));
+    assert_eq!(size((640, 480), Some((1280, 800))), (640, 480));
+    assert_eq!(size((1280, 720), None), (1280, 720));
+    // As large as the screen or larger: smaller, in the same shape, with room for the title bar.
+    assert_eq!(size((1920, 1080), Some((1920, 1080))), (1632, 918));
+    assert_eq!(size((3840, 2160), Some((1920, 1080))), (1632, 918));
+    assert_eq!(size((3440, 1440), Some((1920, 1080))), (1728, 722));
+    assert_eq!(size((1024, 768), Some((1280, 800))), (906, 680));
+}
+
+#[test]
 fn input_log_records_pushed_events() {
     let (_d, mut m, class) = setup();
     create(&mut m, class);

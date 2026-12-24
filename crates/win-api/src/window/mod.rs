@@ -68,6 +68,22 @@ pub fn is_fullscreen_toggle(vk: u8, alt: bool) -> bool {
     vk == VK_F11 || (vk == VK_RETURN && alt)
 }
 
+/// The size of a window for a picture of the size `chosen`: that size, or smaller in the same shape
+/// when it does not fit on the screen with its title bar.
+pub fn chosen_host_size(chosen: (u32, u32), monitor: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((mw, mh)) = monitor else {
+        return chosen;
+    };
+    let (w, h) = (f64::from(chosen.0), f64::from(chosen.1));
+    let (mw, mh) = (f64::from(mw), f64::from(mh));
+    if w <= mw && h <= mh * 0.95 {
+        return chosen;
+    }
+    let s = (mw * 0.9 / w).min(mh * 0.85 / h);
+    let even = |v: f64| (v + 0.001) as u32 & !1;
+    (even(w * s), even(h * s))
+}
+
 /// Where `content` is drawn inside `area`, aspect preserved and centred: (x, y, w, h).
 pub fn fit_rect(content: (u32, u32), area: (u32, u32)) -> (u32, u32, u32, u32) {
     let (cw, ch) = (content.0.max(1) as f64, content.1.max(1) as f64);

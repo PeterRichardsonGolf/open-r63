@@ -607,6 +607,36 @@ fn display_and_render_size_parse() {
     let (s, w) = parse("display_mode = windowed\nrender_size = native\n");
     assert!(w.is_empty(), "{w:?}");
     assert_eq!((s.display_mode, s.render_size), (DisplayMode::Windowed, RenderSize::Native));
+    // A size of its own.
+    for (text, want) in [
+        ("1920x1080", (1920, 1080)),
+        ("\"640X480\"", (640, 480)),
+        ("8192x8192", (8192, 8192)),
+    ] {
+        let (s, w) = parse(&format!("render_size = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.render_size, RenderSize::Size(want.0, want.1));
+        assert_eq!(s.to_json()["render_size"], format!("{}x{}", want.0, want.1));
+        assert!(
+            s.summary()
+                .contains(&format!("render_size={}x{}", want.0, want.1))
+        );
+    }
+    for bad in [
+        "639x480",
+        "640x479",
+        "8193x1080",
+        "1920",
+        "x",
+        "1920x",
+        "1920 x 1080 x 2",
+        "-1920x1080",
+        "wide",
+    ] {
+        let (s, w) = parse(&format!("render_size = {bad}\n"));
+        assert_eq!((s.render_size, w.len()), (RenderSize::Game, 1), "{bad}");
+        assert!(w[0].contains("640x480 to 8192x8192"), "{w:?}");
+    }
     let (s, w) = parse("display_mode = fullscreen\n");
     assert_eq!((s.display_mode, w.len()), (DisplayMode::Borderless, 1), "no exclusive fullscreen");
     assert_eq!(d.to_json()["render_size"], "game");

@@ -1,0 +1,7 @@
+# The main menu (640x480 in the middle of the picture), then a click on its OPTIONS and the page that
+# opens.
+400 shot menu
+420 move 870 443
+440 click 870 443
+640 shot options
+660 quit

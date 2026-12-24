@@ -43,6 +43,8 @@ struct App {
     inside: bool,
     /// `display_mode = windowed`: a decorated window at the game's own size.
     windowed: bool,
+    /// The size that the game draws at all the time (`render_size` as a size): a window has it.
+    picture: Option<(u32, u32)>,
     /// Borderless fullscreen (the default unless a window size was asked for); F11 or
     /// Alt+Enter toggles it.
     fullscreen: bool,
@@ -59,6 +61,12 @@ struct App {
 }
 
 impl App {
+    /// The size of a window that was asked for: on the command line, or as the picture's.
+    fn window_size(&self, monitor: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let picture = self.picture.map(|p| super::chosen_host_size(p, monitor));
+        self.host_wanted.or(picture)
+    }
+
     /// Borderless fullscreen on or off (back to the default window size).
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
@@ -67,9 +75,11 @@ impl App {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
         } else {
             win.set_fullscreen(None);
-            let monitor = win.current_monitor().map(|m| (m.size().width, m.size().height));
+            let monitor = win
+                .current_monitor()
+                .map(|m| (m.size().width, m.size().height));
             let (w, h) = self
-                .host_wanted
+                .window_size(monitor)
                 .unwrap_or_else(|| super::default_host_size(monitor));
             let _ = win.request_inner_size(PhysicalSize::new(w, h));
         }
@@ -145,7 +155,7 @@ impl App {
             .primary_monitor()
             .or_else(|| el.available_monitors().next())
             .map(|m| (m.size().width, m.size().height));
-        let host = self.host_wanted.unwrap_or_else(|| {
+        let host = self.window_size(monitor).unwrap_or_else(|| {
             if self.windowed { (w, h) } else { super::default_host_size(monitor) }
         });
         let attrs = Window::default_attributes()
@@ -277,10 +287,16 @@ impl WinitBackend {
 
     /// As [`Self::new`], with the host window's size (else fitted to the monitor).
     /// [`WinitBackend::with_host_size`], windowed at the game's size when `windowed` and no
-    /// host size is asked for (`display_mode = windowed`).
-    pub fn with_options(host: Option<(u32, u32)>, windowed: bool) -> Result<Self, String> {
+    /// host size is asked for (`display_mode = windowed`). `picture` is the size that the game draws
+    /// at all the time, if it is known: a window has that one, as far as it fits on the screen.
+    pub fn with_options(
+        host: Option<(u32, u32)>,
+        windowed: bool,
+        picture: Option<(u32, u32)>,
+    ) -> Result<Self, String> {
         let mut b = Self::with_host_size(host)?;
         b.app.windowed = windowed;
+        b.app.picture = picture;
         b.app.fullscreen = host.is_none() && !windowed;
         Ok(b)
     }
@@ -304,6 +320,7 @@ impl WinitBackend {
                 gain: 1.0,
                 inside: true,
                 windowed: false,
+                picture: None,
                 fullscreen: host.is_none(),
                 modifiers: ModifiersState::empty(),
                 dropped_keys: std::collections::HashSet::new(),
