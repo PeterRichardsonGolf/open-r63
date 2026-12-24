@@ -3,11 +3,13 @@
 //!
 //! The Training map as Terrorist Hunt (no menus, no renderer). Once the player's pawn and the
 //! terrorists exist, a frame probe stands the player some way off a terrorist, at the same
-//! height and facing it, and turns the game's auto-aim on (`m_wAutoAim`; the pad sets it from
-//! the profile). The game's own `UpdateReticule` native then picks `m_targetedPawn` in the
-//! controller tick, and the hook reads it as a live hostile (`aim::lock_stats`). Several
-//! approach angles are tried (a wall can hide the head). Then the player turns about and the
-//! lock must drop. Game-gated.
+//! height and facing it. The player's own auto-aim is off and the pad's is on, so the game's
+//! `UpdateReticule` native picks `m_targetedPawn` in the controller tick by our level, and the hook
+//! reads it as a live hostile (`aim::lock_stats`). Several approach angles are tried (a wall can
+//! hide the head). Then the player turns about and the lock must drop.
+//!
+//! After that, back on the terrorist: F2 changes the player's own level and not ours, and with
+//! the mouse the player's own level is the one that counts. Game-gated.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -29,10 +31,24 @@ fn game() -> Option<PathBuf> {
     g.join("system").is_dir().then_some(g)
 }
 
-const SCRIPT: &str = "\
-10 map Training plan (MP) Training/Terrorist Hunt/TRN_TERRORIST_ACTION.pln
-4000 quit
-";
+/// The probe has found its stance by then; F2 (`ToggleAutoAim`) is pressed.
+const F2: u64 = 2410;
+/// From here on the mouse moves in each frame.
+const MOUSE: u64 = 2630;
+const QUIT: u64 = 3080;
+
+fn script() -> Script {
+    let mut s = format!(
+        "10 map Training plan (MP) Training/Terrorist Hunt/TRN_TERRORIST_ACTION.pln\n\
+         800 console GodAll\n{F2} key 0x71 down\n{} key 0x71 up\n{QUIT} quit\n",
+        F2 + 2
+    );
+    for f in MOUSE..QUIT {
+        let dx = if f % 2 == 0 { 12 } else { -12 };
+        s += &format!("{f} delta {dx} 0\n");
+    }
+    Script::parse(&s).unwrap()
+}
 
 /// `AActor::Location` (FVector) and `Rotation` (FRotator: pitch, yaw, roll as ints, 65536 to a
 /// turn), `AController::Pawn`, `AR6PlayerController::m_wAutoAim`.
@@ -57,6 +73,8 @@ fn put_f32(m: &mut Machine, at: u32, v: f32) {
     m.mem_mut().write_u32(at, v.to_bits()).unwrap();
 }
 
+type Window = (&'static str, u32, u32, Option<(u8, u8)>, u32);
+
 #[derive(Debug, Default)]
 struct Log {
     /// The pawns used, as the probe found them.
@@ -64,6 +82,9 @@ struct Log {
     terrorists: usize,
     /// Per stance: (label, frames held, frames the lock read true, frames the pad's lock read true).
     stances: Vec<(String, u32, u32, u32)>,
+    /// In the windows after that: what is in it, (frames, frames with a lock), the level that the
+    /// native saw and the game's own at the end, and the player's option.
+    windows: Vec<Window>,
     error: Option<String>,
 }
 
@@ -79,10 +100,64 @@ struct Probe {
     hits: u32,
     pad_hits: u32,
     done: bool,
+    /// The stance that locks is known.
+    found: bool,
+    /// `R6GameOptions.AutoTargetSlider` of the player.
+    option: u32,
     log: Arc<Mutex<Log>>,
 }
 
+/// The windows after the stances: name, frames, and the player's own level put in at the start.
+const WINDOWS: [(&str, std::ops::Range<u64>, Option<u8>); 4] = [
+    ("pad, own off", 2220..2400, None),
+    ("pad, after F2", 2430..2610, None),
+    ("mouse, own off", 2690..2870, Some(0)),
+    ("mouse, own high", 2880..3060, Some(3)),
+];
+
 impl Probe {
+    fn own_level(&self, m: &mut Machine, level: u8) {
+        m.mem_mut().write_u8(self.controller + AUTO_AIM, level).unwrap();
+        m.mem_mut().write_u32(self.option, level.into()).unwrap();
+    }
+
+    /// The next side, or the next terrorist after the last one.
+    fn next_stance(&mut self) {
+        self.angle += 1;
+        if self.angle == ANGLES {
+            self.angle = 0;
+            self.terrorist = (self.terrorist + 1) % self.terrorists.len();
+        }
+    }
+
+    /// One frame of [`WINDOWS`].
+    fn window(&mut self, frame: u64, m: &mut Machine) {
+        let Some((name, when, own)) = WINDOWS.iter().find(|w| w.1.contains(&frame)) else { return };
+        if frame == when.start {
+            (self.hits, self.pad_hits) = (0, 0);
+            if let Some(level) = own {
+                self.own_level(m, *level);
+            }
+        }
+        // The first frames still have the stance and the level from before.
+        if frame >= when.start + 10 {
+            self.pad_hits += 1;
+            let locked = aim::lock_stats(m).is_some_and(|(locked, _)| locked);
+            self.hits += u32::from(locked);
+            // The terrorist has walked on since, and a wall may be in the way now.
+            if !locked && self.pad_hits.is_multiple_of(12) {
+                self.next_stance();
+            }
+        }
+        if frame + 1 == when.end {
+            let level = aim::level_stats(m).and_then(|l| l.1);
+            let field = m.mem().read_u8(self.controller + AUTO_AIM).unwrap();
+            assert_eq!(level.map(|l| l.1), Some(field), "the game's own level is in its place");
+            let option = m.mem().read_u32(self.option).unwrap();
+            self.log.lock().unwrap().windows.push((name, self.pad_hits, self.hits, level, option));
+        }
+    }
+
     fn frame(&mut self, frame: u64, m: &mut Machine) {
         if self.done || frame < START {
             return;
@@ -105,6 +180,16 @@ impl Probe {
                 return;
             }
             self.controller = ctrl;
+            let object = |m: &mut Machine, o: u32, name: &str| {
+                let class = reflect.class_of(m, o).unwrap();
+                reflect.find_property(m, class, name).unwrap_or_else(|| panic!("no {name}")).offset + o
+            };
+            let options = object(m, ctrl, "m_GameOptions");
+            let options = m.mem().read_u32(options).unwrap();
+            self.option = object(m, options, "AutoTargetSlider");
+            // The player's own auto-aim is off.
+            m.mem_mut().write_u8(ctrl + AUTO_AIM, 0).unwrap();
+            m.mem_mut().write_u32(self.option, 0).unwrap();
             self.terrorists = terrorists;
             self.since = frame;
             let mut l = self.log.lock().unwrap();
@@ -118,8 +203,6 @@ impl Probe {
             self.done = true;
             return;
         }
-        // The game's auto-aim, as the profile's AutoTargetSlider sets it for a pad.
-        m.mem_mut().write_u8(ctrl + AUTO_AIM, 3).unwrap();
         let Some(&t) = self.terrorists.get(self.terrorist) else {
             self.log.lock().unwrap().error = Some("no terrorist could be aimed at from any side".into());
             self.done = true;
@@ -149,6 +232,9 @@ impl Probe {
             m.mem_mut().write_u32(who + ROTATION + 4, yaw as u32).unwrap();
             m.mem_mut().write_u32(who + ROTATION + 8, 0).unwrap();
         }
+        if self.found {
+            return self.window(frame, m);
+        }
         // Let the stance settle for a few frames, then count.
         let held = frame - self.since;
         if held >= 4 {
@@ -172,7 +258,9 @@ impl Probe {
         self.since = frame;
         let _ = pad_hits;
         if self.away == 1 {
-            self.done = true;
+            // Back to the stance that locked.
+            self.away = 0;
+            self.found = true;
         } else if hits > 0 {
             self.away += 1;
         } else {
@@ -194,7 +282,7 @@ fn aiming_at_a_terrorist_locks_and_turning_away_lets_go() {
     // A pad that does nothing: the scripted driver reads the game's lock like a real pad.
     let pad = overlay.join("pad.txt");
     std::fs::write(&pad, "1 stick r 0 0\n").unwrap();
-    let script = Script::parse(SCRIPT).unwrap();
+    let script = script();
     let log = Arc::new(Mutex::new(Log::default()));
     let mut probe = Probe {
         reflect: None,
@@ -207,6 +295,8 @@ fn aiming_at_a_terrorist_locks_and_turning_away_lets_go() {
         hits: 0,
         pad_hits: 0,
         done: false,
+        found: false,
+        option: 0,
         log: log.clone(),
     };
     let mut cfg = PlayConfig::new(game, &overlay);
@@ -214,7 +304,7 @@ fn aiming_at_a_terrorist_locks_and_turning_away_lets_go() {
     cfg.renderer = RendererKind::Null;
     cfg.audio = false;
     cfg.pad_script = Some(pad);
-    cfg.pad_aim_assist = 1;
+    cfg.pad_aim_assist = 3;
     cfg.max_frames = Some(script.last_frame() + 10);
     cfg.add_script(&script);
     cfg.frame_probe = Some(FrameProbe::new(move |frame, m| probe.frame(frame, m)));
@@ -230,4 +320,18 @@ fn aiming_at_a_terrorist_locks_and_turning_away_lets_go() {
     let away = l.stances.iter().find(|s| s.0.ends_with("away")).unwrap_or_else(|| panic!("never turned away: {l:#?}"));
     assert_eq!(away.2, 0, "turned away from the terrorist, the lock reads false: {l:#?}");
     assert_eq!(away.3, 0, "and so does the pad's: {l:#?}");
+
+    let window = |name: &str| *l.windows.iter().find(|w| w.0 == name).unwrap_or_else(|| panic!("no {name}: {l:#?}"));
+    let (_, frames, locked, level, option) = window("pad, own off");
+    assert!(locked * 8 > frames, "the pad's level counts: {l:#?}");
+    assert_eq!((level, option), (Some((3, 0)), 0), "{l:#?}");
+    // One up from the player's own 0, and not from our 3.
+    let (_, frames, locked, level, option) = window("pad, after F2");
+    assert!(locked * 8 > frames, "{l:#?}");
+    assert_eq!((level, option), (Some((3, 1)), 1), "{l:#?}");
+    let (_, _, locked, level, option) = window("mouse, own off");
+    assert_eq!((locked, level, option), (0, Some((0, 0)), 0), "{l:#?}");
+    let (_, frames, locked, level, option) = window("mouse, own high");
+    assert!(locked * 8 > frames, "{l:#?}");
+    assert_eq!((level, option), (Some((3, 3)), 3), "{l:#?}");
 }

@@ -685,6 +685,8 @@ pub struct Mapper {
     /// The aim-assist lock the last frame acted on: a hostile under the crosshair, in the game
     /// proper with no rose open ([`Mapper::aim_lock`]).
     aim_lock: bool,
+    /// What the last snapshot looked around with ([`Mapper::looked`]).
+    looked: (bool, f32),
     flash: Option<(Sel, f64)>,
     /// Door slide on the right pad: the pad's y at the last step, travel not yet a notch.
     door_y: Option<f32>,
@@ -864,6 +866,7 @@ impl Mapper {
             lb: TapHold::new(cfg.lb_hold_secs),
             haptic: None,
             aim_lock: false,
+            looked: (false, 0.0),
             flash: None,
             door_y: None,
             door_acc: 0.0,
@@ -1091,6 +1094,13 @@ impl Mapper {
     /// open. Friction itself is [`AssistCfg::friction`]; this is the signal, for telemetry.
     pub fn aim_lock(&self) -> bool {
         self.aim_lock
+    }
+
+    /// How the player looked around in the last snapshot: the look stick was past its dead zone,
+    /// and the counts from the right trackpad. Not the gyro, which is never quite still, and not
+    /// what moves the pointer of a rose or a menu.
+    pub fn looked(&self) -> (bool, f32) {
+        self.looked
     }
 
     pub fn take_haptic(&mut self) -> Option<Haptic> {
@@ -2582,6 +2592,7 @@ impl Mapper {
             self.door_acc = 0.0;
             self.aim_pad.update(&s.right_pad, dt)
         };
+        self.looked = (lx != 0.0 || ly != 0.0, px.abs() + py.abs());
         let (gx, gy) = s
             .gyro
             .map_or((0.0, 0.0), |g| gyro_counts(&c.gyro, g, dt, zoomed));

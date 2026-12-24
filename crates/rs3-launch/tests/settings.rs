@@ -696,3 +696,22 @@ fn the_pad_keys_parse_and_default_to_the_play_flags_defaults() {
     assert!(w.is_empty(), "{w:?}");
     assert_eq!(pad(&s), (PadMode::Off, GyroMode::Always, 2));
 }
+
+#[test]
+fn the_mouse_aim_snap_is_the_games_own_or_a_level() {
+    assert_eq!(Settings::default().mouse_aim_snap, None);
+    for (text, level) in [("game", None), ("Game", None), ("0", Some(0)), ("3", Some(3))] {
+        let (s, w) = parse(&format!("mouse_aim_snap = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((s.mouse_aim_snap, s.aim_assist), (level, 1), "{text}: the pad keeps its own");
+        let name = level.map_or("game".to_owned(), |n: u8| n.to_string());
+        assert_eq!(s.to_json()["mouse_aim_snap"], name);
+        assert!(s.summary().contains(&format!("mouse_aim_snap={name}")));
+    }
+    let (s, w) = parse("mouse_aim_snap = 7\n");
+    assert_eq!((s.mouse_aim_snap, w.len()), (Some(3), 1), "{w:?}");
+    let (s, w) = parse("mouse_aim_snap = strong\n");
+    assert_eq!((s.mouse_aim_snap, w.len()), (None, 1), "{w:?}");
+    let (s, _) = parse("mouse_aim_snap = 2\n").0.with_env(env(&[("RS3_MOUSE_AIM_SNAP", "game")]));
+    assert_eq!(s.mouse_aim_snap, None);
+}

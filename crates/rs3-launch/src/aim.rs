@@ -13,12 +13,14 @@
 //! position from ticks with no target (the rest position), and on ticks with a target writes
 //! the rest position back into both reticle positions.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rs3_pad::mapper::PostureSnap;
 use x86_jit::{ExecError, HostRet, Machine};
+
+use crate::aimdevice::Device;
 
 const CALL_SITE: u32 = 0x33298;
 const NATIVE: u32 = 0x31010;
@@ -30,6 +32,10 @@ const CURRENT: u32 = 0x874;
 /// bit.
 const PAWN: u32 = 0x3d8;
 const PAWN_FLAGS: u32 = 0x3e0;
+/// `AR6PlayerController::m_wAutoAim`, a byte: the auto-aim level the native goes by, 0 (off) to
+/// [`MAX_LEVEL`] (it divides by 4 less the level).
+const LEVEL: u32 = 0x7ef;
+const MAX_LEVEL: u8 = 3;
 /// `EPawnType` values of `Pawn.m_ePawnType` (Actor.uc: `PAWN_NotDefined`, `Rainbow`, `Terrorist`,
 /// `Hostage`) and `Pawn.eHealth` (`Healthy`, `Wounded`, `Incapacitated`, `Dead`).
 const PAWN_RAINBOW: u8 = 1;
@@ -164,6 +170,181 @@ fn read_posture(m: &Machine, this: u32) -> Result<Option<PostureSnap>, ExecError
     Ok(Some(PostureSnap::from_pawn_flags(m.mem().read_u32(pawn + PAWN_FLAGS)?)))
 }
 
+/// The auto-aim levels of the settings, each for what the player looks around with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Levels {
+    pub pad: u8,
+    /// None: the level the player has set in the game.
+    pub mouse: Option<u8>,
+}
+
+impl Levels {
+    fn of(self, device: Device) -> Option<u8> {
+        match device {
+            Device::Pad => Some(self.pad),
+            Device::Mouse => self.mouse,
+        }
+    }
+}
+
+/// The level the native has to see instead of `field`, the one the game has there now; none:
+/// leave it. `option` is the player's own in the game's options. In a network game the level is
+/// 0 for everybody and stays so. A 0 that is not the player's own is a mod that wants no
+/// auto-aim, or the first moment of a mission.
+pub fn level_for(wanted: Option<u8>, field: u8, option: i32, standalone: bool) -> Option<u8> {
+    let wanted = wanted?.min(MAX_LEVEL);
+    (standalone && (field != 0 || option == 0) && wanted != field).then_some(wanted)
+}
+
+/// Where the game keeps what the level rests on, found by name.
+#[derive(Debug, Clone, Copy)]
+struct LevelAt {
+    /// In the controller: the level (map) and the player's options.
+    map: u32,
+    options: u32,
+    /// `LevelInfo.NetMode` and `R6GameOptions.AutoTargetSlider`.
+    net_mode: u32,
+    slider: u32,
+}
+
+/// And the speed of the game's mouse slider: the controller's `PlayerInput` and its
+/// `MouseSensitivity`.
+#[derive(Debug, Clone, Copy)]
+struct SpeedAt {
+    input: u32,
+    speed: u32,
+}
+
+/// A lookup by name that can fail while the game is not ready: again after
+/// [`LOOKUP_TICKS`], and one log line when it does not come at all.
+#[derive(Debug)]
+struct Lookup<T> {
+    at: Option<T>,
+    next: u64,
+    tries: u32,
+}
+
+impl<T> Default for Lookup<T> {
+    fn default() -> Self {
+        Self { at: None, next: 0, tries: 0 }
+    }
+}
+
+const LOOKUP_TICKS: u64 = 600;
+
+impl<T: Copy> Lookup<T> {
+    fn get(&mut self, tick: u64, what: &str, find: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.at.is_none() && tick >= self.next {
+            self.at = find();
+            self.next = tick + LOOKUP_TICKS;
+            self.tries += 1;
+            if self.at.is_none() && self.tries == 2 {
+                eprintln!("[aim] {what} was not found: it stays as the game has it");
+            }
+        }
+        self.at
+    }
+}
+
+/// The levels, the device, and what came of them.
+#[derive(Debug, Default)]
+struct AimLevel {
+    levels: Levels,
+    device: Device,
+    level_at: Lookup<LevelAt>,
+    speed_at: Lookup<SpeedAt>,
+    ticks: u64,
+    /// The level the native saw at the last tick, and the game's own then.
+    used: Option<(u8, u8)>,
+}
+
+/// Turns the levels of the settings on: the native sees the one for the device
+/// ([`set_device`]) and the game's own fields keep the player's.
+pub fn set_levels(m: &mut Machine, levels: Levels) {
+    m.set_ext(AimLevel { levels, ..Default::default() });
+}
+
+/// What the player looks around with now.
+pub fn set_device(m: &mut Machine, device: Device) {
+    if let Some(a) = m.ext_mut::<AimLevel>() {
+        a.device = device;
+    }
+}
+
+/// The device, the level the native saw at the last tick and the game's own level then.
+pub fn level_stats(m: &Machine) -> Option<(Device, Option<(u8, u8)>)> {
+    m.ext::<AimLevel>().map(|a| (a.device, a.used))
+}
+
+/// The speed of the game's mouse slider at the last controller tick (`f32` bits, 0: unknown).
+static GAME_SPEED: AtomicU32 = AtomicU32::new(0);
+
+/// How fast the game turns a mouse count (its slider makes it 1 to 15), as last read.
+pub fn game_speed_now() -> Option<f32> {
+    let v = f32::from_bits(GAME_SPEED.load(Ordering::Relaxed));
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+fn object_at(m: &Machine, at: u32) -> Option<u32> {
+    m.mem().read_u32(at).ok().filter(|&o| o != 0)
+}
+
+/// Finds [`LevelAt`] through the controller's own objects.
+fn find_level_at(m: &mut Machine, this: u32) -> Option<LevelAt> {
+    use crate::devenv::guest_reflect::{PropKind, Reflect, layout};
+    let r = Reflect::new(m)?;
+    let class = |m: &Machine, o: u32| object_at(m, o + layout::OBJ_CLASS);
+    let prop = |m: &mut Machine, o: u32, name: &str, kind: PropKind| {
+        let c = class(m, o)?;
+        r.find_property(m, c, name).filter(|p| p.kind == kind).map(|p| p.offset)
+    };
+    let map = prop(m, this, "Level", PropKind::Object)?;
+    let options = prop(m, this, "m_GameOptions", PropKind::Object)?;
+    let (level, opts) = (object_at(m, this + map)?, object_at(m, this + options)?);
+    Some(LevelAt {
+        map,
+        options,
+        net_mode: prop(m, level, "NetMode", PropKind::Byte)?,
+        slider: prop(m, opts, "AutoTargetSlider", PropKind::Int)?,
+    })
+}
+
+/// Finds [`SpeedAt`] the same way.
+fn find_speed_at(m: &mut Machine, this: u32) -> Option<SpeedAt> {
+    use crate::devenv::guest_reflect::{PropKind, Reflect, layout};
+    let r = Reflect::new(m)?;
+    let class = object_at(m, this + layout::OBJ_CLASS)?;
+    let input = r.find_property(m, class, "PlayerInput").filter(|p| p.kind == PropKind::Object)?.offset;
+    let class = object_at(m, object_at(m, this + input)? + layout::OBJ_CLASS)?;
+    let speed = r.find_property(m, class, "MouseSensitivity").filter(|p| p.kind == PropKind::Float)?.offset;
+    Some(SpeedAt { input, speed })
+}
+
+/// Before the native: publishes the game's look speed, and says which level the native has to
+/// see: (the game's own, ours). None: as it is.
+fn before_native(m: &mut Machine, this: u32) -> Option<(u8, u8)> {
+    // Out of the machine while the lookups need all of it.
+    let mut a = std::mem::take(m.ext_mut::<AimLevel>()?);
+    let tick = a.ticks;
+    a.ticks += 1;
+    let speed = a
+        .speed_at
+        .get(tick, "the game's mouse speed", || find_speed_at(m, this))
+        .and_then(|at| m.mem().read_f32(object_at(m, this + at.input)? + at.speed).ok());
+    GAME_SPEED.store(speed.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+    let field = m.mem().read_u8(this + LEVEL).ok();
+    let ours = a.level_at.get(tick, "the game's auto-aim level", || find_level_at(m, this)).and_then(|at| {
+        let net_mode = m.mem().read_u8(object_at(m, this + at.map)? + at.net_mode).ok()?;
+        let option = m.mem().read_u32(object_at(m, this + at.options)? + at.slider).ok()? as i32;
+        level_for(a.levels.of(a.device), field?, option, net_mode == 0)
+    });
+    a.used = field.map(|f| (ours.unwrap_or(f), f));
+    if let Some(slot) = m.ext_mut::<AimLevel>() {
+        *slot = a;
+    }
+    Some((field?, ours?))
+}
+
 /// The hook's state: the native's address and the remembered rest position.
 struct Reticle {
     native: u32,
@@ -237,7 +418,17 @@ fn update_reticule(m: &mut Machine) -> Result<HostRet, ExecError> {
     let dt = m.mem().read_u32(m.cpu().gpr[4] + 4)?;
     let r = m.ext::<Reticle>().expect("installed with the hook");
     let (native, watch_only) = (r.native, r.watch_only);
-    m.call_this(native, this, &[dt])?;
+    // The game's own level is back before anything else runs, also when the native fails: F2 and
+    // the Options page work on the field and would store ours as the player's.
+    let level = if watch_only { None } else { before_native(m, this) };
+    if let Some((_, ours)) = level {
+        m.mem_mut().write_u8(this + LEVEL, ours)?;
+    }
+    let called = m.call_this(native, this, &[dt]);
+    if let Some((own, _)) = level {
+        m.mem_mut().write_u8(this + LEVEL, own)?;
+    }
+    called?;
     if watch_only {
         let hooks = crate::reticle_watch::Hooks { watch_only, ..Default::default() };
         if let Err(e) = crate::reticle_watch::on_tick(m, this, hooks, None) {
@@ -349,6 +540,126 @@ pub fn lock_stats(m: &Machine) -> Option<(bool, u64)> {
 /// [`hook_watch_only`]'s, which counts neither.
 pub fn reticle_stats(m: &Machine) -> Option<(u64, u64)> {
     m.ext::<Reticle>().filter(|r| !r.watch_only).map(|r| (r.ticks, r.held))
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    use guest_mem::{GuestMemory, Prot};
+
+    #[test]
+    fn the_level_is_the_devices_in_single_player_only() {
+        let levels = Levels { pad: 2, mouse: None };
+        assert_eq!(levels.of(Device::Pad), Some(2));
+        assert_eq!(levels.of(Device::Mouse), None, "the player's own");
+        assert_eq!(Levels { pad: 2, mouse: Some(0) }.of(Device::Mouse), Some(0));
+
+        assert_eq!(level_for(Some(2), 1, 1, true), Some(2));
+        assert_eq!(level_for(Some(0), 1, 1, true), Some(0), "off with the pad, on with the mouse");
+        assert_eq!(level_for(Some(1), 0, 0, true), Some(1), "off with the mouse, on with the pad");
+        assert_eq!(level_for(Some(2), 2, 2, true), None, "the same: nothing to do");
+        assert_eq!(level_for(None, 1, 1, true), None);
+        assert_eq!(level_for(Some(2), 0, 0, false), None, "a network game");
+        assert_eq!(level_for(Some(2), 0, 1, true), None, "a mod wants none");
+        assert_eq!(level_for(Some(9), 1, 1, true), Some(3));
+    }
+
+    const BASE: u32 = 0x1000_0000;
+    const DATA: u32 = 0x2000_0000;
+    const SEEN: u32 = DATA;
+    const CTRL: u32 = DATA + 0x100;
+    const MAP: u32 = DATA + 0x1000;
+    const OPTIONS: u32 = DATA + 0x1100;
+    const INPUT: u32 = DATA + 0x1200;
+    /// Fields of the controller that the hook itself does not use.
+    const AT: LevelAt = LevelAt { map: 0x10, options: 0x14, net_mode: 4, slider: 8 };
+    const SPEED: SpeedAt = SpeedAt { input: 0x18, speed: 0xc };
+
+    /// A machine with the call site and a native that writes down the level it sees, and then
+    /// returns or, with `fails`, runs into an illegal instruction.
+    fn machine(fails: bool) -> (Machine, u32) {
+        let mut mem = GuestMemory::new().unwrap();
+        mem.map(BASE, 0x4_0000, Prot::RWX).unwrap();
+        mem.map(DATA, 0x2000, Prot::RW).unwrap();
+        // mov al, [ecx+LEVEL]; mov [SEEN], al; ret 4 (or ud2)
+        let mut native = vec![0x8A, 0x81];
+        native.extend(LEVEL.to_le_bytes());
+        native.push(0xA2);
+        native.extend(SEEN.to_le_bytes());
+        native.extend(if fails { [0x0F, 0x0B, 0x90] } else { [0xC2, 0x04, 0x00] });
+        mem.write_bytes(BASE + NATIVE, &native).unwrap();
+        // mov ecx, CTRL; push 0; call the native; ret
+        let start = BASE + CALL_SITE - 10;
+        let mut c = vec![0xB9];
+        c.extend(CTRL.to_le_bytes());
+        c.extend([0x68, 0, 0, 0, 0, 0xE8]);
+        c.extend(NATIVE.wrapping_sub(CALL_SITE + 5).to_le_bytes());
+        c.push(0xC3);
+        mem.write_bytes(start, &c).unwrap();
+        for (at, v) in [
+            (CTRL + AT.map, MAP),
+            (CTRL + AT.options, OPTIONS),
+            (CTRL + SPEED.input, INPUT),
+            (INPUT + SPEED.speed, 3.0f32.to_bits()),
+        ] {
+            mem.write_u32(at, v).unwrap();
+        }
+        let mut m = Machine::new(mem).unwrap();
+        assert!(hook_controller(&mut m, BASE, false).unwrap());
+        set_levels(&mut m, Levels { pad: 2, mouse: None });
+        let a = m.ext_mut::<AimLevel>().unwrap();
+        a.level_at.at = Some(AT);
+        a.speed_at.at = Some(SPEED);
+        (m, start)
+    }
+
+    /// The player's own level, as the game has it in both places.
+    fn own(m: &mut Machine, level: u8) {
+        m.mem_mut().write_u8(CTRL + LEVEL, level).unwrap();
+        m.mem_mut().write_u32(OPTIONS + AT.slider, level.into()).unwrap();
+    }
+
+    #[test]
+    fn the_native_sees_our_level_and_the_game_keeps_its_own() {
+        let (mut m, start) = machine(false);
+        own(&mut m, 1);
+        let run = |m: &mut Machine| {
+            m.call(start, &[]).unwrap();
+            assert_eq!(m.mem().read_u8(CTRL + LEVEL).unwrap(), 1, "the player's level is back");
+            assert_eq!(m.mem().read_u32(OPTIONS + AT.slider).unwrap(), 1);
+            m.mem().read_u8(SEEN).unwrap()
+        };
+        assert_eq!(run(&mut m), 1, "the mouse");
+        set_device(&mut m, Device::Pad);
+        assert_eq!(run(&mut m), 2, "the pad");
+        assert_eq!(level_stats(&m), Some((Device::Pad, Some((2, 1)))));
+        m.mem_mut().write_u8(MAP + AT.net_mode, 3).unwrap();
+        assert_eq!(run(&mut m), 1, "a network game");
+        assert_eq!(game_speed_now(), Some(3.0));
+    }
+
+    #[test]
+    fn the_level_is_back_when_the_native_fails() {
+        let (mut m, start) = machine(true);
+        own(&mut m, 1);
+        set_device(&mut m, Device::Pad);
+        assert!(m.call(start, &[]).is_err());
+        assert_eq!(m.mem().read_u8(SEEN).unwrap(), 2);
+        assert_eq!(m.mem().read_u8(CTRL + LEVEL).unwrap(), 1);
+    }
+
+    #[test]
+    fn nothing_changes_while_the_game_cannot_be_read() {
+        let (mut m, start) = machine(false);
+        own(&mut m, 1);
+        set_device(&mut m, Device::Pad);
+        // No game modules here, so the lookup by name finds nothing.
+        let a = m.ext_mut::<AimLevel>().unwrap();
+        a.level_at.at = None;
+        m.call(start, &[]).unwrap();
+        assert_eq!(m.mem().read_u8(SEEN).unwrap(), 1);
+        assert_eq!(level_stats(&m), Some((Device::Pad, Some((1, 1)))));
+    }
 }
 
 #[cfg(test)]

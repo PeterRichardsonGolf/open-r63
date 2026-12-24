@@ -113,8 +113,8 @@ enum Command {
         /// `gyro` in `settings.toml` counts (`off` when it has none).
         #[arg(long)]
         gyro: Option<String>,
-        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) set in the profile
-        /// when a pad is in use: raised to this level, never lowered. 0 leaves the profile alone.
+        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) while the pad aims.
+        /// The player's own level in the game stays as it is.
         /// Without the flag, `aim_assist` in `settings.toml` counts (1 when it has none).
         #[arg(long)]
         aim_assist: Option<u8>,

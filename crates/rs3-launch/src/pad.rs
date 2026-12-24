@@ -138,6 +138,11 @@ pub fn aim_lock_now() -> Option<bool> {
     }
 }
 
+fn look_of(m: &rs3_pad::Mapper) -> crate::aimdevice::PadLook {
+    let (stick, counts) = m.looked();
+    crate::aimdevice::PadLook { stick, counts }
+}
+
 /// Whether the player is using the pad now: a stick pushed, a trigger pulled, a finger on a
 /// trackpad or a button down.
 #[cfg_attr(not(feature = "steam-controller"), allow(dead_code))]
@@ -217,6 +222,11 @@ impl ScriptedDriver {
 
     pub fn take_menu_log(&mut self) -> Vec<rs3_pad::mapper::MenuNote> {
         self.mapper.take_menu_log()
+    }
+
+    /// As [`PadDriver::look`].
+    pub fn look(&self) -> crate::aimdevice::PadLook {
+        look_of(&self.mapper)
     }
 
     /// As [`PadDriver::test_run`].
@@ -377,6 +387,11 @@ impl PadDriver {
         self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_menu_log())
     }
 
+    /// How the pad looked around in the last frame, while one is open.
+    pub fn look(&self) -> Option<crate::aimdevice::PadLook> {
+        self.live.as_ref().map(|(_, m)| look_of(m))
+    }
+
     /// What the on-screen command wheel shows.
     pub fn wheel_view(&self) -> Option<rs3_pad::mapper::WheelView> {
         self.live.as_ref().map(|(_, m)| m.wheel_view())
@@ -500,6 +515,10 @@ impl PadDriver {
     }
 
     pub fn wheel_view(&self) -> Option<rs3_pad::mapper::WheelView> {
+        None
+    }
+
+    pub fn look(&self) -> Option<crate::aimdevice::PadLook> {
         None
     }
 

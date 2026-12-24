@@ -160,9 +160,11 @@ pub struct Settings {
     pub pad: PadMode,
     /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
     pub gyro: GyroMode,
-    /// `aim_assist`: the game's own auto-aim level with a pad, 0 (off) to 3.
+    /// `aim_assist`: the game's own auto-aim level while the pad aims, 0 (off) to 3.
     /// `rs3 play --aim-assist` wins.
     pub aim_assist: u8,
+    /// `mouse_aim_snap`: the same while the mouse aims; none (`game`): as set in the game.
+    pub mouse_aim_snap: Option<u8>,
     /// Our squad orders (the SmartTarget script mod, and ECTFix where the profile runs Elite
     /// Counter-Terror's squad AI) in every mod profile; see [`crate::builtin_layers`]. Off wins
     /// over a profile that lists the layers. Vanilla never has them.
@@ -209,6 +211,7 @@ impl Default for Settings {
             pad: PadMode::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
+            mouse_aim_snap: None,
             squad_orders: true,
         }
     }
@@ -218,14 +221,14 @@ impl Default for Settings {
 const HUD_SCALE_PCT: (u32, u32) = (50, 150);
 const HUD_ASPECT_MILLI: (u32, u32) = (1333, 4000);
 
-/// The highest `aim_assist` level (the game's own auto-aim has 0 to 3).
+/// The highest `aim_assist` and `mouse_aim_snap` level (the game's own auto-aim has 0 to 3).
 pub const MAX_AIM_ASSIST: u8 = 3;
 
 /// The lowest frame-rate cap taken as meant.
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 35] = [
+const KEYS: [&str; 36] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -260,6 +263,7 @@ const KEYS: [&str; 35] = [
     "pad",
     "gyro",
     "aim_assist",
+    "mouse_aim_snap",
     "squad_orders",
 ];
 
@@ -483,6 +487,15 @@ impl Settings {
                 self.aim_assist = n as u8;
                 Ok(w)
             }
+            "mouse_aim_snap" if value.eq_ignore_ascii_case("game") => {
+                self.mouse_aim_snap = None;
+                Ok(None)
+            }
+            "mouse_aim_snap" => {
+                let (n, w) = num(u32::from(MAX_AIM_ASSIST))?;
+                self.mouse_aim_snap = Some(n as u8);
+                Ok(w)
+            }
             _ => Err(format!("unknown setting {key:?}; ignored")),
         }
     }
@@ -531,6 +544,11 @@ impl Settings {
     /// `cursor_sensitivity` as a factor.
     pub fn cursor_sensitivity(&self) -> f64 {
         f64::from(self.cursor_sensitivity_milli) / 1000.0
+    }
+
+    /// `mouse_aim_snap` as the settings file has it.
+    pub fn mouse_aim_snap_name(&self) -> String {
+        self.mouse_aim_snap.map_or_else(|| "game".into(), |n| n.to_string())
     }
 
     /// Whether the hip reticle is scaled: `widescreen_reticle`, and only with the widescreen
@@ -596,6 +614,7 @@ impl Settings {
             "pad": self.pad.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
+            "mouse_aim_snap": self.mouse_aim_snap_name(),
             "squad_orders": self.squad_orders,
         })
     }
@@ -603,7 +622,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -637,6 +656,7 @@ impl Settings {
             self.pad.name(),
             self.gyro.name(),
             self.aim_assist,
+            self.mouse_aim_snap_name(),
             self.squad_orders
         )
     }

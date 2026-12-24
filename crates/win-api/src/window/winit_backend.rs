@@ -40,6 +40,8 @@ struct App {
     motion: (f64, f64),
     /// The multiplier on raw motion (`set_mouse_gain`).
     gain: f64,
+    /// Raw motion since the last `take_raw_motion`, both ways added up, before the gain.
+    raw: f64,
     /// The pointer is over the client area (always, in fullscreen).
     inside: bool,
     /// The size of a mission's picture (`render_size`): a window has it, as far as it fits.
@@ -196,6 +198,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let (true, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (self.grabbed, event) {
+            self.raw += dx.abs() + dy.abs();
             // Sub-pixel motion accumulates until it makes a whole pixel, after the gain.
             if let Some((dx, dy)) = super::scale_motion(&mut self.motion, (dx, dy), self.gain) {
                 self.events.push(HostEvent::MouseDelta { dx, dy });
@@ -327,6 +330,7 @@ impl WinitBackend {
                 focused: true,
                 motion: (0.0, 0.0),
                 gain: 1.0,
+                raw: 0.0,
                 inside: true,
                 picture: Picture::Game,
                 fullscreen: host.is_none(),
@@ -351,6 +355,10 @@ impl WinitBackend {
 impl WindowBackend for WinitBackend {
     fn set_mouse_gain(&mut self, gain: f64) {
         self.app.gain = gain;
+    }
+
+    fn take_raw_motion(&mut self) -> f64 {
+        std::mem::take(&mut self.app.raw)
     }
 
     fn refresh_millihz(&mut self) -> Option<u32> {

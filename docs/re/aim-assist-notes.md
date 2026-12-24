@@ -7,9 +7,16 @@ view. Where something is inferred, it says so.
 
 ## What the game does
 
-Option: `AutoTargetSlider` 0 to 3 (off, low, medium, high), copied each HUD update into
-`R6PlayerController.m_wAutoAim` (a byte, offset 0x7ef). The F2 key (`ToggleAutoAim`) cycles it in
-single player.
+Option: `AutoTargetSlider` 0 to 3 (off, low, medium, high). `R6HUD.UpdateHudFilter` copies it into
+`R6PlayerController.m_wAutoAim` (a byte, offset 0x7ef) once at the start of a map, from a timer that
+stops as soon as the game type is known, and again when the Options window is applied in a mission.
+In any network mode it sets 0. The F2 key (`ToggleAutoAim`) adds 1 to `m_wAutoAim`, back to 0 after 3,
+and writes the result to the option (single player).
+
+Two natives read the byte: `UpdateReticule` (below), and `UpdateCircumstantialAction` (native 2211,
+0x100308c0), which runs before it in the same tick. With a level and a target of the last tick, the
+second one looks for the action target and the name under the reticle towards the target's head, else
+along the view.
 
 Every tick, `R6PlayerController.Tick` calls the native `UpdateReticule(dt)` (native 1843), when the
 player has a pawn. The native, in `R6Engine.dll` at 0x10031010, does this:
@@ -70,8 +77,8 @@ possible from the frame loop, because tick and draw are both inside the game's o
 Also worth knowing: the interpolation starts from the current value. Writing the centre once per
 tick after the native returns means the reticle cannot drift between ticks.
 
-Open question: whether the F2/slider level is read at tick time only (so setting `m_wAutoAim` from
-the profile is enough to turn the effect on), which looks likely from the byte test in the code.
+The level is read in the native at each tick and nothing of it is kept, so a new level counts from the
+next tick, and level 0 drops the target in that tick.
 
 ## What is implemented now (safe parts)
 
@@ -108,13 +115,26 @@ small circle around the crosshair at the moment of the shot, and the reticle sta
 
 ### What our default does
 
-- With a pad in use, `rs3 play` raises the profile's `AutoTargetSlider` to at least 1 (`--aim-assist
-  N`, default 1, 0 leaves the profile alone). It is a raise, never a lowering and never a toggle:
-  level 1 is the smallest radius the PC offers and is also the game's own default value, so it is
-  the closest the PC gets to the small circle of the goal. The value lives in
-  `[Engine.R6GameOptions]` of the profile; `R6HUD` copies it into `m_wAutoAim` every update in
-  single player, and `ToggleAutoAim` (F2, confirmed in `DefUser.ini`) cycles 0 to 3 and writes it
-  back, so setting the profile is the whole switch and F2 still works afterwards.
+- The pad and the mouse have a level each: `aim_assist` (`--aim-assist N`, default 1) while the
+  player looks around with the pad, `mouse_aim_snap` (default: the game's own) while it is the mouse.
+  Level 1 is the smallest radius the PC offers and is also the game's own default value, so it is the
+  closest the PC gets to the small circle of the goal.
+- The hook around `UpdateReticule` (`aim.rs`) puts our level into `m_wAutoAim`, runs the native and
+  puts the game's own level back before any script runs, also when the native fails. The option and
+  the profile are never written. So the Options page and F2 show and store the player's own level;
+  while ours counts, a change there has no effect on the aim.
+- Only in single player. A level of 0 while the player's option is not 0 is a mod that wants no
+  auto-aim (some mod HUDs do that), or the first moment of a map: then it stays 0. When the player's
+  option is 0 as well, the two cannot be told apart.
+- `UpdateCircumstantialAction` still sees the game's own level. When that is 0 and ours is not, it
+  looks along the view while the shot goes to the head, so at the edge of the circle the name under
+  the reticle can be missing.
+- What the player looks around with (`aimdevice.rs`): the look stick, held out for 50 ms, or 8
+  counts within 100 ms from the right trackpad or the mouse, take over once the other device rested
+  for 250 ms. The gyro alone never does (it drifts). A menu changes nothing. `live.json` `aim`:
+  `device`, `level` (what the native saw), `own_level`.
+- Before, a start with a pad raised `AutoTargetSlider` in the profile for good. A profile that this
+  changed looks like one the player set, so it is not changed back.
 - Zoomed: the PC native has no zoom term, so assist stays on while zoomed, as the goal wants.
 - Friction stays off by default.
 

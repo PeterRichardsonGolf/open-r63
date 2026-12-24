@@ -184,6 +184,10 @@ pub trait WindowBackend {
     /// The multiplier on physical pointer motion (raw motion while grabbed). Only physical motion
     /// is scaled: scripted and pad events never pass through the backend.
     fn set_mouse_gain(&mut self, _gain: f64) {}
+    /// See [`take_raw_motion`].
+    fn take_raw_motion(&mut self) -> f64 {
+        0.0
+    }
 }
 
 /// Whether the pointer is grabbed: the game wants it and the window has focus, and, when not
@@ -910,6 +914,12 @@ pub fn client_size(m: &Machine) -> (u32, u32) {
 /// guest posted WM_QUIT.
 pub fn dispatch_pending(m: &mut Machine) -> Result<bool, x86_jit::ExecError> {
     crate::user32::pump_and_dispatch(m)
+}
+
+/// How far the mouse itself moved since the last call, in its own counts (both ways added up,
+/// before the gain). The pad's look, which reaches the game as mouse motion too, is not in it.
+pub fn take_raw_motion(m: &mut Machine) -> f64 {
+    crate::state_mut(m).window.backend.take_raw_motion()
 }
 
 const VK_F12: u8 = 0x7B;
