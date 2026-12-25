@@ -16,6 +16,8 @@ use rs3_launch::setup::run::{Amount, stock_changed_since};
 use rs3_launch::setup::state::{SetupState, scan_folder};
 use rs3_launch::setup::stocklist::StockList;
 
+use crate::speed::Speed;
+
 pub const VANILLA: &str = "vanilla";
 
 /// One profile, in the words of the screens.
@@ -151,6 +153,8 @@ pub struct Facts {
     pub free: Option<u64>,
     /// The text of `settings.toml`, or why it cannot be read.
     pub settings: Result<String, String>,
+    /// How the game's code runs, for Game speed mode.
+    pub speed: Speed,
     /// Look for a newer release at each start.
     pub update_check: bool,
 }
@@ -181,6 +185,7 @@ impl Default for Facts {
             used: 0,
             free: None,
             settings: Ok(String::new()),
+            speed: Speed::default(),
             update_check: false,
         }
     }
@@ -225,6 +230,7 @@ impl Facts {
             can_move_data: no_mods && can_choose_data_dir(),
             has_files: save.is_some() || data.join("settings.toml").is_file(),
             settings: settings_edit::read(data),
+            speed: Speed::read(data),
             ..Self::default()
         };
         let Some(state) = SetupState::load(data) else {

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use rs3_launch::devenv::choose_data_dir;
+use rs3_launch::devenv::{choose_data_dir, native_marker};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
 use rs3_launch::setup::check::CheckError;
@@ -31,6 +31,7 @@ use crate::mods_work::{self, check_releases};
 use crate::setup_flow::{Did, Job, NoFolder, PageAt, Stage};
 use crate::setup_work::{self, Worker};
 use crate::single::First;
+use crate::speed::{self, Speed};
 use crate::state::{Effect, Input, Lie, State};
 use crate::{scale, system, ui};
 
@@ -738,11 +739,24 @@ impl Launcher {
             Effect::Play(profile) => self.play(profile),
             Effect::Mods(turn, job) => self.mods_job(turn, job),
             // These are small files, and here one press cannot overtake another.
-            Effect::ReadSettings => self.change(|s| s.settings_read(settings_edit::read(&data))),
+            Effect::ReadSettings => self.change(|s| {
+                s.settings_read(settings_edit::read(&data));
+                s.speed_read(Speed::read(&data));
+            }),
             Effect::SaveSettings(changes) => {
                 let changes: Vec<_> = changes.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 let saved = settings_edit::change(&data, &changes);
-                self.change(|s| s.settings_saved(saved));
+                // Automatic is also its default.
+                let automatic = |v: &Option<&str>| v.is_none_or(|v| v == speed::AUTO);
+                let mut all = changes.iter();
+                let chosen = all.any(|(k, v)| *k == speed::KEY && automatic(v));
+                if chosen && saved.is_ok() {
+                    native_marker::forget(&data);
+                }
+                self.change(|s| {
+                    s.settings_saved(saved);
+                    s.speed_read(Speed::read(&data));
+                });
             }
             Effect::SetUpdateCheck(on) => {
                 let saved = set_update_check(&data, on);
@@ -973,6 +987,8 @@ mod tests {
     use crate::facts::{Profile, VANILLA};
     use crate::input::{PadNow, Polled};
     use crate::setup_flow::{Copied, Found};
+    use rs3_launch::devenv::native_marker::{Deaths, Key as Build, Marker, Verdict};
+    use rs3_launch::launcher::LastRun;
     use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 
     type Event = Box<dyn FnOnce() + Send>;
@@ -1219,6 +1235,78 @@ mod tests {
         an_old_read_does_not_undo_setup(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
         the_window_does_not_wait_for_the_disk(&events, &d);
+        automatic_again_forgets_the_crashes();
+    }
+
+    /// The page shows what the files say, and choosing Automatic is the player's way to try the
+    /// fast mode again. A file of the last run that cannot be read is no reason to fail.
+    fn automatic_again_forgets_the_crashes() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let own = "# mine\nfov = 90\nnew_thing = 7\n";
+        std::fs::write(data.join(rs3_launch::settings::FILE), own).unwrap();
+        let l = launcher(FAILS, data);
+        let speed = || l.state.borrow().facts().speed.clone();
+        let save = |key, value: Option<&str>| {
+            l.do_it(Effect::SaveSettings(vec![(key, value.map(String::from))]));
+        };
+        let die = |n: u32| {
+            for _ in 0..n {
+                let key = Build::here("this build");
+                drop(Marker::write(data, &key).unwrap());
+                native_marker::check(data, &key);
+            }
+            l.do_it(Effect::ReadSettings);
+            assert_eq!(speed().deaths.counted, n);
+        };
+        let last = LastRun::path(data);
+        for (text, want) in [
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true}"#,
+                None,
+            ),
+            (r#"{"ok": true, "exec": 7}"#, None),
+            ("{", None),
+            ("", None),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "warp"}"#,
+                None,
+            ),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "native"}"#,
+                Some(true),
+            ),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "jit"}"#,
+                Some(false),
+            ),
+        ] {
+            std::fs::write(&last, text).unwrap();
+            l.do_it(Effect::ReadSettings);
+            assert_eq!(speed().last.map(|l| l.fast), want, "{text}");
+        }
+        die(2);
+        // Another setting, and Safe, are no such choice.
+        save("fov", Some("95"));
+        save("exec", Some("safe"));
+        assert_eq!(speed().deaths.counted, 2);
+        save("exec", Some("auto"));
+        assert_eq!(speed().deaths, Deaths::default());
+        let key = Build::here("this build");
+        assert_eq!(native_marker::check(data, &key), Verdict::Go);
+        // Its default is Automatic too.
+        die(2);
+        save("exec", None);
+        assert_eq!(speed().deaths, Deaths::default());
+        let text = settings_edit::read(data).unwrap();
+        assert_eq!(text, own.replace("90", "95"));
+        // What is not saved was not chosen.
+        die(2);
+        let file = data.join(rs3_launch::settings::FILE);
+        std::fs::write(&file, [0xFF, 0xFE, 0x00]).unwrap();
+        save("exec", Some("auto"));
+        assert_eq!(speed().deaths.counted, 2);
+        assert_eq!(std::fs::read(&file).unwrap(), [0xFF, 0xFE, 0x00]);
     }
 
     /// How far the made-up disk answers: a read with a higher number hangs.
