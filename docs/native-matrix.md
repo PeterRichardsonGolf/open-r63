@@ -104,3 +104,26 @@ without an error, and `exec.backend` was `native`.
 | Embassy with the community pack, terrorist hunt, with a fight | 9002 | 0 |
 
 Not covered: a window on a real desktop, sound, a mouse or a pad, a whole mission, frame times against the translator.
+
+## 2026-12-25: mods on Windows, directly on the processor
+
+One Windows 11 PC (26200), x86-64, runs without a window or sound; the picture was drawn. Each mod profile of the Community Edition pack
+started a mission by `map`, and console steps called the terrorists to the team. 4,000 frames in each mode, one run each, on a
+program built from 7fcc4f7. All twelve ended by themselves with exit code 0.
+
+| Profile | Map | Calls answered by a terrorist, native / translator | Script warnings, native / translator |
+|---|---|---|---|
+| overhaul (Supply Drops, Elite Counter-Terror, SmartTarget) | Embassy | 105 / 105 | 252 / 224 |
+| ironwrath | Docks | 39 / 39 | 46 / 44 |
+| ironwrath2 | Docks | 36 / 27 | 11,501 / 11,499 |
+| modu | penthouse | 99 / 102 | 34 / 758 |
+| athenasword | Embassy | 0 / 0 | 36 / 36 |
+| merc2 | penthouse | 0 / 0 (it does not know the command) | 3,880 / 3,880 |
+
+- The runs had no fixed seed and no fixed frame time, so equal numbers were not to be expected. The warnings are the mods' own; why
+  ModU has more of them in the translator was not looked into.
+- One longer run, natively: the overhaul fight for 7 minutes, 31,600 frames, until the time limit of the test ended it. The game's heap was
+  289 MB after 160 s and 299 MB at the end.
+- The pack's own libraries (`r6modernmenus`, `r6communitycoop`, `r6inteltask`, `r6arcadeaudio`, `r6hitmarker`, `mp2game`) were
+  loaded and ran directly. No profile needed the translator, so there is no list of libraries that do.
+- Not tested: Zombies (no profile of its own on that PC), Merc 2 through its own menu, and mods that are not in the pack.
