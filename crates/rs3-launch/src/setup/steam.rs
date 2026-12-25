@@ -104,7 +104,7 @@ pub fn find_installs(roots: &[PathBuf]) -> Vec<SteamInstall> {
             else {
                 continue;
             };
-            let game_dir = lib.join("steamapps/common").join(dir);
+            let Ok(game_dir) = lib.join("steamapps").join("common").join(dir).canonicalize() else { continue };
             if game_dir.is_dir() {
                 found.push(SteamInstall { library: strip_verbatim(&lib), game_dir: strip_verbatim(&game_dir) });
             }
@@ -369,6 +369,20 @@ mod tests {
                 library: second,
             }]
         );
+    }
+
+    /// As setup remembers it: a folder that was moved to another drive, with a link in its place.
+    #[test]
+    fn a_linked_game_folder_is_named_by_where_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, real) = (t.path().join("Steam"), t.path().join("Big drive/RS3"));
+        lib_with_manifest(&root, "RS3");
+        fs::remove_dir_all(root.join("steamapps/common/RS3")).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        crate::test_fs::link_dir(&real, &root.join("steamapps/common/RS3"));
+        let found = find_installs(&[root]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].game_dir, strip_verbatim(&real.canonicalize().unwrap()));
     }
 
     #[test]
