@@ -87,6 +87,11 @@ impl Player {
     fn new(from: Input) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        // As the player knows it, without what Windows puts before it.
+        let root = match root.to_str().unwrap().strip_prefix(r"\\?\") {
+            Some(plain) => plain.into(),
+            None => root,
+        };
         let steam = root.join("Steam");
         let game = steam.join("steamapps/common/Rainbow Six 3 Gold");
         for (path, bytes) in [
@@ -367,6 +372,27 @@ fn a_stock_game_is_found_checked_and_done() {
         // The next start is Home.
         p.start();
         assert_eq!(p.state.screen, Screen::Home);
+    });
+}
+
+#[test]
+fn the_game_folder_that_setup_knows_is_found_once() {
+    both(|mut p| {
+        p.start();
+        p.act(Act::Activate);
+        assert_eq!(p.stage(), Stage::Done);
+        // With a new mod in it Setup goes on from the folder, and B leads to the list.
+        p.add_mod("Zombies", "zombies");
+        p.act(Act::Activate);
+        assert_eq!(p.state.screen, Screen::Home);
+        p.state.set_facts(Facts::load(p.data()));
+        assert!(p.state.facts().folder_changed);
+        p.act(Act::Refresh);
+        assert_eq!(p.stage(), Stage::Ready);
+        p.act(Act::Back);
+        assert_eq!(p.stage(), Stage::Find);
+        let found: Vec<_> = p.view().rows.iter().map(|r| r.name).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
     });
 }
 
@@ -785,8 +811,16 @@ fn go_to(p: &mut Player, dir: &Path) {
     while p.view().pairs.row_data(0).unwrap().value != "Your drives" {
         p.act(Act::Left);
     }
-    p.press("The whole system");
-    for part in dir.iter().skip(1) {
+    // A path begins with `/`, or on Windows with its drive and `\`.
+    let mut parts = dir.iter();
+    let first = parts.next().unwrap().to_string_lossy();
+    if cfg!(windows) {
+        parts.next();
+        p.press(&format!("Drive {first}"));
+    } else {
+        p.press("The whole system");
+    }
+    for part in parts {
         let part = part.to_string_lossy();
         while focused(&p.state) != part {
             p.act(Act::Down);
