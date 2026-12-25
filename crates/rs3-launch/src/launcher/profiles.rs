@@ -3914,10 +3914,13 @@ mod tests {
         link(place.join("link"));
         drop(r);
         assert!(!exists(&place) && exists(&mods.join(REFRESH)));
-        // A layer, with a link in it.
+        // A layer, with a link in it. One that is a link is none that a run copied.
         link(mods.join("zombies/link"));
         remove_layer(&mods, "zombies");
         assert!(!exists(&mods.join("zombies")));
+        link(mods.join("zombies"));
+        remove_layer(&mods, "zombies");
+        assert!(exists(&mods.join("zombies")));
         assert_eq!(tree(outside.path()), theirs);
 
         // The overlay of a profile that could not be made.
