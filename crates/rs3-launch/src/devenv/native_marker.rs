@@ -42,17 +42,67 @@ impl Verdict {
     pub fn reason(self) -> Option<String> {
         match self {
             Self::Go => None,
-            Self::LastRunDied => Some("the last run in direct mode ended without a report".into()),
-            Self::StayWithTranslator { deaths } => {
-                Some(format!("direct mode ended {deaths} times without a report on this computer"))
-            }
+            Self::LastRunDied => Some(ONE_DEATH.into()),
+            Self::StayWithTranslator { deaths } => Some(format!("{MORE_DEATHS}{deaths}{MORE_DEATHS_END}")),
         }
     }
 }
 
+const ONE_DEATH: &str = "the last run in direct mode ended without a report";
+const MORE_DEATHS: &str = "direct mode ended ";
+const MORE_DEATHS_END: &str = " times without a report on this computer";
+
+/// Whether this is a [`Verdict::reason`], and not one of a machine that has no direct mode.
+pub fn is_death(reason: &str) -> bool {
+    reason == ONE_DEATH || (reason.starts_with(MORE_DEATHS) && reason.ends_with(MORE_DEATHS_END))
+}
+
+/// From this many deaths on the translator stays.
+const STAYS: u32 = 2;
+
+/// What the files say, for who only shows it: nothing is counted or changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Deaths {
+    /// The ones that a later run has counted.
+    pub counted: u32,
+    /// The ones that the next run will find.
+    pub new: u32,
+}
+
+impl Deaths {
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// The next runs use the translator until the player chooses again (or something is updated).
+    pub fn stay(self) -> bool {
+        self.counted.saturating_add(self.new) >= STAYS
+    }
+}
+
+/// The deaths that [`forget`] would forget. They can be the ones of another program or Windows, which
+/// only a run knows.
+pub fn deaths(data: &Path) -> Deaths {
+    let file = data.join(DEATHS);
+    // The lock makes a file, and most players have nothing here.
+    if !file.exists() && markers(data).is_empty() {
+        return Deaths::default();
+    }
+    let Ok(_lock) = lock(data) else { return Deaths::default() };
+    let (counted, known) = match std::fs::read(&file).map(|b| serde_json::from_slice::<Record>(&b)) {
+        Ok(Ok(r)) => (r.deaths, r.counted),
+        // As in `check`.
+        Ok(Err(_)) => (1, BTreeSet::new()),
+        Err(_) => (0, BTreeSet::new()),
+    };
+    let is_new = |p: &PathBuf| !known.contains(&name(p)) && dead(p).is_ok_and(|d| d.is_some());
+    let new = markers(data).iter().filter(|p| is_new(p)).count();
+    Deaths { counted, new: new.try_into().unwrap_or(u32::MAX) }
+}
+
 /// The deaths so far.
 #[derive(Serialize, Deserialize)]
-struct Deaths {
+struct Record {
     #[serde(flatten)]
     key: Key,
     deaths: u32,
@@ -73,6 +123,10 @@ fn markers(data: &Path) -> Vec<PathBuf> {
         p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(START) && n.ends_with(END))
     };
     dir.flatten().map(|e| e.path()).filter(is_one).collect()
+}
+
+fn name(marker: &Path) -> String {
+    marker.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Nobody else changes the files until this is dropped.
@@ -110,7 +164,7 @@ fn checked(data: &Path, key: &Key) -> io::Result<Verdict> {
     let file = data.join(DEATHS);
     // A damaged file stands for one death: something was written there.
     let (mut deaths, mut counted, mut new) = match std::fs::read(&file) {
-        Ok(b) => match serde_json::from_slice::<Deaths>(&b) {
+        Ok(b) => match serde_json::from_slice::<Record>(&b) {
             Ok(d) => (if d.key == *key { d.deaths } else { 0 }, d.counted, false),
             Err(_) => (1, BTreeSet::new(), true),
         },
@@ -118,7 +172,6 @@ fn checked(data: &Path, key: &Key) -> io::Result<Verdict> {
         Err(e) => return Err(e),
     };
     let there = markers(data);
-    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let names: BTreeSet<String> = there.iter().map(|p| name(p)).collect();
     counted.retain(|n| names.contains(n));
     let mut gone = Vec::new();
@@ -134,13 +187,13 @@ fn checked(data: &Path, key: &Key) -> io::Result<Verdict> {
     }
     if new {
         // The count first: when it cannot be kept the marker stays, and says so again.
-        write_whole(&file, &serde_json::to_vec(&Deaths { key: key.clone(), deaths, counted })?)?;
+        write_whole(&file, &serde_json::to_vec(&Record { key: key.clone(), deaths, counted })?)?;
     }
     for path in gone {
         let _ = std::fs::remove_file(path);
     }
     Ok(match (deaths, new) {
-        (2.., _) => Verdict::StayWithTranslator { deaths },
+        (STAYS.., _) => Verdict::StayWithTranslator { deaths },
         (_, true) => Verdict::LastRunDied,
         _ => Verdict::Go,
     })
@@ -252,6 +305,41 @@ mod tests {
         assert_eq!(check(d, &k), Verdict::StayWithTranslator { deaths: 2 });
         forget(d);
         assert_eq!(check(d, &k), Verdict::Go);
+    }
+
+    #[test]
+    fn the_deaths_are_shown_as_the_next_run_will_find_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (d, k) = (d.path(), key("a"));
+        let now = || (deaths(d).counted, deaths(d).new, deaths(d).stay());
+        assert!(!deaths(d).any());
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 0, "looking makes no file");
+        let running = Marker::write(d, &k).unwrap();
+        assert!(!deaths(d).any(), "a game that still runs");
+        running.finish();
+        die(d, &k);
+        for _ in 0..2 {
+            assert_eq!(now(), (0, 1, false), "looking counts nothing");
+        }
+        assert_eq!(check(d, &k), Verdict::LastRunDied);
+        assert_eq!(now(), (1, 0, false));
+        die(d, &k);
+        assert_eq!(now(), (1, 1, true));
+        assert_eq!(check(d, &k), Verdict::StayWithTranslator { deaths: 2 });
+        assert_eq!(now(), (2, 0, true));
+        forget(d);
+        assert!(!deaths(d).any());
+        std::fs::write(d.join(DEATHS), b"{\"prog").unwrap();
+        assert_eq!(now(), (1, 0, false), "a damaged file is one, as for the next run");
+    }
+
+    #[test]
+    fn the_reasons_of_deaths_are_known_as_such() {
+        for v in [Verdict::LastRunDied, Verdict::StayWithTranslator { deaths: 12 }] {
+            assert!(is_death(&v.reason().unwrap()), "{v:?}");
+        }
+        assert!(!is_death("the kernel offers no 32-bit code segment (IA32 emulation is off)"));
+        assert!(!is_death(""));
     }
 
     #[test]

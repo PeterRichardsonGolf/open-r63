@@ -34,8 +34,8 @@ pub fn choice(env: Option<&str>, setting: ExecSetting) -> Choice {
 pub const DEFAULT_CHOICE: Choice =
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
 
-/// The value of `RS3_EXEC`, in capitals or not.
-fn asked(env: Option<&str>) -> Option<Choice> {
+/// The value of `RS3_EXEC`, in capitals or not. `None`: it asks for nothing, and the setting counts.
+pub fn asked(env: Option<&str>) -> Option<Choice> {
     match env?.to_ascii_lowercase().as_str() {
         "jit" => Some(Choice::Jit),
         "native" => Some(Choice::Native),
