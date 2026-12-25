@@ -41,6 +41,8 @@ pub enum Ended {
         report: Option<PathBuf>,
         reached_menu: bool,
     },
+    /// The graphics card was lost in play: what the player is told.
+    GraphicsLost(String),
     /// The game never started (no such profile, the program missing...): why, for the player.
     CouldNotStart(String),
 }
@@ -58,6 +60,9 @@ pub struct LastRun {
     pub report: Option<PathBuf>,
     /// Why the game never started, as `rs3 play` prints it.
     pub error: Option<String>,
+    /// Why the game had to stop, for the player, when the graphics card was lost in play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_lost: Option<String>,
     /// The game was started: a failure from here on is a crash.
     #[serde(skip)]
     started: bool,
@@ -91,6 +96,12 @@ impl LastRun {
         self.restart = out.restart;
         self.reached_menu = out.reached_menu;
         self.report = out.crash.clone();
+        // Without a graphics device the game never got to run: that is a failed start.
+        match &out.gpu_trouble {
+            Some(t) if t.lost => self.graphics_lost = Some(t.text.clone()),
+            Some(t) => self.error = Some(t.text.clone()),
+            None => {}
+        }
     }
 
     /// Where it lives in the data folder.
@@ -180,6 +191,10 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
             LastRun {
                 error: Some(why), ..
             } => Ended::CouldNotStart(why),
+            LastRun {
+                graphics_lost: Some(why),
+                ..
+            } => Ended::GraphicsLost(why),
             LastRun {
                 ok: false,
                 report,
@@ -299,6 +314,14 @@ mod tests {
                 std::process::exit(1);
             }
             "error-before-a-session" => {
+                last.write(&data).unwrap();
+                std::process::exit(1);
+            }
+            "graphics-lost" => {
+                last.game_started();
+                last.reached_menu = true;
+                last.graphics_lost = Some("the card is gone".into());
+                last.finish(&Err::<(), _>("it failed".into()));
                 last.write(&data).unwrap();
                 std::process::exit(1);
             }
@@ -466,6 +489,15 @@ mod tests {
         assert_eq!(
             stand_in("never-started", d.path()),
             Ended::CouldNotStart("the reason".into())
+        );
+    }
+
+    #[test]
+    fn a_graphics_card_lost_in_play() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            stand_in("graphics-lost", d.path()),
+            Ended::GraphicsLost("the card is gone".into())
         );
     }
 

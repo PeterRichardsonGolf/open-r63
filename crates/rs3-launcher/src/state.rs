@@ -1161,6 +1161,18 @@ impl State {
                     ..Dialog::default()
                 });
             }
+            Ended::GraphicsLost(why) => {
+                self.trouble.retain(|(n, _)| n != profile);
+                let buttons = vec![Action::PlayAgain, Action::Close];
+                self.dialog = Some(Dialog {
+                    title: "THE GAME STOPPED".into(),
+                    text: why,
+                    focus: buttons.len() - 1,
+                    buttons,
+                    width: 660.0,
+                    ..Dialog::default()
+                });
+            }
             Ended::CouldNotStart(why) => {
                 self.dialog = Some(Dialog {
                     title: format!("{} CAN'T START", title.to_uppercase()),
@@ -2476,6 +2488,18 @@ mod tests {
         };
         s.files_checked("Zombies", &how, Some(bad));
         assert_eq!(labels(&s.home().preview.buttons), ["REPAIR"]);
+    }
+
+    #[test]
+    fn a_graphics_card_lost_in_play_is_no_fault_of_the_profile() {
+        let mut s = home(facts(&THREE));
+        s.ended("Zombies", Ended::GraphicsLost("The card is gone.".into()));
+        let d = s.dialog_view();
+        assert_eq!(
+            (d.title.as_str(), d.text.as_str()),
+            ("THE GAME STOPPED", "The card is gone.")
+        );
+        assert_eq!(s.home().preview.status, "");
     }
 
     /// The player went on before the files were looked at.

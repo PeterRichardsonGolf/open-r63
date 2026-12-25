@@ -170,7 +170,7 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 21] = [
+const HOME: [&str; 23] = [
     "home",
     "home-pack",
     "home-reading",
@@ -189,6 +189,8 @@ const HOME: [&str; 21] = [
     "crashed-looking",
     "already-running",
     "could-not-start",
+    "no-graphics-driver",
+    "graphics-lost",
     "changed-files",
     "pad-not-in-game",
     "pad-not-in-game-shapes",
@@ -281,6 +283,23 @@ fn state(name: &str) -> State {
             let why = "The program that runs the game is missing: /opt/open-r63/rs3. Unpack the \
                        whole download again.";
             s.ended(name_of, Ended::CouldNotStart(why.into()));
+        }
+        // As long as they get.
+        "no-graphics-driver" => {
+            let why = "The game cannot start: your graphics card (AMD Radeon RX 7900 XTX (RADV \
+                       NAVI31), driver radv Mesa 26.3.1-arch1.3) or its driver lacks something \
+                       that the game needs. Install or update the driver of your graphics card \
+                       together with its Vulkan package, then restart the computer. If that does \
+                       not help, the card is too old for the game.";
+            s.ended(name_of, Ended::CouldNotStart(why.into()));
+        }
+        "graphics-lost" => {
+            let why = "The game had to stop: your graphics card (AMD Radeon RX 7900 XTX (RADV \
+                       NAVI31), driver radv Mesa 26.3.1-arch1.3) stopped responding. This can \
+                       happen when its driver is updated, when the computer wakes from sleep, or \
+                       when the card gets too hot. Start the game again. If it happens often, \
+                       install the newest driver.";
+            s.ended(name_of, Ended::GraphicsLost(why.into()));
         }
         "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
         "pad-not-in-game" | "pad-not-in-game-shapes" => {

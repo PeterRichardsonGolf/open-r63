@@ -309,6 +309,8 @@ pub struct PlayOutcome {
     pub session: Option<PathBuf>,
     /// The crash bundle (`crash.txt`) when the run ended in an error.
     pub crash: Option<PathBuf>,
+    /// The error is the graphics card's: none could be opened, or it was lost in play.
+    pub gpu_trouble: Option<d3d8::GpuTrouble>,
     /// What the TEST RUN did (with `PlayConfig::test_run`).
     pub test_run: Option<testrun::drive::TestRunOutcome>,
     /// The game asked the system to start it again (a mod's Save & Restart). Nothing was started.
@@ -1171,6 +1173,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let mut feature_log = Recorder::open(cfg.features.as_deref(), lists, session.as_ref());
     devenv::crash::install_panic_capture();
     let _ = devenv::crash::take_panic_info();
+    let _ = d3d8::take_gpu_trouble();
     let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(
             &mut m,
@@ -1194,6 +1197,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         let detail = devenv::crash::take_panic_info().unwrap_or(msg);
         Err(ExecError::Host(format!("host panic: {detail}")))
     });
+    let (exit, gpu_trouble) = with_gpu_trouble(exit, d3d8::take_gpu_trouble());
     // What the engine's log writer still buffers (a crash, a panic, a close on a busy game never
     // gives it the chance to flush) goes into the file first, so every reader sees the true end.
     if let Some(log) = &feature_log {
@@ -1287,11 +1291,35 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         loop_time: times.1,
         session: session.map(|s| s.dir),
         crash,
+        gpu_trouble,
         test_run: test_out,
         restart: win_api::restart_requested(&m),
         reached_menu,
     }
 }
+
+/// A run that failed for the graphics card's sake has that as its error, in the player's words: not
+/// the call or the panic that brought it up.
+fn with_gpu_trouble(
+    exit: Result<u32, ExecError>,
+    trouble: Option<d3d8::GpuTrouble>,
+) -> (Result<u32, ExecError>, Option<d3d8::GpuTrouble>) {
+    match (exit, trouble) {
+        (Err(_), Some(t)) => (Err(ExecError::Host(t.to_string())), Some(t)),
+        (exit, _) => (exit, None),
+    }
+}
+
+/// The graphics card in the crash bundle's configuration line and in the session's `gpu` event.
+fn gpu_json(cfg: &PlayConfig) -> serde_json::Value {
+    let used = d3d8::gpu_in_use().filter(|_| cfg.renderer == RendererKind::Wgpu);
+    used.map_or(serde_json::Value::Null, |g| {
+        serde_json::json!({ "card": g.card, "driver": g.driver, "backend": g.backend, "software": g.software })
+    })
+}
+
+/// How long the notice about a software driver stays on the game's picture.
+const SOFTWARE_NOTICE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Runs a step of the feature log after the run. A panic in it must not escape `play`, which
 /// still has the crash bundle to write.
@@ -1869,8 +1897,8 @@ fn write_crash(
     frame: u64,
 ) -> PathBuf {
     let config = format!(
-        "backend {:?}, renderer {:?}, audio {}, window {:?}, pad {:?}, frames {:?}, args {:?}",
-        cfg.backend, cfg.renderer, cfg.audio, cfg.window_size, cfg.pad, cfg.max_frames, cfg.args
+        "backend {:?}, renderer {:?}, audio {}, window {:?}, pad {:?}, frames {:?}, args {:?}\ngraphics {}",
+        cfg.backend, cfg.renderer, cfg.audio, cfg.window_size, cfg.pad, cfg.max_frames, cfg.args, gpu_json(cfg)
     );
     let mut text = devenv::crash::report(
         error,
@@ -1955,10 +1983,11 @@ fn write_crash(
         }
     }
     rec.flush();
+    s.event("crash", serde_json::json!({"error": error}));
+    // Last: a renderer that is broken panics here.
     if let Some(img) = d3d8::read_back(m) {
         let _ = save_png(&s.path("crash.png"), &img);
     }
-    s.event("crash", serde_json::json!({"error": error}));
     s.path("crash.txt")
 }
 
@@ -2267,6 +2296,17 @@ fn run(
         eprintln!("settings: fps_limit auto: {fps_limit} fps (refresh {:?} mHz)", refresh);
     }
     let mut limiter = devenv::limiter::FrameLimiter::new(fps_limit);
+    // The window is there by now, so this is the card that draws in it.
+    let gpu = gpu_json(cfg);
+    if let Some(s) = session {
+        s.event("gpu", gpu.clone());
+    }
+    // A TEST RUN has its own card in that place.
+    let mut software_notice = (gpu["software"] == true && cfg.test_run.is_none()).then(|| {
+        let img = devenv::overlay::notice(&d3d8::software_notice(), win_api::window::host_size(m));
+        d3d8::set_card(m, Some(&img), 16, 16);
+        Instant::now()
+    });
     let second = std::time::Duration::from_secs(1);
     let mut last_live: Option<Instant> = None;
     let mut slow_frames = devenv::hitch::SlowFrames::default();
@@ -3628,6 +3668,10 @@ fn run(
             }
             let scale = devenv::overlay::scale_for(&lines, win_api::window::host_size(m));
             d3d8::set_overlay(m, Some(&devenv::overlay::render(&lines, scale)));
+        }
+        if software_notice.is_some_and(|t| t.elapsed() >= SOFTWARE_NOTICE) {
+            software_notice = None;
+            d3d8::set_card(m, None, 0, 0);
         }
         // The pad's command wheel, redrawn when what it shows changes.
         let view = pad.wheel_view().filter(|v| v.visible);

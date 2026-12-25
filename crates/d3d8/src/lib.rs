@@ -23,7 +23,9 @@ use std::path::PathBuf;
 use win_api::com;
 use x86_jit::{ExecError, HostRet, Machine};
 
-pub use gpu::{WgpuRenderer, generate_wgsl};
+pub use gpu::{
+    GpuInUse, GpuTrouble, WgpuRenderer, generate_wgsl, gpu_in_use, software_notice, take_gpu_trouble,
+};
 pub use hitbatch::{HitBox, HitLock, back_read_backs, hit_batch_finish, hit_batch_next, hit_batch_ready};
 pub use objects::{index_range_fixes, stride_of};
 pub use renderer::{

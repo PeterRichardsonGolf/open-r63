@@ -304,7 +304,7 @@ fn mod_name(rel: &str) -> Option<String> {
 fn last_trouble(data: &Path) -> Option<(String, Trouble)> {
     let run = LastRun::read(data)?;
     let name = run.profile?;
-    if run.ok || run.reached_menu || run.error.is_some() {
+    if run.ok || run.reached_menu || run.error.is_some() || run.graphics_lost.is_some() {
         return None;
     }
     Some((name.clone(), trouble(data, &name, run.report)))
@@ -593,5 +593,10 @@ mod tests {
         assert_eq!(run(false, true, None), None);
         assert_eq!(run(true, false, None), None);
         assert_eq!(run(false, false, Some("no such profile")), None);
+        let mut lost = LastRun::default();
+        lost.profile = Some("zombies".into());
+        lost.graphics_lost = Some("the card is gone".into());
+        lost.write(d.path()).unwrap();
+        assert_eq!(Facts::load(d.path()).trouble, None, "not the profile's fault");
     }
 }
