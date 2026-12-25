@@ -235,6 +235,18 @@ impl Echo {
     }
 }
 
+/// Takes out of the first state of a pad that takes over what is not one of its `own` presses: the
+/// button events and the pulls that [`Echo`] refused, which may be over already.
+pub fn keep_own(s: &mut PadState, own: &[Press]) {
+    let since = |b: Btn, at: f64| own.iter().any(|p| p.bit == b.bit() && p.at <= at);
+    s.edges.retain(|e| since(e.0, e.2));
+    s.moves.retain(|&(at, m)| match m {
+        Move::Lt(_) => since(Btn::LTrigger, at),
+        Move::Rt(_) => since(Btn::RTrigger, at),
+        Move::LStick(..) | Move::RStick(..) => true,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

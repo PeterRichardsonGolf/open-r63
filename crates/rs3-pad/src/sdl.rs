@@ -13,7 +13,7 @@ use sdl3_sys::gamepad as sys;
 use sdl3_sys::sensor::SDL_SENSOR_GYRO;
 
 pub use crate::choose::Polled;
-use crate::choose::{Echo, PadPin, Press, Seen, Use, choose};
+use crate::choose::{Echo, PadPin, Press, Seen, Use, choose, keep_own};
 use crate::detect::{Kind, classify, kind_of};
 use crate::layout::Btn;
 use crate::mapper::{Move, PadState};
@@ -788,7 +788,7 @@ impl Pads {
             used: !r.fresh.is_empty(),
         }));
         let next = choose(self.now, &self.seen, pin);
-        let of = read.drain(..).find(|r| Some(r.id) == next);
+        let mut of = read.drain(..).find(|r| Some(r.id) == next);
         self.read = read;
         let changed = next != self.now || self.now != before;
         self.now = next;
@@ -802,9 +802,10 @@ impl Pads {
         if changed {
             self.echo = Echo::default();
             self.taken_with = 0;
-            if let Some(r) = &of {
+            if let Some(r) = &mut of {
                 self.taken_with = r.fresh.iter().fold(0, |m, p| m | p.bit);
                 self.echo.hear(&r.fresh, &r.state);
+                keep_own(&mut r.state, &r.fresh);
             }
             return Polled::Changed(of.map(|r| r.state));
         }

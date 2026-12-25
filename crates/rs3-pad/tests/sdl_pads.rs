@@ -42,7 +42,7 @@ mod tests {
     use rs3_pad::{Out, PadState};
 
     type Test = fn(&mut Pads);
-    pub const ALL: [(&str, Test); 9] = [
+    pub const ALL: [(&str, Test); 10] = [
         ("one_pad_at_a_time", one_pad_at_a_time),
         ("the_pin_and_steams_copy", the_pin_and_steams_copy),
         (
@@ -56,6 +56,10 @@ mod tests {
         (
             "a_late_frame_lets_no_copy_through",
             a_late_frame_lets_no_copy_through,
+        ),
+        (
+            "a_refused_press_is_not_replayed",
+            a_refused_press_is_not_replayed,
         ),
         (
             "a_pad_that_is_no_copy_takes_over_at_once",
@@ -278,6 +282,57 @@ mod tests {
         wait(100);
         changed(pads.poll(AUTO));
         clear(pads, &[xbox, copy]);
+    }
+
+    /// RT and A on the second pad come too soon after a press on the first. In the same late frame
+    /// its X, or a later RT, takes over. Only that one counts.
+    fn a_refused_press_is_not_replayed(pads: &mut Pads) {
+        for own_rt in [false, true] {
+            let first = VirtualPad::plug(XBOX);
+            changed(pads.poll(AUTO));
+            let second = VirtualPad::plug(XBOX_2);
+            state(pads.poll(AUTO));
+            first.press(2, true);
+            first.press(2, false);
+            state(pads.poll(AUTO));
+            std::thread::sleep(Duration::from_millis(20));
+            for to in [1.0, 0.0] {
+                second.axis(5, to);
+                second.press(0, to > 0.5);
+            }
+            pause();
+            if own_rt {
+                second.axis(5, 1.0);
+                second.axis(5, 0.0);
+            } else {
+                second.press(2, true);
+            }
+            let s = changed(pads.poll(AUTO)).expect("its first state");
+            let own = if own_rt { Btn::RTrigger } else { Btn::West };
+            assert_eq!(pads.taken_with(), own.bit());
+            let mut mapper = Mapper::new(MapperCfg::default());
+            mapper.take_over(pads.taken_with());
+            let mut outs = mapper.update(&s, 0.016);
+            for _ in 0..20 {
+                outs.extend(mapper.update(&state(pads.poll(AUTO)), 0.016));
+            }
+            let shots = |o: &&Out| {
+                matches!(
+                    o,
+                    Out::MouseButton {
+                        button: 0,
+                        down: true
+                    }
+                )
+            };
+            let keys = |o: &&Out| matches!(o, Out::Key { down: true, .. });
+            let count = (
+                outs.iter().filter(shots).count(),
+                outs.iter().filter(keys).count(),
+            );
+            assert_eq!(count, (usize::from(own_rt), 0), "{outs:?}");
+            clear(pads, &[first, second]);
+        }
     }
 
     fn a_pad_that_is_no_copy_takes_over_at_once(pads: &mut Pads) {

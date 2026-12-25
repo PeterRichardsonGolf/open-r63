@@ -2104,10 +2104,24 @@ impl Mapper {
 
         // Buttons, with the analog triggers thresholded into two more.
         let mut buttons = s.buttons;
-        if self.trig_h[0].update(s.lt, c.trigger_on, c.trigger_off) {
+        if menu::follow(
+            &mut self.trig_h[0],
+            s,
+            Btn::LTrigger,
+            c.trigger_on,
+            c.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::LTrigger.bit();
         }
-        if self.trig_h[1].update(s.rt, c.trigger_on, c.trigger_off) {
+        if menu::follow(
+            &mut self.trig_h[1],
+            s,
+            Btn::RTrigger,
+            c.trigger_on,
+            c.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::RTrigger.bit();
         }
         // A trigger pulled while a rose is open is a rose control: LT is the team rose's queue on
@@ -2126,7 +2140,9 @@ impl Mapper {
         let rt_raw = buttons & Btn::RTrigger.bit() != 0;
         let rt_rising = rt_raw && !self.rt_was;
         self.rt_was = rt_raw;
-        if rt_rising && self.y_open {
+        // A pull that was over before this frame comes as events only (`trigger_taps`).
+        let tapped = |b: Btn| s.edges.iter().any(|e| e.0 == b && e.1);
+        if (rt_rising || tapped(Btn::RTrigger)) && self.y_open {
             // RT's own left click is the wheel's confirm: the Y release must not click again.
             self.wheel_chosen = false;
         }
@@ -2136,8 +2152,6 @@ impl Mapper {
         if !rt_raw {
             self.rt_ctl = false;
         }
-        // A pull that was over before this frame comes as events only (`trigger_taps`).
-        let tapped = |b: Btn| s.edges.iter().any(|e| e.0 == b && e.1);
         let lt_confirm = (lt_rising || tapped(Btn::LTrigger)) && self.rose.is_some();
         let rt_confirm = (rt_rising || tapped(Btn::RTrigger)) && self.rose.is_some();
         self.lt_ctl |= lt_confirm;
@@ -2572,6 +2586,7 @@ impl Mapper {
             if door_adopted
                 && let Some((held, at)) = self.door_dpad.take()
                 && self.clock - at <= DOOR_DPAD_GRACE_SECS
+                && inp.dpad_pressed == 0
             {
                 inp.dpad_held |= held;
                 inp.dpad_pressed |= held;
@@ -2586,6 +2601,15 @@ impl Mapper {
                     inp.dpad_held &= !bit;
                     inp.dpad_pressed &= !bit;
                 }
+            }
+            // Taps that are over within the frame: the last one tells where.
+            if inp.dpad_held & inp.dpad_pressed == 0
+                && let Some(last) = edges
+                    .iter()
+                    .rev()
+                    .find(|e| e.1 && dpad_bits(e.0.bit()) & inp.dpad_pressed != 0)
+            {
+                inp.dpad_pressed = dpad_bits(last.0.bit());
             }
             let acts = r.step(self.clock, &inp, c.rose_throw, 0.2);
             rose_look = r.ready(self.clock);

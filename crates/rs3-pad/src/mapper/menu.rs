@@ -142,6 +142,31 @@ impl MenuState {
     }
 }
 
+/// Moves `h` along with LT or RT, also through where it was since the last frame: one that is pulled
+/// and eased back a little is still held. `changed` gets the time of each press and release.
+pub(super) fn follow(
+    h: &mut Hysteresis,
+    s: &PadState,
+    b: Btn,
+    on: f32,
+    off: f32,
+    mut changed: impl FnMut(f64),
+) -> bool {
+    let lt = b == Btn::LTrigger;
+    let way = s.moves.iter().filter_map(|&(t, m)| match m {
+        Move::Lt(v) if lt => Some((t, v)),
+        Move::Rt(v) if !lt => Some((t, v)),
+        _ => None,
+    });
+    for (t, v) in way.chain([(s.now, if lt { s.lt } else { s.rt })]) {
+        let before = h.down;
+        if h.update(v, on, off) != before {
+            changed(t);
+        }
+    }
+    h.down
+}
+
 impl Mapper {
     /// One frame of pad state in, game input events out: the menu table while a menu is up, else
     /// the game's layout. See the module doc for the mode change.
@@ -296,33 +321,20 @@ impl Mapper {
     }
 
     /// Pulls of LT and RT that began and ended since the last frame, as events of a button. The
-    /// snapshots before and after do not show them.
+    /// frames before and after do not show them.
     fn trigger_taps(&mut self, s: &PadState) -> Vec<(Btn, bool, f64)> {
         let (on, off) = (self.cfg.trigger_on, self.cfg.trigger_off);
         let mut taps = Vec::new();
-        for (i, (b, end)) in [(Btn::LTrigger, s.lt), (Btn::RTrigger, s.rt)]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, b) in [Btn::LTrigger, Btn::RTrigger].into_iter().enumerate() {
             let was = self.pulled[i].down;
-            if was || self.pulled[i].update(end, on, off) {
-                self.pulled[i].update(end, on, off);
-                continue;
-            }
-            let way = s.moves.iter().filter_map(|&(t, m)| match (m, b) {
-                (Move::Lt(v), Btn::LTrigger) | (Move::Rt(v), Btn::RTrigger) => Some((t, v)),
-                _ => None,
-            });
-            let mut down = Hysteresis::default();
             let mut tap = None;
-            for (t, v) in way {
-                let before = down.down;
-                if down.update(v, on, off) != before {
-                    let (from, _) = tap.unwrap_or((t, t));
-                    tap = Some((from, if down.down { s.now } else { t }));
-                }
-            }
-            if let Some((from, to)) = tap {
+            let is = follow(&mut self.pulled[i], s, b, on, off, |t| {
+                tap = Some((tap.map_or(t, |(from, _)| from), t));
+            });
+            if let Some((from, to)) = tap
+                && !was
+                && !is
+            {
                 taps.extend([(b, true, from), (b, false, to)]);
             }
         }
@@ -358,10 +370,24 @@ impl Mapper {
 
         // Buttons, RT folded in; presses the snapshot missed come from the reader's edges.
         let mut buttons = s.buttons;
-        if self.menu.rt.update(s.rt, self.cfg.trigger_on, self.cfg.trigger_off) {
+        if follow(
+            &mut self.menu.rt,
+            s,
+            Btn::RTrigger,
+            self.cfg.trigger_on,
+            self.cfg.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::RTrigger.bit();
         }
-        if self.menu.lt.update(s.lt, self.cfg.trigger_on, self.cfg.trigger_off) {
+        if follow(
+            &mut self.menu.lt,
+            s,
+            Btn::LTrigger,
+            self.cfg.trigger_on,
+            self.cfg.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::LTrigger.bit();
         }
         let mut pressed = buttons & !self.menu.prev;
@@ -1238,7 +1264,7 @@ mod tests {
     #[test]
     fn a_short_pull_of_rt_is_one_shot_or_the_roses_confirm() {
         for (menu, mask) in [(false, 0), (true, 0), (false, ROSE_DOOR)] {
-            for end in [0.0, 0.45] {
+            for end in [0.0, 0.3] {
                 let mut m = Mapper::new(MapperCfg::default());
                 let at = |now: f64, rt: f32| PadState {
                     now,
@@ -1265,6 +1291,129 @@ mod tests {
                     "menu {menu}, {mask}, {end}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_trigger_that_is_eased_back_a_little_stays_held() {
+        // Pulled and eased back to where it is not let go yet, between two frames.
+        for (menu, take) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (b, button) in [(Btn::RTrigger, 0), (Btn::LTrigger, 1)] {
+                let mut cfg = MapperCfg::default();
+                cfg.layout.hold_aim = true;
+                let mut m = Mapper::new(cfg);
+                let rt = b == Btn::RTrigger;
+                let at = |now: f64, v: f32| PadState {
+                    now,
+                    rt: if rt { v } else { 0.0 },
+                    lt: if rt { 0.0 } else { v },
+                    menu_up: Some(menu),
+                    ..PadState::default()
+                };
+                if take {
+                    m.take_over(b.bit());
+                } else {
+                    m.update(&at(1.0, 0.0), 0.02);
+                }
+                let to = |v| if rt { Move::Rt(v) } else { Move::Lt(v) };
+                let pull = PadState {
+                    moves: vec![(1.01, to(1.0)), (1.02, to(0.45))],
+                    ..at(1.03, 0.45)
+                };
+                let mut out = m.update(&pull, 0.03);
+                for i in 0..20 {
+                    out.extend(m.update(&at(1.05 + 0.02 * f64::from(i), 0.45), 0.02));
+                }
+                assert_eq!(
+                    (out.len(), downs(&out)),
+                    (1, 1),
+                    "menu {menu}, take {take}, {b:?}: {out:?}"
+                );
+                assert!(!menu || out == [Out::MouseButton { button, down: true }]);
+                let out = m.update(&at(2.0, 0.3), 0.02);
+                assert_eq!((out.len(), downs(&out)), (1, 0), "let go: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_pull_of_rt_confirms_the_weapon_wheel_once() {
+        let mut m = Mapper::new(MapperCfg::default());
+        let mut out = Vec::new();
+        for i in 0..100 {
+            let now = 1.0 + 0.02 * f64::from(i);
+            let mut s = PadState {
+                now,
+                ..PadState::default()
+            };
+            if i < 70 {
+                s.buttons = Btn::North.bit();
+            }
+            // Y held opens the wheel, the D-pad picks, RT confirms between two frames.
+            if (40..43).contains(&i) {
+                s.buttons |= Btn::DRight.bit();
+            }
+            if i == 60 {
+                s.moves = vec![(now - 0.01, Move::Rt(1.0)), (now - 0.005, Move::Rt(0.0))];
+            }
+            out.extend(m.update(&s, 0.02));
+        }
+        assert!(
+            out.iter().any(|o| matches!(o, Out::MouseDelta { .. })),
+            "the pick: {out:?}"
+        );
+        let clicks = out.iter().filter(|o| {
+            matches!(
+                o,
+                Out::MouseButton {
+                    button: 0,
+                    down: true
+                }
+            )
+        });
+        assert_eq!(clicks.count(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn the_last_direction_in_the_first_frame_of_the_door_rose_counts() {
+        let (right, left) = (Btn::DRight, Btn::DLeft);
+        let tap = |b, t| [(b, true, t), (b, false, t + 0.005)];
+        // Both in the rose's first frame, or the first one just before it, at the door.
+        for early in [false, true] {
+            let mut m = Mapper::new(MapperCfg::default());
+            let at = |now: f64, mask: u32| PadState {
+                now,
+                rose_mask: Some(mask),
+                buttons: Btn::South.bit(),
+                ..PadState::default()
+            };
+            m.update(&at(1.0, STATE_DOOR_AHEAD), 0.02);
+            let mut first = at(1.04, ROSE_DOOR);
+            if early {
+                let mut s = at(1.02, STATE_DOOR_AHEAD);
+                s.buttons |= right.bit();
+                s.edges = vec![(right, true, 1.01)];
+                m.update(&s, 0.02);
+                first.edges = vec![(right, false, 1.022)];
+            } else {
+                first.edges = tap(right, 1.021).to_vec();
+            }
+            first.edges.extend(tap(left, 1.03));
+            let mut out = m.update(&first, 0.02);
+            for i in 0..10 {
+                out.extend(m.update(&at(1.06 + 0.02 * f64::from(i), ROSE_DOOR), 0.02));
+            }
+            let turns: Vec<i32> = out
+                .iter()
+                .filter_map(|o| {
+                    if let Out::MouseDelta { dx, .. } = o {
+                        Some(dx.signum())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(turns, [-1], "early {early}: {out:?}");
         }
     }
 
