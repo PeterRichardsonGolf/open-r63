@@ -19,6 +19,15 @@ fn game() -> Option<PathBuf> {
     g.join("system").is_dir().then_some(g)
 }
 
+/// Of the processor's own time-stamp counter.
+fn seconds_per_own_cycle() -> f64 {
+    // SAFETY: `rdtsc` has no preconditions on x86-64.
+    let cycles = || unsafe { std::arch::x86_64::_rdtsc() };
+    let (start, from) = (std::time::Instant::now(), cycles());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    start.elapsed().as_secs_f64() / (cycles() - from) as f64
+}
+
 #[test]
 fn engine_stats_read_in_training() {
     let Some(game) = game() else { return };
@@ -47,9 +56,12 @@ fn engine_stats_read_in_training() {
     assert!(lines.len() >= 5, "about one line a second: {}", lines.len());
     let last = lines.last().unwrap();
     eprintln!("last second: {last}");
-    // Our time-stamp counter counts nanoseconds, and the game measured it so.
+    // Our time-stamp counter counts nanoseconds, and native code may read the processor's own; the
+    // game measured the one it reads.
+    let live: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("live.json")).unwrap()).unwrap();
+    let want = if live["exec"]["tsc"] == "real" { seconds_per_own_cycle() } else { 1e-9 };
     let spc = last["seconds_per_cycle"].as_f64().expect("seconds_per_cycle");
-    assert!((spc - 1e-9).abs() < 0.05e-9, "GSecondsPerCycle {spc}");
+    assert!((spc / want - 1.0).abs() < 0.05, "GSecondsPerCycle {spc}, not {want}");
     let mean = last["mean"].as_object().expect("mean");
     let ms = |k: &str| mean.get(k).and_then(|v| v.as_f64()).unwrap_or_else(|| panic!("{k} in {mean:?}"));
     // In the mission: script and actor ticks cost time, and the frame holds them.
@@ -64,7 +76,5 @@ fn engine_stats_read_in_training() {
         let actor_max = l["max"]["Game Actor"].as_f64().unwrap_or(0.0);
         assert!(actor_max < 2000.0, "Game Actor max {actor_max} ms: not cleared per frame? {l}");
     }
-
-    let live: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("live.json")).unwrap()).unwrap();
     assert!(live["stats"]["mean"]["Game Script"].as_f64().is_some(), "live.json stats: {}", live["stats"]);
 }
