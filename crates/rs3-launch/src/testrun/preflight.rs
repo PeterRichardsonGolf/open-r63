@@ -142,12 +142,23 @@ mod tests {
 
     #[test]
     fn the_committed_lists_open_the_gate() {
+        // They are in the test program, which also runs on machines without the repository.
+        macro_rules! lists {
+            ($($name:literal),*) => {
+                [$(($name, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-runs/", $name)))),*]
+            };
+        }
+        let lists = lists!["breach-slice-a.toml", "breaching-fix5.toml", "breaching.toml", "fast-v1.toml"];
+        for (name, text) in lists {
+            assert_eq!(preflight(&TestList::parse(text).unwrap()), Vec::<String>::new(), "{name}");
+        }
+        // Where the repository is, none may be missing above.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-runs");
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            if e.path().extension().is_some_and(|x| x == "toml") {
-                let l = TestList::parse(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
-                assert_eq!(preflight(&l), Vec::<String>::new(), "{}", e.path().display());
-            }
+        if let Ok(dir) = std::fs::read_dir(dir) {
+            let names = dir.map(|e| e.unwrap().file_name().into_string().unwrap());
+            let mut committed: Vec<String> = names.filter(|n| n.ends_with(".toml")).collect();
+            committed.sort();
+            assert_eq!(committed, lists.map(|(name, _)| name), "add the new list above");
         }
     }
 }

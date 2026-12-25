@@ -87,13 +87,19 @@ fn call_run_aid(m: &mut Machine, name: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
 
-    fn mod_source() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods-src/smart-target")
-    }
+    /// The mod's command table as it is in the repository. It is in the test program, which also
+    /// runs on machines without the repository.
+    const COMMANDS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../mods-src/smart-target/Classes/SmartTargetCmds.uc"
+    ));
 
     #[test]
     fn the_names_come_from_the_mods_command_table() {
-        let names = aid_names(&mod_source());
+        let source = tempfile::tempdir().unwrap();
+        std::fs::create_dir(source.path().join("Classes")).unwrap();
+        std::fs::write(source.path().join("Classes/SmartTargetCmds.uc"), COMMANDS).unwrap();
+        let names = aid_names(source.path());
         for n in ["Action_EX", "Hold_EX", "CmdBreachSetup_EX", "CmdFaceDoor_EX"] {
             assert!(names.iter().any(|x| x == n), "{n} missing from {names:?}");
         }

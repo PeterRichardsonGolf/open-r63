@@ -1224,6 +1224,11 @@ mod tests {
         fs::write(p, bytes).unwrap();
     }
 
+    /// The path as setup reports it: the real one, on Windows without the `\\?\` before it.
+    fn real(p: &Path) -> PathBuf {
+        strip_verbatim(&p.canonicalize().unwrap())
+    }
+
     fn stock_files() -> Vec<(&'static str, Vec<u8>)> {
         let id = build_412("Core.dll").unwrap();
         vec![
@@ -1259,7 +1264,7 @@ mod tests {
         write(&game, "Save/Plan/Peaks/Mission/Mine.pln", b"plan");
         let data = dir.path().join("data");
         let legacy = dir.path().join("repo/.run/overlay");
-        Fix { lib: lib.canonicalize().unwrap(), game, data, legacy, stock, _dir: dir }
+        Fix { lib: real(&lib), game, data, legacy, stock, _dir: dir }
     }
 
     fn add_mod(root: &Path, name: &str, body: &str) {
@@ -1267,7 +1272,8 @@ mod tests {
         write(root, &format!("Mods/{name}/System/{name}.u"), body.as_bytes());
     }
 
-    /// Every file under `root` with its size (or contents when `bytes`), sorted.
+    /// Every file under `root` (with `/`) with its size (or contents when `bytes`), sorted. The
+    /// game lock counts as empty: on Windows nobody can read it while a run holds it.
     fn tree(root: &Path, bytes: bool) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut todo = vec![root.to_path_buf()];
@@ -1277,8 +1283,8 @@ mod tests {
                 if p.is_dir() {
                     todo.push(p);
                 } else {
-                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-                    let v = if bytes { fs::read(&p).unwrap() } else { fs::metadata(&p).unwrap().len().to_le_bytes().to_vec() };
+                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                    let v = if rel == "game.lock" { Vec::new() } else if bytes { fs::read(&p).unwrap() } else { fs::metadata(&p).unwrap().len().to_le_bytes().to_vec() };
                     out.push((rel, v));
                 }
             }
@@ -1324,7 +1330,7 @@ mod tests {
         assert!(!f.data.join("mods").exists(), "nothing imported");
         let s = SetupState::load(&f.data).unwrap();
         assert!(s.vanilla_ready && s.hidden_game_paths.is_empty() && s.update_check);
-        assert_eq!(s.game_dir, f.game.canonicalize().unwrap());
+        assert_eq!(s.game_dir, real(&f.game));
     }
 
     #[test]
@@ -1809,7 +1815,7 @@ mod tests {
             write(&dir, p, &b);
         }
         more.iter().for_each(|p| write(&dir, p, b"x"));
-        dir.canonicalize().unwrap()
+        real(&dir)
     }
 
     #[test]
@@ -1942,7 +1948,7 @@ mod tests {
         }
         add_mod(&pack, "Zombies", "z");
         write(&pack, "System/R6ModernMenus.u", b"menus");
-        let pack = pack.canonicalize().unwrap();
+        let pack = real(&pack);
         assert_eq!(find_pack_folders(&f.game, std::slice::from_ref(&f.lib)), std::slice::from_ref(&pack));
         let pack_before = tree(&pack, false);
         let r = run(&f, &mut yes);
@@ -1997,7 +2003,7 @@ mod tests {
         }
         add_mod(&pack, "Zombies", "z");
         write(&pack, "System/R6ModernMenus.u", b"menus");
-        pack.canonicalize().unwrap()
+        real(&pack)
     }
 
     #[test]
@@ -2056,7 +2062,7 @@ mod tests {
         s.save(&f.data).unwrap();
         run(&f, &mut yes);
         let s = SetupState::load(&f.data).unwrap();
-        assert_eq!(s.game_dir, f.game.canonicalize().unwrap());
+        assert_eq!(s.game_dir, real(&f.game));
         assert_eq!(s.last_profile.as_deref(), Some("overhaul"));
     }
 
@@ -2149,7 +2155,7 @@ mod tests {
         // No Verify: the mods may have changed files the stock list cannot prove.
         run(&f, &mut |_: &Ask| false);
         let r = resolve_game(None, &f.data).unwrap();
-        assert_eq!(r.game_dir, f.game.canonicalize().unwrap());
+        assert_eq!(r.game_dir, real(&f.game));
         assert!(r.hidden_game_paths.contains("system/d3d8.dll"), "{:?}", r.hidden_game_paths);
         assert!(r.hidden_game_paths.contains("mods/zombies.mod"), "{:?}", r.hidden_game_paths);
         assert!(!r.vanilla_ready && !r.folder_changed);

@@ -537,9 +537,14 @@ mod tests {
         put(&from, "Profiles/user.ini", "theirs");
         put(&to, "profiles/USER.ini", "mine");
         let r = copy_missing(&from, &to, dir.path()).unwrap();
-        assert_eq!(r.skipped_existing, [to.join("profiles/USER.ini")]);
-        assert!(r.copied.is_empty());
-        assert!(!to.join("Profiles").exists(), "no second folder in another case");
+        // The same file; a disk that ignores case may name it as the source does.
+        assert_eq!(r.skipped_existing.len(), 1, "{r:?}");
+        let real = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(real(&r.skipped_existing[0]), real(&to.join("profiles/USER.ini")));
+        assert_eq!(fs::read_to_string(to.join("profiles/USER.ini")).unwrap(), "mine");
+        assert!(r.copied.is_empty() && r.already_there.is_empty(), "{r:?}");
+        let names: Vec<_> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["profiles"], "no second folder in another case");
     }
 
     #[test]

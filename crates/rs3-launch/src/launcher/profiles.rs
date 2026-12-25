@@ -2082,7 +2082,8 @@ mod tests {
     /// The pack has the mods Zombies and Merc and a base file.
     fn packs() -> Packs {
         let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().canonicalize().unwrap();
+        // Without the `\\?\` that Windows puts before it: a source is remembered without it.
+        let at = canonical(dir.path()).unwrap();
         let f = Packs {
             _dir: dir,
             game: at.join("game"),
@@ -2865,14 +2866,20 @@ mod tests {
         put(&plans, "Peaks/Mission/mine.pln", "zombies'");
         put(&plans, "Peaks/Mission/same.pln", "same");
         #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut want = vec!["Peaks/Mission/Mine.pln".to_string()];
+        let mut want = vec!["peaks/mission/mine.pln".to_string()];
         #[cfg(unix)]
         {
             // A link is not followed, so what it leads to is not copied.
             std::os::unix::fs::symlink(data.join("mods"), plans.join("linked")).unwrap();
             want.push("linked".into());
         }
-        assert_eq!(remove(data, "zombies", true, at_day(0)).unwrap(), want);
+        // It is one plan in any case. A disk that ignores case finds vanilla's by the name of
+        // the other one, and that is the name that comes back.
+        let left = remove(data, "zombies", true, at_day(0)).unwrap();
+        let left: Vec<_> = left.iter().map(|p| p.to_ascii_lowercase()).collect();
+        assert_eq!(left, want);
+        let vanillas = data.join("overlay/Save/Plan/Peaks/Mission/Mine.pln");
+        assert_eq!(fs::read_to_string(vanillas).unwrap(), "mine");
         assert!(remove(data, "merc", false, at_day(0)).unwrap().is_empty());
     }
 

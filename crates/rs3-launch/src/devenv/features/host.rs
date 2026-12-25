@@ -192,9 +192,18 @@ mod tests {
     }
 
     /// The linker's own test DLLs (built from the C files next to them).
+    /// In the test program, which also runs on machines without the repository.
     fn fixture(name: &str) -> Vec<u8> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../x86-jit/tests/fixtures/link");
-        std::fs::read(dir.join(name)).unwrap()
+        macro_rules! link {
+            ($name:literal) => {
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x86-jit/tests/fixtures/link/", $name)).to_vec()
+            };
+        }
+        match name {
+            "a.dll" => link!("a.dll"),
+            "b_v1.dll" => link!("b_v1.dll"),
+            _ => panic!("no fixture {name}"),
+        }
     }
 
     /// A DLL with one export and nothing else.

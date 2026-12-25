@@ -1208,7 +1208,10 @@ mod tests {
         put(&pack, "Mods/newoperative/Vanilla.u", "v");
         put(&pack, "Mods/NewOperative/custom.u", "c");
         let plan = plan_import(&pack, &game, None).unwrap();
-        assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/NewOperative/custom.u"]);
+        // (A disk that ignores case has one folder, spelled as it was made first.)
+        let got = rels(layer(&plan, "ce-base"));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].eq_ignore_ascii_case("Mods/NewOperative/custom.u"), "{got:?}");
         assert_eq!(plan.vanilla_dropped, 1);
     }
 
@@ -1243,6 +1246,12 @@ mod tests {
         put(&pack, "textures/A.utx", "3");
         let plan = plan_import(&pack, &game, None).unwrap();
         assert_eq!(rels(layer(&plan, "ce-base")), ["Textures/a.utx", "Textures/b.utx"]);
+        if pack.join("TEXTURES").exists() {
+            // This disk ignores case: the pack has one folder and one `a.utx`, so there is no
+            // second file to leave out.
+            assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+            return;
+        }
         assert_eq!(plan.skipped.len(), 1);
         assert!(plan.skipped[0].ends_with("textures/A.utx"));
     }
@@ -1564,7 +1573,9 @@ mod tests {
         assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
         assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
         assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
-        assert!(!data.join("mod-profiles/zombies.json").exists());
+        // By the names in the folder: a disk that ignores case finds it under the other name too.
+        let names: Vec<_> = fs::read_dir(data.join("mod-profiles")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["Zombies.json"]);
         assert_eq!(fs::read_to_string(data.join("mods/Zombies/mine.txt")).unwrap(), "mine");
     }
 
@@ -1621,14 +1632,14 @@ mod tests {
         // all): a mod's same-size change cannot be told from stock, so they are copied.
         let (dir, list) = steam_dir_with(
             "np-steam",
-            &[("sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
+            &[("Sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
         );
-        put(&dir, "sounds/High/x.SB0", "bbbb");
+        put(&dir, "Sounds/High/x.SB0", "bbbb");
         put(&dir, "System/R6Ammo.int", "x=2");
         let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
         assert_eq!(
             rels(layer(&plan, "ce-base")),
-            ["System/R6Ammo.int", "maps/Untouched.tga", "sounds/High/x.SB0"]
+            ["Sounds/High/x.SB0", "System/R6Ammo.int", "maps/Untouched.tga"]
         );
         assert_eq!(plan.vanilla_dropped, STEAM_FILES);
     }
