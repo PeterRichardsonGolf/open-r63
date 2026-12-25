@@ -5,6 +5,7 @@
 //! events, which the launcher converts to the window layer's host events.
 
 pub mod choose;
+pub mod chords;
 pub mod detect;
 pub mod dpad;
 pub mod ds5;

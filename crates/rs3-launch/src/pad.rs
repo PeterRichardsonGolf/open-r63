@@ -178,11 +178,12 @@ impl Mapping {
             .collect()
     }
 
-    fn cfg(&self, _kind: Kind) -> rs3_pad::mapper::MapperCfg {
+    fn cfg(&self, kind: Kind) -> rs3_pad::mapper::MapperCfg {
         let mut cfg = rs3_pad::mapper::MapperCfg::default();
         cfg.gyro.mode = self.gyro;
         cfg.layout = self.layout.clone();
         cfg.rose_mode = self.rose_mode;
+        cfg.chords.on = !kind.is_steam_controller();
         cfg.assist = rs3_pad::mapper::AssistCfg::for_level(self.aim_assist);
         cfg
     }

@@ -192,6 +192,14 @@ impl Mapper {
             out.extend(self.menu_update(st, dt, clock));
         } else if defuse {
             out.extend(self.defuse_update(st, dt, clock));
+        } else if self.cfg.chords.on {
+            let rose_open = self.rose.is_some() || self.y_open;
+            let timed = PadState {
+                now: clock,
+                ..st.clone()
+            };
+            let st = self.chords.apply(&timed, rose_open);
+            out.extend(self.update_game(&st, dt));
         } else {
             out.extend(self.update_game(st, dt));
         }

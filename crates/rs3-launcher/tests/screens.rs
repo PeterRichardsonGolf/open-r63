@@ -269,7 +269,7 @@ fn state(name: &str) -> State {
             if name == "keyboard-shapes" {
                 s.pad_used(PadNow {
                     kind: PadKind::PlayStation,
-                    game_supports: false,
+                    game_supports: true,
                 });
             }
             if name == "name-without-keyboard" {

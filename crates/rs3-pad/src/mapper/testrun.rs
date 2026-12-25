@@ -105,6 +105,7 @@ impl Mapper {
                     self.set(op, false, &mut out);
                 }
                 self.view = TapHold::new(self.view.secs);
+                self.chords.take_view();
             }
             for (b, v) in CHORD {
                 if pressed & b.bit() != 0 {

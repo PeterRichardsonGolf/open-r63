@@ -468,6 +468,8 @@ pub struct MapperCfg {
     /// How long Run stays down after an order UI closes, so it is still held when the order
     /// fires (the click goes out a few ticks after the release).
     pub run_hold_secs: f64,
+    /// What stands in for the grips on a pad without them.
+    pub chords: crate::chords::ChordCfg,
     /// Mouse counts of a wheel flick. The game picks an entry when one axis event passes 5.
     pub wheel_flick: i32,
     /// Seconds between the raise-posture taps of a stand-up from prone. The game ignores a raise
@@ -516,6 +518,7 @@ impl Default for MapperCfg {
             rose_throw: 40.0,
             rose_mode: RoseMode::Hold,
             run_hold_secs: 0.15,
+            chords: Default::default(),
             wheel_flick: 40,
             stand_retry_secs: 1.1,
             sprint_double_secs: 0.35,
@@ -597,6 +600,8 @@ pub struct Mapper {
     /// A mod's rose let go of on its opener's release, and when: if the game keeps it open
     /// (released on a submenu entry), it is taken back as an external rose so B still cancels it.
     kept: Option<(Spec, f64)>,
+    /// See [`crate::chords`]. Asked only when they are on.
+    chords: crate::chords::Chords,
     /// The next LT edge is a rose handing the trigger back, not a fresh pull.
     lt_handed_back: bool,
     /// A rose was open last frame (to see it open and close).
@@ -730,7 +735,7 @@ struct TacTap {
 }
 
 /// How long B, X or Y must be held for the hold action (prone, interact, inventory).
-const PRONE_HOLD_SECS: f64 = 0.35;
+pub(crate) const PRONE_HOLD_SECS: f64 = 0.35;
 
 /// What a tap/hold button did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -842,6 +847,7 @@ impl Mapper {
             door_stale_since: None,
             door_dpad: None,
             kept: None,
+            chords: crate::chords::Chords::new(cfg.chords),
             lt_handed_back: false,
             toggle_close_at: None,
             rose_signal_lost_at: None,
@@ -951,6 +957,9 @@ impl Mapper {
         self.toggle_close_at = None;
         let l = &c.layout;
         let (key, vanilla) = match kind {
+            // Observing, the mod opens no rose, and the host wheel is on the left trackpad. A pad
+            // without one has it here.
+            Kind::Go if c.chords.on && self.observing => (None, false),
             Kind::Go => (l.rose.map(|b| b.target), false),
             Kind::Team => match l.team_rose {
                 Some(b) => (Some(b.target), false),
@@ -1243,6 +1252,7 @@ impl Mapper {
             self.note_rose(RoseEvent::Close, &r, "reset");
         }
         self.kept = None;
+        self.chords = crate::chords::Chords::new(self.cfg.chords);
         self.rose_pad_done = false;
         self.door_done = false;
         self.lt_was = false;

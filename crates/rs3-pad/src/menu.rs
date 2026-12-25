@@ -47,14 +47,14 @@ pub enum PadKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadNow {
     pub kind: PadKind,
-    /// The game can be played with it.
+    /// The game can be played with it: with every pad that SDL can open.
     pub game_supports: bool,
 }
 
 impl PadNow {
     /// By its USB ids, and whether its buttons have the PlayStation's shapes.
     pub fn new(vendor: u16, product: u16, shapes: bool) -> Self {
-        // Steam's virtual pad may have a Steam Controller behind it, but the game does not see it.
+        // Steam's virtual pad may have a Steam Controller behind it, but it is an Xbox pad here.
         let steam = classify(vendor, product).is_some_and(|k| k != Kind::SteamVirtual);
         Self {
             kind: match (steam, shapes) {
@@ -62,7 +62,7 @@ impl PadNow {
                 (_, true) => PadKind::PlayStation,
                 _ => PadKind::Other,
             },
-            game_supports: steam,
+            game_supports: true,
         }
     }
 }
@@ -310,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn the_game_knows_the_steam_controller_only() {
+    fn the_game_can_be_played_with_every_pad() {
         let pad = |v, p, shapes| {
             let n = PadNow::new(v, p, shapes);
             (n.kind, n.game_supports)
@@ -321,8 +321,8 @@ mod tests {
                 (PadKind::SteamController, true)
             );
         }
-        assert_eq!(pad(0x28DE, 0x11FF, false), (PadKind::Other, false));
-        assert_eq!(pad(0x054C, 0x0CE6, true), (PadKind::PlayStation, false));
-        assert_eq!(pad(0x045E, 0x0B12, false), (PadKind::Other, false));
+        assert_eq!(pad(0x28DE, 0x11FF, false), (PadKind::Other, true));
+        assert_eq!(pad(0x054C, 0x0CE6, true), (PadKind::PlayStation, true));
+        assert_eq!(pad(0x045E, 0x0B12, false), (PadKind::Other, true));
     }
 }

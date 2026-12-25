@@ -57,7 +57,7 @@ fn any_pad_is_read_plugged_and_unplugged() {
             "round {round}: a pad plugged in later"
         );
         let (_, now, state) = polled.iter().find(|p| p.0 == first.0).unwrap();
-        assert_eq!((now.kind, now.game_supports), (PadKind::Other, false));
+        assert_eq!((now.kind, now.game_supports), (PadKind::Other, true));
         assert!(state.is_none(), "it has reported nothing yet");
 
         let second = plug(0x28DE, 0x1302);
