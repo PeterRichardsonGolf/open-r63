@@ -252,9 +252,8 @@ impl SdlPad {
         if !self.pad.connected() {
             return None;
         }
-        let buttons = self.down();
         self.hear(&take_events());
-        Some(self.state(buttons))
+        Some(self.state())
     }
 
     /// The buttons that are down.
@@ -279,8 +278,10 @@ impl SdlPad {
         buttons
     }
 
-    /// What the pad says now, with these buttons down and the events heard since the last time.
-    fn state(&mut self, buttons: u32) -> PadState {
+    /// What the pad says now, with the events heard since the last time. It is asked after the
+    /// events were taken, which updates the pads: a button is then not up here and down there.
+    fn state(&mut self) -> PadState {
+        let buttons = self.down();
         let edges = std::mem::take(&mut self.edges);
         // SAFETY: plain SDL call.
         let now = unsafe { sdl3_sys::timer::SDL_GetTicksNS() } as f64 / 1e9;
@@ -613,8 +614,6 @@ impl Pads {
     pub fn poll(&mut self, pin: PadPin) -> Polled {
         // SAFETY: plain SDL call; the gamepad subsystem runs as long as `self`.
         unsafe { sys::SDL_UpdateGamepads() };
-        let down = |p: &Known| p.open.as_ref().map_or(0, SdlPad::down);
-        let down: Vec<(JoystickId, u32)> = self.pads.iter().map(|p| (p.id, down(p))).collect();
         let heard = take_events();
         let gone = |p: &Known| p.open.as_ref().is_some_and(|o| !o.pad.connected());
         let retry = self.pads.iter().any(|p| p.failed) && self.tried.elapsed() >= RETRY;
@@ -643,7 +642,7 @@ impl Pads {
             let mut used = false;
             if let Some(open) = &mut p.open {
                 open.hear(&heard);
-                let state = open.state(down.iter().find(|d| d.0 == p.id).map_or(0, |d| d.1));
+                let state = open.state();
                 used = p.used.step(&state, self.now == Some(id));
                 states.push((id, state));
             }
