@@ -108,12 +108,16 @@ enum Command {
         /// Save the back buffer as `shot-<frame>.png` (in the overlay) after these frames.
         #[arg(long, value_delimiter = ',')]
         screenshot_after_frames: Vec<u64>,
-        /// Steam Controller: `auto` (use one if found), `on` (also say when none is), or `off`.
+        /// A pad: `auto` (use one if found), `on` (also say when none is), or `off`.
         /// Needs a build with `--features steam-controller`. Without the flag, `pad` in
         /// `settings.toml` counts (`auto` when it has none).
         #[arg(long)]
         pad: Option<String>,
-        /// Gyro aiming with the Steam Controller: `off`, `zoomed` or `always`. Without the flag,
+        /// Which pad drives the game: auto (the one that is used), steam (a Steam Controller) or
+        /// gamepad (any other). Without the flag, `pad_device` in the settings file counts.
+        #[arg(long)]
+        pad_device: Option<String>,
+        /// Gyro aiming with a pad that has a gyro: `off`, `zoomed` or `always`. Without the flag,
         /// `gyro` in `settings.toml` counts (`off` when it has none).
         #[arg(long)]
         gyro: Option<String>,
@@ -350,6 +354,11 @@ fn main() -> ExitCode {
     let Some(command) = Cli::parse().command else {
         return start_launcher();
     };
+    #[cfg(feature = "steam-controller")]
+    // SAFETY: no thread has been started yet, so none reads the environment now.
+    unsafe {
+        std::env::set_var(rs3_pad::sdl::ALLOW_STEAM_COPY, "1");
+    }
     let in_data_dir = matches!(
         command,
         Command::Play { .. }
@@ -407,6 +416,7 @@ fn main() -> ExitCode {
             script,
             screenshot_after_frames,
             pad,
+            pad_device,
             gyro,
             aim_assist,
             vsync,
@@ -432,6 +442,7 @@ fn main() -> ExitCode {
             window,
             record_audio,
             pad,
+            pad_device,
             gyro,
             aim_assist,
             vsync,

@@ -25,7 +25,7 @@ const GAME: &str = if cfg!(windows) {
 };
 const XBOX: PadNow = PadNow {
     kind: PadKind::Other,
-    game_supports: false,
+    game_supports: true,
 };
 const STEAM: PadNow = PadNow {
     kind: PadKind::SteamController,
@@ -33,6 +33,11 @@ const STEAM: PadNow = PadNow {
 };
 const DUALSENSE: PadNow = PadNow {
     kind: PadKind::PlayStation,
+    game_supports: true,
+};
+/// A pad that works here and not in the game. [`PadNow::new`] makes none.
+const LAUNCHER_ONLY: PadNow = PadNow {
+    kind: PadKind::Other,
     game_supports: false,
 };
 
@@ -712,7 +717,7 @@ const TOLD: &str = "This controller works in the launcher, but not in the game y
 
 #[test]
 fn a_pad_that_the_game_cannot_use_is_told_once() {
-    let mut d = Desk::new(home(), &[XBOX]);
+    let mut d = Desk::new(home(), &[LAUNCHER_ONLY]);
     assert_eq!(d.press(Btn::South), []);
     let v = d.state.dialog_view();
     assert_eq!(v.text, TOLD);
@@ -728,7 +733,7 @@ fn a_pad_that_the_game_cannot_use_is_told_once() {
     assert_eq!(d.press(Btn::South), play, "after a game too");
 
     // PLAY ANYWAY
-    let mut d = Desk::new(home(), &[DUALSENSE]);
+    let mut d = Desk::new(home(), &[LAUNCHER_ONLY]);
     d.press(Btn::South);
     d.press(Btn::DLeft);
     assert_eq!(d.press(Btn::South), play);
@@ -738,26 +743,28 @@ fn a_pad_that_the_game_cannot_use_is_told_once() {
 #[test]
 fn who_is_not_told() {
     let play = [Effect::Play("Iron Wrath".into())];
-    let mut d = Desk::new(home(), &[STEAM]);
-    assert_eq!(d.press(Btn::South), play, "a Steam Controller");
+    for pad in [STEAM, XBOX, DUALSENSE] {
+        let mut d = Desk::new(home(), &[pad]);
+        assert_eq!(d.press(Btn::South), play, "{:?}", pad.kind);
+    }
     let mut d = Desk::new(home(), &[]);
     assert_eq!(d.key(key(Key::Return)), play, "no pad");
-    let mut d = Desk::new(home(), &[XBOX]);
+    let mut d = Desk::new(home(), &[LAUNCHER_ONLY]);
     assert_eq!(d.key(key(Key::Return)), play, "a pad that lies on the desk");
-    let mut d = Desk::new(home(), &[XBOX]);
+    let mut d = Desk::new(home(), &[LAUNCHER_ONLY]);
     d.press(Btn::DDown);
     d.connected.clear();
     d.look();
     let zombies = [Effect::Play("Zombies".into())];
     assert_eq!(d.key(key(Key::Return)), zombies, "unplugged");
-    let mut d = Desk::new(home(), &[XBOX, STEAM]);
+    let mut d = Desk::new(home(), &[LAUNCHER_ONLY, STEAM]);
     d.press(Btn::DDown);
     d.hold(1, &[Btn::DUp]);
     d.hold(1, &[]);
     assert_eq!(d.hold(1, &[Btn::South]), play, "the other one is in use");
 
     // A game that cannot start says that first, and the pad's turn comes later.
-    let mut d = Desk::new(blocked(), &[XBOX]);
+    let mut d = Desk::new(blocked(), &[LAUNCHER_ONLY]);
     d.press(Btn::DRight);
     d.state.click(Area::Play, 0);
     assert_eq!(d.state.dialog_view().title, "VANILLA NEEDS STEAM VERIFY");

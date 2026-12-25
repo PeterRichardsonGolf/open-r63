@@ -163,6 +163,11 @@ impl LizardHold {
         self.keep_unless(now, pads, lizard_key_down)
     }
 
+    /// Nodes held.
+    pub fn held(&self) -> usize {
+        self.grab.len()
+    }
+
     /// Takes nothing while a key is down: whoever saw the press (the desktop, when the click of a
     /// trackpad brought the window to the front) must see the release too, or it stays pressed.
     fn keep_unless(&mut self, now: f64, pads: &[u32], key_down: impl FnOnce() -> bool) -> bool {

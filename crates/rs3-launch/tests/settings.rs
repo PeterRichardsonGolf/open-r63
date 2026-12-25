@@ -785,3 +785,22 @@ fn the_fps_counter_is_off_unless_asked_for() {
     );
     assert_eq!(on.to_json()["fps_counter"], true);
 }
+
+#[test]
+fn the_pad_device_is_a_setting() {
+    use rs3_pad::choose::PadPin;
+    assert_eq!(Settings::default().pad_device, PadPin::Auto);
+    let (s, w) = parse("pad_device = \"Gamepad\"\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(s.pad_device, PadPin::Gamepad);
+    assert!(
+        s.summary().contains("pad_device=gamepad"),
+        "{}",
+        s.summary()
+    );
+    assert_eq!(s.to_json()["pad_device"], "gamepad");
+    let (s, w) = s.with_env(env(&[("RS3_PAD_DEVICE", "steam")]));
+    assert_eq!((s.pad_device, w.len()), (PadPin::Steam, 0));
+    let (s, w) = parse("pad_device = xbox\n");
+    assert_eq!((s.pad_device, w.len()), (PadPin::Auto, 1), "{w:?}");
+}

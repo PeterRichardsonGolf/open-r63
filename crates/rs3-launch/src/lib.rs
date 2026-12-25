@@ -132,12 +132,14 @@ pub struct PlayConfig {
     pub events: Vec<(u64, win_api::window::HostEvent)>,
     /// Frames after which the back buffer is captured.
     pub screenshot_frames: Vec<u64>,
-    /// Steam Controller input (needs the `steam-controller` feature).
     /// Also write the mixed audio to this WAV file.
     pub record_audio: Option<PathBuf>,
     /// The host window's size (`None`: fitted to the monitor); the game is scaled into it.
     pub window_size: Option<(u32, u32)>,
+    /// Pad input (needs the `steam-controller` feature).
     pub pad: PadMode,
+    /// Which pads may drive the game.
+    pub pad_device: rs3_pad::choose::PadPin,
     /// A scripted pad (see `rs3_pad::script`) instead of a real one, for headless runs; the
     /// `RS3_PAD_SCRIPT` environment variable sets it when this is `None`.
     pub pad_script: Option<PathBuf>,
@@ -259,6 +261,7 @@ impl PlayConfig {
             window_size: None,
             record_audio: None,
             pad: PadMode::Off,
+            pad_device: Default::default(),
             pad_script: None,
             pad_gyro: rs3_pad::gyro::GyroMode::default(),
             pad_aim_assist: 1,
@@ -2242,6 +2245,8 @@ fn run(
                 .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
         }
     }
+    // SDL starts here, before the game, the renderer and the sound, and stays until the end.
+    let pads = pad::Reader::start(cfg.pad, cfg.pad_device);
     let system = win_api::run::system_dir(&cfg.game_dir);
     let source = DirSource::new(&system);
     let ucc = source
@@ -2439,7 +2444,14 @@ fn run(
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist, pad_look);
+    let mut pad = pad::PadDriver::start(
+        pads,
+        cfg.pad_gyro,
+        layout,
+        cfg.settings.rose_mode,
+        cfg.pad_aim_assist,
+        pad_look,
+    );
     aim::set_levels(m, aim::Levels { pad: cfg.pad_aim_assist, mouse: cfg.settings.mouse_aim_snap });
     let mut aim_device = aimdevice::AimDevice::default();
     let mut last = Instant::now();
@@ -3179,9 +3191,7 @@ fn run(
                 d.pad(testrun::drive::pad_verdict(v));
             }
         }
-        for e in pad.frame(dt) {
-            win_api::window::push_event(m, e);
-        }
+        pad::feed(&mut pad, m, dt);
         if let Some(d) = scripted.as_mut() {
             for e in d.frame(dt) {
                 win_api::window::push_event(m, e);

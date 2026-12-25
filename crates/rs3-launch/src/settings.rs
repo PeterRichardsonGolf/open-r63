@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+use rs3_pad::choose::PadPin;
 use rs3_pad::gyro::GyroMode;
 use serde_json::{Value, json};
 
@@ -168,6 +169,9 @@ pub struct Settings {
     /// `pad`: `auto` (use a pad if one is found), `on` (also say when none is) or `off`.
     /// `rs3 play --pad` wins.
     pub pad: PadMode,
+    /// `pad_device`: which pads may drive the game, `auto` (the one that is used), `steam` (Steam
+    /// Controllers) or `gamepad` (all others). `rs3 play --pad-device` wins.
+    pub pad_device: PadPin,
     /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
     pub gyro: GyroMode,
     /// `aim_assist`: the game's own auto-aim level while the pad aims, 0 (off) to 3.
@@ -226,6 +230,7 @@ impl Default for Settings {
             render_size: RenderSize::Game,
             fps_limit_auto: false,
             pad: PadMode::Auto,
+            pad_device: PadPin::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
             mouse_aim_snap: None,
@@ -265,7 +270,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 41] = [
+const KEYS: [&str; 42] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -302,6 +307,7 @@ const KEYS: [&str; 41] = [
     "display_mode",
     "render_size",
     "pad",
+    "pad_device",
     "gyro",
     "aim_assist",
     "mouse_aim_snap",
@@ -535,6 +541,12 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not auto, on or off; ignored"))?;
                 Ok(None)
             }
+            "pad_device" => {
+                self.pad_device = PadPin::parse(&value.to_ascii_lowercase()).ok_or_else(|| {
+                    format!("{key} = {value:?} is not auto, steam or gamepad; ignored")
+                })?;
+                Ok(None)
+            }
             "gyro" => {
                 self.gyro = GyroMode::parse(&value.to_ascii_lowercase())
                     .ok_or_else(|| format!("{key} = {value:?} is not off, zoomed or always; ignored"))?;
@@ -680,6 +692,7 @@ impl Settings {
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
             "pad": self.pad.name(),
+            "pad_device": self.pad_device.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
             "mouse_aim_snap": self.mouse_aim_snap_name(),
@@ -691,7 +704,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={} pad_device={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -731,7 +744,8 @@ impl Settings {
             self.aim_assist,
             self.mouse_aim_snap_name(),
             self.squad_orders,
-            self.exec.name()
+            self.exec.name(),
+            self.pad_device.name()
         )
     }
 }
@@ -1062,6 +1076,7 @@ mod tests {
                 (_, "false") => "true",
                 (_, "on") => "off",
                 ("pad", _) => "off",
+                ("pad_device", _) => "steam",
                 ("gyro", _) => "always",
                 ("rose_mode", _) => "toggle",
                 ("display_mode", _) => "windowed",
