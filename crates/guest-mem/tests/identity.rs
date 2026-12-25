@@ -25,6 +25,20 @@ fn identity_maps_at_real_addresses() {
     assert_eq!(raw, 0xDEAD_BEEF);
 }
 
+/// The host base is null here, so no pointer may be made with `add`, which promises that it stays
+/// inside one object. An optimised build with debug assertions sees that and ends the process.
+#[test]
+fn reads_into_new_vectors_work_at_real_addresses() {
+    let _g = lock();
+    let mut m = GuestMemory::new_identity().unwrap();
+    m.map(0x0040_0000, 0x3000, Prot::RW).unwrap();
+    let data: Vec<u8> = (0..0x2000u32).map(|i| (i * 13 + 5) as u8).collect();
+    m.write_bytes(0x0040_0010, &data).unwrap();
+    assert_eq!(m.read_vec(0x0040_0010, data.len()).unwrap(), data);
+    let halves: Vec<u16> = data.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(m.read_u16s(0x0040_0010, halves.len()).unwrap(), halves);
+}
+
 #[test]
 fn second_identity_is_refused() {
     let _g = lock();
