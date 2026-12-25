@@ -819,7 +819,7 @@ pub(crate) fn virtual_ns() -> Option<u64> {
     if off > clock().cap.load(Relaxed) {
         clock().overruns.fetch_add(1, Relaxed);
     }
-    Some(v + off)
+    Some(v.wrapping_add(off))
 }
 
 /// Measures the host's clock now, if no read did yet, so that a later [`guest_ns`] only reads. The

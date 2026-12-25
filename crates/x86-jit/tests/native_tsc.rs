@@ -148,27 +148,103 @@ fn a_second_machine_after_the_first_starts_clean() {
 }
 
 /// `rdtscp` reads the same clock, names the first processor, and the guest goes on after its three
-/// bytes; the flags stay as they were.
+/// bytes (on Windows the third is a breakpoint now); the other registers and the flags are kept.
 #[test]
 fn guest_rdtscp_reads_the_virtual_clock() {
     let _g = lock();
     let mut m = machine(true);
     let mut a = CodeAssembler::new(32).unwrap();
+    a.push(ebx).unwrap();
+    a.mov(ebx, 0x1234_5678).unwrap();
     a.mov(ecx, 9).unwrap();
-    a.stc().unwrap();
+    // Carry, sign, zero, parity: SAHF loads them from AH.
+    a.mov(eax, 0xC500).unwrap();
+    a.sahf().unwrap();
     a.rdtscp().unwrap();
     a.mov(dword_ptr(DATA), eax).unwrap();
     a.mov(dword_ptr(DATA + 4), edx).unwrap();
     a.mov(dword_ptr(DATA + 8), ecx).unwrap();
-    a.sbb(eax, eax).unwrap();
+    a.mov(dword_ptr(DATA + 12), ebx).unwrap();
+    a.lahf().unwrap();
+    a.movzx(eax, ah).unwrap();
+    a.pop(ebx).unwrap();
     a.ret().unwrap();
     load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     x86_jit::set_virtual_clock(Some(0x1_0000_0005));
     let r = m.call(CODE, &[]);
     x86_jit::set_virtual_clock(None);
-    assert_eq!(r, Ok(u32::MAX), "the carry flag is kept");
-    let got: Vec<u32> = (0..3).map(|i| m.mem().read_u32(DATA + 4 * i).unwrap()).collect();
-    assert_eq!(got, [5, 1, 0]);
+    assert_eq!(r.map(|f| f & 0xC5), Ok(0xC5), "the flags are kept");
+    let got: Vec<u32> = (0..4).map(|i| m.mem().read_u32(DATA + 4 * i).unwrap()).collect();
+    assert_eq!(got, [5, 1, 0, 0x1234_5678]);
+}
+
+/// A DLL of one code section at [`DLL`], whose start function is `code`.
+fn dll(code: &[u8]) -> Vec<u8> {
+    let mut f = vec![0u8; 0x400];
+    let mut put = |at: usize, b: &[u8]| f[at..at + b.len()].copy_from_slice(b);
+    put(0, b"MZ");
+    put(0x3C, &0x40u32.to_le_bytes());
+    put(0x40, b"PE\0\0");
+    put(0x44, &0x14Cu16.to_le_bytes()); // i386
+    put(0x46, &1u16.to_le_bytes()); // one section
+    put(0x54, &0xE0u16.to_le_bytes()); // size of the optional header
+    put(0x56, &0x2102u16.to_le_bytes()); // a 32-bit DLL
+    let o = 0x58;
+    put(o, &0x10Bu16.to_le_bytes());
+    put(o + 16, &0x1000u32.to_le_bytes()); // entry
+    put(o + 28, &DLL.to_le_bytes()); // image base
+    put(o + 32, &0x1000u32.to_le_bytes()); // section alignment
+    put(o + 36, &0x200u32.to_le_bytes()); // file alignment
+    put(o + 56, &0x2000u32.to_le_bytes()); // image size
+    put(o + 60, &0x200u32.to_le_bytes()); // headers
+    put(o + 92, &16u32.to_le_bytes()); // directories, all empty
+    let s = o + 0xE0;
+    put(s, b".text");
+    put(s + 8, &(code.len() as u32).to_le_bytes());
+    put(s + 12, &0x1000u32.to_le_bytes());
+    put(s + 16, &0x200u32.to_le_bytes());
+    put(s + 20, &0x200u32.to_le_bytes());
+    put(s + 36, &0x6000_0020u32.to_le_bytes()); // code, read, execute
+    put(0x200, code);
+    f
+}
+const DLL: u32 = 0x0100_0000;
+
+/// A library the loader brings in reads the virtual clock from its start function on, also where an
+/// earlier machine had another instruction.
+#[test]
+fn a_loaded_library_reads_the_virtual_clock_from_its_start() {
+    let _g = lock();
+    for wide in [true, false] {
+        let mut m = machine(true);
+        let mut a = CodeAssembler::new(32).unwrap();
+        if wide { a.rdtscp().unwrap() } else { a.rdtsc().unwrap() }
+        a.mov(dword_ptr(DATA), eax).unwrap();
+        a.mov(eax, 1).unwrap();
+        a.ret_1(12).unwrap();
+        let image = dll(&a.assemble(u64::from(DLL + 0x1000)).unwrap());
+        x86_jit::set_virtual_clock(Some(7_000_000));
+        let r = m.load_module("clock.dll", &image);
+        x86_jit::set_virtual_clock(None);
+        assert_eq!(r, Ok(DLL));
+        assert_eq!(m.mem().read_u32(DATA).unwrap(), 7_000_000);
+    }
+}
+
+/// The game's own illegal instruction, where an earlier machine had an `rdtscp`, is still a fault.
+#[test]
+fn an_earlier_machines_site_is_forgotten() {
+    let _g = lock();
+    let mut m = machine(true);
+    let mut a = CodeAssembler::new(32).unwrap();
+    a.rdtscp().unwrap();
+    a.ret().unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
+    m.call(CODE, &[]).unwrap();
+    drop(m);
+    let mut m = machine(true);
+    load(&mut m, CODE, &[0x0F, 0x0B, 0xC3, 0xC3]);
+    assert!(m.call(CODE, &[]).is_err(), "a fault, not a clock read");
 }
 
 /// After a machine with a virtual clock, the next one's `rdtsc` is left alone and real.
@@ -273,7 +349,7 @@ fn host_clock_runs_with_tsc_faulting() {
     a.ret().unwrap();
     load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     assert_eq!(m.call(CODE, &[]).unwrap(), 1);
-    // The test thread traps too while the machine lives.
+    // On Linux the test thread traps too while the machine lives.
     let t = std::time::Instant::now();
     assert!(t.elapsed().as_secs() < 5);
     drop(m);

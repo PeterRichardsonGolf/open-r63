@@ -2,16 +2,21 @@
 //! **patched** path for a system that cannot make `rdtsc` itself trap for one thread (Windows).
 //!
 //! There, and only in a run with a virtual clock, each real `rdtsc` (two bytes) and `rdtscp`
-//! (three) in a loaded module's code becomes `ud2`, plus a filler byte for the second. The fault
-//! handler answers the illegal instruction at a recorded site from the guest clock. In play nothing
+//! (three) in a loaded module's code becomes `ud2`, plus a filler byte (`int3`, which nothing runs)
+//! for the second. The fault handler answers the illegal instruction at a recorded site from the guest clock. In play nothing
 //! is patched and the game reads the real counter. Where the system can trap (Linux, see `os/`)
 //! nothing is patched either.
+//!
+//! Limits, all of which leave the real counter: an instruction with a prefix, code that a library
+//! writes or unpacks after it was loaded, and a call into a library before it is loaded to the end
+//! (two that import each other).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
 use super::sites::{code_sections, sites};
+use crate::native::ExecMode;
 use crate::{ExecError, Machine};
 
 /// Guest `rdtsc`s answered from the guest clock (each one a trip through the fault handler), since
@@ -35,46 +40,49 @@ pub(crate) fn count_read() {
     GUEST_TRAPS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Turns the patched path on or off for the modules loaded from now on.
+/// Turns the patched path on or off for the modules loaded from now on, and forgets the sites of an
+/// earlier machine: one native machine lives at a time, and the next one's code may lie elsewhere.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Linux makes the instruction trap"))]
 pub(crate) fn set_patching(on: bool) {
+    PATCHING.store(false, Ordering::Release);
+    SITE_COUNT.store(0, Ordering::Release);
     PATCHING.store(on, Ordering::Release);
 }
 
 /// Patches every real `rdtsc` and `rdtscp` in `[start, start + len)` of `m`'s guest memory and
 /// records the sites for the handler. Returns how many were patched. Does nothing unless the
-/// patched path is on.
+/// patched path is on and `m` is the native machine. On an error nothing was patched.
 pub fn patch_tsc_range(m: &mut Machine, start: u32, len: u32) -> Result<usize, ExecError> {
-    if !PATCHING.load(Ordering::Acquire) {
+    if !PATCHING.load(Ordering::Acquire) || m.exec_mode() != ExecMode::Native {
         return Ok(0);
     }
     let mut code = vec![0u8; len as usize];
     m.mem().read_bytes(start, &mut code)?;
-    let mut patched = 0;
-    for (want, new) in [(Mnemonic::Rdtsc, &[0x0F, 0x0B][..]), (Mnemonic::Rdtscp, &[0x0F, 0x0B, 0x90][..])] {
-        for at in sites(&code, start, want) {
-            record(at, new.len() as u32)?;
-            m.mem_mut().write_bytes(at, new)?;
-            patched += 1;
-        }
+    let found: Vec<(u32, &[u8])> =
+        [(Mnemonic::Rdtsc, &[0x0F, 0x0B][..]), (Mnemonic::Rdtscp, &[0x0F, 0x0B, 0xCC][..])]
+            .into_iter()
+            .flat_map(|(want, new)| sites(&code, start, want).into_iter().map(move |at| (at, new)))
+            .collect();
+    if SITE_COUNT.load(Ordering::Acquire) + found.len() > MAX_SITES {
+        return Err(ExecError::Host(format!("native: more than {MAX_SITES} rdtsc sites")));
     }
-    Ok(patched)
+    for &(at, new) in &found {
+        record(at, new.len() as u32);
+        m.mem_mut().write_bytes(at, new)?;
+    }
+    Ok(found.len())
 }
 
-/// Remembers a site. One that is known already (a module loaded where another was) is overwritten.
-fn record(at: u32, len: u32) -> Result<(), ExecError> {
+/// Remembers a site; the caller made sure of the room. One that is known already (a module loaded where another was) is overwritten.
+fn record(at: u32, len: u32) {
     let n = SITE_COUNT.load(Ordering::Acquire);
     let entry = u64::from(len) << 32 | u64::from(at);
     if let Some(known) = SITES[..n].iter().find(|s| s.load(Ordering::Relaxed) as u32 == at) {
         known.store(entry, Ordering::Release);
-        return Ok(());
-    }
-    if n == MAX_SITES {
-        return Err(ExecError::Host(format!("native: more than {MAX_SITES} rdtsc sites")));
+        return;
     }
     SITES[n].store(entry, Ordering::Release);
     SITE_COUNT.store(n + 1, Ordering::Release);
-    Ok(())
 }
 
 /// Patches the executable sections of the module just loaded at `base` (patched path only).
@@ -86,12 +94,19 @@ pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError>
         eprintln!("[native] rdtsc: the module at 0x{base:08x} is SteamStub-wrapped: not patched");
         return Ok(());
     };
-    let mut n = 0;
+    let (mut n, mut left) = (0, 0);
     for (at, len) in ranges {
         n += patch_tsc_range(m, at, len)?;
+        let mut code = vec![0u8; len as usize];
+        m.mem().read_bytes(at, &mut code)?;
+        left += code.windows(2).filter(|w| *w == [0x0F, 0x31]).count();
+        left += code.windows(3).filter(|w| *w == [0x0F, 0x01, 0xF9]).count();
     }
-    if n > 0 {
-        eprintln!("[native] rdtsc: {n} site(s) patched in the module at 0x{base:08x}");
+    if n + left > 0 {
+        eprintln!(
+            "[native] rdtsc: {n} site(s) patched in the module at 0x{base:08x}, {left} place(s) with \
+             the same bytes left alone"
+        );
     }
     Ok(())
 }
@@ -150,9 +165,9 @@ mod tests {
 
     #[test]
     fn a_site_met_again_is_recorded_once() {
-        record(0x7000_0000, 2).unwrap();
+        record(0x7000_0000, 2);
         let n = SITE_COUNT.load(Ordering::Acquire);
-        record(0x7000_0000, 3).unwrap();
+        record(0x7000_0000, 3);
         assert_eq!(SITE_COUNT.load(Ordering::Acquire), n);
         let found: Vec<u64> = SITES[..n]
             .iter()

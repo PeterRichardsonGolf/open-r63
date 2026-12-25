@@ -41,8 +41,10 @@ pub(crate) fn mode() -> Option<CpuidMode> {
     }
 }
 
-/// Sets the process's CPUID path.
+/// Sets the process's CPUID path for a new native machine and forgets the sites of an earlier one
+/// (one lives at a time).
 pub(crate) fn set_mode(m: CpuidMode) {
+    SITE_COUNT.store(0, Ordering::Release);
     MODE.store(encode(m), Ordering::Release);
 }
 
