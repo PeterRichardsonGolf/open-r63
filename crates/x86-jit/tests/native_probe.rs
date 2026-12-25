@@ -48,7 +48,6 @@ fn reasons_read_as_sentences() {
         (NativeUnavailable::Processor, "Intel"),
         (NativeUnavailable::ProcessRule("no dynamic code"), "forbids it: no dynamic code"),
         (NativeUnavailable::SelfTest("arithmetic"), "at the start: arithmetic"),
-        (NativeUnavailable::VirtualClock, "virtual clock"),
     ] {
         let text = why.to_string();
         assert!(text.contains(part), "{text}");

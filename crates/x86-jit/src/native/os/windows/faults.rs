@@ -37,6 +37,7 @@ use super::stack_guard;
 use crate::native::CpuidMode;
 use crate::native::clock::CLOCK_CELLS;
 use crate::native::cpuid::{is_patched_cpuid, mode};
+use crate::native::tsc::{count_read, patched_len};
 use crate::native::fault::{self, FAULT_EXIT};
 use crate::native::run::CTX_PAGE;
 use crate::native::stubs::{Ctx, Stubs, USER_CS, USER32_CS};
@@ -174,6 +175,22 @@ unsafe extern "system" fn handler(e: *mut EXCEPTION_POINTERS) -> i32 {
         c.Rcx = u64::from(cx);
         c.Rdx = u64::from(d);
         resume_at(c, x, eip.wrapping_add(2));
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if r.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION
+        // SAFETY: as above.
+        && let Some(len) = unsafe { patched_len(eip) }
+    {
+        count_read();
+        // Atomics alone, or the host's clock, which `tsc_setup` has measured already.
+        let t = crate::x87::guest_ns();
+        c.Rax = t & 0xFFFF_FFFF;
+        c.Rdx = t >> 32;
+        if len == 3 {
+            // `rdtscp` also names the processor: always the first, as on Linux.
+            c.Rcx = 0;
+        }
+        resume_at(c, x, eip.wrapping_add(len));
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     leave(kind(r), c, x, eip);

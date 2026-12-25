@@ -10,9 +10,10 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
-use iced_x86::{Decoder, DecoderOptions, Mnemonic};
+use iced_x86::Mnemonic;
 
 use super::CpuidMode;
+use super::sites::{code_sections, sites};
 use crate::{ExecError, Machine};
 
 /// The process's CPUID path (0: no native machine yet).
@@ -45,39 +46,9 @@ pub(crate) fn set_mode(m: CpuidMode) {
     MODE.store(encode(m), Ordering::Release);
 }
 
-/// Real `cpuid` instructions in `code` (loaded at guest address `base`): each `0F A2` that linear
-/// decoding reaches as an instruction start from 32, 48 and 64 bytes before it. A pair inside
-/// another instruction (an immediate, a displacement) or in data between functions is skipped.
+/// Real `cpuid` instructions in `code` (loaded at guest address `base`), see [`sites`].
 pub fn cpuid_sites(code: &[u8], base: u32) -> Vec<u32> {
-    let mut out = Vec::new();
-    for i in 0..code.len().saturating_sub(1) {
-        if code[i] == 0x0F
-            && code[i + 1] == 0xA2
-            && [32usize, 48, 64]
-                .iter()
-                .all(|&back| lands_on_cpuid(code, base, i.saturating_sub(back), i))
-        {
-            out.push(base.wrapping_add(i as u32));
-        }
-    }
-    out
-}
-
-fn lands_on_cpuid(code: &[u8], base: u32, start: usize, target: usize) -> bool {
-    let ip0 = u64::from(base) + start as u64;
-    let want = u64::from(base) + target as u64;
-    let mut d = Decoder::with_ip(32, &code[start..], ip0, DecoderOptions::NONE);
-    while d.can_decode() {
-        let ip = d.ip();
-        let ins = d.decode();
-        if ip == want {
-            return ins.mnemonic() == Mnemonic::Cpuid;
-        }
-        if ip > want {
-            return false;
-        }
-    }
-    false
+    sites(code, base, Mnemonic::Cpuid)
 }
 
 /// Patches every real `cpuid` in `[start, start + len)` of `m`'s guest memory to `ud2` and records
@@ -107,26 +78,10 @@ pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError>
     if mode() != Some(CpuidMode::Patched) {
         return Ok(());
     }
-    const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
-    let mem = m.mem();
-    let nt = base.wrapping_add(mem.read_u32(base + 0x3C)?);
-    let sections = u32::from(mem.read_u16(nt + 6)?);
-    let table = nt + 24 + u32::from(mem.read_u16(nt + 20)?);
-    let mut ranges = Vec::new();
-    for i in 0..sections {
-        let s = table + 40 * i;
-        // A SteamStub image (`.bind`) decrypts its own code at run time: never patch it.
-        let mut name = [0u8; 8];
-        mem.read_bytes(s, &mut name)?;
-        if name.starts_with(b".bind") {
-            eprintln!("[native] cpuid: the module at 0x{base:08x} is SteamStub-wrapped: not patched");
-            return Ok(());
-        }
-        let (vsize, rva, flags) = (mem.read_u32(s + 8)?, mem.read_u32(s + 12)?, mem.read_u32(s + 36)?);
-        if flags & IMAGE_SCN_MEM_EXECUTE != 0 && vsize != 0 {
-            ranges.push((base + rva, vsize));
-        }
-    }
+    let Some(ranges) = code_sections(m, base)? else {
+        eprintln!("[native] cpuid: the module at 0x{base:08x} is SteamStub-wrapped: not patched");
+        return Ok(());
+    };
     let mut n = 0;
     for (at, len) in ranges {
         n += patch_cpuid_range(m, at, len)?;

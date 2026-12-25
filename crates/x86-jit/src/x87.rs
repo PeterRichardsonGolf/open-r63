@@ -824,7 +824,7 @@ pub(crate) fn virtual_ns() -> Option<u64> {
 
 /// Measures the host's clock now, if no read did yet, so that a later [`guest_ns`] only reads. The
 /// measuring runs `cpuid` and waits: not for a signal handler. Only native execution needs it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub(crate) fn calibrate_clock() {
     host_ns();
 }

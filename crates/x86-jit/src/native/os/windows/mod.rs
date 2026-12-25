@@ -1,6 +1,4 @@
 //! Windows on x86-64: one vectored exception handler, and the FS base set by hand.
-//!
-//! Still missing, and refused with an error when asked for: the virtual time stamp counter.
 
 mod cpuid;
 mod faults;
@@ -20,7 +18,6 @@ pub(crate) use thread_block::ThreadBlocks;
 pub(crate) use watchdog::{Watchdog, fired as watchdog_fired};
 
 use crate::ExecError;
-use crate::native::NativeUnavailable;
 use crate::native::stubs::StubKind;
 
 /// The stubs this system needs.
@@ -40,14 +37,22 @@ pub(crate) fn load_data_segments() {
     }
 }
 
+/// Turns the virtual counter on: Windows cannot make `rdtsc` trap for one thread, so the modules
+/// loaded from now on are patched (see `native/tsc.rs`).
 pub(crate) fn tsc_setup(virtual_tsc: bool) -> Result<(), ExecError> {
     if virtual_tsc {
-        return Err(ExecError::Host(NativeUnavailable::VirtualClock.to_string()));
+        // Not in the fault handler: measuring the clock waits.
+        crate::x87::calibrate_clock();
+        crate::native::tsc::set_patching(true);
     }
     Ok(())
 }
 
-/// Nothing to do on another thread: [`tsc_setup`] never turned a virtual counter on.
+/// Nothing to do on another thread: the sites are patched in memory.
 pub(crate) fn tsc_thread(_virtual_tsc: bool) {}
 
-pub(crate) fn tsc_teardown(_virtual_tsc: bool) {}
+pub(crate) fn tsc_teardown(virtual_tsc: bool) {
+    if virtual_tsc {
+        crate::native::tsc::set_patching(false);
+    }
+}

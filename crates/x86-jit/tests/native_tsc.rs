@@ -1,7 +1,8 @@
 //! The guest's time-stamp counter in native mode: the real TSC in play, the guest clock (as the
 //! translator's `rdtsc`) in a virtual-clock run, from the first guest instruction. Host clock
-//! reads on the same thread keep working while the guest's trap.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+//! reads on the same thread keep working while the guest's trap. Linux makes the instruction trap;
+//! on Windows the loader patches it, which `load` stands for here.
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 mod deadline;
 
@@ -11,7 +12,9 @@ use std::time::Instant;
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
-use x86_jit::native::{CpuidMode, NativeOptions};
+#[cfg(target_os = "linux")]
+use x86_jit::native::CpuidMode;
+use x86_jit::native::{NativeOptions, patch_tsc_range};
 use x86_jit::{ExecError, HostRet, Machine};
 
 const CODE: u32 = 0x0040_0000;
@@ -32,6 +35,12 @@ fn machine(virtual_tsc: bool) -> Machine {
     Machine::new_native_with(mem, NativeOptions { virtual_tsc, ..Default::default() }).unwrap()
 }
 
+/// Writes `code` at `at` and, like the loader, patches its `rdtsc` sites where the system needs it.
+fn load(m: &mut Machine, at: u32, code: &[u8]) {
+    m.mem_mut().write_bytes(at, code).unwrap();
+    patch_tsc_range(m, at, code.len() as u32).unwrap();
+}
+
 /// Two `rdtsc` reads, stored as (low, high) pairs at DATA and DATA + 8.
 fn two_reads(m: &mut Machine) -> (u64, u64) {
     let mut a = CodeAssembler::new(32).unwrap();
@@ -41,7 +50,7 @@ fn two_reads(m: &mut Machine) -> (u64, u64) {
         a.mov(dword_ptr(at + 4), edx).unwrap();
     }
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    load(m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     m.call(CODE, &[]).unwrap();
     let r = |at| u64::from(m.mem().read_u32(at).unwrap()) | u64::from(m.mem().read_u32(at + 4).unwrap()) << 32;
     (r(DATA), r(DATA + 8))
@@ -81,6 +90,7 @@ fn virtual_tsc_is_on_before_the_first_resume() {
     assert!(before <= a && a <= b && b <= after, "{before} <= {a} <= {b} <= {after}");
 }
 
+#[cfg(target_os = "linux")]
 /// The calling thread's TSC access (`PR_TSC_ENABLE` or `PR_TSC_SIGSEGV`).
 fn tsc_access() -> libc::c_int {
     let mut mode: libc::c_int = 0;
@@ -89,6 +99,7 @@ fn tsc_access() -> libc::c_int {
     mode
 }
 
+#[cfg(target_os = "linux")]
 /// Whether a `cpuid` on the calling thread traps.
 fn cpuid_traps() -> bool {
     const ARCH_GET_CPUID: libc::c_int = 0x1011;
@@ -96,12 +107,14 @@ fn cpuid_traps() -> bool {
     unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_CPUID, 0) == 0 }
 }
 
+#[cfg(target_os = "linux")]
 /// Whether the kernel lists CPUID faulting among the CPU's features.
 fn cpu_offers_cpuid_faulting() -> bool {
     let info = std::fs::read_to_string("/proc/cpuinfo").unwrap();
     info.split_whitespace().any(|flag| flag == "cpuid_fault")
 }
 
+#[cfg(target_os = "linux")]
 /// Dropping a machine gives the thread its own TSC and `cpuid` back, and the next machine there
 /// does not inherit the first one's virtual clock.
 #[test]
@@ -131,6 +144,42 @@ fn a_second_machine_after_the_first_starts_clean() {
     // SAFETY: as above.
     let after = unsafe { std::arch::x86_64::_rdtsc() };
     assert!(before < a && a < b && b < after, "the CPU's counter: {before} < {a} < {b} < {after}");
+    assert_eq!(x86_jit::native::virtual_tsc_reads(), trapped, "no read trapped");
+}
+
+/// `rdtscp` reads the same clock, names the first processor, and the guest goes on after its three
+/// bytes; the flags stay as they were.
+#[test]
+fn guest_rdtscp_reads_the_virtual_clock() {
+    let _g = lock();
+    let mut m = machine(true);
+    let mut a = CodeAssembler::new(32).unwrap();
+    a.mov(ecx, 9).unwrap();
+    a.stc().unwrap();
+    a.rdtscp().unwrap();
+    a.mov(dword_ptr(DATA), eax).unwrap();
+    a.mov(dword_ptr(DATA + 4), edx).unwrap();
+    a.mov(dword_ptr(DATA + 8), ecx).unwrap();
+    a.sbb(eax, eax).unwrap();
+    a.ret().unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
+    x86_jit::set_virtual_clock(Some(0x1_0000_0005));
+    let r = m.call(CODE, &[]);
+    x86_jit::set_virtual_clock(None);
+    assert_eq!(r, Ok(u32::MAX), "the carry flag is kept");
+    let got: Vec<u32> = (0..3).map(|i| m.mem().read_u32(DATA + 4 * i).unwrap()).collect();
+    assert_eq!(got, [5, 1, 0]);
+}
+
+/// After a machine with a virtual clock, the next one's `rdtsc` is left alone and real.
+#[test]
+fn the_next_machine_reads_the_real_counter() {
+    let _g = lock();
+    drop(machine(true));
+    let mut m = machine(false);
+    let trapped = x86_jit::native::virtual_tsc_reads();
+    let (a, b) = two_reads(&mut m);
+    assert!(a < b, "the CPU's counter: {a} < {b}");
     assert_eq!(x86_jit::native::virtual_tsc_reads(), trapped, "no read trapped");
 }
 
@@ -189,7 +238,7 @@ fn a_clock_that_changes_during_a_trapped_read_is_harmless() {
     a.jnz(top).unwrap();
     a.mov(eax, 77).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     changer.phase.store(1, SeqCst);
     // On a busy machine the other thread may not run during a call: call again until the clock
     // did change often enough while the guest was reading it.
@@ -222,7 +271,7 @@ fn host_clock_runs_with_tsc_faulting() {
     a.mov(eax, host).unwrap();
     a.call(eax).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     assert_eq!(m.call(CODE, &[]).unwrap(), 1);
     // The test thread traps too while the machine lives.
     let t = std::time::Instant::now();
@@ -241,7 +290,7 @@ fn time_get_time(m: &mut Machine) -> u32 {
     a.mov(eax, tgt).unwrap();
     a.call(eax).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE + 0x200, &a.assemble(u64::from(CODE + 0x200)).unwrap()).unwrap();
+    load(m, CODE + 0x200, &a.assemble(u64::from(CODE + 0x200)).unwrap());
     m.call(CODE + 0x200, &[]).unwrap()
 }
 
@@ -277,7 +326,7 @@ fn tick_count_reads_the_virtual_clock_natively() {
     a.jnz(top).unwrap();
     a.pop(esi).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE + 0x400, &a.assemble(u64::from(CODE + 0x400)).unwrap()).unwrap();
+    load(&mut m, CODE + 0x400, &a.assemble(u64::from(CODE + 0x400)).unwrap());
     x86_jit::set_virtual_clock(Some(0));
     x86_jit::set_virtual_clock_cap(Some(9_999_999));
     let before = x86_jit::virtual_clock_overruns();
@@ -307,21 +356,28 @@ fn tick_count_runs_at_the_guest_clock_rate_in_play() {
     assert!((180..=260).contains(&d), "200 ms of host time read as {d} ms");
 }
 
+#[cfg(target_os = "linux")]
 /// The thread that runs the guest. The timer is the process's, so the kernel may hand a tick to
 /// any thread; another thread's FS base is its own and says nothing about the guest's.
 static GUEST_TID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+#[cfg(target_os = "linux")]
 /// The host FS base of the test thread, read before the guest runs.
 static HOST_FS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "linux")]
 /// Sampler signals that landed outside guest code, and those of them whose FS base was not the host's.
 static HOST_SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "linux")]
 static FOREIGN_FS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "linux")]
 static ALL_SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
 fn tid() -> i64 {
     // SAFETY: gettid only returns the caller's id; it is safe in a signal handler.
     unsafe { libc::syscall(libc::SYS_gettid) }
 }
 
+#[cfg(target_os = "linux")]
 fn fs_base() -> u64 {
     let v: u64;
     // SAFETY: native mode runs only where FSGSBASE is enabled (its probe checks it).
@@ -329,6 +385,7 @@ fn fs_base() -> u64 {
     v
 }
 
+#[cfg(target_os = "linux")]
 /// A sampler in the shape of the devenv one: outside guest code it trusts the host FS base.
 unsafe extern "C" fn count_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mut libc::c_void) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -346,6 +403,7 @@ unsafe extern "C" fn count_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mu
     }
 }
 
+#[cfg(target_os = "linux")]
 /// A profiler's SIGPROF must never land inside the fault handler that answers a trapped `rdtsc`:
 /// there the host code runs with the guest's FS base, and both handlers share one small signal
 /// stack (a nested sampler overflowed it in debug builds and the kernel killed the process).
@@ -372,7 +430,7 @@ fn a_sampler_signal_never_lands_inside_the_rdtsc_trap() {
     a.dec(ecx).unwrap();
     a.jnz(top).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     x86_jit::set_virtual_clock(Some(1));
     let timer = |us: i64| {
         let t = libc::timeval { tv_sec: 0, tv_usec: us };
@@ -391,6 +449,7 @@ fn a_sampler_signal_never_lands_inside_the_rdtsc_trap() {
     assert_eq!(FOREIGN_FS.load(Relaxed), 0, "{} of {} host-side samples ran with the guest's FS base", FOREIGN_FS.load(Relaxed), HOST_SAMPLES.load(Relaxed));
 }
 
+#[cfg(target_os = "linux")]
 /// The thread a native machine runs on gets a signal stack with room for the fault handler and
 /// a host handler's frames (Rust's own is a few KiB).
 #[test]
@@ -407,6 +466,7 @@ fn the_guest_thread_gets_a_roomy_signal_stack() {
     assert!(st.ss_size >= 64 * 1024, "signal stack of {} bytes", st.ss_size);
 }
 
+#[cfg(target_os = "linux")]
 /// A machine made on one thread and run on another gets the roomy signal stack there too.
 #[test]
 fn a_machine_moved_to_another_thread_gets_the_roomy_signal_stack_there() {
@@ -414,7 +474,7 @@ fn a_machine_moved_to_another_thread_gets_the_roomy_signal_stack_there() {
     let mut m = machine(false);
     let mut a = CodeAssembler::new(32).unwrap();
     a.ret().unwrap();
-    m.mem_mut().write_bytes(CODE, &a.assemble(u64::from(CODE)).unwrap()).unwrap();
+    load(&mut m, CODE, &a.assemble(u64::from(CODE)).unwrap());
     // `Machine` is not `Send`; a launcher may move it anyway (see native_cpuid's moved-machine test).
     struct Moved(Machine);
     // SAFETY: the machine is used by one thread at a time: moved in, used, dropped there.

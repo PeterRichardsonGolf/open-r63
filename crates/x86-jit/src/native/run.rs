@@ -441,7 +441,7 @@ impl Native {
     }
 
     /// Native work for a module just loaded at `base`, before any of its code runs: its
-    /// `cpuid` sites on the patched path.
+    /// `cpuid` and `rdtsc` sites on the patched paths.
     pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError> {
         if m.native.is_none() {
             return Ok(());
@@ -459,6 +459,7 @@ impl Native {
                 let _ = f.write_all(lines.as_bytes());
             }
         }
-        super::cpuid::module_loaded(m, base)
+        super::cpuid::module_loaded(m, base)?;
+        super::tsc::module_loaded(m, base)
     }
 }

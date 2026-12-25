@@ -392,7 +392,7 @@ without a word (or was ended from outside): the next run uses the translator and
 the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it).
 `RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
 
-On Windows native mode is still being built: a run with a virtual clock (`RS3_FIXED_FPS`) is refused. Before the first library loads it checks, in this order:
+On Windows native mode is still being built. A run with a virtual clock (`RS3_FIXED_FPS`) replaces each `rdtsc` of a loaded library by an illegal instruction and answers it from that clock (the log counts the places); without one nothing is replaced. Before the first library loads it checks, in this order:
 
 1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
 2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what

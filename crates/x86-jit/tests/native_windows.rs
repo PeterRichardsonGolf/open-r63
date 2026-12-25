@@ -419,20 +419,6 @@ fn only_a_patched_cpuid_is_answered() {
     );
 }
 
-/// What Windows cannot do yet is refused, not ignored.
-#[test]
-fn the_missing_parts_are_refused() {
-    let _g = lock();
-    let opts = x86_jit::native::NativeOptions {
-        virtual_tsc: true,
-        ..Default::default()
-    };
-    let e = Machine::new_native_with(GuestMemory::new_identity().unwrap(), opts)
-        .err()
-        .expect("no virtual counter yet");
-    assert!(e.to_string().contains("time stamp"), "{e}");
-}
-
 /// Another thread reads the registers up to a thousand times a second, for two seconds at least: the guest's sum
 /// comes out as without it, and every look finds the thread.
 #[test]

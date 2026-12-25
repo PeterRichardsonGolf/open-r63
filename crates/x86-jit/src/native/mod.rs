@@ -36,8 +36,6 @@ pub enum NativeUnavailable {
     ProcessRule(&'static str),
     /// The small guest function that runs first went wrong; the part of it that did.
     SelfTest(&'static str),
-    /// The run has a virtual clock, which native mode cannot give the game on Windows yet.
-    VirtualClock,
 }
 
 impl fmt::Display for NativeUnavailable {
@@ -55,7 +53,6 @@ impl fmt::Display for NativeUnavailable {
             Self::SelfTest(part) => {
                 return write!(f, "a small 32-bit test failed at the start: {part}");
             }
-            Self::VirtualClock => "a run with a virtual clock needs a time stamp counter of its own, which Windows does not have yet",
         })
     }
 }
@@ -94,7 +91,7 @@ pub struct NativeOptions {
     pub cpuid: Option<CpuidMode>,
     /// The guest's `rdtsc` reads the guest clock ([`crate::guest_ns`], as the translator's
     /// does) instead of the real TSC: for virtual-clock runs (tests, replays), where the game
-    /// must calibrate and read one clock. Costs a signal per read; play never asks for it.
+    /// must calibrate and read one clock. Costs a trip through the fault handler per read; play never asks for it.
     pub virtual_tsc: bool,
 }
 
@@ -172,6 +169,8 @@ mod stubs;
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod cpuid;
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
+mod sites;
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod tsc;
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 mod clock;
@@ -193,7 +192,7 @@ pub fn tick_stub(at: u32, host: u32) -> Option<Vec<u8>> {
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub use cpuid::{cpuid_sites, patch_cpuid_range};
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
-pub use tsc::virtual_tsc_reads;
+pub use tsc::{patch_tsc_range, virtual_tsc_reads};
 
 /// Guest `rdtsc`s the virtual TSC has answered (none on this platform).
 #[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
