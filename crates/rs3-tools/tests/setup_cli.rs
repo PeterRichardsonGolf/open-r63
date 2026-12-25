@@ -3,6 +3,10 @@
 
 use assert_cmd::Command;
 
+#[allow(dead_code)]
+#[path = "../../rs3-launch/src/test_fs.rs"]
+mod test_fs;
+
 fn setup(data: &std::path::Path) -> Command {
     let mut c = Command::cargo_bin("rs3").unwrap();
     c.env("RS3_DATA_DIR", data).arg("setup");
@@ -163,7 +167,6 @@ fn mods_import_replaces_after_it_kept_both() {
 }
 
 /// An error does not hide what was done before it.
-#[cfg(unix)]
 #[test]
 fn an_import_that_fails_says_what_it_replaced() {
     let dir = tempfile::tempdir().unwrap();
@@ -193,12 +196,13 @@ fn an_import_that_fails_says_what_it_replaced() {
     // The plans of the second one cannot be copied: a file is where their folder would be made.
     put("data/overlays/zombies/Save/Plan/a.pln", "plan");
     let plan = data.join("overlays/zombies/Save/Plan/a.pln");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&plan, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&plan).is_ok() {
+    let mut out = None;
+    test_fs::unreadable(&plan, || {
+        out = Some(import("two").failure().get_output().clone());
+    });
+    let Some(out) = out else {
         return; // root reads everything
-    }
-    let out = import("two").failure().get_output().clone();
+    };
     let (said, err) = (
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),

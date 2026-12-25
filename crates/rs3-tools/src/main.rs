@@ -1,6 +1,10 @@
 //! `rs3`: package inspection, native-table extraction, the conformance gate, and running
 //! game executables translated.
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../rs3-launch/src/test_fs.rs"]
+mod test_fs;
 mod conformance;
 mod features_cmd;
 mod glibc_compat;

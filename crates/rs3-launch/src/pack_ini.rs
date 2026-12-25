@@ -295,10 +295,9 @@ mod tests {
         assert_eq!(with_own_settings(text, Some(own)).as_deref(), Some(want));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_is_left_alone_with_what_it_leads_to() {
-        use std::os::unix::fs::symlink;
+        use crate::test_fs::link_dir;
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("pack/Save");
         std::fs::create_dir_all(from.join("Profiles")).unwrap();
@@ -311,8 +310,8 @@ mod tests {
             if link.is_empty() {
                 // The folder of all overlays: this one is in what it leads to.
                 std::fs::create_dir_all(&data).unwrap();
-                symlink(dir.path().join("elsewhere"), at.parent().unwrap()).unwrap();
                 std::fs::create_dir_all(dir.path().join("elsewhere/merc/Save/Profiles")).unwrap();
+                link_dir(&dir.path().join("elsewhere"), at.parent().unwrap());
                 let there = dir.path().join("elsewhere/merc/Save/Profiles/user.ini");
                 std::fs::write(&there, pack()).unwrap();
                 keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
@@ -321,7 +320,16 @@ mod tests {
             }
             at.push(link);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            symlink(from.parent().unwrap().join(link), &at).unwrap();
+            let to = from.parent().unwrap().join(link);
+            if to.is_dir() {
+                link_dir(&to, &at);
+            } else {
+                // On Windows a link to a file needs a special right.
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+                #[cfg(windows)]
+                continue;
+            }
             keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
             assert_eq!(std::fs::read_to_string(&file).unwrap(), pack(), "{link}");
             assert!(std::fs::symlink_metadata(&at).unwrap().file_type().is_symlink(), "{link}");

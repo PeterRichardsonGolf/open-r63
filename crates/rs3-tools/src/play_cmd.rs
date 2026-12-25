@@ -879,10 +879,8 @@ mod tests {
     const GAME: &str = "/no/game";
 
     /// Refused before our own layers and the key binds are written.
-    #[cfg(unix)]
     #[test]
     fn nothing_is_written_through_a_link_into_the_game() {
-        use std::os::unix::fs::symlink;
         for (link, to) in [
             ("mods", "Mods"),
             ("overlays", "Mods"),
@@ -906,7 +904,7 @@ mod tests {
                 std::fs::create_dir_all(data.join("mods/base")).unwrap();
             }
             std::fs::create_dir_all(data.join(link).parent().unwrap()).unwrap();
-            symlink(game.join(to), data.join(link)).unwrap();
+            crate::test_fs::link_dir(&game.join(to), &data.join(link));
             ModProfile {
                 name: "sd".into(),
                 layers: vec!["base".into()],
