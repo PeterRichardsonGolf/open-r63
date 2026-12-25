@@ -352,6 +352,7 @@ mod tests {
         let l = opened(&gone);
         assert_eq!(l.error(), Some("This folder is not there any more."));
         assert_eq!(l.chosen(), Some(Some(d.path().to_path_buf())));
+        // On Windows only an access list shuts a folder, and tests change none.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -379,16 +380,30 @@ mod tests {
         assert!(opened(d.path()).is_game());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_to_a_folder_is_a_folder() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("real")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("real"), d.path().join("link")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("none"), d.path().join("broken")).unwrap();
+        for (target, link) in [("real", "link"), ("none", "broken")] {
+            let (target, link) = (d.path().join(target), d.path().join(link));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+            // A junction: it needs no special right.
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd")
+                    .args(["/D", "/C", "mklink", "/J"])
+                    .args([link, target])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            );
+        }
         let l = opened(d.path());
         assert_eq!(l.shown().collect::<Vec<_>>(), ["..", "link", "real"]);
-        let drives = drives(&[], &[d.path().to_str().unwrap(), "/not/there"]);
-        assert_eq!(drives.len(), 2);
+        #[cfg(not(windows))]
+        assert_eq!(
+            drives(&[], &[d.path().to_str().unwrap(), "/not/there"]).len(),
+            2
+        );
     }
 }

@@ -831,7 +831,6 @@ fn go_to(p: &mut Player, dir: &Path) {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_data_folder_that_cannot_be_written() {
     both(|mut p| {
