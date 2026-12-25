@@ -1908,6 +1908,16 @@ fn write_crash(
             mem.read_u32(a).ok()
         }));
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if m.exec_mode() == x86_jit::native::ExecMode::Native {
+        let modules: Vec<(&str, u32, u32)> =
+            m.modules().iter().map(|i| (i.name.as_str(), i.base, i.size)).collect();
+        text.push_str(&devenv::crash::native_run_section(
+            &format!("Windows {}", devenv::native_marker::windows_build()),
+            x86_jit::native::fs_repairs(),
+            &modules,
+        ));
+    }
     // The script VM's frames and the objects the registers hold at the fault (a crash in a
     // script then names its function, bytecode position and objects).
     if let Some(f) = m.last_fault()
@@ -2476,9 +2486,15 @@ fn run(
     // Drops (clearing the sampler's pointers into `m`) when `run` returns by any path, before
     // the caller's machine can drop.
     let mut _guest_guard: Option<devenv::sampler::GuestGuard> = None;
+    let death = std::env::var("RS3_TEST_NATIVE_DEATH").ok().and_then(|v| devenv::native_death::parse(&v));
     loop {
         if cfg.max_frames.is_some_and(|n| *frames >= n) {
             break;
+        }
+        if let Some((how, at)) = death
+            && at == *frames
+        {
+            devenv::native_death::die(m, how)?;
         }
         if session.is_some() && sample_at == Some(*frames) {
             // Drop any earlier guard first: its Drop would otherwise wipe the new pointers.

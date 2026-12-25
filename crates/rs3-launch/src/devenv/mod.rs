@@ -15,6 +15,7 @@ pub mod limiter;
 pub mod logtap;
 pub mod live;
 pub mod mark;
+pub mod native_death;
 pub mod native_marker;
 pub mod objects;
 pub mod overlay;

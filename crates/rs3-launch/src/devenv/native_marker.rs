@@ -193,8 +193,9 @@ impl Marker {
     }
 }
 
+/// The version and build of Windows; empty elsewhere.
 #[cfg(windows)]
-fn windows_build() -> String {
+pub(crate) fn windows_build() -> String {
     #[repr(C)]
     struct Version {
         size: u32,
@@ -215,7 +216,7 @@ fn windows_build() -> String {
 }
 
 #[cfg(not(windows))]
-fn windows_build() -> String {
+pub(crate) fn windows_build() -> String {
     String::new()
 }
 

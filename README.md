@@ -85,6 +85,16 @@ squad_orders = off
 
 Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back.
 
+**How the game's code runs.** The game's own program code is 32-bit. Open-R63 can run it directly on your processor (fast), or through a translator (slower, and it works in more places). On Linux it runs directly where it can. This line in `settings.toml` always uses the translator:
+
+```toml
+exec = safe
+```
+
+On Windows the translator is what runs, whatever `settings.toml` says: direct mode is still being tested there. To try it, set the environment variable `RS3_EXEC` to `auto` before you start the game. If such a run ends without a report, the next one uses the translator by itself and says why in the log. `RS3_EXEC` wins over `settings.toml`, so remove it again to go back.
+
+Windows security software may object to a downloaded Open-R63: the program is not signed, and in direct mode it switches between 64-bit and 32-bit code, which few programs do. Please do not turn your security software off for it, and leave a file that it has locked away where it is. Check that you downloaded the file we published: each release has a file `SHA256SUMS` with the checksums of its downloads, and `Get-FileHash <the .zip file>` in PowerShell shows yours. If they match, [open an issue](https://github.com/PeterRichardsonGolf/open-r63/issues) that names the security software, what it said and the release. If they do not match, delete the download and tell us.
+
 **Steam Controller** (optional, needs SDL3):
 
 ```sh

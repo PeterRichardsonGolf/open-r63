@@ -183,9 +183,34 @@ pub fn native_context_section(
     r
 }
 
+/// The `== native run ==` section (native execution on Windows): the system's build, how often the guest's
+/// FS base had to be set again, and where each library lies (`name base size`). A library's name
+/// goes without its folder: a folder can hold the player's name, and people send these files on.
+pub fn native_run_section(system: &str, fs_repairs: u64, modules: &[(&str, u32, u32)]) -> String {
+    let mut r = format!("\n== native run ==\nsystem {system}, FS repairs {fs_repairs}\nlibraries:\n");
+    for (name, base, size) in modules {
+        let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+        let _ = writeln!(r, "{base:08x} {size:08x} {file}");
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fault_regs_note, fault_section, native_context_section, script_stack_section};
+    use super::{fault_regs_note, fault_section, native_context_section, native_run_section, script_stack_section};
+
+    #[test]
+    fn a_native_run_names_its_libraries_without_their_folders() {
+        let r = native_run_section(
+            "Windows 10.0.1",
+            7,
+            &[("core.dll", 0x1010_0000, 0x10_0000), (r"D:\someone\x\engine.dll", 0x1030_0000, 0x20_0000)],
+        );
+        assert!(r.contains("system Windows 10.0.1, FS repairs 7\n"), "{r}");
+        assert!(r.contains("10100000 00100000 core.dll\n"), "{r}");
+        assert!(r.contains("10300000 00200000 engine.dll\n"), "{r}");
+        assert!(!r.contains("someone"), "{r}");
+    }
 
     #[test]
     fn native_context_walks_the_ebp_chain() {

@@ -391,8 +391,11 @@ takes it away at its end, also after an error with a crash bundle. A file that i
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
 the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it).
 `RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
+`RS3_TEST_NATIVE_DEATH=<how>@<frame>` ends a native run on purpose at that frame: `esp` (a lost stack pointer: on Windows no
+report is possible, only the marker tells) or `recursion` (a stack overflow, which leaves a crash bundle). On Windows the
+bundle of a native run has a part `== native run ==`: the build of Windows, the FS repairs and the libraries with their addresses, without folders.
 
-On Windows native mode is still being built. A run with a virtual clock (`RS3_FIXED_FPS`, or `RS3_NATIVE_TSC=virtual`; `RS3_NATIVE_TSC=real` turns it off) replaces the `rdtsc` instructions it finds in a loaded library by illegal ones and answers them from that clock (the log counts the places; `native/tsc.rs` names the limits). In play no `rdtsc` is replaced; `cpuid` is, always. Before the first library loads it checks, in this order:
+On Windows native mode is still being built. A run with a virtual clock (`RS3_FIXED_FPS`, or `RS3_NATIVE_TSC=virtual`; `RS3_NATIVE_TSC=real` turns it off) replaces the `rdtsc` instructions it finds in a loaded library by illegal ones and answers them from that clock (the log counts the places; `native/tsc.rs` names the limits). In play no `rdtsc` is replaced; `cpuid` is, unless `RS3_NATIVE_CPUID=real` (diagnostics only). Before the first library loads it checks, in this order:
 
 1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
 2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what
