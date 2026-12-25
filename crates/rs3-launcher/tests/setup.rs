@@ -21,6 +21,9 @@ use slint::Model;
 use x86_jit::pe_id::build_412;
 
 mod setup_states;
+#[allow(dead_code)]
+#[path = "../../rs3-launch/src/test_fs.rs"]
+mod test_fs;
 use setup_states::{SETUP, setup_state};
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) {
@@ -933,6 +936,20 @@ fn a_choice_that_fails_leaves_nothing_behind() {
     assert!(choose(&empty).is_err());
     assert!(empty.join("launcher.lock").exists() && empty.join("launcher.port").exists());
     drop(theirs);
+}
+
+/// The drive that a link of the player's leads to is not connected.
+#[test]
+fn a_choice_that_fails_leaves_a_link_that_leads_nowhere() {
+    let p = Player::new(Input::Keys);
+    let link = p.root.join("big drive");
+    test_fs::link_dir(&p.root.join("not connected"), &link);
+    for dir in [link.clone(), link.join("Open-R63")] {
+        use_data(&dir, |d| choose_data_dir_from(d, p.env()))
+            .map(drop)
+            .unwrap_err();
+        assert!(link.symlink_metadata().is_ok(), "{}", dir.display());
+    }
 }
 
 #[test]

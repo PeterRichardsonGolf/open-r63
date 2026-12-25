@@ -233,7 +233,8 @@ pub fn use_data(
     let new: Vec<PathBuf> = files
         .into_iter()
         .chain(parents)
-        .filter(|p| !p.exists())
+        // A link that leads nowhere is the player's: its drive may not be connected.
+        .filter(|p| p.symlink_metadata().is_err())
         .collect();
     let used = (|| {
         can_write(&data).map_err(picked)?;
