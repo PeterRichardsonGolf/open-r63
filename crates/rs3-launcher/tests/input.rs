@@ -660,14 +660,6 @@ fn who_is_not_told() {
         let mut d = Desk::new(home(), &[pad]);
         assert_eq!(d.press(Btn::South), play, "{:?}", pad.kind);
     }
-    let ids = [
-        (0x045E, 0x028E, false),
-        (0x2DC8, 0x3106, false),
-        (0x054C, 0x0CE6, true),
-    ];
-    for (vendor, product, shapes) in ids {
-        assert!(PadNow::new(vendor, product, shapes).game_supports);
-    }
     let mut d = Desk::new(home(), &[]);
     assert_eq!(d.key(key(Key::Return)), play, "no pad");
     let mut d = Desk::new(home(), &[LAUNCHER_ONLY]);

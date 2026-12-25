@@ -47,8 +47,8 @@ pub enum PadKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadNow {
     pub kind: PadKind,
-    /// The game can be played with it: with every pad that SDL can open, unless the
-    /// `pad_device` setting excludes it.
+    /// The game can be played with it. The menus do not read the `pad_device` setting, which may
+    /// exclude a pad: [`PadNow::new`] says yes to every one.
     pub game_supports: bool,
 }
 
@@ -311,19 +311,13 @@ mod tests {
     }
 
     #[test]
-    fn the_game_can_be_played_with_every_pad() {
-        let pad = |v, p, shapes| {
-            let n = PadNow::new(v, p, shapes);
-            (n.kind, n.game_supports)
-        };
+    fn a_pads_kind_is_told_by_its_ids_and_shapes() {
+        let kind = |v, p, shapes| PadNow::new(v, p, shapes).kind;
         for product in [0x1302, 0x1303, 0x1304, 0x1305] {
-            assert_eq!(
-                pad(0x28DE, product, false),
-                (PadKind::SteamController, true)
-            );
+            assert_eq!(kind(0x28DE, product, false), PadKind::SteamController);
         }
-        assert_eq!(pad(0x28DE, 0x11FF, false), (PadKind::Other, true));
-        assert_eq!(pad(0x054C, 0x0CE6, true), (PadKind::PlayStation, true));
-        assert_eq!(pad(0x045E, 0x0B12, false), (PadKind::Other, true));
+        assert_eq!(kind(0x28DE, 0x11FF, false), PadKind::Other);
+        assert_eq!(kind(0x054C, 0x0CE6, true), PadKind::PlayStation);
+        assert_eq!(kind(0x045E, 0x0B12, false), PadKind::Other);
     }
 }
