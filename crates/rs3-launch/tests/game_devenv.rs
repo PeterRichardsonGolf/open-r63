@@ -76,8 +76,13 @@ fn control_file_mark_during_a_run() {
         std::thread::spawn(move || {
             // Once the run is live, ask for a mark the way a script would.
             for _ in 0..6000 {
-                if current.join("live.json").exists() {
-                    std::fs::write(current.join("control"), "mark\n").unwrap();
+                // Windows has no link to the newest session: `current.txt` names its folder.
+                let newest = match std::fs::read_to_string(current.with_extension("txt")) {
+                    Ok(dir) if cfg!(windows) => PathBuf::from(dir),
+                    _ => current.clone(),
+                };
+                if newest.join("live.json").exists() {
+                    std::fs::write(newest.join("control"), "mark\n").unwrap();
                     return true;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
