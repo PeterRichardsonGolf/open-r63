@@ -28,6 +28,13 @@ const DUALSENSE: PadNow = PadNow {
     game_supports: false,
 };
 
+/// Where the game is. On Windows only a path with a drive says that.
+const GAME: &str = if cfg!(windows) {
+    "C:/games/rs3"
+} else {
+    "/games/rs3"
+};
+
 fn facts() -> Facts {
     let profile = |name: &str| Profile {
         name: name.into(),
@@ -37,7 +44,7 @@ fn facts() -> Facts {
     };
     Facts {
         set_up: true,
-        game_dir: "/games/rs3".into(),
+        game_dir: GAME.into(),
         profiles: [VANILLA, "Iron Wrath", "Zombies"].map(profile).into(),
         last_profile: Some("Iron Wrath".into()),
         vanilla_ready: true,
@@ -395,6 +402,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
         ("Home", home, Start, vec![], "Home Iron Wrath List0"),
     ];
     for (place, start, button, keys, wanted) in rows {
+        let wanted = wanted.replace("/games/rs3", GAME);
         let mut d = Desk::new(start(), &[STEAM]);
         let effects = d.press(button);
         assert_eq!(seen(&d.state, &effects), wanted, "{place}: {button:?}");
