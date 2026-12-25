@@ -85,6 +85,17 @@ fn keyboard_state_follows_events() {
 }
 
 #[test]
+fn the_host_windows_focus_can_be_asked_for() {
+    let (_d, mut m) = setup();
+    assert!(win_api::window::focused(&m), "until told otherwise");
+    for on in [false, true] {
+        push_event(&mut m, HostEvent::Focus(on));
+        win_api::window::pump_input(&mut m);
+        assert_eq!(win_api::window::focused(&m), on);
+    }
+}
+
+#[test]
 fn mouse_deltas_and_buttons() {
     let (_d, mut m) = setup();
     let mouse = device(&mut m, 0x6F1D_2B60);

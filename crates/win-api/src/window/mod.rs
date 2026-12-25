@@ -443,6 +443,8 @@ pub struct WindowSys {
     pub(crate) pending: VecDeque<HostEvent>,
     pub(crate) quit: Option<u32>,
     pub(crate) focus: u32,
+    /// The host window has the focus (until told otherwise).
+    host_focus: bool,
     /// The active (foreground) window, 0 before any is activated.
     pub(crate) active: u32,
     /// The game has confined the cursor (`ClipCursor`): the host pointer is grabbed.
@@ -510,6 +512,7 @@ impl WindowSys {
             pending: VecDeque::new(),
             quit: None,
             focus: 0,
+            host_focus: true,
             active: 0,
             grabbed: false,
             minimized: false,
@@ -772,6 +775,7 @@ impl WindowSys {
                 self.post(0x05, 0, (h << 16) | (w & 0xFFFF));
             }
             HostEvent::Focus(on) => {
+                self.host_focus = on;
                 self.post(0x06, u32::from(on), 0); // WM_ACTIVATE
                 self.post(0x1C, u32::from(on), 0); // WM_ACTIVATEAPP
                 self.post(if on { 0x07 } else { 0x08 }, 0, 0); // WM_SETFOCUS / WM_KILLFOCUS
@@ -790,6 +794,11 @@ impl WindowSys {
 /// Queues an event as if it came from the host window (scripts and tests).
 pub fn push_event(m: &mut Machine, e: HostEvent) {
     crate::state_mut(m).window.pending.push_back(e);
+}
+
+/// Whether the host window has the focus, as far as its events told. True headless.
+pub fn focused(m: &Machine) -> bool {
+    crate::state(m).window.host_focus
 }
 
 /// The host window's raw handles, once the game has created its window (None headless).

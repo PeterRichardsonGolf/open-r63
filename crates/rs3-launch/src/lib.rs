@@ -2146,6 +2146,7 @@ fn run(
         },
         None => None,
     };
+    let mut had_focus = true;
     let mut pad = pad::PadDriver::start(
         pads,
         cfg.pad_gyro,
@@ -2825,6 +2826,13 @@ fn run(
                 d.pad(testrun::drive::pad_verdict(v));
             }
         }
+        let focused = win_api::window::focused(m);
+        if had_focus && !focused {
+            for e in pad.let_go() {
+                win_api::window::push_event(m, e);
+            }
+        }
+        had_focus = focused;
         for e in pad.frame(dt) {
             win_api::window::push_event(m, e);
         }
