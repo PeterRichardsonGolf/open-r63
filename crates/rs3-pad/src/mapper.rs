@@ -1259,13 +1259,27 @@ impl Mapper {
         self.taken_up = Some(fresh);
     }
 
-    /// The window lost the focus: lets go of everything. What is down on the pad, the move stick
-    /// and the touches on the trackpads are dead until they are let go.
+    /// The window lost the focus, or the pad is gone: lets go of everything. An open rose is
+    /// cancelled, as its key going up alone would give the order that is highlighted, and sights
+    /// that LT holds up go down. What is down on the pad, the move stick and the touches on the
+    /// trackpads are dead until they are let go.
     pub fn let_go(&mut self) -> Vec<Out> {
+        let c = self.cfg.clone();
+        let mut out = Vec::new();
+        self.cancel_rose(&c, &mut out);
+        // Without the hold-to-aim mod each press of Zoom switches the sights. Presses that still
+        // wait for their turn have switched nothing yet.
+        let zoom = c.layout.zoom.target;
+        let waiting = self.seq.iter().filter(|t| **t == zoom).count();
+        if !c.layout.hold_aim && self.zoom_on != (waiting % 2 == 1) {
+            self.set(zoom, false, &mut out);
+            self.set(zoom, true, &mut out);
+        }
         self.take_over(0);
         self.stick_dead = true;
         self.touch_dead = [true; 2];
-        self.release_all()
+        out.extend(self.release_all());
+        out
     }
 
     /// Releases everything held (pad unplugged, window unfocused) and forgets motion state.

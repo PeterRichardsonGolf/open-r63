@@ -1203,6 +1203,103 @@ mod tests {
         assert_eq!(downs(&again), 2, "{again:?}");
     }
 
+    /// The keys that go down or up, and nothing else.
+    fn keys(out: &[Out]) -> Vec<(u8, bool)> {
+        let of = |o: &Out| match *o {
+            Out::Key { vk, down, .. } => Some((vk, down)),
+            _ => None,
+        };
+        out.iter().filter_map(of).collect()
+    }
+
+    #[test]
+    fn focus_lost_in_a_rose_orders_nothing() {
+        let layout = MapperCfg::default().layout;
+        let mods = layout.with_mods("[Engine.Input]\nEquals=SmartGoRose\nF9=SmartRoseCancel\n");
+        let key = |b: Option<crate::layout::Binding>| match b.expect("bound").target {
+            Target::Key(k) => k.codes().0,
+            other => panic!("{other:?}"),
+        };
+        let (rose, cancel) = (key(mods.rose), key(mods.rose_cancel));
+        for mode in [RoseMode::Hold, RoseMode::Toggle] {
+            let mut m = Mapper::new(MapperCfg {
+                layout: mods.clone(),
+                rose_mode: mode,
+                ..MapperCfg::default()
+            });
+            let mut out = Vec::new();
+            for i in 0..50 {
+                out.extend(m.update(
+                    &PadState {
+                        buttons: Btn::RShoulder.bit(),
+                        // An entry is highlighted at the end.
+                        rx: if i > 30 { 1.0 } else { 0.0 },
+                        now: 1.0 + 0.02 * f64::from(i),
+                        ..PadState::default()
+                    },
+                    0.02,
+                ));
+            }
+            assert_eq!(keys(&out), [(rose, true)], "{mode:?}: open");
+            // The mod's rose does what is highlighted when its key goes up, unless it was cancelled.
+            assert_eq!(
+                keys(&m.let_go()),
+                [(cancel, true), (rose, false), (cancel, false)],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn focus_lost_with_the_sights_up_takes_them_down() {
+        let zoom = |out: &[Out]| -> Vec<bool> {
+            let Target::Key(k) = MapperCfg::default().layout.zoom.target else {
+                panic!("a key");
+            };
+            let keys = keys(out).into_iter();
+            keys.filter(|e| e.0 == k.codes().0).map(|e| e.1).collect()
+        };
+        let mut wrong = Vec::new();
+        // How long LT is down, and for how long it is up then, in frames.
+        for (pulled, up) in [(1, 0), (2, 0), (40, 0), (40, 1), (40, 40), (3, 1), (2, 2)] {
+            let mut m = Mapper::new(MapperCfg::default());
+            let mut now = 1.0;
+            let mut out = Vec::new();
+            let mut frames = |m: &mut Mapper, n: usize, lt: f32| {
+                let mut out = Vec::new();
+                for _ in 0..n {
+                    now += 0.005;
+                    let s = PadState {
+                        lt,
+                        now,
+                        ..PadState::default()
+                    };
+                    out.extend(m.update(&s, 0.005));
+                }
+                out
+            };
+            out.extend(frames(&mut m, pulled, 1.0));
+            out.extend(frames(&mut m, up, 0.0));
+            out.extend(m.let_go());
+            let lost = zoom(&out);
+            // Each press switches the sights, and they are down at the start.
+            let presses = lost.iter().filter(|d| **d).count();
+            if presses % 2 != 0 || lost.last() == Some(&true) {
+                wrong.push((pulled, up, lost));
+            }
+            // Still pulled when the focus is back: nothing, until it is pulled again.
+            let mut back = frames(&mut m, 40, 1.0);
+            back.extend(frames(&mut m, 40, 0.0));
+            assert_eq!(zoom(&back), [], "{pulled} {up}");
+            assert_eq!(
+                zoom(&frames(&mut m, 40, 1.0)),
+                [true, false],
+                "{pulled} {up}"
+            );
+        }
+        assert!(wrong.is_empty(), "(down, up, Zoom): {wrong:?}");
+    }
+
     #[test]
     fn a_touch_that_is_held_through_the_loss_of_focus_is_dead_until_it_is_lifted() {
         let mut cfg = MapperCfg::default();

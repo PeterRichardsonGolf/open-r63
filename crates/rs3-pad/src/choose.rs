@@ -72,7 +72,7 @@ pub enum Polled {
     None,
     State(PadState),
     /// Another pad than before drives the game, or none does any more. Everything that is held has
-    /// to be let go ([`crate::Mapper::release_all`]). Then the next pad gets a new mapper, which
+    /// to be let go ([`crate::Mapper::let_go`]). Then the next pad gets a new mapper, which
     /// takes this first state of it.
     Changed(Option<PadState>),
 }
