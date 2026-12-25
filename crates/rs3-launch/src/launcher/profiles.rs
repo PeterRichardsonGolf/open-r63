@@ -184,6 +184,8 @@ pub fn finish_interrupted(data: &Path) -> Result<(), String> {
         && rename_moves(&r)
             .iter()
             .any(|(from, to)| exists(&data.join(to)) && !exists(&data.join(from)))
+        // All of it can be done, and only the note of it stay.
+        && finish_rename(data, &r).is_err()
     {
         // Played now, it would get a new, empty overlay, and the old one could never join it.
         return Err(format!(
@@ -3255,6 +3257,24 @@ mod tests {
             );
             assert!(!data.join(RENAMING).exists());
         }
+    }
+
+    #[test]
+    fn a_rename_that_is_done_is_not_half_done_because_its_note_stays() {
+        let d = two_profiles();
+        let data = d.path();
+        rename(data, "zombies", "undead").unwrap();
+        let r = Renaming { from: "zombies".into(), to: "undead".into() };
+        let note = data.join(RENAMING);
+        write_json(&note, &r).unwrap();
+        let after = tree(&data.join("overlays"));
+        stuck(data, &note, || {
+            finish_interrupted(data).unwrap();
+            assert!(note.exists());
+        });
+        assert_eq!(tree(&data.join("overlays")), after);
+        finish_interrupted(data).unwrap();
+        assert!(!note.exists());
     }
 
     #[test]
