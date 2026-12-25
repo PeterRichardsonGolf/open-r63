@@ -260,13 +260,18 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// it, also after a power cut. Returns whether it wrote.
 pub(crate) fn write_new_whole(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     use std::io::Write;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.writing"));
-    std::fs::File::create(&part)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })?;
+    write_new_with(path, |f| f.write_all(bytes))
+}
+
+/// [`write_new_whole`], with `fill` to write what is in it.
+fn write_new_with(path: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<bool> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let (part, mut file) = new_part(dir, path.file_name().unwrap_or_default(), "writing")?;
+    let filled = fill(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    filled.inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
     let wrote = publish(&part, path)?;
     if let Some(dir) = path.parent() {
         sync_names(dir);
@@ -494,6 +499,22 @@ pub(crate) fn in_file(p: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 
+/// Makes a temporary file in `dir` for the file `name`: always a new one, so nobody else writes to it
+/// and nothing that was there is touched.
+fn new_part(dir: &Path, name: &OsStr, end: &str) -> io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!(".{}.{}-{n}.{end}", name.to_string_lossy(), std::process::id()));
+        match std::fs::File::create_new(&part) {
+            Ok(f) => return Ok((part, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
 /// temporary file of its own first (so a copy cut short never looks like a finished file), which
 /// is then read back ([`check_copy`]) and published without replacing anything. Returns whether it
@@ -505,17 +526,7 @@ fn copy_new(
     dst: &Path,
     go_on: &mut GoOn<'_>,
 ) -> io::Result<bool> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let (part, mut file) = loop {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let part = to.join(format!(".{}.{}-{n}.copying", name.to_string_lossy(), std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(f) => break (part, f),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
+    let (part, mut file) = new_part(to, name, "copying")?;
     let want = FileId::read(src);
     let mut fill = || {
         use std::io::Read;
@@ -747,6 +758,38 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join("Profiles/.user.ini.copying")).unwrap(), "someone else's");
         let left: Vec<_> = fs::read_dir(to.join("Profiles")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 2, "no temporary file of ours is left: {left:?}");
+    }
+
+    #[test]
+    fn a_new_file_is_written_whole_whoever_else_writes_it() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("user.ini");
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        // The device is full half-way.
+        let full = |f: &mut std::fs::File| f.write_all(b"R=").and(Err(io::ErrorKind::StorageFull.into()));
+        assert!(write_new_with(&file, full).is_err());
+        assert!(names().is_empty(), "{:?}", names());
+        // Another run is at the same file, and is done first.
+        let wrote = write_new_with(&file, |f| {
+            f.write_all(b"R=")?;
+            assert!(write_new_whole(&file, b"theirs").unwrap());
+            f.write_all(b"Reload")
+        });
+        assert!(!wrote.unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(names(), ["user.ini"]);
+        // What has the name that such a file once had stays.
+        fs::remove_file(&file).unwrap();
+        let stray = d.path().join(".user.ini.writing");
+        fs::write(&stray, "stray").unwrap();
+        assert!(write_new_whole(&file, b"R=Reload").unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "R=Reload");
+        assert_eq!(fs::read_to_string(&stray).unwrap(), "stray");
     }
 
     #[test]

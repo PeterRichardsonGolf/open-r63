@@ -229,14 +229,16 @@ mod tests {
         fs::set_permissions(&binds, kept).unwrap();
         let p = ModProfile { name: "zombies".into(), ..ModProfile::vanilla() };
         let own = d.join("overlays/zombies/Save/Profiles/user.ini");
-        // What is written meets a full device.
-        #[cfg(target_os = "linux")]
+        // Nothing can be written there. (A device that is full half-way: `write_new_whole`.)
+        #[cfg(unix)]
         {
-            let part = own.with_file_name(".user.ini.writing");
-            fs::create_dir_all(own.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink("/dev/full", &part).unwrap();
-            assert!(p.resolve(&d).is_err());
-            assert!(!own.exists() && !part.exists());
+            let dir = own.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            if let Some(blocked) = crate::test_fs::Block::FolderMode.set(dir) {
+                assert!(p.resolve(&d).is_err());
+                drop(blocked);
+                assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+            }
         }
         p.resolve(&d).unwrap();
         assert_eq!(fs::read_to_string(&own).unwrap(), "R=Reload");
