@@ -26,6 +26,11 @@ tempfile = "3"
 name = "sdl_pads"
 harness = false
 
+# The same.
+[[test]]
+name = "sdl_ignored"
+harness = false
+
 # For the probe example.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [

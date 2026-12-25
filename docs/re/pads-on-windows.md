@@ -86,3 +86,37 @@ pads from the same four interfaces (`SDL_hidapi_steam_triton.c`).
 - In a program started by Steam, SDL gives a virtual pad the vendor and product id of the pad
   behind it (`SteamVirtualGamepadInfo`). The ids alone then do not tell the two apart.
   `SDL_GetGamepadSteamHandle` and the path are there to try.
+- For the Steam Controller SDL writes two settings: its mouse and keyboard mode (off, every 3 s while
+  the pad is open) and its gyro (on or off when we ask). It writes nothing about the trackpads. When
+  the pad is closed it writes nothing; its comment says that the pad switches its mouse and keys on
+  again by itself (`SDL_hidapi_steam_triton.c`). How long that takes is not measured.
+- SDL does not ask for the ignore list for its own virtual joysticks, so tests with virtual pads
+  cannot show a hidden pad.
+
+## When the game's window loses the focus
+
+What the game does, from its 1.60 DLLs (WinDrv `ViewportWndProc`, `UpdateInput`; Engine
+`UInput::ResetInput`, `PreProcess`, `UEngine::InputEvent`), read and not measured:
+
+- On `WM_KILLFOCUS` and on `WM_SETFOCUS` it forgets which keys are down and clears the held input
+  variables. It sends no release for them.
+- Key messages and mouse data that come after that still count, with or without the focus. A key that
+  goes up then is passed to the interactions (menus and roses) as ever; a key binding ignores it, as
+  the key is no longer down to it.
+- So a rose does get its key's release, and gives the order that is highlighted. The pad cancels the
+  rose first.
+
+What we do: everything that the pad holds goes up, a Steam Controller is closed with its gyro off,
+and on Linux its desktop devices are let go. When the focus is back, the devices are taken first (not
+while one of the pad's own keys is down), then the pad is opened. For the first 0.1 s it counts as not
+back yet, so that what is held on it is known and is no new press.
+
+Open, for the session with the pad:
+
+- No sign is known by which a report would show that somebody changed the pad's modes. The game writes
+  them when the pad is opened, and SDL writes the mouse and keyboard mode every 3 s. Nothing else is
+  repeated.
+- Whether Steam's own layout uses the gyro and switches it on again after we have switched it off.
+- How a mouse move or a key that Steam makes out of the pad is told from a real one. Nothing is dropped
+  yet. "No device" alone may be the wrong rule: a remote player's input may look the same.
+- The name of the Steam setting in the advice line is not checked against Steam's present menus.

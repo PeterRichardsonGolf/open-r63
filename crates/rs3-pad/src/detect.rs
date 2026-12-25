@@ -158,6 +158,11 @@ pub fn detect() -> Presence {
     presence(&scan_hidraw(Path::new("/sys"), Path::new("/dev")), openable)
 }
 
+/// For a pad that the game does not get, or gets only as Steam's copy.
+pub const TAKEOVER_ADVICE: &str = "The game cannot take over the pad itself, so its trackpads and \
+     gyro may not work. If Steam is running: open the game's Properties in Steam, go to Controller, \
+     and choose \"Disable Steam Input\".";
+
 /// The line to show the player, if there is something to tell them.
 pub fn advice(p: &Presence) -> Option<String> {
     match p {

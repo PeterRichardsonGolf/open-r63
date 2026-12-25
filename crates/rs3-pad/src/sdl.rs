@@ -379,6 +379,18 @@ impl SdlPad {
     }
 }
 
+impl Drop for SdlPad {
+    /// Whoever has the pad next finds the gyro off, as it is on a desktop. SDL switches the mouse and
+    /// the keys of an open Steam Controller off again and again; by its source the pad switches them
+    /// on by itself when that stops.
+    fn drop(&mut self) {
+        if self.has_gyro {
+            // SAFETY: the handle is live until `pad` is dropped, after this.
+            unsafe { sys::SDL_SetGamepadSensorEnabled(self.pad.raw(), SDL_SENSOR_GYRO, false) };
+        }
+    }
+}
+
 /// An event of a pad.
 struct Heard {
     which: sdl3_sys::joystick::SDL_JoystickID,
@@ -496,6 +508,16 @@ fn devices_changed() -> bool {
 /// How often a pad that could not be opened is tried again.
 pub const RETRY: Duration = Duration::from_secs(2);
 
+/// So long a pad cannot be had before the player is told. One behind a wireless receiver is listed
+/// a moment after Steam's copy of it, and a pad that was just plugged in may not open at once.
+const ADVISE_AFTER: Duration = Duration::from_secs(3);
+
+/// Steam hides the real pads from the programs that it starts, with these in the environment.
+const HIDDEN: [&str; 2] = [
+    "SDL_GAMECONTROLLER_IGNORE_DEVICES",
+    "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+];
+
 /// SDL lists Steam's virtual pad only with this in the environment, set to `1`; a hint does not do
 /// it. Whoever wants that pad sets it before the first thread starts: nothing here does, as another
 /// thread may read the environment at that moment.
@@ -524,7 +546,16 @@ pub struct Pads {
     /// How Steam's number of a pad is read. Tests have another way.
     #[doc(hidden)]
     pub steam_handle: fn(u32) -> u64,
-    lizard: crate::lizard::LizardHold,
+    /// Whether a pad does not let itself be opened. For tests.
+    #[doc(hidden)]
+    pub refuses: fn(u32) -> bool,
+    /// The window has no focus ([`Pads::rest`]).
+    resting: bool,
+    /// Since when a pad cannot be had, and whether the player was told.
+    trouble: Option<Instant>,
+    pub advised: bool,
+    /// Holds the mouse and the keys of the Steam Controllers away.
+    pub lizard: crate::lizard::LizardHold,
     since: Instant,
     tried: Instant,
     gamepads: sdl3::GamepadSubsystem,
@@ -565,14 +596,24 @@ struct Known {
     /// It could not be opened the last time, and whether the player was told.
     failed: bool,
     told: bool,
+    /// It was closed because the window has no focus. It is opened when its desktop devices are
+    /// held again.
+    asleep: bool,
+    /// When it was opened after that.
+    woke: Option<Instant>,
 }
 
 impl Known {
-    fn open(&mut self, gamepads: &sdl3::GamepadSubsystem) {
-        if self.open.is_some() || self.failed {
+    fn open(&mut self, gamepads: &sdl3::GamepadSubsystem, refuses: fn(u32) -> bool) {
+        if self.open.is_some() || self.failed || self.asleep {
             return;
         }
-        match SdlPad::of(gamepads, self.id, self.kind) {
+        let pad = if refuses(self.id.raw()) {
+            Err("it is refused".into())
+        } else {
+            SdlPad::of(gamepads, self.id, self.kind)
+        };
+        match pad {
             Ok(pad) => self.open = Some(pad),
             Err(e) => {
                 if !std::mem::replace(&mut self.told, true) {
@@ -583,9 +624,33 @@ impl Known {
         }
     }
 
+    /// It is there for the game, open or only closed for the time without focus.
+    fn is_had(&self) -> bool {
+        self.open.is_some() || self.asleep
+    }
+
+    /// Takes what it said, which is not for the game. What is down now is no new press later.
+    fn pass_over(&mut self, heard: &[Heard]) {
+        if let Some(open) = &mut self.open {
+            open.hear(heard);
+            open.reports.clear();
+            let state = open.state();
+            self.used.step(&state);
+        }
+    }
+
+    /// Whether it was opened so short a time ago that what is held on it may not be known. True at
+    /// least once, however long the frame took.
+    fn is_waking(&mut self) -> bool {
+        let woke = self.woke;
+        self.woke = woke.filter(|w| w.elapsed() < FIRST_REPORT);
+        woke.is_some()
+    }
+
     /// Steam's number was found on it: it is a copy, whatever its ids say.
     fn is_copy(&mut self) {
         self.kind = Kind::SteamVirtual;
+        self.asleep = false;
         if let Some(open) = &mut self.open {
             open.kind = self.kind;
             open.touchpads = 0;
@@ -609,6 +674,12 @@ impl Pads {
             // A plain hint loses to the environment, which is where Steam sets its own.
             sdl3::hint::set_with_priority(name, "1", &sdl3::hint::Hint::Override);
         }
+        // Only for this program's SDL: the environment stays as it is.
+        for name in HIDDEN {
+            if std::env::var_os(name).is_some() {
+                sdl3::hint::set_with_priority(name, "", &sdl3::hint::Hint::Override);
+            }
+        }
         let since = Instant::now();
         let sdl = sdl3::init().map_err(|e| e.to_string())?;
         let gamepads = sdl.gamepad().map_err(|e| e.to_string())?;
@@ -625,6 +696,10 @@ impl Pads {
             read: Vec::new(),
             seen: Vec::new(),
             steam_handle,
+            refuses: |_| false,
+            resting: false,
+            trouble: None,
+            advised: false,
             lizard: Default::default(),
             since,
             tried: since,
@@ -637,7 +712,7 @@ impl Pads {
     /// with its first report.
     pub fn any(&mut self, pin: PadPin) -> bool {
         self.look(pin);
-        self.pads.iter().any(|p| p.open.is_some())
+        self.pads.iter().any(Known::is_had)
     }
 
     /// The pad that drives the game.
@@ -681,6 +756,8 @@ impl Pads {
                 used: Use::default(),
                 failed: false,
                 told: false,
+                asleep: false,
+                woke: None,
             });
         }
         if self.tried.elapsed() >= RETRY {
@@ -692,22 +769,23 @@ impl Pads {
                 continue;
             }
             if pin.allows(p.kind) {
-                p.open(&self.gamepads);
+                p.open(&self.gamepads, self.refuses);
             } else {
                 p.open = None;
+                p.asleep = false;
             }
         }
         self.find_copies();
         // Steam's virtual pad doubles a real one: it is open only when there is none. A pad that the
         // pin excludes, or that does not open, is none.
-        let real = |p: &Known| p.kind != Kind::SteamVirtual && p.open.is_some();
+        let real = |p: &Known| p.kind != Kind::SteamVirtual && p.is_had();
         let real = self.pads.iter().any(real);
         for p in &mut self.pads {
             if p.kind != Kind::SteamVirtual {
                 continue;
             }
             if !real && pin.allows_copy(p.ids) {
-                p.open(&self.gamepads);
+                p.open(&self.gamepads, self.refuses);
             } else {
                 p.open = None;
             }
@@ -734,10 +812,66 @@ impl Pads {
         found
     }
 
+    /// The game's window has no focus: the pads are the desktop's. Call it once a frame instead of
+    /// [`Pads::poll`]. The Steam Controllers are closed. SDL then switches their mouse and keys off
+    /// no more, and Steam or the pad itself does with them what it did before. The other pads have
+    /// no such modes and stay open, but what is done with them is nothing to the game.
+    pub fn rest(&mut self) {
+        self.resting = true;
+        let heard = take_events();
+        for p in &mut self.pads {
+            if p.kind.is_steam_controller() && p.open.is_some() {
+                p.open = None;
+                p.asleep = true;
+            }
+            p.pass_over(&heard);
+        }
+        self.hold(&[]);
+    }
+
+    /// Holds the desktop devices of these Steam Controllers, and of no other. Returns whether it
+    /// looked for them now.
+    fn hold(&mut self, steam: &[u32]) -> bool {
+        let held = self.lizard.held();
+        let looked = self.lizard.keep(self.since.elapsed().as_secs_f64(), steam);
+        if self.lizard.held() != held {
+            eprintln!(
+                "[pad] lizard mode held off: {} input device(s) of the pads grabbed",
+                self.lizard.held()
+            );
+        }
+        looked
+    }
+
+    /// What to tell the player about a pad that the game does not get. It comes once.
+    pub fn take_advice(&mut self) -> Option<&'static str> {
+        let copy = |p: &&Known| p.kind == Kind::SteamVirtual;
+        let excluded = |p: &Known| !copy(&p) && !self.pin.allows(p.kind);
+        let drives = |p: &Known| copy(&p) && Some(p.id.raw()) == self.now;
+        // Steam's copy drives the game although the player excluded no pad, or one does not open.
+        let trouble = self.pads.iter().any(|p| p.failed && !copy(&p))
+            || (self.pads.iter().any(drives) && !self.pads.iter().any(excluded));
+        if !trouble {
+            self.trouble = None;
+            return None;
+        }
+        let since = *self.trouble.get_or_insert_with(Instant::now);
+        if self.advised || since.elapsed() < ADVISE_AFTER {
+            return None;
+        }
+        self.advised = true;
+        Some(crate::detect::TAKEOVER_ADVICE)
+    }
+
     /// Reads all pads and says what the one that drives the game does.
     pub fn poll(&mut self, pin: PadPin) -> Polled {
         let before = self.now;
-        let heard = take_events();
+        let mut heard = take_events();
+        if std::mem::take(&mut self.resting) {
+            // What was done up to now was done without focus.
+            self.pads.iter_mut().for_each(|p| p.pass_over(&heard));
+            heard.clear();
+        }
         let gone = |p: &Known| p.open.as_ref().is_some_and(|o| !o.pad.connected());
         let retry = self.pads.iter().any(|p| p.failed) && self.tried.elapsed() >= RETRY;
         let changed = devices_changed();
@@ -747,20 +881,26 @@ impl Pads {
         let steam: Vec<u32> = self
             .pads
             .iter()
-            .filter(|p| p.open.is_some() && p.kind.is_steam_controller())
+            .filter(|p| p.is_had() && p.kind.is_steam_controller())
             .map(|p| p.id.raw())
             .collect();
-        let held = self.lizard.held();
-        self.lizard.keep(self.since.elapsed().as_secs_f64(), &steam);
-        if self.lizard.held() != held {
-            eprintln!(
-                "[pad] lizard mode held off: {} input device(s) of the pads grabbed",
-                self.lizard.held()
-            );
+        if self.hold(&steam) {
+            for p in self.pads.iter_mut().filter(|p| p.asleep) {
+                p.asleep = false;
+                p.woke = Some(Instant::now());
+                p.open(&self.gamepads, self.refuses);
+            }
         }
 
+        // The pad in use is not back yet.
+        let mut waits = false;
         let mut read = std::mem::take(&mut self.read);
         for p in &mut self.pads {
+            if p.asleep || (p.open.is_some() && p.is_waking()) {
+                p.pass_over(&heard);
+                waits |= Some(p.id.raw()) == self.now;
+                continue;
+            }
             if let Some(open) = &mut p.open {
                 open.hear(&heard);
                 let state = open.state();
@@ -772,6 +912,11 @@ impl Pads {
                     state,
                 });
             }
+        }
+        if waits {
+            read.clear();
+            self.read = read;
+            return Polled::None;
         }
         if let Some(now) = self.now {
             if let Some(r) = read.iter().find(|r| r.id == now) {

@@ -1,19 +1,38 @@
 //! The game's SDL reader against virtual pads: one pad drives the game at a time. Needs the `sdl`
 //! feature and libSDL3 at run time. It has no test harness, so it is the only thread and may set
-//! the environment. A wired Steam Controller that is plugged in is opened as well: do not touch it.
+//! the environment. It tests nothing, and says so, while a wired Steam Controller is plugged in.
 
 #[cfg(not(feature = "sdl"))]
 fn main() {}
 
 #[cfg(feature = "sdl")]
 fn main() {
+    // Set for a second run of this program, which finds a Steam Controller.
+    const PLUGGED: &str = "RS3_TEST_PLUGGED";
+    let plugged = std::env::var_os(PLUGGED).is_some();
+    if !plugged {
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(PLUGGED, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stdout);
+        assert!(again.status.success(), "{:?} {said}", again.status);
+        assert!(said.contains("skipped: "), "{said}");
+        assert!(!said.contains("... ok"), "{said}");
+    }
     // SAFETY: this is the only thread.
     unsafe { std::env::set_var(rs3_pad::sdl::ALLOW_STEAM_COPY, "1") };
     rs3_pad::virtual_pad::hide_real_pads();
     let mut pads = rs3_pad::sdl::Pads::start().expect("SDL");
+    if plugged {
+        rs3_pad::virtual_pad::VirtualPad::plug(rs3_pad::virtual_pad::STEAM);
+    }
     if pads.any(rs3_pad::choose::PadPin::Auto) {
-        eprintln!("a Steam Controller is plugged in: NOTHING WAS TESTED");
-        std::process::exit(2);
+        println!("skipped: a pad is plugged in that these tests cannot tell from their own ones,");
+        println!(
+            "such as a wired Steam Controller. NOTHING WAS TESTED: unplug it and run them again."
+        );
+        return;
     }
     // As with the usual harness, an argument picks the tests by name.
     let wanted = std::env::args().skip(1).find(|a| !a.starts_with('-'));
@@ -25,7 +44,8 @@ fn main() {
             passed += 1;
         }
     }
-    println!("test result: ok. {passed} passed");
+    tests::an_error_gives_the_pad_back(pads);
+    println!("test result: ok. {passed} passed, and the end by an error");
 }
 
 #[cfg(feature = "sdl")]
@@ -38,11 +58,11 @@ mod tests {
     use rs3_pad::layout::Btn;
     use rs3_pad::mapper::{Mapper, MapperCfg, Move};
     use rs3_pad::sdl::{Pads, Polled};
-    use rs3_pad::virtual_pad::{COPY, SONY, STEAM, VirtualPad, XBOX, XBOX_2};
+    use rs3_pad::virtual_pad::{COPY, SONY, STEAM, VirtualPad, XBOX, XBOX_2, gyro_is_on};
     use rs3_pad::{Out, PadState};
 
     type Test = fn(&mut Pads);
-    pub const ALL: [(&str, Test); 10] = [
+    pub const ALL: [(&str, Test); 13] = [
         ("one_pad_at_a_time", one_pad_at_a_time),
         ("the_pin_and_steams_copy", the_pin_and_steams_copy),
         (
@@ -74,6 +94,18 @@ mod tests {
             the_press_that_takes_over_works_once,
         ),
         ("moves_come_with_their_times", moves_come_with_their_times),
+        (
+            "without_focus_a_steam_controller_is_the_desktops",
+            without_focus_a_steam_controller_is_the_desktops,
+        ),
+        (
+            "what_was_pressed_without_focus_is_nothing",
+            what_was_pressed_without_focus_is_nothing,
+        ),
+        (
+            "a_pad_that_cannot_be_had_gives_one_advice",
+            a_pad_that_cannot_be_had_gives_one_advice,
+        ),
     ];
 
     const AUTO: PadPin = PadPin::Auto;
@@ -108,6 +140,136 @@ mod tests {
         pads.poll(AUTO);
         assert!(matches!(pads.poll(AUTO), Polled::None));
         assert!(!pads.any(AUTO));
+    }
+
+    /// Polls until the pad says something again.
+    fn wake(pads: &mut Pads) -> PadState {
+        for _ in 0..100 {
+            if let Polled::State(s) = pads.poll(AUTO) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no pad after a second");
+    }
+
+    fn without_focus_a_steam_controller_is_the_desktops(pads: &mut Pads) {
+        let xbox = VirtualPad::plug(XBOX);
+        let copy = VirtualPad::plug(COPY);
+        let steam = VirtualPad::with_gyro(STEAM);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        assert!(steam.is_open() && gyro_is_on());
+        for _ in 0..3 {
+            pads.rest();
+            assert!(!steam.is_open(), "SDL holds no mode of a closed pad");
+            assert!(!gyro_is_on());
+            assert!(!copy.is_open(), "it does not come in its place");
+            assert_eq!(pads.lizard.held(), 0);
+        }
+        let looks = pads.lizard.looks;
+        assert!(pads.any(AUTO), "it is still there");
+        assert!(!steam.is_open(), "and still the desktop's");
+        // Back. It stays the pad that drives the game.
+        wake(pads);
+        assert!(
+            pads.lizard.looks > looks,
+            "its desktop devices are taken again"
+        );
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        assert!(steam.is_open() && gyro_is_on() && !copy.is_open());
+        steam.press(0, true);
+        assert_eq!(state(pads.poll(AUTO)).edges.len(), 1, "it works");
+        steam.press(0, false);
+        // Held while it is opened again, and the next frame is a late one.
+        pads.rest();
+        assert!(matches!(pads.poll(AUTO), Polled::None));
+        assert!(steam.is_open());
+        steam.press(0, true);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(matches!(pads.poll(AUTO), Polled::None));
+        let s = state(pads.poll(AUTO));
+        assert_eq!((s.edges.len(), s.buttons), (0, Btn::South.bit()));
+        // Unplugged meanwhile.
+        pads.rest();
+        steam.unplug();
+        pads.rest();
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Gamepad));
+        clear(pads, &[xbox, copy]);
+    }
+
+    fn what_was_pressed_without_focus_is_nothing(pads: &mut Pads) {
+        let first = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        let second = VirtualPad::plug(SONY);
+        state(pads.poll(AUTO));
+        pads.rest();
+        first.press(0, true);
+        first.press(0, false);
+        pads.rest();
+        first.press(1, true);
+        second.press(0, true);
+        second.axis(5, 1.0);
+        // These two come after the last frame without focus.
+        let s = state(pads.poll(AUTO));
+        assert_eq!((s.edges.len(), s.moves.len()), (0, 0));
+        assert_eq!(s.buttons, Btn::East.bit(), "still down, for the mapper");
+        assert_eq!(kind(pads), Some(Kind::Gamepad));
+        assert!(pads.current().is_some_and(|p| p.name == "virtual pad"));
+        first.press(1, false);
+        assert_eq!(state(pads.poll(AUTO)).edges.len(), 1);
+        // A new press takes over as ever.
+        second.press(0, false);
+        second.press(0, true);
+        changed(pads.poll(AUTO));
+        clear(pads, &[first, second]);
+    }
+
+    /// The pads that do not let themselves be opened.
+    static REFUSES: AtomicU32 = AtomicU32::new(0);
+
+    fn a_pad_that_cannot_be_had_gives_one_advice(pads: &mut Pads) {
+        let was = pads.refuses;
+        pads.refuses = |id| id == REFUSES.load(Ordering::Relaxed);
+        // Longer than it takes to try again.
+        let after = |pads: &mut Pads| {
+            let mut heard = Vec::new();
+            for _ in 0..50 {
+                pads.poll(AUTO);
+                heard.extend(pads.take_advice());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            heard
+        };
+        let xbox = VirtualPad::plug(XBOX);
+        assert_eq!(after(pads), Vec::<&str>::new());
+        let steam = VirtualPad::plug(STEAM);
+        REFUSES.store(steam.id(), Ordering::Relaxed);
+        let advice = after(pads);
+        assert_eq!(advice.len(), 1, "{advice:?}");
+        assert!(advice[0].contains("Disable Steam Input"), "{advice:?}");
+        assert!(!advice[0].contains('\n'));
+        // Only Steam's copy is left, and the same again: it was said.
+        steam.unplug();
+        xbox.unplug();
+        let copy = VirtualPad::plug(COPY);
+        assert_eq!(after(pads), Vec::<&str>::new());
+        pads.refuses = was;
+        clear(pads, &[copy]);
+    }
+
+    /// The end of the program by an error: the pad is given back all the same.
+    pub fn an_error_gives_the_pad_back(mut pads: Pads) {
+        let steam = VirtualPad::with_gyro(STEAM);
+        changed(pads.poll(AUTO));
+        assert!(steam.is_open() && gyro_is_on());
+        let end = std::panic::AssertUnwindSafe(move || {
+            let _pads = pads;
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(std::panic::catch_unwind(end).is_err());
+        assert!(!gyro_is_on());
     }
 
     fn one_pad_at_a_time(pads: &mut Pads) {

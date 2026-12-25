@@ -175,7 +175,7 @@ impl Mapping {
             mapper.take_over(by);
             mapper
         });
-        let outs = last.as_mut().map(rs3_pad::Mapper::release_all);
+        let outs = last.as_mut().map(rs3_pad::Mapper::let_go);
         outs.unwrap_or_default()
             .into_iter()
             .map(out_to_host)
@@ -243,6 +243,14 @@ impl ScriptedDriver {
     }
 }
 
+/// One frame of the pad, for the game's window.
+pub(crate) fn feed(pad: &mut PadDriver, m: &mut x86_jit::Machine, dt: f32) {
+    let focused = win_api::window::take_focus(m);
+    for e in pad.frame(dt, focused) {
+        win_api::window::push_event(m, e);
+    }
+}
+
 /// The running SDL with the pads. It is started before the game boots, as the profile is seeded for
 /// a pad then, and lasts as long as the game.
 #[cfg(feature = "steam-controller")]
@@ -257,16 +265,21 @@ impl Reader {
         if mode == PadMode::Off {
             return Self { pads: None, pin };
         }
-        #[cfg(target_os = "linux")]
-        if pin != PadPin::Gamepad
+        let mut advised = false;
+        if cfg!(target_os = "linux")
+            && pin != PadPin::Gamepad
             && let Some(advice) = rs3_pad::detect::advice(&rs3_pad::detect::detect())
         {
             eprintln!("{advice}");
+            advised = true;
         }
         let pads = rs3_pad::sdl::Pads::start();
-        let pads = pads
+        let mut pads = pads
             .map_err(|e| eprintln!("[pad] no pads, SDL does not start: {e}"))
             .ok();
+        if let Some(pads) = &mut pads {
+            pads.advised = advised;
+        }
         let mut reader = Self { pads, pin };
         if mode == PadMode::On && reader.pads.is_some() && !reader.any() {
             eprintln!("[pad] none found yet; one that is switched on later is used");
@@ -320,6 +333,8 @@ pub(crate) struct PadDriver {
     pawn_seen: u32,
     /// Haptic pulses SDL refused in a row; after a few the pad is left alone.
     haptic_fails: u8,
+    /// The window had the focus in the last frame.
+    focused: bool,
     /// Report timing and look counts for the telemetry, and the gaps not yet logged.
     meter: rs3_pad::telemetry::ReportMeter,
 }
@@ -347,6 +362,7 @@ impl PadDriver {
             },
             pawn_seen: crate::aim::pawn_changes(),
             haptic_fails: 0,
+            focused: true,
             meter: Default::default(),
         }
     }
@@ -450,13 +466,24 @@ impl PadDriver {
     }
 
 
-    /// Host events for this frame.
-    pub fn frame(&mut self, dt: f32) -> Vec<HostEvent> {
+    /// Host events for this frame. Without `focused` everything that is held is let go, the pads
+    /// are the desktop's, and nothing that is done with them is for the game.
+    pub fn frame(&mut self, dt: f32, focused: bool) -> Vec<HostEvent> {
         use rs3_pad::choose::Polled;
         let pin = self.reader.pin;
         let Some(pads) = &mut self.reader.pads else {
             return Vec::new();
         };
+        let had_focus = std::mem::replace(&mut self.focused, focused);
+        if !focused {
+            pads.rest();
+            // The time without focus is no gap in the reports.
+            self.meter = Default::default();
+            return if had_focus { self.let_go() } else { Vec::new() };
+        }
+        if let Some(advice) = pads.take_advice() {
+            eprintln!("[pad] {advice}");
+        }
         let mut released = Vec::new();
         let mut state = match pads.poll(pin) {
             Polled::None => return Vec::new(),
@@ -544,7 +571,8 @@ impl PadDriver {
     }
 
     /// The window lost the focus: nothing stays held.
-    pub fn let_go(&mut self) -> Vec<HostEvent> {
+    fn let_go(&mut self) -> Vec<HostEvent> {
+        set_aim_lock(false);
         let mapper = self.map.mapper.as_mut();
         let outs = mapper.map(rs3_pad::Mapper::let_go).unwrap_or_default();
         outs.into_iter().map(out_to_host).collect()
@@ -607,15 +635,11 @@ impl PadDriver {
         Vec::new()
     }
 
-    pub fn frame(&mut self, _dt: f32) -> Vec<HostEvent> {
+    pub fn frame(&mut self, _dt: f32, _focused: bool) -> Vec<HostEvent> {
         Vec::new()
     }
 
     pub fn test_run(&mut self, _on: bool, _note: bool) -> Vec<rs3_pad::mapper::TestPad> {
-        Vec::new()
-    }
-
-    pub fn let_go(&mut self) -> Vec<HostEvent> {
         Vec::new()
     }
 
@@ -819,11 +843,20 @@ mod tests {
             1,
         );
         type Test = (&'static str, fn(&mut PadDriver));
-        let tests: [Test; 4] = [
+        let tests: [Test; 7] = [
             ("unplugged in a chord", unplugged_in_a_chord),
             ("a trigger that takes over", a_trigger_that_takes_over),
             ("a chord that takes over", a_chord_that_takes_over),
             ("the old pad lets go first", the_old_pad_lets_go_first),
+            (
+                "focus lost in a chord",
+                focus_lost_in_a_chord_releases_every_key,
+            ),
+            ("focus lost in a menu", focus_lost_in_a_menu),
+            (
+                "a Steam Controller that comes back",
+                a_steam_controller_that_comes_back,
+            ),
         ];
         let mut failed = Vec::new();
         for (name, test) in tests {
@@ -856,7 +889,7 @@ mod tests {
             HostEvent::MouseButton { button, down } => Some((button, down)),
             _ => None,
         };
-        d.frame(0.016).iter().filter_map(of).collect()
+        d.frame(0.016, true).iter().filter_map(of).collect()
     }
 
     /// The first pad drives the game, and the second is there and idle.
@@ -891,7 +924,7 @@ mod tests {
         for next in [false, true] {
             let pad = VirtualPad::plug(XBOX);
             let other = next.then(|| Plugged(VirtualPad::plug(XBOX_2)));
-            assert!(d.frame(0.016).is_empty(), "the change");
+            assert!(d.frame(0.016, true).is_empty(), "the change");
             assert!(heard(d).is_empty());
             pad.press(number::B, true);
             assert!(heard(d).is_empty(), "B waits");
@@ -987,6 +1020,169 @@ mod tests {
         assert_eq!(heard(d), [(0, false)]);
     }
 
+    /// The game's window without the game. What reaches it is taken from its input log.
+    #[cfg(feature = "steam-controller")]
+    struct Window {
+        m: x86_jit::Machine,
+        _dir: tempfile::TempDir,
+    }
+
+    #[cfg(feature = "steam-controller")]
+    impl Window {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut m = x86_jit::Machine::new(guest_mem::GuestMemory::new().unwrap()).unwrap();
+            win_api::install(&mut m, win_api::ProcessConfig::new(dir.path(), dir.path()));
+            let backend = win_api::window::HeadlessBackend::new(640, 480);
+            win_api::install_window(&mut m, Box::new(backend));
+            win_api::window::set_input_log(&mut m, true);
+            Self { m, _dir: dir }
+        }
+
+        fn focus(&mut self, on: bool) {
+            win_api::window::push_event(&mut self.m, HostEvent::Focus(on));
+            win_api::window::pump_input(&mut self.m);
+        }
+
+        /// One turn of the frame loop: all that the pad gives to the window.
+        fn frame(&mut self, d: &mut PadDriver) -> Vec<HostEvent> {
+            win_api::window::take_input_log(&mut self.m);
+            feed(d, &mut self.m, 0.016);
+            win_api::window::pump_input(&mut self.m);
+            win_api::window::take_input_log(&mut self.m)
+        }
+    }
+
+    #[cfg(feature = "steam-controller")]
+    fn alone(d: &mut PadDriver, ids: rs3_pad::virtual_pad::Ids) -> Plugged {
+        while d.pad().is_some() {
+            heard(d);
+        }
+        let pad = Plugged(rs3_pad::virtual_pad::VirtualPad::plug(ids));
+        heard(d);
+        assert!(d.pad().is_some());
+        pad
+    }
+
+    #[cfg(feature = "steam-controller")]
+    fn focus_lost_in_a_chord_releases_every_key(d: &mut PadDriver) {
+        let ctrl = rs3_pad::Key::Ctrl.codes().0;
+        // The focus stays away for some frames, or it is back before the pad is asked again.
+        for quick in [false, true] {
+            let mut w = Window::new();
+            let pad = alone(d, rs3_pad::virtual_pad::XBOX);
+            pad.0.press(number::B, true);
+            w.frame(d);
+            pad.0.axis(number::RIGHT_X, 0.8);
+            w.frame(d);
+            pad.0.axis(number::RT, 1.0);
+            w.frame(d);
+            w.focus(false);
+            if quick {
+                w.focus(true);
+            }
+            let mut up = w.frame(d);
+            up.sort_by_key(|e| matches!(e, HostEvent::Key { .. }));
+            let [
+                HostEvent::MouseButton {
+                    button: 0,
+                    down: false,
+                },
+                HostEvent::Key {
+                    vk, down: false, ..
+                },
+            ] = up[..]
+            else {
+                panic!("{up:?}");
+            };
+            assert_eq!(vk, ctrl);
+            if !quick {
+                // What is done meanwhile is not for the game.
+                pad.0.press(number::B, false);
+                pad.0.press(0, true);
+                pad.0.axis(number::RIGHT_X, -1.0);
+                for _ in 0..5 {
+                    assert_eq!(w.frame(d), []);
+                }
+                pad.0.axis(number::RT, 0.0);
+                pad.0.axis(number::RT, 1.0);
+                w.focus(true);
+            }
+            pad.0.axis(number::RIGHT_X, 0.0);
+            for _ in 0..40 {
+                assert_eq!(w.frame(d), [], "{quick}");
+            }
+            // The pad is as good as before.
+            pad.0.axis(number::RT, 0.0);
+            assert_eq!(w.frame(d), []);
+            pad.0.axis(number::RT, 1.0);
+            let fire = HostEvent::MouseButton {
+                button: 0,
+                down: true,
+            };
+            assert_eq!(w.frame(d), [fire]);
+            pad.0.axis(number::RT, 0.0);
+            w.frame(d);
+        }
+    }
+
+    #[cfg(feature = "steam-controller")]
+    fn focus_lost_in_a_menu(d: &mut PadDriver) {
+        let mut w = Window::new();
+        let pad = alone(d, rs3_pad::virtual_pad::XBOX);
+        set_menu_up(Some(true));
+        w.frame(d);
+        pad.0.press(0, true);
+        let click = |down| HostEvent::MouseButton { button: 0, down };
+        assert_eq!(w.frame(d), [click(true)]);
+        w.focus(false);
+        assert_eq!(w.frame(d), [click(false)]);
+        pad.0.press(0, false);
+        pad.0.press(0, true);
+        assert_eq!(w.frame(d), []);
+        w.focus(true);
+        assert_eq!(w.frame(d), []);
+        pad.0.press(0, false);
+        assert_eq!(w.frame(d), []);
+        pad.0.press(0, true);
+        assert_eq!(w.frame(d), [click(true)]);
+        pad.0.press(0, false);
+        w.frame(d);
+        set_menu_up(None);
+    }
+
+    #[cfg(feature = "steam-controller")]
+    fn a_steam_controller_that_comes_back(d: &mut PadDriver) {
+        use rs3_pad::virtual_pad::STEAM;
+        while d.pad().is_some() {
+            heard(d);
+        }
+        let pin = std::mem::replace(&mut d.reader.pin, PadPin::Auto);
+        let mut w = Window::new();
+        let pad = alone(d, STEAM);
+        pad.0.axis(number::RT, 1.0);
+        let fire = |down| HostEvent::MouseButton { button: 0, down };
+        assert_eq!(w.frame(d), [fire(true)]);
+        w.focus(false);
+        assert_eq!(w.frame(d), [fire(false)]);
+        assert!(!pad.0.is_open());
+        assert_eq!(w.frame(d), []);
+        w.focus(true);
+        // RT is still down when the pad is open again.
+        for _ in 0..30 {
+            assert_eq!(w.frame(d), []);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(pad.0.is_open());
+        pad.0.axis(number::RT, 0.0);
+        w.frame(d);
+        pad.0.axis(number::RT, 1.0);
+        assert_eq!(w.frame(d), [fire(true)]);
+        drop(pad);
+        w.frame(d);
+        d.reader.pin = pin;
+    }
+
     #[test]
     fn a_driver_that_is_off_reads_nothing() {
         let mut reader = Reader::start(PadMode::Off, PadPin::Auto);
@@ -998,7 +1194,7 @@ mod tests {
             rs3_pad::mapper::RoseMode::Hold,
             1,
         );
-        assert!(d.frame(0.016).is_empty());
+        assert!(d.frame(0.016, true).is_empty());
         assert!(d.finish().is_empty());
     }
 }

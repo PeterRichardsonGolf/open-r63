@@ -1,5 +1,7 @@
 //! SDL's virtual joysticks, for tests: a pad that nobody has to hold. SDL has to run.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sdl3_sys::joystick as joy;
 
 /// Ids of a virtual pad: vendor and product.
@@ -21,12 +23,37 @@ pub fn hide_real_pads() {
     sdl3::hint::set("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", &ours.join(","));
 }
 
+/// Whether the gyro of a [`VirtualPad::with_gyro`] is switched on.
+static GYRO: AtomicBool = AtomicBool::new(false);
+
+pub fn gyro_is_on() -> bool {
+    GYRO.load(Ordering::Relaxed)
+}
+
+unsafe extern "C" fn switch_gyro(_: *mut std::ffi::c_void, on: bool) -> bool {
+    GYRO.store(on, Ordering::Relaxed);
+    true
+}
+
 /// A plugged-in pad. Dropping it does not unplug it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VirtualPad(joy::SDL_JoystickID);
 
 impl VirtualPad {
-    pub fn plug((vendor, product): Ids) -> Self {
+    pub fn plug(ids: Ids) -> Self {
+        Self::attach(ids, &[])
+    }
+
+    /// One with a gyro, see [`gyro_is_on`].
+    pub fn with_gyro(ids: Ids) -> Self {
+        let gyro = joy::SDL_VirtualJoystickSensorDesc {
+            r#type: sdl3_sys::sensor::SDL_SENSOR_GYRO,
+            rate: 250.0,
+        };
+        Self::attach(ids, &[gyro])
+    }
+
+    fn attach((vendor, product): Ids, sensors: &[joy::SDL_VirtualJoystickSensorDesc]) -> Self {
         let desc = joy::SDL_VirtualJoystickDesc {
             r#type: joy::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16,
             vendor_id: vendor,
@@ -34,6 +61,9 @@ impl VirtualPad {
             naxes: 6,
             nbuttons: 18,
             name: c"virtual pad".as_ptr(),
+            nsensors: sensors.len() as u16,
+            sensors: sensors.as_ptr(),
+            SetSensorsEnabled: Some(switch_gyro),
             ..Default::default()
         };
         // SAFETY: `desc` outlives the call; SDL copies it.

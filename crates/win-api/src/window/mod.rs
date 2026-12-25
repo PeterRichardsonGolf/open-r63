@@ -445,6 +445,8 @@ pub struct WindowSys {
     pub(crate) focus: u32,
     /// The host window has the focus (until told otherwise).
     host_focus: bool,
+    /// It was lost since [`take_focus`].
+    focus_lost: bool,
     /// The active (foreground) window, 0 before any is activated.
     pub(crate) active: u32,
     /// The game has confined the cursor (`ClipCursor`): the host pointer is grabbed.
@@ -513,6 +515,7 @@ impl WindowSys {
             quit: None,
             focus: 0,
             host_focus: true,
+            focus_lost: false,
             active: 0,
             grabbed: false,
             minimized: false,
@@ -776,6 +779,7 @@ impl WindowSys {
             }
             HostEvent::Focus(on) => {
                 self.host_focus = on;
+                self.focus_lost |= !on;
                 self.post(0x06, u32::from(on), 0); // WM_ACTIVATE
                 self.post(0x1C, u32::from(on), 0); // WM_ACTIVATEAPP
                 self.post(if on { 0x07 } else { 0x08 }, 0, 0); // WM_SETFOCUS / WM_KILLFOCUS
@@ -796,9 +800,11 @@ pub fn push_event(m: &mut Machine, e: HostEvent) {
     crate::state_mut(m).window.pending.push_back(e);
 }
 
-/// Whether the host window has the focus, as far as its events told. True headless.
-pub fn focused(m: &Machine) -> bool {
-    crate::state(m).window.host_focus
+/// Whether the host window has the focus, as far as its events told, and has not lost it since the
+/// last call: it may be lost and back between two frames. True headless.
+pub fn take_focus(m: &mut Machine) -> bool {
+    let window = &mut crate::state_mut(m).window;
+    !std::mem::take(&mut window.focus_lost) && window.host_focus
 }
 
 /// The host window's raw handles, once the game has created its window (None headless).
