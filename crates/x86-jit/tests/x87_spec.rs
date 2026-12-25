@@ -479,7 +479,7 @@ fn host_run(ops: &[Op], d: &[u8]) -> Vec<u8> {
         assert!(code.len() <= LEN);
         std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
         let mut buf = d.to_vec();
-        let f: extern "C" fn(*mut u8) = std::mem::transmute(p);
+        let f: extern "sysv64" fn(*mut u8) = std::mem::transmute(p);
         f(buf.as_mut_ptr());
         guest_mem::vm::release(p, LEN);
         buf

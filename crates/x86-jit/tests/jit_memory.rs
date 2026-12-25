@@ -3,10 +3,36 @@
 use guest_mem::{GuestMemory, Prot};
 use x86_jit::Machine;
 
+#[cfg(not(windows))]
 fn rss_bytes() -> u64 {
     let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
     let pages: u64 = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
     pages * 4096
+}
+
+/// The private memory of this process: on Windows the committed bytes are what a page for each
+/// block would cost, and they do not shrink when the system trims the working set.
+#[cfg(windows)]
+fn rss_bytes() -> u64 {
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        /// Peak and current working set, four pool counters, the page file use and its peak.
+        sizes: [usize; 8],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, size: u32) -> i32;
+    }
+    let size = size_of::<Counters>() as u32;
+    let mut c = Counters { size, ..Counters::default() };
+    // SAFETY: `c` is a `PROCESS_MEMORY_COUNTERS` of the size given, and the handle is our own.
+    assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) }, 0);
+    c.sizes[6] as u64
 }
 
 #[test]
