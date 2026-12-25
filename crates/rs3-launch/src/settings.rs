@@ -704,7 +704,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={} pad_device={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} pad_device={} mouse_aim_snap={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -742,10 +742,10 @@ impl Settings {
             self.pad.name(),
             self.gyro.name(),
             self.aim_assist,
+            self.pad_device.name(),
             self.mouse_aim_snap_name(),
             self.squad_orders,
-            self.exec.name(),
-            self.pad_device.name()
+            self.exec.name()
         )
     }
 }
