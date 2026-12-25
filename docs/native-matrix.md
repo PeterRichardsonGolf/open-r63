@@ -127,3 +127,22 @@ program built from 7fcc4f7. All twelve ended by themselves with exit code 0.
 - The pack's own libraries (`r6modernmenus`, `r6communitycoop`, `r6inteltask`, `r6arcadeaudio`, `r6hitmarker`, `mp2game`) were
   loaded and ran directly. No profile needed the translator, so there is no list of libraries that do.
 - Not tested: Zombies (no profile of its own on that PC), Merc 2 through its own menu, and mods that are not in the pack.
+
+## 2026-12-25: frame times on Windows, directly on the processor against the translator
+
+The same PC (Core i7-14700F, GeForce RTX 5060), one program for both, 1920x1080, no window and no sound; the picture was drawn.
+`tools/windows/ab-frames.ps1` ran five rounds a scene, changed the order every round, and gave each mode one run beforehand that does not
+count, so the translator knew the code already. `tools/perf/frame-ab.py` left out the frames before 900. Times are in milliseconds.
+
+| Scene | Native p50 / p95 / p99 | Translator p50 / p95 / p99 | p99, native minus translator (90%) | Frames over 33 ms, native / translator |
+|---|---|---|---|---|
+| Penthouse, original game | 1.15 / 1.55 / 2.57 | 17.38 / 39.00 / 52.30 | -49.6 (-49.8 to -49.2) | 1 / 889 of 10,510 |
+| Embassy as observer, overhaul profile | 2.40 / 2.85 / 3.25 | 19.41 / 40.73 / 55.02 | -51.8 (-54.8 to -49.3) | 1 / 1,022 of 10,510 |
+| Embassy, a fight nobody dies in, overhaul profile | 5.54 / 8.02 / 9.44 | 105.62 / 175.34 / 202.18 | -183.3 (-197.4 to -166.8) | 1 / 5,505 of 5,510 |
+| Embassy, a fight with deaths, overhaul profile | 5.61 / 8.06 / 9.76 | 54.09 / 109.18 / 137.49 | -126.4 (-133.0 to -120.1) | 0 / 5,165 of 5,510 |
+
+- The fights end at frame 2,000 and the other two scenes at 3,000. A first series of the fights was stopped by the script's time limit,
+  then 400 s, because one run of the translator took nearly that long. Its rounds are not in the table; both fights were measured again whole.
+- The fights call every terrorist to the team at once, which is more than an ordinary mission asks for.
+- Not measured: a window on a real desktop, sound, a mission of the pack's 2.6 version, a whole mission, another PC. Times from another
+  machine must not be compared with these.

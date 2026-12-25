@@ -3,7 +3,7 @@ Measures frame times on a Windows PC that other people use: the game's code run 
 against the translator (jit), with one program.
 
   ab-frames.ps1 -Program <rs3.exe> -Game <game folder> -Data <player folder of our own> -Out <folder>
-                [-Scenes penthouse,observe,fight,kill] [-Rounds 5] [-Seed 7] [-LimitSec 400]
+                [-Scenes penthouse,observe,fight,kill] [-Rounds 5] [-Seed 7] [-LimitSec 900]
 
 Each scene gets a folder in -Out with one RS3_FRAME_TRACE file per run, <round>-<arm>.jsonl, for
 tools/perf/frame-ab.py. Before the rounds each arm runs once without being counted, so that the
@@ -25,7 +25,7 @@ param(
     [string]$Scenes = 'penthouse,observe,fight,kill',
     [int]$Rounds = 5,
     [int]$Seed = 7,
-    [int]$LimitSec = 400
+    [int]$LimitSec = 900
 )
 $ErrorActionPreference = 'Stop'
 $check = Join-Path $PSScriptRoot 'run-native-tests.ps1'
@@ -45,14 +45,14 @@ function Get-Refusal([switch]$Running) {
 }
 
 # The steps of a scene. The mission is in play well before frame 600; frame-ab.py leaves out what
-# comes before its --from.
+# comes before its --from. The fights are shorter: the translator needs minutes for them.
 function Get-Steps([string]$Scene) {
-    $fight = '600 console GodAll', '660 console tSprayFire', '700 console CallTerro', '1500 console CallTerro', '2300 console CallTerro'
+    $fight = '600 console GodAll', '660 console tSprayFire', '700 console CallTerro', '1400 console CallTerro'
     switch ($Scene) {
         'penthouse' { return '100 map penthouse game hunt', '3000 quit' }
         'observe'   { return '100 map Embassy observer game hunt', '3000 quit' }
-        'fight'     { return @('100 map Embassy game hunt') + $fight + '630 console GodTerro' + '3000 quit' }
-        'kill'      { return @('100 map Embassy game hunt') + $fight + '3000 quit' }
+        'fight'     { return @('100 map Embassy game hunt') + $fight + '630 console GodTerro' + '2000 quit' }
+        'kill'      { return @('100 map Embassy game hunt') + $fight + '2000 quit' }
         default     { throw "no scene named $Scene" }
     }
 }
