@@ -22,6 +22,12 @@ pub fn render(lines: &[String], scale: u32) -> Image {
     Image { w, h, rgba }
 }
 
+/// A few sentences for the player, in lines that fit the host window.
+pub fn notice(text: &str, host: (u32, u32)) -> Image {
+    let lines = crate::testrun::card::wrap(text, 60);
+    render(&lines, scale_for(&lines, host))
+}
+
 /// Draws `text` in the 8x8 font scaled by `scale` with its top-left corner at pixel (`x`, `y`) of an
 /// RGBA image `w` pixels wide. Characters outside ASCII are drawn as `?`; pixels outside the image
 /// are left out.
@@ -113,4 +119,18 @@ pub fn lines(
             None => "F12 marks, F10 hides".into(),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At the picture's corner (16, 16) it ends inside the smallest window we open.
+    #[test]
+    fn the_notice_of_a_software_driver_fits_the_window() {
+        for host in [(640, 480), (1920, 1080)] {
+            let img = notice(&d3d8::software_notice(), host);
+            assert!(img.w + 32 <= host.0 && img.h + 32 <= host.1, "{}x{} in {host:?}", img.w, img.h);
+        }
+    }
 }

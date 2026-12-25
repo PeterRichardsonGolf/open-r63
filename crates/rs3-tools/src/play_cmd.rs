@@ -391,6 +391,8 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
     match out.exit {
         Ok(code) => Ok(ExitCode::from((code & 0xFF) as u8)),
+        // The player's own words: what the game was doing says nothing about the graphics card.
+        Err(e) if out.gpu_trouble.is_some() => Err(e.to_string()),
         Err(e) => {
             let recent: Vec<String> = out
                 .recent_blocks

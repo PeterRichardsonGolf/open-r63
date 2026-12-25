@@ -11,7 +11,8 @@ You need
 --------
 - Your own copy of Rainbow Six 3 Gold, version 1.60, installed. The Steam version is the one we
   support. No game files are included here.
-- 64-bit Windows 10 or 11 and an up-to-date graphics driver.
+- 64-bit Windows 10 or 11, and a graphics card with an up-to-date driver for Vulkan or
+  DirectX 12.
 
 Start
 -----

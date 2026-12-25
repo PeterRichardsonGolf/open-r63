@@ -6,6 +6,7 @@
 mod pipeline;
 mod shader;
 mod smaa;
+mod start;
 pub(crate) mod texture;
 mod uniforms;
 
@@ -15,6 +16,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 pub use shader::generate_wgsl;
+pub use start::{GpuInUse, GpuTrouble, gpu_in_use, software_notice, take_gpu_trouble};
 
 use crate::renderer::{DrawCall, Image, LateImage, Rect, Renderer, TexDesc};
 use crate::state::StateKey;
@@ -225,6 +227,8 @@ pub struct WgpuRenderer {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Whether `device` is gone; checked at each present.
+    lost: start::Lost,
     size: (u32, u32),
     /// The host window's size when it differs from the back buffer ([`Renderer::set_output_size`]).
     output: Option<(u32, u32)>,
@@ -427,15 +431,6 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     }
 }
 
-/// Telemetry: the adapter in use (name, backend, kind), once per renderer.
-fn log_adapter(adapter: &wgpu::Adapter) {
-    let info = adapter.get_info();
-    eprintln!(
-        "[d3d8] GPU adapter: {} ({:?}, {:?})",
-        info.name, info.backend, info.device_type
-    );
-}
-
 /// wgpu's default reaction to a validation error is a panic; a bad D3D state must cost one
 /// draw, not the game. Errors are logged instead (once per distinct message).
 fn log_gpu_errors(device: &wgpu::Device) {
@@ -491,7 +486,7 @@ pub fn make_surface(
             raw_window_handle: window,
         })
     }
-    .map_err(|e| format!("window surface: {e}"))
+    .map_err(|e| start::no_surface(&e))
 }
 
 impl WgpuRenderer {
@@ -500,42 +495,17 @@ impl WgpuRenderer {
         Self::new_offscreen_on(w, h, "")
     }
 
-    /// As [`Self::new_offscreen`] on the named backends (`"none"` forces failure; empty: all,
-    /// or `WGPU_BACKEND`).
+    /// As [`Self::new_offscreen`] on the named backends (`"none"` forces failure; empty: ours,
+    /// or `WGPU_BACKEND`). The error is the player's text, then the reason in brackets.
     pub fn new_offscreen_on(w: u32, h: u32, backends: &str) -> Result<Self, String> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        match backends {
-            "" => {}
-            "none" => desc.backends = wgpu::Backends::empty(),
-            list => desc.backends = wgpu::Backends::from_comma_list(list),
-        }
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no GPU adapter: {e}"))?;
-        log_adapter(&adapter);
-        let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)))
-        .map_err(|e| format!("GPU device: {e}"))?;
-        log_gpu_errors(&device);
-        Ok(Self::with_device(
-            instance,
-            adapter,
-            device,
-            queue,
-            w.max(1),
-            h.max(1),
-        ))
+        let instance = start::instance(backends);
+        let opened = start::open(&instance, None).map_err(|t| t.to_string())?;
+        Ok(Self::with_device(instance, opened, w.max(1), h.max(1)))
     }
 
     fn with_device(
         instance: wgpu::Instance,
-        adapter: wgpu::Adapter,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        start::Opened { adapter, device, queue, lost }: start::Opened,
         w: u32,
         h: u32,
     ) -> Self {
@@ -615,6 +585,7 @@ impl WgpuRenderer {
             adapter,
             device,
             queue,
+            lost,
             size: (w, h),
             output: None,
             color,
@@ -1381,22 +1352,11 @@ impl WgpuRenderer {
         // The device must come from an adapter that can present to this surface, so the
         // renderer starts over on that adapter. This happens at `CreateDevice`; resources of an
         // earlier device (the game re-creates its device once its window exists) go with it.
-        let adapter =
-            pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            }))
-            .map_err(|e| format!("no GPU adapter for the window: {e}"))?;
-        log_adapter(&adapter);
-        let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)))
-        .map_err(|e| format!("GPU device: {e}"))?;
-        log_gpu_errors(&device);
+        let opened = start::open(&self.instance, Some(&surface)).map_err(|t| t.to_string())?;
         let (w, h) = self.size;
         // A ramp the game set before its window existed stays.
         let gamma = self.gamma.take();
-        *self = Self::with_device(self.instance.clone(), adapter, device, queue, w, h);
+        *self = Self::with_device(self.instance.clone(), opened, w, h);
         self.grade_dirty = gamma.is_some();
         self.gamma = gamma;
         let mut config = surface
@@ -2061,6 +2021,7 @@ impl Renderer for WgpuRenderer {
         if !self.late.is_empty() {
             self.collect_late();
         }
+        self.lost.check(&self.device);
     }
 
     fn read_back(&mut self) -> Option<Image> {
