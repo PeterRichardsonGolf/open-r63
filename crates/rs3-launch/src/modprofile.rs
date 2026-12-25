@@ -193,7 +193,10 @@ impl ModProfile {
             if src.is_file() && !dst.exists() {
                 let io = |e: std::io::Error| format!("seeding {}: {e}", dst.display());
                 std::fs::create_dir_all(dst.parent().unwrap()).map_err(io)?;
-                std::fs::copy(&src, &dst).map_err(io)?;
+                // Whole or not at all: the next start takes a file that is there for the player's.
+                std::fs::read(&src)
+                    .and_then(|binds| crate::setup::copy::write_new_whole(&dst, &binds))
+                    .map_err(io)?;
             }
             own
         };
@@ -211,6 +214,34 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The first start of a mod profile gives it a copy of the player's key binds.
+    #[test]
+    fn a_profile_gets_all_of_the_key_binds_and_can_change_them() {
+        let d = tmp("binds");
+        let binds = d.join("overlay/Save/Profiles/user.ini");
+        fs::create_dir_all(binds.parent().unwrap()).unwrap();
+        fs::write(&binds, "R=Reload").unwrap();
+        let mut kept = fs::metadata(&binds).unwrap().permissions();
+        let usual = kept.clone();
+        kept.set_readonly(true);
+        fs::set_permissions(&binds, kept).unwrap();
+        let p = ModProfile { name: "zombies".into(), ..ModProfile::vanilla() };
+        let own = d.join("overlays/zombies/Save/Profiles/user.ini");
+        // What is written meets a full device.
+        #[cfg(target_os = "linux")]
+        {
+            let part = own.with_file_name(".user.ini.writing");
+            fs::create_dir_all(own.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("/dev/full", &part).unwrap();
+            assert!(p.resolve(&d).is_err());
+            assert!(!own.exists() && !part.exists());
+        }
+        p.resolve(&d).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "R=Reload");
+        assert!(!fs::metadata(&own).unwrap().permissions().readonly());
+        fs::set_permissions(&binds, usual).unwrap();
     }
 
     #[test]
