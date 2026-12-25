@@ -6,8 +6,8 @@
 
 - The sources digest is SHA-256 over every input file of the package's `mods-src/<mod>` folder,
   sorted by path relative to that folder (with `/`): the relative path, a NUL byte, the file bytes
-  and a NUL byte. The inputs are `Classes/*.uc` for both mods, plus `Textures/*.dds` and
-  `SmartTarget.int` for smart-target and `stubs/**/*.uc` for ect-fix. It covers our own source only.
+  and a NUL byte. The inputs are `Classes/*.uc` for both mods, plus `Textures/*.dds`,
+  `StaticMeshes/*.ase` and `SmartTarget.int` for smart-target and `stubs/**/*.uc` for ect-fix. It covers our own source only.
 - The package digest is SHA-256 over the committed `data/prebuilt/<package-file>` bytes (our own
   compiled package).
 
@@ -31,7 +31,7 @@ import sys
 PACKAGES = {"SmartTarget.u": "smart-target", "ECTFix.u": "ect-fix"}
 # Each mod's input files, as globs relative to its mods-src folder.
 INPUTS = {
-    "smart-target": ["Classes/*.uc", "Textures/*.dds", "SmartTarget.int"],
+    "smart-target": ["Classes/*.uc", "Textures/*.dds", "StaticMeshes/*.ase", "SmartTarget.int"],
     "ect-fix": ["Classes/*.uc", "stubs/**/*.uc"],
 }
 # Prebuilt files copied as-is from mods-src: data/prebuilt/<name> -> mods-src/<path>.

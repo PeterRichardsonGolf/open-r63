@@ -129,7 +129,8 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
 - **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
 - **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
-- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
+- **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. To move them, make the same change in that file: empty `F7=SmartTeamRose` and `F8=SmartGunRose`, and write the two names after the `=` of other keys, such as `SingleQuote` and `GreyStar`.
+- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
 - **Search order:** AI teams sweep the map for the last terrorists.

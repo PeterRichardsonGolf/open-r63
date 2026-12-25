@@ -104,6 +104,40 @@ static function vector ArcFreeStack(R6IORotatingDoor D, vector vFrom)
     return SpotAt(D, IntoRoom(D, vFrom), 64.0, -170.0);
 }
 
+// The door node on the team's side (n points into the room): where the stock orders walk a man to.
+static function R6Door NodeAt(R6IORotatingDoor D, vector n)
+{
+    if (D.m_DoorActorA == None)
+        return D.m_DoorActorB;
+    if (D.m_DoorActorB == None)
+        return D.m_DoorActorA;
+    if (Depth(D, n, D.m_DoorActorA.Location) < Depth(D, n, D.m_DoorActorB.Location))
+        return D.m_DoorActorA;
+    return D.m_DoorActorB;
+}
+
+// P stands in the way of a man who goes through door D: in the doorway's mouth (the 128 uu gap and a pawn's width
+// either side, from 110 uu out on the team's side to 48 uu in), or within 64 uu of the door node on that side.
+static function bool InDoorway(Pawn P, R6IORotatingDoor D, vector n)
+{
+    local float fDepth, fLat;
+    local R6Door Near;
+    local vector V;
+
+    if (P == None || D == None)
+        return false;
+    fDepth = Depth(D, n, P.Location);
+    fLat = Lateral(D, P.Location);
+    if (fLat >= -24.0 && fLat <= 152.0 && fDepth >= -110.0 && fDepth <= 48.0)
+        return true;
+    Near = NodeAt(D, n);
+    if (Near == None)
+        return false;
+    V = P.Location - Near.Location;
+    V.Z = 0.0;
+    return VSize(V) < 64.0;
+}
+
 static function vector LeafEdge(R6IORotatingDoor D)
 {
     return D.Location + 128.0 * Normal(Flat(-vector(YawOnly(D.Rotation.Yaw))));

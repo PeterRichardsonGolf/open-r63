@@ -35,6 +35,7 @@ Many tests read the game's own files, so they need your own install of *Rainbow 
 - `RS3_GAME_DIR` points the game tests at your install (default `./game`).
 - `RS3_DLC_DIR` points them at the Iron Wrath files (default `./dlc/iron-wrath`).
 - `RS3_SKIP_GAME_TESTS=1` skips every test that needs game files. CI runs this way.
+- `RS3_REQUIRE_GAME=1` makes a game test fail, and say what is missing, where it would be skipped. Tests that skip on their own, without `common::skipped`, do not know it yet.
 - `RS3_SKIP_GPU_TESTS=1` skips the tests that need a GPU.
 
 The simplest setup is a `game` link in the repository folder that points at your install. The game folder is only read, never written.

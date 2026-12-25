@@ -10,7 +10,7 @@
 //=============================================================================
 class SmartTargetCmds extends Object abstract;
 
-static function int NameCount() { return 166; }
+static function int NameCount() { return 167; }
 
 static function string NameAt(int i)
 {
@@ -182,6 +182,7 @@ static function string NameAt(int i)
         case 163: return "CmdTestKillBloodOn_EX";
         case 164: return "CmdDeviceRaised_EX";
         case 165: return "CmdDeviceFarUp_EX";
+        case 166: return "CmdBreachKillFront_EX";
     }
     return "";
 }
@@ -389,6 +390,7 @@ static function MoveOut(SmartTargetCA CA)
         CA.ShowHud("No target");
         return;
     }
+    CA.BreachCancel(CA.m_Player.m_TeamManager, "order");
     log("[SmartTarget] command: team move to" @ vFloor);
     CA.m_vOrderPoint = vFloor;
     CA.m_fOrderAt = CA.m_Player.Level.TimeSeconds;
@@ -452,6 +454,7 @@ static function Hold(SmartTargetCA CA)
         T = CA.m_Player.m_TeamManager;
         if (!T.m_bLeaderIsAPlayer)
             return;
+        CA.BreachCancel(T, "order");
         if (!T.m_bTeamIsSeparatedFromLeader)
         {
             T.InstructPlayerTeamToHoldPosition(false);
@@ -465,6 +468,7 @@ static function Hold(SmartTargetCA CA)
         log("[SmartTarget] team hold toggled, holding=" $ T.m_bTeamIsHoldingPosition);
         return;
     }
+    CA.GroupCheckDrop("hold");
     n = CA.m_Group.Length;
     for (i = 0; i < n; i++)
     {
@@ -485,7 +489,10 @@ static function Hold(SmartTargetCA CA)
             AI.GotoState('HoldPosition');
         }
         else
+        {
+            CA.EndTrapWait(AI.m_TeamManager, "follow");
             AI.GotoState('FollowLeader');
+        }
     }
     if (!bAnyFollowing)
         CA.ReformTeams();
@@ -706,6 +713,7 @@ static function SnipersPost(SmartTargetCA CA, int iMask, bool bSetUp)
     for (i = 0; i < n; i++)
     {
         AI = S[i];
+        CA.EndTrapWait(AI.m_TeamManager, "order");
         if (bSetUp)
         {
             AI.SniperChangeToPrimaryWeapon();

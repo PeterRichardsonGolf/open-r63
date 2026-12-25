@@ -1,0 +1,32 @@
+# Community Edition 2.6's sight panel on the gear page (GARAGE_PLAN: the first man has a pistol, the others the
+# Saiga 9 mm as a sidearm). The gear page opens the Load window by itself, which Escape closes. The sidearm's
+# sight button opens its panel: for the pistol, for the Saiga, where irons are picked, and for the pistol again.
+# The level goes with that panel open; in the next one the panel is opened for the Saiga.
+0 map Garage stay game hunt plan GARAGE_PLAN
+700 click 290 425
+760 key 0x1B down
+761 key 0x1B up
+900 click 411 175
+1000 shot pistol
+1050 click 120 350
+1100 click 90 206
+1150 click 411 175
+1200 shot saiga
+1230 click 411 274
+1300 click 90 196
+1350 click 411 175
+1400 shot pistol-again
+1450 leave
+2700 map Garage stay game hunt plan GARAGE_PLAN
+# The cursor is elsewhere after the way through the menus: into the corner first. It stops at 20 35 there, and the
+# script takes that for -100 -100, so every place below is 120 135 less.
+3380 move -100 -100
+3400 click 170 290
+3500 key 0x1B down
+3501 key 0x1B up
+3600 click 291 40
+3650 click 0 215
+3700 click -30 71
+3800 click 291 40
+3860 shot later
+3900 quit

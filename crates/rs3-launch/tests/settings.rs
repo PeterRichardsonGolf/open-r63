@@ -617,6 +617,26 @@ fn eax_is_offered_by_default() {
 }
 
 #[test]
+fn room_aware_echo_is_on_by_default() {
+    assert!(Settings::default().eax_rooms);
+    let (s, w) = parse("eax_rooms = off\n");
+    assert!(!s.eax_rooms && s.eax && w.is_empty());
+    let (s, w) = parse("eax_rooms = near\n");
+    assert!(s.eax_rooms, "a wrong value changes nothing");
+    assert!(w.len() == 1 && w[0].contains("eax_rooms"), "{w:?}");
+    let off = Settings::default()
+        .with_env(|k| (k == "RS3_EAX_ROOMS").then(|| "0".to_owned()))
+        .0;
+    assert!(
+        !off.eax_rooms && off.summary().contains(" eax_rooms=false"),
+        "{}",
+        off.summary()
+    );
+    assert_eq!(Settings::default().to_json()["eax_rooms"], true);
+    assert_eq!(off.to_json()["eax_rooms"], false);
+}
+
+#[test]
 fn display_and_render_size_parse() {
     use rs3_launch::settings::{DisplayMode, RenderSize};
     let d = Settings::default();
@@ -743,4 +763,25 @@ fn vsync_is_on_unless_the_file_or_the_variable_says_off() {
     for (var, on) in [("0", false), ("1", true), ("", false)] {
         assert_eq!(s.with_env(env(&[("RS3_VSYNC", var)])).0.vsync, on, "{var:?}");
     }
+}
+
+#[test]
+fn the_fps_counter_is_off_unless_asked_for() {
+    assert!(!Settings::default().fps_counter);
+    let (s, w) = parse("fps_counter = on\n");
+    assert!(s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = off\n");
+    assert!(!s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = small\n");
+    assert!(!s.fps_counter && w.len() == 1, "{w:?}");
+    let on = Settings::default()
+        .with_env(|k| (k == "RS3_FPS_COUNTER").then(|| "1".to_owned()))
+        .0;
+    assert!(on.fps_counter);
+    assert!(
+        on.summary().contains("fps_counter=true"),
+        "{}",
+        on.summary()
+    );
+    assert_eq!(on.to_json()["fps_counter"], true);
 }

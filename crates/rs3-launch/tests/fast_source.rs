@@ -89,7 +89,13 @@ fn every_order_route_makes_the_token_before_it_dispatches() {
     let ca = code(CA);
     let tap = body(&ca, "SmartCommandNow");
     assert!(tap.contains("bFast = m_Player.m_bPlayerRun != 0;"), "the tap does not read the Run input");
-    for (route, call) in [("tap\"", "DoorTap("), ("tap_order", "TeamActionRequest(Q)"), ("tap_move", "TeamActionRequest(Q)"), ("tap_fall_in", "RegroupOnMe()")] {
+    // A door tap: the first is the check's token (route tap), the second a breach order's, made once its runner started.
+    let door = body(&ca, "DoorTap");
+    assert!(tap.contains("DoorTap(Q, D, bFast)"));
+    assert!(door.find("FastBegin(m_Player.m_TeamManager, \"tap\", bFast)").unwrap() < door.find("StackAt(Q, D, true)").unwrap(), "{door}");
+    let second = body(&ca, "EaseClearOrder");
+    assert!(second.find("BreachOrder(").unwrap() < second.find("FastBegin(m_Player.m_TeamManager, \"breach\", bFast)").unwrap(), "{second}");
+    for (route, call) in [("tap_order", "TeamActionRequest(Q)"), ("tap_move", "TeamActionRequest(Q)"), ("tap_fall_in", "RegroupOnMe()")] {
         let at = tap.find(&format!("FastBegin(m_Player.m_TeamManager, \"{route}")).unwrap_or_else(|| panic!("no {route} token in SmartCommandNow"));
         assert!(at < tap[at..].find(call).map_or(usize::MAX, |i| i + at), "{route}");
     }

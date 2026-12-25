@@ -104,6 +104,12 @@ impl Renderer for Rec {
             img.map(|i| (i.w, i.h, i.rgba.clone()))
         ));
     }
+    fn set_counter(&mut self, img: Option<&Image>, x: u32, y: u32) {
+        self.push(format!(
+            "counter {:?} at {x},{y}",
+            img.map(|i| (i.w, i.h, i.rgba.clone()))
+        ));
+    }
     fn set_target(&mut self, target: Option<(u32, u32)>) {
         self.push(format!("target {target:?}"));
     }
@@ -183,6 +189,16 @@ fn calls_reach_the_inner_renderer_in_order_with_their_data() {
         rgba: vec![1, 2, 3, 4],
     }));
     r.set_overlay(None);
+    r.set_counter(
+        Some(&Image {
+            w: 1,
+            h: 1,
+            rgba: vec![5, 6, 7, 8],
+        }),
+        30,
+        4,
+    );
+    r.set_counter(None, 0, 0);
     r.destroy(7);
     r.set_output_size(640, 480);
     r.present(false);
@@ -202,6 +218,8 @@ fn calls_reach_the_inner_renderer_in_order_with_their_data() {
         "target None",
         "overlay Some((1, 1, [1, 2, 3, 4]))",
         "overlay None",
+        "counter Some((1, 1, [5, 6, 7, 8])) at 30,4",
+        "counter None at 0,0",
         "destroy 7",
         "output 640x480",
         "present false",

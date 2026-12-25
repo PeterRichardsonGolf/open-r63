@@ -13,7 +13,7 @@ const DS_OK: u32 = 0;
 const DSERR_INVALIDPARAM: u32 = 0x8007_0057;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DSBCAPS_PRIMARYBUFFER: u32 = 0x1;
-const DSBCAPS_CTRL3D: u32 = 0x10;
+pub(crate) const DSBCAPS_CTRL3D: u32 = 0x10;
 const DSBLOCK_FROMWRITECURSOR: u32 = 0x1;
 const DSBLOCK_ENTIREBUFFER: u32 = 0x2;
 const DSBPLAY_LOOPING: u32 = 0x1;
@@ -59,7 +59,9 @@ fn buf(m: &mut Machine, this: u32) -> Result<(u32, Buf), ExecError> {
 fn update(m: &mut Machine, this: u32, f: impl FnOnce(&mut Buf)) -> Result<(), ExecError> {
     let id = id_of(m, this)?;
     if let Some(b) = st(m).buffers.get_mut(&id) {
+        let old = (b.pos3d, b.min_dist, b.max_dist);
         f(b);
+        b.clean(old);
     }
     crate::sync_voice(st(m), id);
     Ok(())
@@ -155,6 +157,8 @@ fn create_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
         shared: false,
         pushed: None,
         eax_room: 0,
+        room: None,
+        room_at: None,
     };
     let s = st(m);
     let id = s.next_id;
@@ -184,6 +188,7 @@ fn duplicate_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
     b.looping = false;
     // The engine copies the parent's parameters; push this one's whatever they are.
     b.pushed = None;
+    b.room_at = None;
     let s = st(m);
     let id = s.next_id;
     s.next_id += 1;
@@ -460,8 +465,10 @@ fn unlock(m: &mut Machine) -> Result<HostRet, ExecError> {
 fn play(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (this, flags) = (m.arg(0)?, m.arg(3)?);
     crate::pump_now(m);
-    update(m, this, |b| b.looping = flags & DSBPLAY_LOOPING != 0)?;
     let id = id_of(m, this)?;
+    // Before the parameters go to the engine, so the sound starts with its own room's echo.
+    crate::rooms::starting(m, id);
+    update(m, this, |b| b.looping = flags & DSBPLAY_LOOPING != 0)?;
     if trace_on() {
         eprintln!(
             "[dsound] Play id={id} looping={} at mixed_frames={}",
@@ -759,12 +766,11 @@ fn ks_set(m: &mut Machine) -> Result<HostRet, ExecError> {
         }
         let l = crate::eax::Listener3::from_words(&words);
         let s = st(m);
-        let first = s.eax_listener.is_none();
         s.eax_listener = Some((l, words));
         s.engine.set_reverb(Some(l));
-        if first {
-            crate::sync_all(s);
-        }
+        // Every send follows the block (it appears, and the 3D sends' decay follows DecayTime
+        // and RoomRolloffFactor); only the buffers whose parameters changed are pushed.
+        crate::sync_all(s);
     } else if data != 0 && set3 == crate::eax::BUFFER3 && prop == crate::eax::BUFFER_ROOM && len >= 4 {
         let room = m.mem().read_u32(data)? as i32;
         let buffer = id_of(m, this)?;

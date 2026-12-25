@@ -133,6 +133,25 @@ impl FrameLog {
         }
     }
 
+    /// The mean time from frame to frame over the newest frames that together took at least
+    /// `over`. `None` while there are not enough of them, or when one of them took longer than
+    /// `stall`: a load or a stop, not a frame rate.
+    pub fn mean_over(&self, over: Duration, stall: Duration) -> Option<Duration> {
+        let last = self.frames.back()?.at;
+        let mut end = last;
+        for (n, f) in self.frames.iter().rev().enumerate().skip(1) {
+            if end.saturating_sub(f.at) > stall {
+                return None;
+            }
+            end = f.at;
+            let span = last.saturating_sub(f.at);
+            if span >= over {
+                return Some(span / n as u32);
+            }
+        }
+        None
+    }
+
     /// Every kept frame as CSV (times in ms, `t_s` the end time in seconds).
     pub fn to_csv(&self) -> String {
         let mut out =
@@ -167,4 +186,86 @@ pub fn thread_cpu() -> Duration {
         }
     }
     Duration::ZERO
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HALF: Duration = Duration::from_millis(500);
+    const STALL: Duration = Duration::from_secs(1);
+
+    /// A log of frames that end `gaps` (microseconds) after one another.
+    fn log(gaps: impl IntoIterator<Item = u64>) -> FrameLog {
+        let mut l = FrameLog::new(Duration::from_secs(10));
+        let mut at = Duration::ZERO;
+        for g in gaps {
+            at += Duration::from_micros(g);
+            // What the frame itself took is less than the time to the next one.
+            l.push(at, Duration::from_micros(g / 2), Phases::default());
+        }
+        l
+    }
+
+    #[test]
+    fn the_mean_is_over_the_newest_frames_only() {
+        // Slow frames, then exactly half a second at 125 a second.
+        let l = log(std::iter::repeat_n(50_000, 20).chain(std::iter::repeat_n(8_000, 63)));
+        assert_eq!(l.mean_over(HALF, STALL), Some(Duration::from_millis(8)));
+        // Uneven frames: 30 x 10 ms and 10 x 20 ms are 40 frames in 500 ms.
+        let l = log(std::iter::once(1)
+            .chain(std::iter::repeat_n(10_000, 30))
+            .chain(std::iter::repeat_n(20_000, 10)));
+        assert_eq!(
+            l.mean_over(HALF, STALL),
+            Some(Duration::from_micros(12_500))
+        );
+        // Above 1000 frames a second.
+        assert_eq!(
+            log(std::iter::repeat_n(400, 3000)).mean_over(HALF, STALL),
+            Some(Duration::from_micros(400))
+        );
+    }
+
+    #[test]
+    fn there_is_no_mean_before_half_a_second_has_passed() {
+        assert_eq!(log([]).mean_over(HALF, STALL), None);
+        assert_eq!(log([8_000]).mean_over(HALF, STALL), None);
+        assert_eq!(
+            log(std::iter::repeat_n(8_000, 63)).mean_over(HALF, STALL),
+            None,
+            "62 steps are 496 ms"
+        );
+        assert!(
+            log(std::iter::repeat_n(8_000, 64))
+                .mean_over(HALF, STALL)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_loading_screen_is_not_a_frame_rate() {
+        let play = || std::iter::repeat_n(8_000, 100);
+        let stalled = |after: usize| {
+            log(play()
+                .chain([5_000_000])
+                .chain(std::iter::repeat_n(10_000, after)))
+        };
+        assert_eq!(stalled(0).mean_over(HALF, STALL), None);
+        assert_eq!(
+            stalled(49).mean_over(HALF, STALL),
+            None,
+            "the 5 s would be in it"
+        );
+        assert_eq!(
+            stalled(50).mean_over(HALF, STALL),
+            Some(Duration::from_millis(10)),
+            "only frames after it"
+        );
+        // Slow, but still frames.
+        assert_eq!(
+            log([700_000; 4]).mean_over(HALF, STALL),
+            Some(Duration::from_millis(700))
+        );
+    }
 }

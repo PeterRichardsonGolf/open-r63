@@ -18,7 +18,7 @@ static function bool OpensRoom(string S)
 {
     return Left(S, 8) == "Open and" || Left(S, 12) == "Open & Clear" || Left(S, 21) == "Open, Grenade & Clear"
         || Left(S, 15) == "Grenade & Clear" || Left(S, 6) == "Breach" || Left(S, 7) == "Shotgun"
-        || Left(S, 12) == "Peek & Clear" || Left(S, 13) == "On My Grenade" || S == "Clear";
+        || Left(S, 12) == "Peek & Clear" || Left(S, 17) == "Ease Open & Clear" || Left(S, 13) == "On My Grenade" || S == "Clear";
 }
 
 static function string KindOf(string S)
@@ -72,6 +72,8 @@ static function SelfTest()
     log("[SmartTarget] ack-test Clear:" @ KindOf("Clear") @ SignalOf("Clear"));
     log("[SmartTarget] ack-test Stack Up:" @ KindOf("Stack Up") @ SignalOf("Stack Up"));
     log("[SmartTarget] ack-test Stack & Check:" @ KindOf("Stack & Check") @ SignalOf("Stack & Check"));
+    log("[SmartTarget] ack-test Stack & Check for Traps:" @ KindOf("Stack & Check for Traps") @ SignalOf("Stack & Check for Traps"));
+    log("[SmartTarget] ack-test Ease Open & Clear:" @ KindOf("Ease Open & Clear") @ SignalOf("Ease Open & Clear"));
     log("[SmartTarget] ack-test Not Breach Charge & Clear:" @ KindOf("Not Breach Charge & Clear") @ SignalOf("Not Breach Charge & Clear"));
     log("[SmartTarget] ack-test Clear selection:" @ KindOf("Clear selection") @ SignalOf("Clear selection"));
     log("[SmartTarget] ack-test Civilian:" @ KindOf(class'SmartTargetCascadeRows'.static.WontFollow()) @ SignalOf(class'SmartTargetCascadeRows'.static.WontFollow()));

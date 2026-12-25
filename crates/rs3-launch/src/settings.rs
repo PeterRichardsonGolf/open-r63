@@ -119,6 +119,9 @@ pub struct Settings {
     /// The widest aspect the HUD's left and right blocks spread to, in thousandths
     /// (`hud_max_aspect = 1.778` in the file is 1778); 0: the whole screen.
     pub hud_max_aspect_milli: u32,
+    /// The small FPS counter at the top right, from the start of the run (Shift+F10 shows or
+    /// hides it while playing).
+    pub fps_counter: bool,
     /// Twi's Tango AI (a Community Edition mod): the chance, in percent, that a terrorist of
     /// that difficulty tries to suicide bomb the team. `None` leaves the pack's own value (8,
     /// 26 and 44). A profile whose layers have no `system/TangoAI.ini` ignores it.
@@ -153,6 +156,9 @@ pub struct Settings {
     /// We offer EAX to the game (the EAX 3 reverb in our audio layer); the game's own EAX box
     /// still decides. False greys the box, as a card without EAX would.
     pub eax: bool,
+    /// Room-aware echo: a sound in another of the map's sound zones than the listener sends less
+    /// to the reverb. Acts only while the game's EAX is on.
+    pub eax_rooms: bool,
     /// `display_mode`: borderless (default) or windowed.
     pub display_mode: DisplayMode,
     /// `render_size`: game (default), native or a size.
@@ -199,6 +205,7 @@ impl Default for Settings {
             widescreen_hud: true,
             hud_scale_pct: 100,
             hud_max_aspect_milli: 1778,
+            fps_counter: false,
             // Our choice (2026-11-28): the pack's 26% and 44% are too lethal for a stack.
             tango_suicide: [Some(3), Some(5), Some(10)],
             look_sensitivity_milli: 1000,
@@ -214,6 +221,7 @@ impl Default for Settings {
             shadow_resolution: 128,
             shadow_detail: true,
             eax: true,
+            eax_rooms: true,
             display_mode: DisplayMode::Borderless,
             render_size: RenderSize::Game,
             fps_limit_auto: false,
@@ -257,7 +265,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 39] = [
+const KEYS: [&str; 41] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -275,6 +283,7 @@ const KEYS: [&str; 39] = [
     "widescreen_hud",
     "hud_scale",
     "hud_max_aspect",
+    "fps_counter",
     "tango_suicide_recruit",
     "tango_suicide_veteran",
     "tango_suicide_elite",
@@ -289,6 +298,7 @@ const KEYS: [&str; 39] = [
     "shadow_resolution",
     "shadow_detail",
     "eax",
+    "eax_rooms",
     "display_mode",
     "render_size",
     "pad",
@@ -403,7 +413,7 @@ impl Settings {
                 Ok(w)
             }
             "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
-            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
+            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "eax_rooms" | "squad_orders" | "fps_counter" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
@@ -413,10 +423,12 @@ impl Settings {
                     "widescreen_reticle" => self.widescreen_reticle = on,
                     "center_optics" => self.center_optics = on,
                     "widescreen_hud" => self.widescreen_hud = on,
+                    "fps_counter" => self.fps_counter = on,
                     "zoom_ramp" => self.zoom_ramp = on,
                     "own_shadow" => self.own_shadow = on,
                     "shadow_detail" => self.shadow_detail = on,
                     "eax" => self.eax = on,
+                    "eax_rooms" => self.eax_rooms = on,
                     "squad_orders" => self.squad_orders = on,
                     _ => self.hud_fit_weapon_name = on,
                 }
@@ -650,6 +662,7 @@ impl Settings {
             "widescreen_hud": self.widescreen_hud,
             "hud_scale": self.hud_scale(),
             "hud_max_aspect": self.hud_max_aspect(),
+            "fps_counter": self.fps_counter,
             "tango_suicide": self.tango_suicide,
             "look_sensitivity": self.look_sensitivity(),
             "pad_look_sensitivity": self.pad_look_sensitivity(),
@@ -662,6 +675,7 @@ impl Settings {
             "shadow_resolution": self.shadow_resolution,
             "shadow_detail": self.shadow_detail,
             "eax": self.eax,
+            "eax_rooms": self.eax_rooms,
             "display_mode": self.display_mode.name(),
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
@@ -677,7 +691,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -695,6 +709,7 @@ impl Settings {
             self.widescreen_hud,
             self.hud_scale(),
             self.hud_max_aspect(),
+            self.fps_counter,
             self.tango_suicide,
             self.look_sensitivity(),
             self.pad_look_sensitivity(),
@@ -707,6 +722,7 @@ impl Settings {
             self.shadow_resolution,
             self.shadow_detail,
             self.eax,
+            self.eax_rooms,
             self.display_mode.name(),
             self.render_size.name(),
             self.fps_limit_auto,

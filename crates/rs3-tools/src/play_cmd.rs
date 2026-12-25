@@ -130,7 +130,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
             o.profile.as_deref(),
             o.overlay,
             &rs3_launch::devenv::data_dir(),
-            &game.game_dir,
+            (&game.game_dir, &game.hidden_game_paths),
             squad_orders(&rs3_launch::devenv::data_dir()),
             o.headless.then(|| std::path::Path::new(".run")),
             || {
@@ -450,13 +450,14 @@ fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), Strin
 
 /// The overlay, layers and start mod for a run. `--profile` and `--overlay` are exclusive. A
 /// profile resolves under `data` (its layers, with our squad orders in or out as `squad_orders` says,
-/// its own overlay, its mod keyword), and is refused before anything is written when a folder of it
-/// leads into a game folder; without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
+/// its own overlay, its mod keyword; `game` is the game folder and what it hides), and is refused before
+/// anything is written when a folder of it leads into a game folder; without one the overlay is
+/// `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
 fn resolve_overlay(
     profile: Option<&str>,
     overlay: Option<PathBuf>,
     data: &std::path::Path,
-    game: &std::path::Path,
+    game: (&std::path::Path, &std::collections::HashSet<String>),
     squad_orders: bool,
     headless_run_dir: Option<&std::path::Path>,
     fallback: impl FnOnce() -> PathBuf,
@@ -474,8 +475,11 @@ fn resolve_overlay(
                 Some(_) if name == "vanilla" => fallback(),
                 Some(run) => run.join("overlays").join(name),
             };
-            guard_overlay(&overlay, game)?;
-            let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
+            guard_overlay(&overlay, game.0)?;
+            // The other way round too: a game folder in the overlay.
+            win_api::run::check_overlay(game.0, &overlay)?;
+            let around = rs3_launch::builtin_layers::Around { overlay: &overlay, game: Some(game) };
+            let layers = rs3_launch::builtin_layers::play_layers_in(&p, data, squad_orders, around)?;
             if headless_run_dir.is_some() {
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
@@ -633,12 +637,12 @@ pub fn reseed_ini(
     apply: bool,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
-    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
-    let game = game.as_path();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?;
+    let game = (game.game_dir.as_path(), &game.hidden_game_paths);
     let p = ModProfile::load(&data, profile)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
     let _lock = if apply {
-        guard_overlay(&overlay, game)?;
+        guard_overlay(&overlay, game.0)?;
         if profile != "vanilla" {
             guard_place(&data)?;
         }
@@ -665,15 +669,20 @@ fn reseed_profile_ini(
     p: &ModProfile,
     data: &std::path::Path,
     squad_orders: bool,
-    game: &std::path::Path,
+    (game, hidden): (&std::path::Path, &std::collections::HashSet<String>),
     overlay: &std::path::Path,
     apply: bool,
 ) -> Result<Vec<String>, String> {
-    use rs3_launch::builtin_layers;
-    if apply {
-        builtin_layers::play_layers(p, data, squad_orders)?;
-    }
-    let (layers, smart_target) = builtin_layers::preview_layers(p, data, squad_orders)?;
+    use rs3_launch::builtin_layers::{self, Around};
+    let around = Around { overlay, game: Some((game, hidden)) };
+    let (layers, smart_target) = if apply {
+        // What a start plays with, not what it would like to write: a layer may not be writable.
+        let layers = builtin_layers::play_layers_in(p, data, squad_orders, around)?;
+        let smart_target = rs3_launch::smarttarget::enabled(&layers);
+        (layers, smart_target)
+    } else {
+        builtin_layers::preview_layers(p, data, squad_orders, around)?
+    };
     reseed_ini_report(game, &layers, overlay, smart_target, apply)
 }
 
@@ -877,8 +886,12 @@ mod tests {
         assert_eq!(e, "unknown --vsync \"maybe\" (on or off)");
     }
 
-    /// A game folder that is not there.
-    const GAME: &str = "/no/game";
+    /// A game folder that is not there, and hides nothing.
+    fn no_game() -> (&'static std::path::Path, &'static std::collections::HashSet<String>) {
+        static HIDDEN: std::sync::LazyLock<std::collections::HashSet<String>> =
+            std::sync::LazyLock::new(Default::default);
+        ("/no/game".as_ref(), &HIDDEN)
+    }
 
     /// Refused before our own layers and the key binds are written.
     #[test]
@@ -916,7 +929,15 @@ mod tests {
             .unwrap();
             let run = data.join("run");
             let run = link.starts_with("run/").then_some(&*run);
-            let e = resolve_overlay(Some("sd"), None, &data, &game, true, run, || "dflt".into());
+            let e = resolve_overlay(
+                Some("sd"),
+                None,
+                &data,
+                (&game, no_game().1),
+                true,
+                run,
+                || "dflt".into(),
+            );
             assert!(
                 e.as_ref().is_err_and(|e| e.contains("never writes there")),
                 "{link}: {e:?}"
@@ -939,7 +960,7 @@ mod tests {
             Some("x"),
             Some("o".into()),
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -951,7 +972,7 @@ mod tests {
     #[test]
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
-        let (o, l, m) = resolve_overlay(None, None, d.path(), GAME.as_ref(), false, None, || {
+        let (o, l, m) = resolve_overlay(None, None, d.path(), no_game(), false, None, || {
             "dflt".into()
         })
         .unwrap();
@@ -962,7 +983,7 @@ mod tests {
             None,
             Some("mine".into()),
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -991,7 +1012,7 @@ mod tests {
             Some("sd"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -1004,7 +1025,7 @@ mod tests {
             Some("vanilla"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -1013,6 +1034,20 @@ mod tests {
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
+    }
+
+    /// A data folder in the game folder: the start is refused before our layers are written there.
+    #[test]
+    fn a_profile_whose_overlay_is_in_the_game_folder_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, data) = (d.path().join("game"), d.path().join("game/data"));
+        std::fs::create_dir_all(data.join("mods/base")).unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        p.save(&data).unwrap();
+        let hidden = Default::default();
+        let e = resolve_overlay(Some("sd"), None, &data, (&game, &hidden), true, None, || "dflt".into());
+        assert!(!data.join("mods/smart-target").exists(), "written to the game folder");
+        assert!(e.unwrap_err().contains("inside the game folder"));
     }
 
     #[test]
@@ -1052,7 +1087,7 @@ mod tests {
         std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
         std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
         let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
-        let run = |apply| reseed_profile_ini(&p, d.path(), true, &game, &overlay, apply).unwrap();
+        let run = |apply| reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, apply).unwrap();
         let shown = run(false);
         assert!(!d.path().join("mods/smart-target").exists() && !d.path().join("mods/ect-fix").exists());
         assert!(!overlay.exists());
@@ -1061,6 +1096,28 @@ mod tests {
         let done = run(true);
         assert!(d.path().join("mods/smart-target/system/SmartTarget.u").is_file());
         assert_eq!(shown[..shown.len() - 1], done[..done.len() - 1], "the same diff");
+    }
+
+    /// `--apply` with a layer of ours that cannot be written: the file fits the start that follows, without it.
+    #[test]
+    fn a_reseed_uses_the_layers_a_start_has_not_those_it_would_like() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, layer, overlay) = (d.path().join("game"), d.path().join("mods/base"), d.path().join("ov"));
+        for dir in [&game, &layer] {
+            std::fs::create_dir_all(dir.join("system")).unwrap();
+        }
+        let ini = |console: &str| format!("[Engine.Engine]\nPlayerConsole={console}\n");
+        std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
+        std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
+        // A write that was cut short, with a plain file where its `system` folder goes.
+        let ours = d.path().join("mods/smart-target");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::write(ours.join("rs3-built-in.txt"), "version 0\n").unwrap();
+        std::fs::write(ours.join("system"), "in the way").unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, true).unwrap();
+        let text = std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap();
+        assert!(text.contains("PlayerConsole=AdvancedCommands.AdvancedConsole"), "{text}");
     }
 
     #[test]
@@ -1175,7 +1232,7 @@ mod tests {
             Some("sd"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             Some(run),
             || ".run/overlay".into(),
@@ -1192,7 +1249,7 @@ mod tests {
             Some("vanilla"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             Some(run),
             || ".run/overlay".into(),
@@ -1211,7 +1268,7 @@ mod tests {
             .unwrap();
         for run in [None, Some(std::path::Path::new(".run"))] {
             let layers = |on| {
-                resolve_overlay(Some("sd"), None, d.path(), GAME.as_ref(), on, run, || {
+                resolve_overlay(Some("sd"), None, d.path(), no_game(), on, run, || {
                     "dflt".into()
                 })
                 .unwrap()
@@ -1258,7 +1315,7 @@ mod tests {
             Some("nope"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),

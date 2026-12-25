@@ -8,7 +8,7 @@
 #  3 door: F7, F7;  4 door: 3, 0 (back), 0 (exit);  5 door (charges taken first): 5, 2 (greyed), Escape;
 #  6 door: a held 5 (5 down, 5 repeat, 5 up), 5 again (greyed 5.5), 5 down, Escape;  7 door: reopened
 #  with the 5 release lost, 5 (HOT again), Escape;  8 member: F7, End (the player takes him), Escape;
-#  9 door: 4, right click (Open & Clear on Zulu), Comma (Zulu);  10 another door: 5, 1, 4 (Smoke).
+#  9 door: 4, right click (Open & Clear on Zulu), Comma (Zulu).  5, 1, 4 (Smoke): smart_cmd_list_smoke.txt.
 # Shots: `list-floor`, `closed`, `list-door`, `list-sub`, `cascade-hot` (HOT open, its line 1 focused).
 10 map Bank plan Banking House/Mission/BNK_MISSION.pln
 1700 key 0x76 down   # F7 on the floor at the start
@@ -97,14 +97,4 @@
 2983 button 1 up
 3020 key 0xBC down   # Comma: Zulu
 3023 key 0xBC up
-3300 key 0x75 down   # another closed door
-3303 key 0x75 up
-3340 key 0x76 down   # scene 10
-3343 key 0x76 up
-3360 key 0x35 down   # 5: HOT >>
-3363 key 0x35 up
-3380 key 0x31 down   # 1: Open, Grenade & Clear >>
-3383 key 0x31 up
-3400 key 0x34 down   # 4: Smoke (Bank's team carries smoke only)
-3403 key 0x34 up
-3700 quit
+3300 quit

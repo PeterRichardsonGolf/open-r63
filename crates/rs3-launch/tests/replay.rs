@@ -23,6 +23,10 @@ fn the_start_overlay_keeps_saves_and_inis_and_leaves_logs_and_shots() {
     put(&o.join("Save/Plans/a.pln"), "plan");
     put(&o.join("Mods/IronWrath.mod"), "mod");
     put(&o.join("system/RavenShield.ini"), "[Engine]");
+    // Our notes about it decide what the start does to it.
+    put(&o.join("system/RavenShield.ini.rs3-console"), "X.Y");
+    put(&o.join("system/RavenShield.ini.rs3-seed"), "hash=1");
+    put(&o.join("system/RavenShield.ini.bak-1"), "old");
     put(&o.join("system/User.ini"), "[Keys]");
     put(&o.join("system/RavenShield.log"), "log");
     put(&o.join("system/Shot00001.bmp"), "bmp");
@@ -45,7 +49,8 @@ fn the_start_overlay_keeps_saves_and_inis_and_leaves_logs_and_shots() {
     got.sort();
     assert_eq!(
         got,
-        ["Mods/IronWrath.mod", "Save/Plans/a.pln", "Save/Players/Pete/Pete.prf", "system/RavenShield.ini", "system/User.ini"]
+        ["Mods/IronWrath.mod", "Save/Plans/a.pln", "Save/Players/Pete/Pete.prf", "system/RavenShield.ini",
+            "system/RavenShield.ini.rs3-console", "system/RavenShield.ini.rs3-seed", "system/User.ini"]
     );
     // And back into a fresh overlay.
     let fresh = tmp("snap-f");

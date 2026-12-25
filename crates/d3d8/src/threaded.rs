@@ -57,6 +57,7 @@ enum Cmd {
     Overlay(Option<Image>),
     Wheel(Option<Image>, u32, u32),
     Card(Option<Image>, u32, u32),
+    Counter(Option<Image>, u32, u32),
     Target(Option<(u32, u32)>),
     Gamma(Option<Box<[u16; 768]>>),
     CacheBuffer(u64, u64, bool),
@@ -149,6 +150,7 @@ fn run(r: &mut dyn Renderer, cmd: Cmd, shared: &Shared) {
         Cmd::Overlay(img) => r.set_overlay(img.as_ref()),
         Cmd::Wheel(img, x, y) => r.set_wheel(img.as_ref(), x, y),
         Cmd::Card(img, x, y) => r.set_card(img.as_ref(), x, y),
+        Cmd::Counter(img, x, y) => r.set_counter(img.as_ref(), x, y),
         Cmd::Target(t) => r.set_target(t),
         Cmd::Gamma(g) => r.set_gamma_ramp(g),
         Cmd::CacheBuffer(k, size, index) => r.cache_buffer(k, size, index),
@@ -431,6 +433,10 @@ impl Renderer for ThreadedRenderer {
 
     fn set_card(&mut self, img: Option<&Image>, x: u32, y: u32) {
         self.push(Cmd::Card(img.cloned(), x, y));
+    }
+
+    fn set_counter(&mut self, img: Option<&Image>, x: u32, y: u32) {
+        self.push(Cmd::Counter(img.cloned(), x, y));
     }
 
     fn set_target(&mut self, target: Option<(u32, u32)>) {

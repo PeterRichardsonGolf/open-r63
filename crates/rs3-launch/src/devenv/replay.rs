@@ -56,14 +56,14 @@ const FILE_MAX: u64 = 4 << 20;
 const TOTAL_MAX: u64 = 32 << 20;
 
 /// What of the overlay the game's start depends on: `Save/` and `Mods/` whole, and the ini files
-/// of `system/`. Logs, screenshots and the like are left out.
+/// of `system/` with our notes about them (`RavenShield.ini.rs3-console`, say). Logs, screenshots and the like are left out.
 fn wanted(rel: &Path) -> bool {
     let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
     match parts.next().as_deref() {
         Some("save" | "mods") => true,
         Some("system") => {
             rel.components().count() == 2
-                && rel.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+                && parts.next().is_some_and(|f| f.ends_with(".ini") || f.contains(".ini.rs3-"))
         }
         _ => false,
     }

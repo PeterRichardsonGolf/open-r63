@@ -5,11 +5,13 @@
 //! guest's (host main) thread; native events become `WM_*` messages for the main window and
 //! update the input state that DirectInput reads.
 
+mod fresh;
 mod headless;
 mod winit_backend;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+pub use fresh::FreshKeys;
 pub use headless::HeadlessBackend;
 pub use winit_backend::WinitBackend;
 
@@ -522,17 +524,32 @@ pub struct WindowSys {
     pub(crate) screenshot_requested: bool,
     /// F10 was pressed: the host toggles its dev overlay (the game never sees F10).
     pub(crate) overlay_requested: bool,
+    /// Shift+F10 was pressed: the host toggles its FPS counter (the game never sees F10).
+    counter_requested: bool,
     /// F12 / F10 are held: auto-repeat key-downs are not new presses.
     f12_held: bool,
     f10_held: bool,
+    /// The left and the right Shift are held, whether the game or the host took the press.
+    shift_held: [bool; 2],
+    /// The keys (with their scan codes) and mouse buttons of the host window that the game holds:
+    /// it gets their releases when the window loses the focus ([`WindowSys::release_held`]).
+    window_keys: Vec<(u8, u16)>,
+    window_buttons: [bool; 5],
+    /// The scan codes of the window's keys whose release was given out when the focus went: the
+    /// real one, if it still comes, is not given again.
+    released_early: Vec<u16>,
+    /// The scan code of the Shift to record as released after the next event
+    /// ([`WindowSys::log_taken_shift`]).
+    shift_to_log: Option<u16>,
     /// Every event delivered, while recording (sessions write it as a replayable script).
     pub(crate) input_log: Option<Vec<HostEvent>>,
     /// Keys the host takes before the game ([`set_claimed_keys`]).
     claimed_keys: [bool; 256],
     /// While set, the host takes every key and character ([`set_text_capture`]).
     text_capture: bool,
-    /// Keys whose press the host took: their release is the host's too.
-    claimed_down: [bool; 256],
+    /// Keys whose press the host took, with their scan codes (the two Shifts are one key code):
+    /// their release is the host's too.
+    claimed_down: Vec<(u8, u16)>,
     /// The claimed events not yet taken ([`take_claimed`]).
     claimed: Vec<HostEvent>,
     /// The multiplier on physical pointer motion (see [`set_mouse_gain`]).
@@ -582,12 +599,18 @@ impl WindowSys {
             messages_pumped: 0,
             screenshot_requested: false,
             overlay_requested: false,
+            counter_requested: false,
             f12_held: false,
             f10_held: false,
+            shift_held: [false; 2],
+            window_keys: Vec::new(),
+            window_buttons: [false; 5],
+            released_early: Vec::new(),
+            shift_to_log: None,
             input_log: None,
             claimed_keys: [false; 256],
             text_capture: false,
-            claimed_down: [false; 256],
+            claimed_down: Vec::new(),
             claimed: Vec::new(),
             mouse_gain: 1.0,
         }
@@ -667,52 +690,173 @@ impl WindowSys {
         if matches!(vk, VK_F10 | VK_F12) {
             return false;
         }
-        // A release of a key the game holds is the game's, whatever is claimed now.
-        if !down && self.input.vk[usize::from(vk)] {
+        // A release of a key the game holds is the game's, whatever is claimed now. The scan code
+        // tells, not the key code: the game may hold one Shift and the host the other, or both.
+        if !down && self.input.keys[usize::from(dik(scan))] != 0 {
             return false;
         }
         let target = numpad_vk(scan)
-            .filter(|&n| self.claimed_keys[usize::from(n)] || (!down && self.claimed_down[usize::from(n)]))
+            .filter(|&n| {
+                self.claimed_keys[usize::from(n)]
+                    || (!down && self.claimed_down.contains(&(n, scan)))
+            })
             .unwrap_or(vk);
-        let i = usize::from(target);
-        let take = if down {
-            let take = self.text_capture || self.claimed_keys[i];
-            self.claimed_down[i] = take;
-            take
-        } else {
-            std::mem::take(&mut self.claimed_down[i]) || self.text_capture || self.claimed_keys[i]
-        };
+        let held = self.claimed_down.len();
+        self.claimed_down.retain(|&k| k != (target, scan));
+        let mut take = self.text_capture || self.claimed_keys[usize::from(target)];
+        if !down {
+            take |= self.claimed_down.len() < held;
+        } else if take {
+            self.claimed_down.push((target, scan));
+        }
         if take {
             *e = HostEvent::Key { vk: target, scan, down };
         }
         take
     }
 
+    /// The host's own keys, each once per press: F10 for the dev overlay, Shift+F10 for the FPS
+    /// counter, F12 for a screenshot. Sees every event in order, before anyone takes it.
+    fn host_keys(&mut self, e: &HostEvent) {
+        match *e {
+            HostEvent::Key {
+                vk: VK_SHIFT,
+                scan,
+                down,
+            } => self.shift_held[usize::from(scan == SCAN_RSHIFT)] = down,
+            HostEvent::Key {
+                vk: VK_F10, down, ..
+            } => {
+                if down && !self.f10_held {
+                    if self.shift_held.contains(&true) {
+                        self.counter_requested = true;
+                        self.log_taken_shift();
+                    } else {
+                        self.overlay_requested = true;
+                    }
+                }
+                self.f10_held = down;
+            }
+            HostEvent::Key {
+                vk: VK_F12, down, ..
+            } => {
+                if down && !self.f12_held {
+                    self.screenshot_requested = true;
+                }
+                self.f12_held = down;
+            }
+            // The releases of what is held now may never come, so the next press is a new one. A
+            // key kept down over the change is none: `FreshKeys` drops its repeats.
+            HostEvent::Focus(false) => {
+                self.shift_held = [false; 2];
+                (self.f10_held, self.f12_held) = (false, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// The recorded input holds only what the game got. When the host took the Shift of a
+    /// Shift+F10, a press and release of it are recorded around the F10, or the replay would
+    /// toggle the dev overlay.
+    fn log_taken_shift(&mut self) {
+        if self.input.vk[usize::from(VK_SHIFT)] {
+            return; // the game's own Shift is in the record
+        }
+        let shift = self.claimed_down.iter().find(|k| k.0 == VK_SHIFT);
+        if let (Some(log), Some(&(_, scan))) = (&mut self.input_log, shift) {
+            log.push(HostEvent::Key {
+                vk: VK_SHIFT,
+                scan,
+                down: true,
+            });
+            self.shift_to_log = Some(scan);
+        }
+    }
+
     /// Pulls native and scripted events into the queue and the input state.
     pub(crate) fn pump(&mut self) {
-        let mut events: Vec<HostEvent> = self.pending.drain(..).collect();
-        events.extend(self.backend.pump());
-        // Events of one pump are judged in order, each after the ones before it were delivered.
-        let mut for_game = Vec::with_capacity(events.len());
-        for mut e in events {
+        let mut events: Vec<(HostEvent, bool)> =
+            self.pending.drain(..).map(|e| (e, false)).collect();
+        events.extend(self.backend.pump().into_iter().map(|e| (e, true)));
+        // Events are judged in order, each after the ones before it were delivered.
+        for (mut e, from_window) in events {
+            self.host_keys(&e);
+            if from_window && self.already_released(&e) {
+                continue;
+            }
             if self.claims(&mut e) {
                 self.claimed.push(e);
-            } else {
-                // The game's key state must be current for the next event's release rule.
-                if let HostEvent::Key { vk, down, .. } = e
-                    && vk != VK_F10
-                {
-                    self.input.vk[usize::from(vk)] = down;
+                continue;
+            }
+            match e {
+                HostEvent::Focus(false) => self.release_held(),
+                HostEvent::Key { vk, scan, down } if from_window && vk != VK_F10 => {
+                    self.window_keys.retain(|&k| k != (vk, scan));
+                    if down {
+                        self.window_keys.push((vk, scan));
+                    }
                 }
-                for_game.push(e);
+                HostEvent::MouseButton { button, down } if from_window => {
+                    self.window_buttons[usize::from(button.min(4))] = down;
+                }
+                _ => {}
+            }
+            self.give(e);
+        }
+    }
+
+    /// Whether `e` is the release of a key that [`Self::release_held`] released before it.
+    fn already_released(&mut self, e: &HostEvent) -> bool {
+        let HostEvent::Key { scan, down, .. } = *e else {
+            return false;
+        };
+        let known = self.released_early.len();
+        self.released_early.retain(|&s| s != scan);
+        !down && self.released_early.len() < known
+    }
+
+    /// Records an event of the game and delivers it.
+    fn give(&mut self, e: HostEvent) {
+        if let Some(log) = &mut self.input_log {
+            log.push(e);
+            if let Some(scan) = self.shift_to_log.take() {
+                log.push(HostEvent::Key {
+                    vk: VK_SHIFT,
+                    scan,
+                    down: false,
+                });
             }
         }
-        let events = for_game;
-        if let Some(log) = &mut self.input_log {
-            log.extend_from_slice(&events);
+        self.deliver(e);
+    }
+
+    /// The window loses the focus: not every window system tells about the releases that follow,
+    /// so the game and the host get the release of all they hold of the window's keys and buttons
+    /// now. What a pad or a script holds is its own to release.
+    fn release_held(&mut self) {
+        for (vk, scan) in std::mem::take(&mut self.window_keys) {
+            self.released_early.push(scan);
+            self.give(HostEvent::Key {
+                vk,
+                scan,
+                down: false,
+            });
         }
-        for e in events {
-            self.deliver(e);
+        for button in 0..5u8 {
+            if std::mem::take(&mut self.window_buttons[usize::from(button)]) {
+                self.give(HostEvent::MouseButton {
+                    button,
+                    down: false,
+                });
+            }
+        }
+        for (vk, scan) in std::mem::take(&mut self.claimed_down) {
+            self.released_early.push(scan);
+            self.claimed.push(HostEvent::Key {
+                vk,
+                scan,
+                down: false,
+            });
         }
     }
 
@@ -753,24 +897,17 @@ impl WindowSys {
     fn deliver(&mut self, e: HostEvent) {
         let xy = |x: i32, y: i32| ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
         match e {
-            HostEvent::Key { vk: VK_F10, down, .. } => {
-                if down && !self.f10_held {
-                    self.overlay_requested = true;
-                }
-                self.f10_held = down;
-            }
+            HostEvent::Key { vk: VK_F10, .. } => {} // the host's alone: see `host_keys`
             HostEvent::Key { vk, scan, down } => {
-                if vk == VK_F12 {
-                    if down && !self.f12_held {
-                        self.screenshot_requested = true;
-                    }
-                    self.f12_held = down;
-                }
                 self.input.keys[usize::from(dik(scan))] = if down { 0x80 } else { 0 };
                 self.input.key_events.push_back((scan, down));
-                self.input.vk[usize::from(vk)] = down;
-                if vk == 0x10 {
-                    self.input.shift = down;
+                // One key code for two Shifts: it is down while either is.
+                let held = down
+                    || (vk == VK_SHIFT
+                        && [SCAN_LSHIFT, SCAN_RSHIFT].iter().any(|&s| self.input.keys[usize::from(dik(s))] != 0));
+                self.input.vk[usize::from(vk)] = held;
+                if vk == VK_SHIFT {
+                    self.input.shift = held;
                 }
                 let extended = if scan & 0x100 != 0 { 1 << 24 } else { 0 };
                 let lparam = 1
@@ -829,6 +966,8 @@ impl WindowSys {
                 self.post(0x20A, ((d as u32) << 16) | self.mouse_keys(), p);
             }
             HostEvent::Resize { w, h } => {
+                // Windows tells of a restored window by its size alone.
+                self.minimized = false;
                 if let Some(wnd) = self.main.and_then(|m| self.windows.get_mut(&m)) {
                     wnd.w = w;
                     wnd.h = h;
@@ -924,6 +1063,10 @@ pub fn take_raw_motion(m: &mut Machine) -> f64 {
 
 const VK_F12: u8 = 0x7B;
 const VK_F10: u8 = 0x79;
+const VK_SHIFT: u8 = 0x10;
+/// The right Shift's scan code (the left one's is 0x2A).
+const SCAN_LSHIFT: u16 = 0x2A;
+const SCAN_RSHIFT: u16 = 0x36;
 
 /// Sets the multiplier on physical pointer motion (the look or menu-cursor sensitivity); the
 /// backend applies it before its sub-pixel accumulation. Pad and scripted events are unscaled.
@@ -986,9 +1129,14 @@ pub fn take_claimed(m: &mut Machine) -> Vec<HostEvent> {
     }
 }
 
-/// Whether F10 (the host's dev-overlay key) was pressed since the last call.
+/// Whether F10 (the host's dev-overlay key, without Shift) was pressed since the last call.
 pub fn take_overlay_toggle(m: &mut Machine) -> bool {
     std::mem::take(&mut crate::state_mut(m).window.overlay_requested)
+}
+
+/// Whether Shift+F10 (the host's FPS counter key) was pressed since the last call.
+pub fn take_counter_toggle(m: &mut Machine) -> bool {
+    std::mem::take(&mut crate::state_mut(m).window.counter_requested)
 }
 
 /// Whether F12 was pressed since the last call (the host's screenshot key).

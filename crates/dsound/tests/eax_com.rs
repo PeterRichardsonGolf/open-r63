@@ -174,3 +174,136 @@ fn the_status_reports_the_listener_and_sends() {
     assert_eq!((st.listener_sets, st.environment, st.room, st.voices_sending), (1, 0, -1000, 1));
     assert!((st.decay_time - 1.49).abs() < 1e-6);
 }
+
+/// A device with buffer A (mono, CTRL3D | CTRLVOLUME, 0x90) and its property set, and buffer
+/// B (mono, the sound DLL's 2D stream flags 0x80e8: no CTRL3D): (A, A's property set, B).
+fn a_3d_and_a_2d(m: &mut Machine) -> (u32, u32, u32) {
+    let ds = device(m);
+    let a = buffer(m, ds, 22050, 4410, 0x90);
+    let iid = scratch(
+        m,
+        &guid(
+            0x31EF_AC30,
+            0x515C,
+            0x11D0,
+            [0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE, 0x93],
+        ),
+    );
+    let p = out(m);
+    assert_eq!(call(m, BUF, "QueryInterface", &[a, iid, p]), 0);
+    let ks = m.mem().read_u32(p).unwrap();
+    let b = buffer(m, ds, 22050, 4410, 0x80e8);
+    (a, ks, b)
+}
+
+fn set_generic(m: &mut Machine, ks: u32) {
+    let set = g(m, EAX3_LISTENER);
+    let data = scratch(m, &generic());
+    assert_eq!(call(m, KS, "Set", &[ks, set, 1, 0, 0, data, 112]), 0);
+}
+
+#[test]
+fn a_2d_buffer_sends_nothing() {
+    // DirectSound 2D buffers (no DSBCAPS_CTRL3D) get no reverb send, as in DSOAL: only A sends.
+    let mut e = env();
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    set_generic(&mut e.m, ks);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0]);
+}
+
+/// One second of the mix after a one-sample click in the 2D buffer, with or without the
+/// generic listener block.
+fn click_in_2d(listener: bool) -> Vec<f32> {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let (_, ks, b) = a_3d_and_a_2d(&mut e.m);
+    if listener {
+        set_generic(&mut e.m, ks);
+    }
+    let (p1, s1, p2, s2) = (out(&mut e.m), out(&mut e.m), out(&mut e.m), out(&mut e.m));
+    assert_eq!(
+        call(&mut e.m, BUF, "Lock", &[b, 0, 4410, p1, s1, p2, s2, 0]),
+        0
+    );
+    let ptr = e.m.mem().read_u32(p1).unwrap();
+    let mut data = vec![0u8; 4410];
+    data[..2].copy_from_slice(&16000i16.to_le_bytes());
+    e.m.mem_mut().write_bytes(ptr, &data).unwrap();
+    assert_eq!(call(&mut e.m, BUF, "Unlock", &[b, ptr, 4410, 0, 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    for _ in 0..4 {
+        dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+    }
+    dsound::recent_audio(&e.m)
+}
+
+#[test]
+fn a_2d_voice_is_dry_with_eax_on() {
+    let wet = click_in_2d(true);
+    let dry = click_in_2d(false);
+    assert_eq!(wet.len(), 2 * 48_000, "one second of stereo");
+    assert!(dry.iter().any(|&x| x != 0.0), "the click is heard");
+    // After 0.1 s (the buffer's length) nothing is left: no reverb tail.
+    let tail = 2 * 4800;
+    let loud = wet[tail..].iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+    assert!(
+        wet[tail..].iter().all(|&x| x == 0.0),
+        "a reverb tail, peak {loud}"
+    );
+    let same = wet
+        .iter()
+        .zip(&dry)
+        .all(|(a, b)| a.to_bits() == b.to_bits());
+    assert!(same, "the listener block changes a 2D voice's output");
+}
+
+#[test]
+fn a_3d_buffer_in_disable_mode_keeps_its_send() {
+    // The send follows the creation flag, not the 3D mode: DS3DMODE_DISABLE (2) keeps it.
+    let mut e = env();
+    let (a, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let iid = scratch(
+        &mut e.m,
+        &guid(
+            0x279A_FA86,
+            0x4981,
+            0x11CE,
+            [0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60],
+        ),
+    );
+    let p = out(&mut e.m);
+    assert_eq!(call(&mut e.m, BUF, "QueryInterface", &[a, iid, p]), 0);
+    let b3 = e.m.mem().read_u32(p).unwrap();
+    assert_eq!(
+        call(&mut e.m, "com:IDirectSound3DBuffer", "SetMode", &[b3, 2, 0]),
+        0
+    );
+    set_generic(&mut e.m, ks);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0]);
+}
+
+#[test]
+fn the_status_counts_playing_voices_sending_3d_and_2d() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let (a, ks, b) = a_3d_and_a_2d(&mut e.m);
+    set_generic(&mut e.m, ks);
+    let st = dsound::eax_status(&e.m);
+    assert_eq!(
+        (st.playing_sending_3d, st.playing_sending_2d),
+        (0, 0),
+        "nothing plays yet"
+    );
+    // DSBPLAY_LOOPING: both stay playing.
+    assert_eq!(call(&mut e.m, BUF, "Play", &[a, 0, 0, 1]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 1]), 0);
+    let st = dsound::eax_status(&e.m);
+    assert_eq!(
+        (
+            st.voices_sending,
+            st.playing_sending_3d,
+            st.playing_sending_2d
+        ),
+        (1, 1, 0)
+    );
+}

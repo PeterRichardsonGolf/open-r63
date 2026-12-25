@@ -1,5 +1,7 @@
 //! The dev environment around a real run: sessions, telemetry, recordings. Game-gated.
 
+mod common;
+
 use std::path::PathBuf;
 
 use rs3_launch::{Backend, PlayConfig, RendererKind, play};
@@ -10,12 +12,17 @@ fn root() -> PathBuf {
 
 fn game() -> Option<PathBuf> {
     if std::env::var("RS3_SKIP_GAME_TESTS").as_deref() == Ok("1") {
+        common::skipped("game_devenv", "RS3_SKIP_GAME_TESTS=1");
         return None;
     }
     let g = std::env::var_os("RS3_GAME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("game"));
-    g.join("system").is_dir().then_some(g)
+    if !g.join("system").is_dir() {
+        common::skipped("game_devenv", "no game folder (RS3_GAME_DIR)");
+        return None;
+    }
+    Some(g)
 }
 
 fn events(dir: &std::path::Path) -> Vec<serde_json::Value> {

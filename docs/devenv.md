@@ -88,6 +88,7 @@ the session's `start` event.
 | `widescreen_hud` | `true` | The widescreen HUD, a port of EnhancedRS3's (MIT, see `CREDITS.md`): at any aspect ratio the in-mission HUD keeps its 640x480 proportions, scaled by the viewport height / 480 and anchored to the edges of the HUD area (operative block, team blocks, weapon panel, messages, kill feed); the console's typed line is drawn at the same scale (the console window is a menu: build 2). Enlarged text is drawn from a larger font size, so it stays sharp; enlarged tiles are drawn in pieces with clamped edges, so panel edges stay clean; a wrapped label drops a font size rather than split a word. The stock script HUD pieces (the stock action rose, the R6Weapons/R6Game/R6Engine/R6Menu script canvases) are widened to the screen's aspect, so the stock rose is round and its labels are drawn at its scale. The shipped scope and thermal overlays (`Inventory_t`) and the device masks are confined to the 4:3 middle with black strips, and so is the night-vision cone; a mod's own overlays are left alone. 640x480 draws exactly as the original. Hooks only on 1.60 build 412 (Engine.dll and R6Game.dll PE headers and every site checked as decoded instructions); any other build logs `[hudwide] ... widescreen HUD skipped`. `live.json` `hud.wide` is `{on, huds, tiles, texts, wraps, refits, forced, engine_texts, sharp_draws, splits, widened, rose_tiles, rose_texts, overlays}`: native HUD draws, tiles and texts moved, wrapped labels measured and refitted (`forced`: split by line with the word whole), engine texts scaled, sharp strings, tiles drawn in pieces, script spaces widened, stock-rose tiles and labels, optic and device overlays confined. `hud.center_optics.strips` counts the cone's black strips. The F10 panel has one `widescreen hud:` line. |
 | `hud_scale` | `1.0` | The widescreen HUD's size against its 640x480 proportion, 0.5 to 1.5 (a value outside is clamped, with a warning). The stock rose is not part of the HUD and keeps its own size. |
 | `hud_max_aspect` | `1.778` | The widest aspect the HUD's left and right blocks spread to (16:9 by default, so on an ultrawide screen the HUD stays in the 16:9 middle), 1.333 to 4.0; `0` is the whole screen. |
+| `fps_counter` | `off` | A small line, `118 FPS   8.5 ms`, at the top right under the player's team dots and the team's state, in every mod profile and the plain game. Shift+F10 shows or hides it while playing, for the session only (the file is not written). Both numbers are the mean over the last half second and change twice a second; there is nothing until the first half second is over, and a frame longer than a second (a load) is left out, so the last numbers stay. The host draws it over the finished image, like the F10 overlay: it is not in screenshots, marks or the back buffer. It is held to the HUD's right edge and scales with `hud_scale`, `hud_max_aspect` and the window (the middle 136 pixels from the edge and the line's top 74 down at 1080 lines; capitals never below 7 pixels). A digit more or less, as from 99 to 100, moves no other letter of the number of frames. |
 | `tango_suicide_recruit`, `tango_suicide_veteran`, `tango_suicide_elite` | `3`, `5`, `10` | Twi's Tango AI (Community Edition pack, `system/TangoAI.ini` in the `ce-base` layer) lets a terrorist run at the team and blow a grenade within 3 m. The pack ships the chance per engagement at 8 / 26 / 44 percent (recruit / veteran / elite); we chose 3 / 5 / 10. Each key is 0 to 100, or `shipped` for the pack's own value. At launch the values are written into the **overlay's** `system/TangoAI.ini` (`SUICIDE_recruit`, `SUICIDE_veteran`, `SUICIDE_elite` in `[TangoAI.UpgradeTangoAI]`; every other key stays as shipped); the pack's file under `mods/` is never touched. A profile with no `TangoAI.ini` in its layers ignores them. To raise them, edit `settings.toml` (for example `tango_suicide_elite = 25`) or set `RS3_TANGO_SUICIDE_ELITE=25`; the launch log says `Tango AI suicide chances ... written`. Does nothing unless Tango's controller is in use (see `docs/re/tango-load.md`). |
 | `look_sensitivity`, `cursor_sensitivity` | `1.0`, `1.0` | Multipliers on physical mouse motion (0.1 to 10), on top of the game's own slider: `look_sensitivity` while playing, `cursor_sensitivity` while a menu is up (the debounced `bShowWindowsMouse`; unknown counts as a menu). EnhancedRS3's `[Input] LookSensitivity`/`CursorSensitivity`, which a pack's ini gives as defaults. Applied to raw motion before its sub-pixel accumulation in the window backend, so the pad (see `pad_look_sensitivity`) and scripted input are never scaled and recordings hold the scaled motion. `live.json` `input`: `look_sensitivity`, `cursor_sensitivity`, `gain_now`, `menu_up`. |
 | `pad_look_sensitivity` | `1.0` | Multiplier on the look of the pad's right stick and right trackpad (0.1 to 10). Not on the gyro, the roses, the wheels or the menu cursor. The game's own mouse slider has no part in how fast the pad looks: its speed (1 to 15) is read from the player's input object and divided out, for the gyro too; 1.0 is what speed 2 gave before (the game starts with speed 3, the 2.6 mod pack with 1). `live.json` `input`: `game_mouse_speed` (null: not known, and the slider then still counts), `pad_factor`. |
@@ -96,14 +97,15 @@ the session's `start` event.
 | `own_shadow` | `false` | The player's own shadow is queued in the level's shadow list every frame (EnhancedRS3's OwnShadow). Off by default for now: the reproduce step found that the renderer never queues the own pawn, before or after a pause (`game_own_shadow`), so it stays off until it is checked. Off still watches: `live.json` `shadow.own` (`frames`, `own_frames`, `own_queued_frames`, `own_added`, `light_updates`). |
 | `msaa` | `0` | Multisample antialiasing of the back buffer: 0 (off), 2, 4 or 8 samples; the most the GPU has for both target formats up to that (EnhancedRS3's `[Graphics] MSAA`, which a pack's ini gives as the default). Render-target textures (night vision, scopes) stay single-sample with their own depth; every back-buffer pass resolves, so hit tests, shots and SMAA see resolved pixels. Read at start. `live.json` `gpu.msaa`: `asked`, `taken`. Alpha-tested edges are SMAA's job. |
 | `shadow_resolution`, `shadow_detail` | `128`, `true` | Pawn shadow texture size (128 stock, 256, 512, 1024; 2048 waits until memory with many pawns is measured) and whether a larger one is also sharper (`true`) or keeps the stock softness. Only the game's own shadow level High makes shadow textures (stock: Rainbows Low, the rest None). Above 128 the six size fields are set after `UShadowBitmapMaterial`'s constructor and, after the stock blur, EnhancedRS3's extra Gaussian runs and the texture's border is filled white. `live.json` `shadow.resolution`: `size`, `pairs`, `materials`, `blurs`. |
-| `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending`, `listener_sets`, `reverb_us`. |
+| `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN whose line lengths follow `EnvironmentSize` through the EAX-to-EFX density, with in-loop all-pass diffusers and line scattering set by `EnvironmentDiffusion`, and its input scaled so the late level below the HF reference is `Room + Reverb`; a new block crossfades every delay (the pre-delay taps, the line and diffuser lengths) over 20 ms; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. Only 3D buffers (created with `DSBCAPS_CTRL3D`) send to the reverb, as with DSOAL; 2D buffers (the sound DLL's music, ambience and dialog streams) stay dry. A 3D buffer's send is its volume times its `Room`, without pan and without the dry distance attenuation, as DSOAL on OpenAL Soft renders it: the block's `RoomRolloffFactor` (0 in the game's blocks) and the EFX automatic send decay (the wet gets back what the dry lost to distance, less 60 dB per DecayTime x 343.3 m of path past the minimum distance, unclamped, times the DS3D rolloff factor; metres are units times the DS3D distance factor). A distant source keeps most of its reverb. The automatic send decay is broadband: its HF/LF ratio shaping and the wet path's air absorption are not rendered. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending` (buffers with a send, playing or not), `playing_sending_3d` and `playing_sending_2d` (playing voices mixed into the reverb now; 2D should stay 0), `listener_sets`, `reverb_us` (wall time in the reverb) and `reverb_cpu_us` (the rendering thread's CPU time in it, Unix only; wall far above CPU means the thread was preempted). The engine renders with flush-to-zero and denormals-are-zero set (the caller's MXCSR is put back after each block), so a decaying tail never runs on subnormal numbers. |
+| `eax_rooms` | `true` | Room-aware echo, while `eax` and the game's EAX box are on: a sound in another of the map's sound zones (`ZoneInfo.m_SoundZone`) than the listener sends to the reverb 10 dB below its own dry level, so its echo falls with distance; in the same zone nothing changes, and the dry sound never does. Where a zone is not known (a menu, a load, a point inside a wall) the sound counts as in the same room. A sound's zone is looked up when it starts and each time it has moved 50 units, the listener's once a frame, and a change fades over 50 ms. `live.json` `audio.eax`: `rooms` (on), `listener_sound_zone`, `playing_same_room`, `playing_other_room`, `playing_unknown_room` (playing voices mixed into the reverb now), `room_lookups` and `room_us` (lookups so far and all the time this takes, with the gains recomputed for a change of room), `room_frame_us_max` (the most of it in one frame; wall time, so a preempted frame counts too). 99 of 100 frames should stay under 50; single ones up to 150 were seen. A level change has every room found again. |
 | `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window as large as `render_size` (`native`: as the screen), or smaller in the same shape when that does not fit with the title bar; with `game`, 4:3 at 85% of the screen's height. F11 out of fullscreen gives the same window. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
 | `render_size` | `game` | `game`: the game renders at its own resolution. `native`: for a mission, D3DDrv's `SetRes` gets the host window's size (at least 640x480), windowed; when the window changes while a mission runs (F11), the mission follows after 15 frames. A size such as `1280x720` (640x480 to 8192x8192): it gets that one. The menus and the debriefing keep their own 640x480 with both (`docs/re/menu-and-mission-size.md`). The picture is scaled into the window with its shape kept (black bars where the shapes differ). A bad value is named in the log and counts as `game`. Setup writes `native` for a new player. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`, `mission`, `followed` (how often a running mission got the window's new size). |
 | `pad` | `auto` | Game pad: `auto` (use one if found), `on` (also say when none is) or `off`. `rs3 play --pad` wins over the file and `RS3_PAD`. Headless runs take no pad. |
 | `gyro` | `off` | Aim with the pad's gyro: `off`, `zoomed` (only while aiming down sights) or `always`. `rs3 play --gyro` wins. |
 | `aim_assist` | `1` | The game's own auto-aim level while the player looks around with the pad, 0 to 3 (0 also turns the pad's aim friction off). Single player only. The player's own level in the game's Options and the profile are not touched. `rs3 play --aim-assist` wins. `live.json` `aim`: `device`, `level`, `own_level`. |
 | `mouse_aim_snap` | `game` | The same while it is the mouse: `game` (the player's own level, which the game's Options and F2 change) or 0 to 3, which then counts instead. |
-| `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. `off` wins over a profile that lists the layers, and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
+| `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. A file that is gone from a stamped layer is written again, unless the package in it is the player's own build. A folder without a stamp that holds any file but our own cut-short `*.new` ones is the player's too. `off` wins over a profile that lists the layers, names one it leaves out that also holds other files (listed or not), and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
 | `exec` | `auto` | How the game's code runs: `auto` (directly on the processor where that is the system's default and the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
@@ -149,6 +151,8 @@ driver.
   writes its own BMP; that one is still black.
 - **F10**: the dev overlay (fps, phases, audio gaps, pad, SMAA, last mark), centred at the top so it leaves the game's top-left and top-right HUD clear. The game never sees F10.
   Screenshots and marks don't include the overlay.
+- **Shift+F10**: the small FPS counter at the top right (`fps_counter` sets how a run starts). It does not
+  touch the F10 overlay; both can be on. The game never sees F10; it sees Shift go down and up as usual.
 
 ## TEST RUN (`rs3 testrun`)
 
@@ -1292,8 +1296,8 @@ covers the door.
 - **Release** fires the focused entry, or opens its submenu. Release with nothing focused cancels.
 - **Clicks:** a left click works as a release; a right click (the pad's RB in the team rose) queues the
   order on Zulu.
-- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check: the team stacks, its front man checks
-  the door, and the team holds.
+- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check for Traps: the team stacks, its front man
+  scans the shut door, and the team holds. The next tap there is Ease Open & Clear ("The door tap" below).
 - **Captions** of team orders and checks go on the HUD line: `bCaptions` under `[SmartTarget.SmartTargetCA]`,
   default **True**.
 
@@ -1304,7 +1308,10 @@ Game log lines:
 - `[Cmd] order team=<n> door=<D> order=<label> action=<id> sub=<id> zulu=<b>` (the stock
   `eDoorCircumstantialAction` ids; Stack Up and ROE log action -1);
 - `[Cmd] refused: <why>`;
-- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg>`;
+- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg> traps=<n>`;
+- `[Cmd] group_check door=<D> by=<pawn> method=<hbs|traps|none> contacts=<n> door_deg=<deg> traps=<n>`: a check from
+  the order list with operators picked, which never touches the door (`traps`: the trap scan alone or a trap found;
+  `none`: nobody picked has a sensor); `[Cmd] group_check dropped door=<D> why=<order|hold|selection|door_open|not_at_door>`;
 - `[SmartTarget] hud: <caption>`.
 
 ### The LB command cascade and the RB TEAM page (`[Cmd] list ...`, `[Cmd] team ...`)
@@ -1413,7 +1420,8 @@ terrorist goes by itself. `DebugTagAll_EX` (bind it to a key) tags every live te
 The team door orders of breach slice A:
 Breach Charge & Clear, Breach Charge, Flash & Clear, Breach Charge, Gas & Clear, Breach Charge, Shotgun & Clear,
 Shotgun, Flash & Clear,
-Peek & Clear, Ease Open, Peek and On My Grenade. One entry point, `SmartTargetCA.BreachOrder(team, door,
+Peek & Clear, Ease Open, Peek, On My Grenade and Ease Open & Clear (`EaseClear`, the second door tap; no list line).
+One entry point, `SmartTargetCA.BreachOrder(team, door,
 method, zulu)`; console names `CmdBreachClear_EX`, `CmdBreachFlash_EX`, `CmdBreachGas_EX`, `CmdBreach_EX`,
 `CmdShotgunClear_EX`, `CmdShotgunFlash_EX`, `CmdPeekClear_EX`, `CmdEaseOpen_EX`, `CmdPeek_EX`,
 `CmdOnMyGrenade_EX` (the player's team, the closed door ahead).
@@ -1447,7 +1455,7 @@ Game log lines (`t=` is seconds since the order):
 - `[Breach] outcome ... outcome=<entered|flood_no_entry|breached|opened|peeked|held:<why>|failed:<why>|cancelled:<why>>`;
 - the doorway caption: while a flood has nobody through, the stock Clear still runs and the
   player stands in the doorway (lateral -24..152, depth -110..48) or within 64 uu of its near door node, from 1.5 s
-  into the flood and every 4 s: the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
+  into the flood and every 4 s (a `flood_no_entry` ends with "<label> stopped"): the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
   player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check also logs
   `[Cmd] caption fit size= text=<widest team word> w= box= ok=` (the caption box is 300 of 800 wide);
 - `[Breach] refused team= door= method= reason=<why>` plus `[Cmd] refused: <why>`; a started order also logs
@@ -1463,19 +1471,54 @@ Test scaffolding (`SmartTargetBreachTest`): `CmdBreachSetup_EX` (face the neares
 `CmdBreachZulu_EX` (next order on Zulu), `CmdKitCharge_EX`, `CmdKitFlash_EX`, `CmdKitGas_EX`,
 `CmdKitShotgun_EX` (press twice), `CmdPlayerThrow_EX`, `CmdLockDoor_EX`, `CmdKitStrip_EX`, `CmdBreachSetupToward_EX`,
 `CmdPlayerOnNode_EX`, `CmdPlayerAside_EX`, `CmdBreachOpenDoor_EX`, `CmdBreachCloseDoor_EX`, `CmdBreachKillWorker_EX`,
-`CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ...` and one line per AI
+`CmdBreachKillFront_EX`, `CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ... hud="<caption shown now>"` and one line per AI
 member: state, weapon, gadget group).
 
 Any other team order stops a running breach order of that team first (`outcome=cancelled:order`): the team rose's
-clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up.
+clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up, a tap of
+the game's Action key at something out of reach.
 While the command list is up, stock roses bound to digit keys (the inventory rose on 6) are parked (`[Cmd] list
 claims digits from <n> rose(s)`), and Escape and Backspace are the list's on every install path: a global interaction
 (`SmartTargetKeyGate`, logged `key gate added`, `key gate first of <n> global interactions`) sees them before the
 console hands them to the in-game root. Shift (the pad's L3) toggles Fast for the next order: `[Cmd] list fast on|off`,
 `fast=<b>` on `[Cmd] list fire`, `[Cmd] fast held run=1 for 1 s`, `[Cmd] fast released`.
 
-Doors (12-03 night): Stack & Check cracks to 20 deg from shut (absolute), looks, then eases it shut
-(`[Cmd] stack_check_close door= deg=`); a crack bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
+The door tap (the team key's tap on the pad, `F5`):
+- First tap: the team stacks, its front man steps to the side of the door as in Peek (`[Breach] in_position
+  method=TrapCheck lat= depth=`) and scans it for traps: `[Cmd] trap_check team= door= traps=`, the caption "no trap
+  found" or "trap on the door". The door stays shut. The list's Check for Traps is the same order.
+- Second tap while the team stands there: Ease Open & Clear (`method=EaseClear`): Ease Open's steps, then the entry of
+  Peek & Clear (`ease`, `flood`, `outcome=entered`). A locked door is picked first, as Ease Open does. A door that
+  stands ajar takes both taps too: the second eases it on from where it is.
+- With the player in the doorway (as above) at the second tap the door does not move: "Step out of the doorway" at once and
+  every 4 s (`[Breach] doorway player=<depth>,<lat> deg= secs=`). Once he is out the team goes on by itself
+  (`doorway_free waited=`); after 15 s the order ends (`outcome=held:doorway`, "Ease Open & Clear stopped" and the
+  stock "can't do that" voice) and the team stands stacked as before: the next tap is a second tap again. Defuse Trap asks
+  and waits the same way: `[Cmd] trap wait door= why=doorway`, `[Cmd] trap wait over door= why= secs=`. It goes out only on
+  `why=free`. After 15 s it ends as `doorway`, or as `menu` when he is out but a menu or the list was up all along ("Defuse
+  Trap stopped"). Any newer order to the team ends it without a word: `order`, `hold` or `follow` as the mod sends one,
+  `team_action`, `hold`, `follow` or `zulu` when only the team's state shows it. So do `team_switch`, `dead` and `new_pawn` (the
+  player goes on as another man), and `no_trap`.
+- A second tap during the check is remembered (`[Cmd] tap next door= order=EaseClear fast=<b>`) and goes out when the
+  check ends without a trap; one that does not go out is said ("Ease Open & Clear dropped", `[Cmd] tap dropped door=
+  why=`; at a trap only the line, as the team has just told of the trap; the caption of an order that drops it ends in
+  ", entry dropped" instead). A tap at that door while Ease Open & Clear runs,
+  to the end of the entry, changes nothing, also past 90 deg, where the game calls the door open and its own order would be
+  Close (`[Cmd] tap ignored door= running=EaseClear step= deg=`, the caption "Already going in" once). At a door with a known trap the team says so and holds; the front man steps
+  back from the frame when the scan finds one (`approach ... as=step_back`), so the man who works the trap can pass.
+- Stacked is over with any other order to the team, a team switch, the team following or leaving, or a door that has
+  moved more than 10 deg since the check or stands open: `[Cmd] stack forgotten door= by=<order|follow|team_action|team_left|team_switch|door_open>`. The next tap
+  is then a first tap.
+- The checks run on the breach orders' steps as `method=TrapCheck` and `method=StackCheck`, with outcomes `checked`,
+  `trap`, `cancelled:<why>` and `failed:<why>`, and are counted in live.json's `breach` block. A cancelled one also logs
+  `[Cmd] check cancelled door= by`, a failed one `[Cmd] stack_check door= method=none why=`. `failed:not_at_door`:
+  the front man never reached the side of the door, so nothing was done to it. A check that cannot start says why
+  ("<label>: <why>"). A look through a crack that is cancelled sets the leaf back (`[Breach] close deg= to= why=`), and a
+  trap first seen through the crack ends the check as `trap`.
+
+Doors: the list's Stack & Check scans for traps, then looks: the heartbeat sensor, else Peek's crack (25 deg, from the
+side of the door), look and close (`[Cmd] stack_check_close door= deg=`), also when the team is stacked already; a crack
+bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
 At a door that swings toward the team the stack point is back beyond the leaf's reach, and a Close order walks the
 closer out of the arc first (`[Cmd] close door= who= safe_spot=1`, `[Cmd] close shut ...`, `[Cmd] close done door=
 deg= secs=`). `ack-test <order>: <kind> <signal>` rows pin the pad pulse and hand signal of the order wording.
@@ -1562,6 +1605,18 @@ changing, then sent: two overlapping changes empty a member's hands, R6Rainbow.G
 no weapon in hand, or changing with nothing to change to, for 0.5 s is given the weapon of his group, else his
 primary, else his pistol; the player's is raised in first person; `group`: his group set to the weapon in his hands).
 The stock symptom in a game log is `R6PlayerController.SwitchWeapon:01AE Accessed None`.
+
+Backup iron sights of Community Edition 2.6 (`SmartTargetIrons`; no line in any other mod profile):
+`[SmartTarget] irons: backup sights watched` (once per level), `irons: <weapon class> side rail <b> eyes <list>` (irons
+found on a gun; `True` for the guns of its table, the AKM and the Saiga 9 mm; the eye points, one per sight),
+`irons: <weapon class> none on a pistol` (taken off again) and `irons: the sight panel of <weapon class> offers irons
+<b>` (the gear screen's panel opened for another sidearm). Tests: `game_ce26_irons` with `RS3_CE26_DATA_DIR`, a player
+data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes its pictures 1920x1080.
+Limit: on the Saiga 9 mm the eye point of the side rail is fixed; an offset the player stored for this sight with the
+pack's alignment tool (`R6WeaponAlignment`) is not applied to it.
+The rail is a part of ours (`SmartTargetSideRail`), one mesh per gun and one texture, made by `tools/gen-side-rail.py`
+from the places in `SmartTargetIrons.uc`: run it after a change there (`--check` names a stale mesh or texture;
+both are the same bytes with Pillow 11.0 to 12.2), then `build.sh`. Its tests: `tools/test_gen_side_rail.py`.
 
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the
@@ -1753,6 +1808,25 @@ other terrorist AI's pawn without checking there is one. Twi's Tango AI can outl
 that read crashed the game (2026-11-29, Safe House). The call goes through the host: no pawn
 counts as not alive. `live.json` `visible_terrorist_skipped` counts the pawnless AIs skipped;
 `RS3_VISIBLE_TERRORIST_FIX=0` keeps 1.60's behaviour; the launch prints `[visible-terrorist]`.
+
+### Stale static mesh batches (`staticbatch.rs`)
+
+1.60 draws a static mesh actor from copies made when the level loads, and a script that gives the actor
+another mesh leaves them as they are: the old mesh is drawn, and after a garbage collection the game can
+crash. The launcher empties the actor's list of copies then, so it is drawn from its own mesh. `live.json`
+`static_batch` counts the actors: `mesh_swaps` (another mesh) and `lost_materials` (at a collection, a copy
+with a material the actor no longer refers to); `RS3_STATIC_BATCH_FIX=0` keeps 1.60's behaviour; the launch
+prints `[static-batch]`. See `docs/re/static-mesh-batches.md`.
+
+### Script loop limit (`RS3_RUNAWAY_LIMIT`, `runaway.rs`)
+
+1.60 ends the game with "Runaway loop detected" when scripts make more than 1,000,000 jumps in one
+tick. A 12-man squad start on a big custom map with a mod pack goes over that without any endless
+loop. The launcher raises the limit in the loaded `Core.dll` (build 412 only, in memory only) to
+10,000,000, in the test and in the message. `RS3_RUNAWAY_LIMIT=<jumps>` sets another limit (up to
+2147483646) and 0 keeps 1.60's; any other value is named in the log and ignored. The game's own
+`-norunaway` still turns the message off. `live.json` `runaway_limit` is the limit set (null: 1.60's);
+the launch prints `[runaway]`. See `docs/re/runaway-limit.md`.
 
 ### Guest access faults (`live.json` `jit.faults`)
 

@@ -259,9 +259,10 @@ impl Ring {
     pub fn push(&mut self, samples: &[f32]) {
         let cap = self.frames * 2;
         let skip = samples.len().saturating_sub(cap);
-        self.q.extend(&samples[skip..]);
-        let over = self.q.len().saturating_sub(cap);
+        // Room first: past its capacity the queue would allocate, on the audio thread.
+        let over = (self.q.len() + samples.len() - skip).saturating_sub(cap);
         self.q.drain(..over);
+        self.q.extend(&samples[skip..]);
     }
 
     /// Interleaved, oldest first.
