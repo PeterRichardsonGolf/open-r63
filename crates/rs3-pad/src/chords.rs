@@ -12,7 +12,7 @@
 //! passed on with its own time, so its taps and holds are timed as without this layer.
 
 use crate::layout::Btn;
-use crate::mapper::{PRONE_HOLD_SECS, PadState};
+use crate::mapper::{Move, PRONE_HOLD_SECS, PadState};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChordCfg {
@@ -54,7 +54,14 @@ enum Press {
 
 /// The buttons that this layer reads and passes on itself.
 const MINE: [Btn; 5] = [Btn::East, Btn::North, Btn::Back, Btn::DLeft, Btn::DRight];
+const POSTURE: usize = 0;
 const VIEW: usize = 2;
+
+/// Something that happened within a frame.
+enum Step {
+    Edge(Btn, bool),
+    Move(Move),
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Chords {
@@ -63,6 +70,8 @@ pub struct Chords {
     press: [Press; 5],
     /// Buttons that were passed on as down.
     given: u32,
+    /// LT and the right stick at the end of the last frame.
+    last: Option<(f32, (f32, f32))>,
     /// This frame's events.
     edges: Vec<(Btn, bool, f64)>,
 }
@@ -84,63 +93,111 @@ impl Chords {
 
     /// The pad's state with the chords replaced by the grips they stand for. An open rose gets
     /// every new press as it is, and a press that was still waiting is nothing any more.
+    ///
+    /// What happened within the frame is gone through in its order, by the times of the events, so
+    /// a long frame gives the same as many short ones. Where LT has no events, it is taken to be
+    /// where it is now; the right stick, where it was at the last frame.
     pub fn apply(&mut self, s: &PadState, rose_open: bool) -> PadState {
-        let stick = (s.rx, s.ry);
+        if rose_open {
+            for p in &mut self.press {
+                if matches!(p, Press::Waits(..)) {
+                    *p = Press::Spent;
+                }
+            }
+        }
         // A button that has no event of its own changed with the snapshot.
         let told = s.edges.iter().fold(0, |m, e| m | e.0.bit());
-        let mut edges = s.edges.clone();
+        let mut all: Vec<(f64, u8, Step)> = Vec::new();
+        for &(b, down, t) in &s.edges {
+            all.push((t, 1, Step::Edge(b, down)));
+        }
         for (i, b) in MINE.into_iter().enumerate() {
             let down = s.buttons & b.bit() != 0;
             if told & b.bit() == 0 && down != (self.press[i] != Press::Up) {
-                edges.push((b, down, s.now));
+                all.push((s.now, 1, Step::Edge(b, down)));
             }
         }
-        for (b, down, t) in edges {
-            let Some(i) = MINE.iter().position(|m| *m == b) else {
-                self.edges.push((b, down, t));
-                continue;
-            };
-            if down != (self.press[i] == Press::Up) {
-                continue;
-            }
-            if down {
-                self.press[i] = self.pressed(b, t, s.lt, stick, rose_open);
-                match self.press[i] {
-                    Press::Plain => self.give(b, true, t),
-                    Press::Is(grip) => self.give(grip, true, t),
-                    _ => {}
+        // At one and the same time LT comes before a button, and the stick after it: B's start is
+        // where the stick was before the press.
+        for &(t, m) in &s.moves {
+            let rank = if matches!(m, Move::Lt(_)) { 0 } else { 2 };
+            all.push((t, rank, Step::Move(m)));
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+
+        let now = (s.lt, (s.rx, s.ry));
+        let (mut lt, mut stick) = self.last.replace(now).unwrap_or(now);
+        if !s.moves.iter().any(|m| matches!(m.1, Move::Lt(_))) {
+            lt = s.lt;
+        }
+        for (t, _, step) in all {
+            self.expire(t);
+            match step {
+                Step::Edge(b, down) => self.edge(b, down, t, lt, stick, rose_open),
+                Step::Move(Move::Lt(v)) => lt = v,
+                Step::Move(Move::RStick(x, y)) => {
+                    stick = (x, y);
+                    self.moved_to(stick, t);
                 }
-                continue;
-            }
-            match std::mem::take(&mut self.press[i]) {
-                Press::Waits(at, _) if !rose_open => {
-                    self.give(b, true, at);
-                    self.give(b, false, t);
-                }
-                Press::Plain => self.give(b, false, t),
-                Press::Is(grip) => self.give(grip, false, t),
-                Press::Up | Press::Waits(..) | Press::Spent => {}
             }
         }
-        for (i, b) in MINE.into_iter().enumerate() {
-            let Press::Waits(at, from) = self.press[i] else {
-                continue;
-            };
-            if rose_open {
-                self.press[i] = Press::Spent;
-            } else if b == Btn::East && self.moved(from, stick) {
-                self.press[i] = Press::Is(Btn::LGrip1);
-                self.give(Btn::LGrip1, true, s.now);
-            } else if s.now - at >= self.cfg.hold_secs {
-                self.press[i] = Press::Plain;
-                self.give(b, true, at);
-            }
-        }
+        self.expire(s.now);
+        self.moved_to(now.1, s.now);
         let mine = MINE.iter().fold(0, |m, b| m | b.bit());
         PadState {
             buttons: s.buttons & !mine | self.given,
             edges: std::mem::take(&mut self.edges),
             ..s.clone()
+        }
+    }
+
+    fn edge(&mut self, b: Btn, down: bool, t: f64, lt: f32, stick: (f32, f32), rose_open: bool) {
+        let Some(i) = MINE.iter().position(|m| *m == b) else {
+            self.edges.push((b, down, t));
+            return;
+        };
+        if down != (self.press[i] == Press::Up) {
+            return;
+        }
+        if down {
+            self.press[i] = self.pressed(b, t, lt, stick, rose_open);
+            match self.press[i] {
+                Press::Plain => self.give(b, true, t),
+                Press::Is(grip) => self.give(grip, true, t),
+                _ => {}
+            }
+            return;
+        }
+        match std::mem::take(&mut self.press[i]) {
+            Press::Waits(at, _) => {
+                self.give(b, true, at);
+                self.give(b, false, t);
+            }
+            Press::Plain => self.give(b, false, t),
+            Press::Is(grip) => self.give(grip, false, t),
+            Press::Up | Press::Spent => {}
+        }
+    }
+
+    /// At `t`, passes on the presses that waited long enough.
+    fn expire(&mut self, t: f64) {
+        for (i, b) in MINE.into_iter().enumerate() {
+            if let Press::Waits(at, _) = self.press[i]
+                && t - at >= self.cfg.hold_secs
+            {
+                self.press[i] = Press::Plain;
+                self.give(b, true, at);
+            }
+        }
+    }
+
+    /// The right stick is at `to` at `t`: B's chord, if B waits and the stick was moved for it.
+    fn moved_to(&mut self, to: (f32, f32), t: f64) {
+        if let Press::Waits(_, from) = self.press[POSTURE]
+            && self.moved(from, to)
+        {
+            self.press[POSTURE] = Press::Is(Btn::LGrip1);
+            self.give(Btn::LGrip1, true, t);
         }
     }
 
@@ -157,11 +214,6 @@ impl Chords {
             _ => return Press::Plain,
         };
         match self.press[VIEW] {
-            Press::Waits(at, _) if t - at >= self.cfg.hold_secs => {
-                self.press[VIEW] = Press::Plain;
-                self.give(Btn::Back, true, at);
-                Press::Plain
-            }
             Press::Waits(..) | Press::Spent => {
                 self.press[VIEW] = Press::Spent;
                 Press::Is(member)
@@ -354,6 +406,118 @@ mod tests {
         }
         let ev = play(&mut plain(), DT, 2.0, &press(Btn::East, 0.1, 0.2), &idle);
         assert_eq!(downs(&ev), [LOWER], "{ev:?}");
+    }
+
+    /// One long frame after an idle one, with all that happened in it.
+    fn long_frame(m: &mut Mapper, now: f64, edges: &[Edge], moves: &[(f64, Move)]) -> Vec<Target> {
+        let mut s = PadState {
+            now: 0.05,
+            ..PadState::default()
+        };
+        m.update(&s, 0.05);
+        s.now = now;
+        for &(t, b, down) in edges {
+            s.buttons = if down {
+                s.buttons | b.bit()
+            } else {
+                s.buttons & !b.bit()
+            };
+            s.edges.push((b, down, t));
+        }
+        for &(_, to) in moves {
+            match to {
+                Move::Lt(v) => s.lt = v,
+                Move::RStick(x, y) => (s.rx, s.ry) = (x, y),
+            }
+        }
+        s.moves = moves.to_vec();
+        let mut out = m.update(&s, now as f32);
+        // Two more frames, for the taps that wait.
+        for i in 1..=2 {
+            let s = PadState {
+                now: now + 0.1 * f64::from(i),
+                edges: vec![],
+                moves: vec![],
+                ..s.clone()
+            };
+            out.extend(m.update(&s, 0.1));
+        }
+        let down = |t: (Target, bool)| t.1.then_some(t.0);
+        out.iter().filter_map(target).filter_map(down).collect()
+    }
+
+    #[test]
+    fn y_is_judged_by_lt_at_its_own_moment() {
+        let (down, up) = (Move::Lt(1.0), Move::Lt(0.0));
+        let y = press(Btn::North, 0.2, 0.3);
+        // LT let go between Y and the end of the frame, and before Y goes up.
+        for back in [0.25, 0.35] {
+            let ev = long_frame(&mut plain(), 0.5, &y, &[(0.1, down), (back, up)]);
+            assert!(ev.contains(&SIGHTS) && !ev.contains(&SECONDARY), "{ev:?}");
+        }
+        // Y from the hip, and LT after it, or let go before it.
+        for moves in [vec![(0.25, down)], vec![(0.1, down), (0.15, up)]] {
+            let ev = long_frame(&mut plain(), 0.5, &y, &moves);
+            assert!(!ev.contains(&SIGHTS) && ev.contains(&SECONDARY), "{ev:?}");
+        }
+        // Both in one report of the pad: aiming.
+        let ev = long_frame(&mut plain(), 0.5, &y, &[(0.2, down)]);
+        assert!(ev.contains(&SIGHTS), "{ev:?}");
+    }
+
+    #[test]
+    fn b_does_not_depend_on_the_frames() {
+        let out = Move::RStick(0.8, 0.0);
+        // B and the stick in one frame, with B down at its end and without.
+        for b in [&press(Btn::East, 0.1, 0.3)[..], &[(0.1, Btn::East, true)]] {
+            for now in [0.35, 0.8] {
+                let ev = long_frame(&mut plain(), now, b, &[(0.2, out)]);
+                assert_eq!(ev, [FLUID], "{now}");
+            }
+        }
+        // The same report has both: the stick was at rest before the press.
+        let ev = long_frame(&mut plain(), 0.3, &[(0.1, Btn::East, true)], &[(0.1, out)]);
+        assert_eq!(ev, [FLUID]);
+        // The stick moves only after the time is up, which a late frame tells at once.
+        let ev = long_frame(&mut plain(), 0.8, &[(0.1, Btn::East, true)], &[(0.5, out)]);
+        assert!(!ev.is_empty() && ev.iter().all(|t| *t == LOWER), "{ev:?}");
+        // In time, but the frame that tells it is late.
+        let mut m = plain();
+        play(&mut m, DT, 0.2, &[(0.1, Btn::East, true)], &idle);
+        let late = PadState {
+            now: 0.9,
+            buttons: Btn::East.bit(),
+            rx: 0.8,
+            moves: vec![(0.3, out)],
+            ..PadState::default()
+        };
+        let ev: Vec<_> = m.update(&late, 0.7).iter().filter_map(target).collect();
+        assert_eq!(ev, [(FLUID, true)]);
+        // A turn that goes on through the press.
+        let turn = [(0.06, out), (0.15, Move::RStick(0.85, 0.1))];
+        let ev = long_frame(&mut plain(), 0.5, &press(Btn::East, 0.1, 0.2), &turn);
+        assert_eq!(ev, [LOWER]);
+    }
+
+    #[test]
+    fn the_first_frame_of_the_games_rose_is_the_roses() {
+        use crate::mapper::{ROSE_DOOR, ROSE_GUN};
+        for rose in [ROSE_DOOR, ROSE_GUN] {
+            for to in [Btn::DRight, Btn::DLeft] {
+                let mut m = plain();
+                // View waits, and the D-pad comes in the frame in which the rose shows.
+                let at = 11.0 * DT;
+                let mut events = vec![(0.1, Btn::Back, true)];
+                events.extend(press(to, at - 0.001, at + 0.1));
+                let shows = |t: f64| PadState {
+                    rose_mask: Some(if t > at - 0.01 { rose } else { 0 }),
+                    ..PadState::default()
+                };
+                let ev = play(&mut m, DT, 0.6, &events, &shows);
+                let members = [PREVIOUS, NEXT];
+                assert!(!downs(&ev).iter().any(|t| members.contains(t)), "{ev:?}");
+            }
+        }
     }
 
     #[test]
@@ -614,25 +778,65 @@ mod tests {
         all
     }
 
+    /// A profile with a key of its own for each action, so that a key tells the action.
+    fn one_key_each(mods: bool) -> String {
+        let stock = Layout::default_rs3();
+        let mut actions: Vec<&str> = stock
+            .all()
+            .chain(&stock.team_switch)
+            .map(|b| b.action)
+            .collect();
+        if mods {
+            actions.extend(OUTER_ACTIONS);
+            actions.extend([
+                "SmartGoRose",
+                "SmartTeamRose",
+                "SmartGunRose",
+                "SmartGearRose",
+                "SmartCommand",
+                "SmartPointAim",
+                "SmartRoe",
+            ]);
+        }
+        actions.sort();
+        actions.dedup();
+        assert!(actions.len() < Key::ALL.len());
+        let mut text = String::from("[Engine.Input]\n");
+        for (key, action) in Key::ALL.iter().zip(actions) {
+            text += &format!("{}={action}\n", key.ini_name());
+        }
+        text
+    }
+
     /// The names of the actions that the pad reaches.
-    fn reached(grips: bool, profile: &str, observing: bool) -> BTreeSet<&'static str> {
-        let mut layout = Layout::default_rs3().with_mods(profile);
+    fn reached(grips: bool, mods: bool, observing: bool) -> BTreeSet<&'static str> {
+        let profile = one_key_each(mods);
+        let keys = crate::layout::input_section(&profile);
+        let mut layout = Layout::default_rs3().resolve(&keys).with_mods(&profile);
         layout.use_advanced_member_swap();
-        let mut names: Vec<Binding> = layout.all().copied().collect();
-        names.extend(layout.regions_outer.iter().flatten());
         let own = [
             layout.rose,
             layout.team_rose,
             layout.gun_rose,
             layout.gear_rose,
         ];
-        let more = [
-            layout.smart_command,
-            layout.smart_aim,
-            layout.smart_roe,
-            layout.cant,
-        ];
-        names.extend(own.iter().chain(&more).flatten());
+        let more = [layout.smart_command, layout.smart_roe, layout.cant];
+        let named: Vec<Binding> = layout
+            .all()
+            .chain(&layout.team_switch)
+            .chain(layout.regions_outer.iter().flatten())
+            .chain(own.iter().chain(&more).flatten())
+            .copied()
+            .collect();
+        let action = |t: Target| -> Option<&'static str> {
+            let of: BTreeSet<_> = named
+                .iter()
+                .filter(|b| b.target == t)
+                .map(|b| b.action)
+                .collect();
+            assert!(of.len() < 2, "one key, one action: {of:?}");
+            of.into_iter().next()
+        };
         let mut hit = BTreeSet::new();
         for (events, rest) in gestures(grips) {
             let mut cfg = MapperCfg {
@@ -656,53 +860,38 @@ mod tests {
                 s
             };
             let ev = play(&mut Mapper::new(cfg), DT, 4.0, &events, &rest);
-            for t in downs(&ev) {
-                hit.extend(names.iter().filter(|b| b.target == t).map(|b| b.action));
-            }
+            hit.extend(downs(&ev).into_iter().filter_map(action));
         }
         hit
     }
 
     #[test]
     fn every_action_of_the_steam_layout_is_reachable_without_grips_and_trackpads() {
-        let mut full = String::from("[Engine.Input]\nPageUp=NextTeam\n");
-        for (key, action) in [
-            ("Equals", "SmartGoRose"),
-            ("F7", "SmartTeamRose"),
-            ("F8", "SmartGunRose"),
-            ("Insert", "SmartGearRose"),
-            ("F5", "SmartCommand"),
-            ("F11", "SmartPointAim"),
-            ("NumPad4", "SmartRoe"),
-        ] {
-            full += &format!("{key}={action}\n");
-        }
-        for (key, action) in crate::layout::OUTER_KEYS.iter().zip(OUTER_ACTIONS) {
-            full += &format!("{}={action}\n", key.ini_name());
-        }
-        for profile in ["", &full] {
+        for mods in [false, true] {
             for observing in [false, true] {
-                let steam = reached(true, profile, observing);
-                let mut others = reached(false, profile, observing);
-                if observing && steam.contains("SmartGoRose") {
-                    // The mod opens no rose for an observer: RB has the wheel instead.
-                    assert!(others.insert("SmartGoRose"));
-                }
+                let steam = reached(true, mods, observing);
+                let others = reached(false, mods, observing);
                 for action in [
                     "FluidPosture",
                     "SecondaryFire",
                     "PrimaryFire",
                     "GraduallyOpenDoor",
-                    "NextTeam",
+                    "PreviousTeam",
+                    "Reload",
                 ] {
                     assert!(steam.contains(action), "{action}: {steam:?}");
                 }
-                assert_eq!(
-                    others,
-                    steam,
-                    "mods: {}, observing: {observing}",
-                    !profile.is_empty()
-                );
+                assert!(steam.contains(if mods { "NextMember_EX" } else { "NextMember" }));
+                // The mod opens no rose for an observer, and these pads have the wheel there.
+                let gone: Vec<_> = steam.difference(&others).copied().collect();
+                let wheel: &[&str] = if mods && observing {
+                    &["SmartGoRose"]
+                } else {
+                    &[]
+                };
+                assert_eq!(gone, wheel, "mods {mods}, observing {observing}");
+                let new: Vec<_> = others.difference(&steam).collect();
+                assert!(new.is_empty(), "{new:?}");
             }
         }
     }

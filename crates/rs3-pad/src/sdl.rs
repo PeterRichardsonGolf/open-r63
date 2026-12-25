@@ -307,6 +307,7 @@ impl SdlPad {
             right_pad: self.touch(1),
             gyro,
             edges,
+            moves: Vec::new(),
             now,
             target_locked: false,
             posture: None,

@@ -179,8 +179,13 @@ impl Mapper {
         if defuse != self.defuse_mode {
             out.extend(self.defuse_edge(defuse, down, clock));
         }
+        if let Some(fresh) = self.taken_up.take() {
+            self.dead = (self.dead | down) & !fresh;
+            self.defuse_prev &= !fresh;
+        }
+        self.stick_dead &= s.lx.hypot(s.ly) > self.cfg.move_dead_zone;
         let masked;
-        let st = if self.dead != 0 {
+        let st = if self.dead != 0 || self.stick_dead {
             masked = self.without_dead(s);
             &masked
         } else {
@@ -193,7 +198,11 @@ impl Mapper {
         } else if defuse {
             out.extend(self.defuse_update(st, dt, clock));
         } else if self.cfg.chords.on {
-            let rose_open = self.rose.is_some() || self.y_open;
+            // The game may have a rose open that this mapper takes up only below. A door rose that
+            // was closed shows for a moment longer.
+            let closed = if self.door_done { ROSE_DOOR } else { 0 };
+            let shown = st.rose_mask.unwrap_or(0) & ROSE_BITS & !closed;
+            let rose_open = self.rose.is_some() || self.y_open || shown != 0;
             let timed = PadState {
                 now: clock,
                 ..st.clone()
@@ -255,9 +264,13 @@ impl Mapper {
         t.edges.retain(|e| self.dead & e.0.bit() == 0);
         if self.dead & Btn::LTrigger.bit() != 0 {
             t.lt = 0.0;
+            t.moves.retain(|m| !matches!(m.1, Move::Lt(_)));
         }
         if self.dead & Btn::RTrigger.bit() != 0 {
             t.rt = 0.0;
+        }
+        if self.stick_dead {
+            (t.lx, t.ly) = (0.0, 0.0);
         }
         t
     }
@@ -1007,5 +1020,106 @@ mod tests {
         ev.extend(r.hold(&listed(PadState::default()), 0.1));
         assert_eq!(taps(&ev, Key::F6).len(), 1, "RB held taps the TEAM key: {ev:?}");
         assert!(taps(&ev, Key::PageDown).is_empty() && taps(&ev, Key::PageUp).is_empty(), "{ev:?}");
+    }
+
+    fn downs(outs: &[Out]) -> usize {
+        let down = |o: &&Out| {
+            matches!(
+                o,
+                Out::Key { down: true, .. } | Out::MouseButton { down: true, .. }
+            )
+        };
+        outs.iter().filter(down).count()
+    }
+
+    #[test]
+    fn a_pad_that_takes_over_is_dead_but_for_the_press_that_did_it() {
+        let held = PadState {
+            buttons: Btn::South.bit() | Btn::West.bit(),
+            rt: 1.0,
+            edges: vec![(Btn::South, true, 1.0)],
+            now: 1.0,
+            ..PadState::default()
+        };
+        for (menu, mask) in [(false, 0), (true, 0), (false, STATE_DEFUSE)] {
+            let mut m = Mapper::new(MapperCfg::default());
+            m.take_over(Btn::South.bit());
+            let mut out = Vec::new();
+            for i in 0..60 {
+                let s = PadState {
+                    now: 1.0 + 0.02 * f64::from(i),
+                    edges: if i == 0 { held.edges.clone() } else { vec![] },
+                    menu_up: Some(menu),
+                    rose_mask: Some(mask),
+                    ..held.clone()
+                };
+                out.extend(m.update(&s, 0.02));
+            }
+            assert_eq!(
+                downs(&out),
+                1,
+                "A alone, once: menu {menu}, {mask}: {out:?}"
+            );
+            // Let go and pulled again, the trigger is alive.
+            for (rt, now) in [(0.0, 3.0), (1.0, 3.1)] {
+                out = m.update(
+                    &PadState {
+                        rt,
+                        now,
+                        menu_up: Some(menu),
+                        rose_mask: Some(mask),
+                        ..PadState::default()
+                    },
+                    0.02,
+                );
+            }
+            assert!(mask != 0 || downs(&out) == 1, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_without_focus_holds_nothing() {
+        let mut cfg = MapperCfg::default();
+        cfg.chords.on = true;
+        let mut m = Mapper::new(cfg);
+        let mut out = Vec::new();
+        let at = |now: f64, rx: f32| PadState {
+            buttons: Btn::East.bit(),
+            rt: 1.0,
+            ly: -1.0,
+            rx,
+            now,
+            ..PadState::default()
+        };
+        out.extend(m.update(&at(1.0, 0.0), 0.02));
+        out.extend(m.update(&at(1.1, 0.8), 0.02));
+        assert_eq!(
+            downs(&out),
+            3,
+            "fire, forward and the fluid posture: {out:?}"
+        );
+        out = m.let_go();
+        assert_eq!((out.len(), downs(&out)), (3, 0), "{out:?}");
+        for i in 0..50 {
+            let outs = m.update(&at(1.2 + 0.02 * f64::from(i), 0.0), 0.02);
+            assert_eq!(downs(&outs), 0, "{outs:?}");
+        }
+        m.update(
+            &PadState {
+                now: 3.0,
+                ..PadState::default()
+            },
+            0.02,
+        );
+        let again = m.update(
+            &PadState {
+                ly: -1.0,
+                rt: 1.0,
+                now: 3.1,
+                ..PadState::default()
+            },
+            0.02,
+        );
+        assert_eq!(downs(&again), 2, "{again:?}");
     }
 }

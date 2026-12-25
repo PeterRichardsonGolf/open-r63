@@ -36,6 +36,9 @@ pub struct PadState {
     /// Button changes since the last snapshot with their real times (seconds), in order, as
     /// the reader's events report them. Empty: derived from `buttons` at `now`.
     pub edges: Vec<(Btn, bool, f64)>,
+    /// LT and the right stick on their way since the last snapshot, with their times, in order.
+    /// Empty: only where they are now is known.
+    pub moves: Vec<(f64, Move)>,
     /// The reader's clock (seconds); 0 means the mapper keeps time from `dt`.
     pub now: f64,
     /// A live hostile pawn is under the crosshair: the game's own auto-aim target, filtered to
@@ -64,6 +67,13 @@ pub struct PadState {
     /// `Some(true)`: the pad drives the menus ([`menu`]); `Some(false)` and `None` (unknown: no
     /// console, unreadable) are the game, and the output is exactly what it was before menu mode.
     pub menu_up: Option<bool>,
+}
+
+/// Where an analog control was at a moment ([`PadState::moves`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Move {
+    Lt(f32),
+    RStick(f32, f32),
 }
 
 /// What the game says the player's pawn is doing, read from `APawn`'s bit field dword
@@ -541,6 +551,10 @@ pub struct Mapper {
     defuse_prev: u32,
     /// Controls that were down when the mode changed: dead until released, in both modes.
     dead: u32,
+    /// The pad was just taken up ([`Mapper::take_over`]), by a press of these controls.
+    taken_up: Option<u32>,
+    /// The left stick is dead until it is at rest.
+    stick_dead: bool,
     menu_log: Vec<MenuNote>,
     /// The pad holds the operative selector's key and the game's menu flag came up with it: the
     /// pad stays in the game's layout until the selector has closed ([`menu`]).
@@ -816,6 +830,8 @@ impl Mapper {
             defuse_prev: 0,
             menu: MenuState::new(cfg.aim),
             dead: 0,
+            taken_up: None,
+            stick_dead: false,
             menu_log: Vec::new(),
             selector_wait: false,
             selector_released: None,
@@ -1224,6 +1240,20 @@ impl Mapper {
             }
             Target::Mouse(button) => Out::MouseButton { button, down },
         });
+    }
+
+    /// The pad takes over from another one, by a press of `fresh` ([`Btn::bit`]). That press counts,
+    /// in a menu too. What else is down on the pad is dead until it is let go.
+    pub fn take_over(&mut self, fresh: u32) {
+        self.taken_up = Some(fresh);
+    }
+
+    /// The window lost the focus: lets go of everything. What is down on the pad, and the move
+    /// stick, are dead until they are let go.
+    pub fn let_go(&mut self) -> Vec<Out> {
+        self.take_over(0);
+        self.stick_dead = true;
+        self.release_all()
     }
 
     /// Releases everything held (pad unplugged, window unfocused) and forgets motion state.
