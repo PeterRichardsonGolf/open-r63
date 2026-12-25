@@ -457,9 +457,10 @@ impl PadDriver {
         let Some(pads) = &mut self.reader.pads else {
             return Vec::new();
         };
+        let mut released = Vec::new();
         let mut state = match pads.poll(pin) {
             Polled::None => return Vec::new(),
-            Polled::Changed => {
+            Polled::Changed(first) => {
                 match pads.current() {
                     Some(pad) => eprintln!(
                         "[pad] {:?} ({}) drives the game, gyro {}, {} trackpads",
@@ -474,12 +475,17 @@ impl PadDriver {
                 self.meter = Default::default();
                 let kind = pads.current().map(|p| p.kind);
                 let by = pads.taken_with();
-                return self.map.change(kind, by);
+                released = self.map.change(kind, by);
+                // The new pad's first input counts in this frame already.
+                let Some(first) = first else {
+                    return released;
+                };
+                first
             }
             Polled::State(state) => state,
         };
         let Some(mapper) = &mut self.map.mapper else {
-            return Vec::new();
+            return released;
         };
         state.posture = crate::aim::posture_now();
         state.rose_mask = rose_mask_now();
@@ -528,7 +534,8 @@ impl PadDriver {
                 }
             }
         }
-        outs.into_iter().map(out_to_host).collect()
+        released.extend(outs.into_iter().map(out_to_host));
+        released
     }
 
     /// Releases everything at exit.
@@ -794,15 +801,14 @@ mod tests {
         }
     }
 
-    /// The whole way: a pad that is pulled out in the middle of B's chord, and what the game hears.
+    /// The whole way from a pad to what the game hears, with SDL's virtual pads. It is one test, as
+    /// SDL stays on the thread that started it.
     #[cfg(feature = "steam-controller")]
     #[test]
-    fn a_pad_that_is_unplugged_in_a_chord_lets_go_of_its_keys() {
-        use rs3_pad::virtual_pad::{VirtualPad, XBOX, XBOX_2, hide_real_pads};
+    fn virtual_pads_drive_the_game() {
         let _turn = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_rose_mask(None);
-        set_menu_up(None);
-        hide_real_pads();
+        rs3_pad::virtual_pad::hide_real_pads();
         let reader = Reader::start(PadMode::On, PadPin::Gamepad);
         assert!(reader.pads.is_some(), "SDL");
         let mut d = PadDriver::start(
@@ -812,38 +818,173 @@ mod tests {
             rs3_pad::mapper::RoseMode::Hold,
             1,
         );
-        let keys = |events: Vec<HostEvent>| -> Vec<(u8, bool)> {
-            let of = |e: &HostEvent| match *e {
-                HostEvent::Key { vk, down, .. } => Some((vk, down)),
-                HostEvent::MouseButton { button, down } => Some((button, down)),
-                _ => None,
-            };
-            events.iter().filter_map(of).collect()
+        type Test = (&'static str, fn(&mut PadDriver));
+        let tests: [Test; 4] = [
+            ("unplugged in a chord", unplugged_in_a_chord),
+            ("a trigger that takes over", a_trigger_that_takes_over),
+            ("a chord that takes over", a_chord_that_takes_over),
+            ("the old pad lets go first", the_old_pad_lets_go_first),
+        ];
+        let mut failed = Vec::new();
+        for (name, test) in tests {
+            set_menu_up(None);
+            let run = std::panic::AssertUnwindSafe(|| test(&mut d));
+            if std::panic::catch_unwind(run).is_err() {
+                failed.push(name);
+            }
+        }
+        set_menu_up(None);
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// Unplugs its pad at the end, also after a failure.
+    #[cfg(feature = "steam-controller")]
+    struct Plugged(rs3_pad::virtual_pad::VirtualPad);
+
+    #[cfg(feature = "steam-controller")]
+    impl Drop for Plugged {
+        fn drop(&mut self) {
+            self.0.unplug();
+        }
+    }
+
+    /// One frame: the keys (by number) and mouse buttons (from 0) that go down or up.
+    #[cfg(feature = "steam-controller")]
+    fn heard(d: &mut PadDriver) -> Vec<(u8, bool)> {
+        let of = |e: &HostEvent| match *e {
+            HostEvent::Key { vk, down, .. } => Some((vk, down)),
+            HostEvent::MouseButton { button, down } => Some((button, down)),
+            _ => None,
         };
+        d.frame(0.016).iter().filter_map(of).collect()
+    }
+
+    /// The first pad drives the game, and the second is there and idle.
+    #[cfg(feature = "steam-controller")]
+    fn two_pads(d: &mut PadDriver) -> (Plugged, Plugged) {
+        use rs3_pad::virtual_pad::{VirtualPad, XBOX, XBOX_2};
+        while d.pad().is_some() {
+            heard(d);
+        }
+        let first = Plugged(VirtualPad::plug(XBOX));
+        heard(d);
+        let second = Plugged(VirtualPad::plug(XBOX_2));
+        for _ in 0..3 {
+            assert!(heard(d).is_empty());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        (first, second)
+    }
+
+    /// SDL's numbers.
+    #[cfg(feature = "steam-controller")]
+    mod number {
+        pub const B: i32 = 1;
+        pub const RIGHT_X: i32 = 2;
+        pub const RT: i32 = 5;
+    }
+
+    #[cfg(feature = "steam-controller")]
+    fn unplugged_in_a_chord(d: &mut PadDriver) {
+        use rs3_pad::virtual_pad::{VirtualPad, XBOX, XBOX_2};
         let ctrl = rs3_pad::Key::Ctrl.codes().0;
         for next in [false, true] {
             let pad = VirtualPad::plug(XBOX);
-            let other = next.then(|| VirtualPad::plug(XBOX_2));
+            let other = next.then(|| Plugged(VirtualPad::plug(XBOX_2)));
             assert!(d.frame(0.016).is_empty(), "the change");
-            assert!(keys(d.frame(0.016)).is_empty());
-            pad.press(1, true);
-            assert!(keys(d.frame(0.016)).is_empty(), "B waits");
-            pad.axis(2, 0.8);
-            assert_eq!(keys(d.frame(0.016)), [(ctrl, true)]);
-            pad.axis(5, 1.0);
-            assert_eq!(keys(d.frame(0.016)), [(0, true)]);
+            assert!(heard(d).is_empty());
+            pad.press(number::B, true);
+            assert!(heard(d).is_empty(), "B waits");
+            pad.axis(number::RIGHT_X, 0.8);
+            assert_eq!(heard(d), [(ctrl, true)]);
+            pad.axis(number::RT, 1.0);
+            assert_eq!(heard(d), [(0, true)]);
             pad.unplug();
-            let mut up = keys(d.frame(0.016));
+            let mut up = heard(d);
             up.sort();
             assert_eq!(up, [(0, false), (ctrl, false)]);
-            assert!(keys(d.frame(0.016)).is_empty(), "and nothing comes back");
+            assert!(heard(d).is_empty(), "and nothing comes back");
             assert_eq!(d.pad().is_some(), next);
-            if let Some(other) = other {
-                other.unplug();
-                d.frame(0.016);
-            }
-            d.frame(0.016);
+            drop(other);
+            heard(d);
+            heard(d);
         }
+    }
+
+    /// RT on the second pad is one click, in play and in a menu, however short it is.
+    #[cfg(feature = "steam-controller")]
+    fn a_trigger_that_takes_over(d: &mut PadDriver) {
+        let mut wrong = Vec::new();
+        for menu in [false, true] {
+            for frames in [0, 1, 5] {
+                let (_first, second) = two_pads(d);
+                set_menu_up(Some(menu));
+                second.0.axis(number::RT, 1.0);
+                let mut events = Vec::new();
+                for _ in 0..frames {
+                    events.extend(heard(d));
+                }
+                second.0.axis(number::RT, 0.0);
+                for _ in 0..20 {
+                    events.extend(heard(d));
+                }
+                if events != [(0, true), (0, false)] {
+                    wrong.push((menu, frames, events));
+                }
+                set_menu_up(None);
+            }
+        }
+        assert!(wrong.is_empty(), "(menu, frames down, heard): {wrong:?}");
+    }
+
+    /// B on the second pad, with the stick after it, is the chord from the first press on.
+    #[cfg(feature = "steam-controller")]
+    fn a_chord_that_takes_over(d: &mut PadDriver) {
+        let ctrl = rs3_pad::Key::Ctrl.codes().0;
+        let mut wrong = Vec::new();
+        for frames in [0, 1, 2] {
+            let (_first, second) = two_pads(d);
+            second.0.press(number::B, true);
+            let mut events = Vec::new();
+            for _ in 0..frames {
+                events.extend(heard(d));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            second.0.axis(number::RIGHT_X, 0.4);
+            // Past the time after which B alone would go prone.
+            for _ in 0..50 {
+                events.extend(heard(d));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if events != [(ctrl, true)] {
+                wrong.push((frames, events));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "(frames before the stick, heard): {wrong:?}"
+        );
+    }
+
+    /// Fire held on the first pad, and fire on the second: up and down again, in one frame.
+    #[cfg(feature = "steam-controller")]
+    fn the_old_pad_lets_go_first(d: &mut PadDriver) {
+        use rs3_pad::virtual_pad::{SONY, VirtualPad, XBOX};
+        while d.pad().is_some() {
+            heard(d);
+        }
+        let first = Plugged(VirtualPad::plug(XBOX));
+        heard(d);
+        let second = Plugged(VirtualPad::plug(SONY));
+        heard(d);
+        first.0.axis(number::RT, 1.0);
+        assert_eq!(heard(d), [(0, true)]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        second.0.axis(number::RT, 1.0);
+        assert_eq!(heard(d), [(0, false), (0, true)]);
+        assert!(heard(d).is_empty());
+        second.0.axis(number::RT, 0.0);
+        assert_eq!(heard(d), [(0, false)]);
     }
 
     #[test]

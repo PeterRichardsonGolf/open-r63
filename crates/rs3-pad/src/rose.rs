@@ -169,7 +169,12 @@ impl Rose {
     /// latched flick.
     fn target(&mut self, inp: &Inputs, dead: f32) -> (f32, f32) {
         if inp.dpad_pressed != 0 {
-            let h = inp.dpad_held;
+            // A tap that is over within the frame is not held any more: the press tells where.
+            let h = if inp.dpad_held & inp.dpad_pressed != 0 {
+                inp.dpad_held
+            } else {
+                inp.dpad_pressed
+            };
             let vx = f32::from(u8::from(h & DP_RIGHT != 0)) - f32::from(u8::from(h & DP_LEFT != 0));
             let vy = f32::from(u8::from(h & DP_DOWN != 0)) - f32::from(u8::from(h & DP_UP != 0));
             if vx != 0.0 || vy != 0.0 {

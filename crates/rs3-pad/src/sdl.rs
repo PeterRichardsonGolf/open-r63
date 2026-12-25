@@ -13,7 +13,7 @@ use sdl3_sys::gamepad as sys;
 use sdl3_sys::sensor::SDL_SENSOR_GYRO;
 
 pub use crate::choose::Polled;
-use crate::choose::{Echo, PadPin, Seen, Use, choose};
+use crate::choose::{Echo, PadPin, Press, Seen, Use, choose};
 use crate::detect::{Kind, classify, kind_of};
 use crate::layout::Btn;
 use crate::mapper::{Move, PadState};
@@ -38,9 +38,11 @@ pub struct SdlPad {
     reports: Vec<(f64, bool)>,
     /// Button events that no [`PadState`] has had yet.
     edges: Vec<(Btn, bool, f64)>,
-    /// The same for LT and the right stick, and where the stick was last.
+    /// The same for the sticks and the triggers, and where the sticks are by the events so far.
     moves: Vec<(f64, Move)>,
-    stick: (f32, f32),
+    sticks: [(f32, f32); 2],
+    /// LT and the right stick at the last state.
+    before: (f32, (f32, f32)),
     /// The pad's own keyboard/mouse ("lizard mode") held away from the desktop and the game
     /// while we read it; released with the pad. Empty for one of [`Pads`], which holds them all.
     pub lizard: crate::lizard::LizardGrab,
@@ -167,7 +169,7 @@ impl SdlPad {
             "[pad] face buttons (south, east, west, north) are {:?}",
             buttons[..4].iter().map(|b| b.1).collect::<Vec<_>>()
         );
-        Ok(Self {
+        let mut this = Self {
             lizard: Default::default(),
             name: pad.name().unwrap_or_default(),
             _sdl: None,
@@ -182,8 +184,12 @@ impl SdlPad {
             reports: Vec::new(),
             edges: Vec::new(),
             moves: Vec::new(),
-            stick: (0.0, 0.0),
-        })
+            sticks: Default::default(),
+            before: Default::default(),
+        };
+        // What was heard before is about nothing yet; where the axes are is known.
+        this.state();
+        Ok(this)
     }
 
     /// The raw joystick buttons (not the gamepad mapping): how many there are and which are
@@ -282,7 +288,13 @@ impl SdlPad {
         let buttons = self.down();
         let edges = std::mem::take(&mut self.edges);
         let moves = std::mem::take(&mut self.moves);
-        self.stick = (axis(&self.pad, Axis::RightX), axis(&self.pad, Axis::RightY));
+        let stick = |x, y| (axis(&self.pad, x), axis(&self.pad, y));
+        self.sticks = [
+            stick(Axis::LeftX, Axis::LeftY),
+            stick(Axis::RightX, Axis::RightY),
+        ];
+        let lt = axis(&self.pad, Axis::TriggerLeft).max(0.0);
+        let before = std::mem::replace(&mut self.before, (lt, self.sticks[1]));
         // SAFETY: plain SDL call.
         let now = unsafe { sdl3_sys::timer::SDL_GetTicksNS() } as f64 / 1e9;
         let gyro = if self.has_gyro {
@@ -296,11 +308,11 @@ impl SdlPad {
             None
         };
         PadState {
-            lx: axis(&self.pad, Axis::LeftX),
-            ly: axis(&self.pad, Axis::LeftY),
-            rx: axis(&self.pad, Axis::RightX),
-            ry: axis(&self.pad, Axis::RightY),
-            lt: axis(&self.pad, Axis::TriggerLeft).max(0.0),
+            lx: self.sticks[0].0,
+            ly: self.sticks[0].1,
+            rx: self.sticks[1].0,
+            ry: self.sticks[1].1,
+            lt,
             rt: axis(&self.pad, Axis::TriggerRight).max(0.0),
             buttons,
             left_pad: self.touch(0),
@@ -308,6 +320,7 @@ impl SdlPad {
             gyro,
             edges,
             moves,
+            before: Some(before),
             now,
             target_locked: false,
             posture: None,
@@ -336,17 +349,27 @@ impl SdlPad {
                 }
                 What::Axis(number, value) => {
                     let to = (f32::from(value) / 32767.0).clamp(-1.0, 1.0);
-                    let number = i32::from(number);
-                    let moved = if number == sys::SDL_GAMEPAD_AXIS_LEFT_TRIGGER.0 {
-                        Move::Lt(to.max(0.0))
-                    } else if number == sys::SDL_GAMEPAD_AXIS_RIGHTX.0 {
-                        self.stick.0 = to;
-                        Move::RStick(self.stick.0, self.stick.1)
-                    } else if number == sys::SDL_GAMEPAD_AXIS_RIGHTY.0 {
-                        self.stick.1 = to;
-                        Move::RStick(self.stick.0, self.stick.1)
-                    } else {
-                        continue;
+                    let [left, right] = &mut self.sticks;
+                    let moved = match sys::SDL_GamepadAxis(number.into()) {
+                        sys::SDL_GAMEPAD_AXIS_LEFT_TRIGGER => Move::Lt(to.max(0.0)),
+                        sys::SDL_GAMEPAD_AXIS_RIGHT_TRIGGER => Move::Rt(to.max(0.0)),
+                        sys::SDL_GAMEPAD_AXIS_LEFTX => {
+                            left.0 = to;
+                            Move::LStick(left.0, left.1)
+                        }
+                        sys::SDL_GAMEPAD_AXIS_LEFTY => {
+                            left.1 = to;
+                            Move::LStick(left.0, left.1)
+                        }
+                        sys::SDL_GAMEPAD_AXIS_RIGHTX => {
+                            right.0 = to;
+                            Move::RStick(right.0, right.1)
+                        }
+                        sys::SDL_GAMEPAD_AXIS_RIGHTY => {
+                            right.1 = to;
+                            Move::RStick(right.0, right.1)
+                        }
+                        _ => continue,
                     };
                     self.moves.push((h.stamp, moved));
                 }
@@ -495,6 +518,9 @@ pub struct Pads {
     pin: PadPin,
     echo: Echo,
     taken_with: u32,
+    /// Empty between two polls.
+    read: Vec<Read>,
+    seen: Vec<Seen>,
     /// How Steam's number of a pad is read. Tests have another way.
     #[doc(hidden)]
     pub steam_handle: fn(u32) -> u64,
@@ -506,6 +532,26 @@ pub struct Pads {
     _sdl: sdl3::Sdl,
 }
 
+/// What a pad said in a poll.
+struct Read {
+    id: u32,
+    kind: Kind,
+    may_copy: bool,
+    fresh: Vec<Press>,
+    state: PadState,
+}
+
+/// Whether a pad may be Steam's copy of another without saying so. Such a copy looks like an Xbox
+/// pad. SDL's type counts beside the maker: Windows does not tell which ids an XInput pad has, and
+/// SDL guesses them.
+fn may_copy(id: JoystickId, vendor: u16, kind: Kind) -> bool {
+    let id = sdl3_sys::joystick::SDL_JoystickID(id.raw());
+    // SAFETY: plain SDL call; SDL checks the id.
+    let of = unsafe { sys::SDL_GetRealGamepadTypeForID(id) };
+    let xbox = of == sys::SDL_GAMEPAD_TYPE_XBOX360 || of == sys::SDL_GAMEPAD_TYPE_XBOXONE;
+    kind == Kind::Gamepad && (xbox || matches!(vendor, 0 | 0x045E))
+}
+
 /// A pad that SDL lists.
 struct Known {
     id: JoystickId,
@@ -513,6 +559,7 @@ struct Known {
     /// The kind that its ids name. In a program that Steam started, SDL gives Steam's copy the ids
     /// of the pad behind it. From SDL's source, not measured.
     ids: Kind,
+    may_copy: bool,
     open: Option<SdlPad>,
     used: Use,
     /// It could not be opened the last time, and whether the player was told.
@@ -575,6 +622,8 @@ impl Pads {
             pin: PadPin::Auto,
             echo: Echo::default(),
             taken_with: 0,
+            read: Vec::new(),
+            seen: Vec::new(),
             steam_handle,
             lizard: Default::default(),
             since,
@@ -620,15 +669,14 @@ impl Pads {
             if self.pads.iter().any(|p| p.id == id) {
                 continue;
             }
-            let ids = (
-                self.gamepads.vendor_for_id(id),
-                self.gamepads.product_for_id(id),
-            );
-            let kind = kind_of(ids.0.unwrap_or_default(), ids.1.unwrap_or_default());
+            let vendor = self.gamepads.vendor_for_id(id).unwrap_or_default();
+            let product = self.gamepads.product_for_id(id).unwrap_or_default();
+            let kind = kind_of(vendor, product);
             self.pads.push(Known {
                 id,
                 kind,
                 ids: kind,
+                may_copy: may_copy(id, vendor, kind),
                 open: None,
                 used: Use::default(),
                 failed: false,
@@ -711,32 +759,37 @@ impl Pads {
             );
         }
 
-        let mut states = Vec::new();
+        let mut read = std::mem::take(&mut self.read);
         for p in &mut self.pads {
             if let Some(open) = &mut p.open {
                 open.hear(&heard);
                 let state = open.state();
-                states.push((p.id.raw(), p.kind, p.used.step(&state), state));
+                read.push(Read {
+                    id: p.id.raw(),
+                    kind: p.kind,
+                    may_copy: p.may_copy,
+                    fresh: p.used.step(&state),
+                    state,
+                });
             }
         }
-        if let Some((_, _, fresh, state)) = states.iter().find(|s| Some(s.0) == self.now) {
-            self.echo.hear(*fresh, state);
-        }
-        for (id, _, fresh, state) in &mut states {
-            if self.now.is_some_and(|now| now != *id) {
-                *fresh = self.echo.own(*fresh, state.now);
+        if let Some(now) = self.now {
+            if let Some(r) = read.iter().find(|r| r.id == now) {
+                self.echo.hear(&r.fresh, &r.state);
+            }
+            for r in read.iter_mut().filter(|r| r.id != now) {
+                r.fresh.retain(|p| self.echo.own(p, r.may_copy));
             }
         }
-        let seen: Vec<Seen> = states
-            .iter()
-            .map(|&(id, kind, fresh, _)| Seen {
-                id,
-                kind,
-                used: fresh != 0,
-            })
-            .collect();
-        let next = choose(self.now, &seen, pin);
-        let state = states.into_iter().find(|s| Some(s.0) == next);
+        self.seen.clear();
+        self.seen.extend(read.iter().map(|r| Seen {
+            id: r.id,
+            kind: r.kind,
+            used: !r.fresh.is_empty(),
+        }));
+        let next = choose(self.now, &self.seen, pin);
+        let of = read.drain(..).find(|r| Some(r.id) == next);
+        self.read = read;
         let changed = next != self.now || self.now != before;
         self.now = next;
         for p in &mut self.pads {
@@ -746,21 +799,16 @@ impl Pads {
                 open.reports.clear();
             }
         }
-        match state {
-            _ if !changed => state.map_or(Polled::None, |s| Polled::State(s.3)),
-            Some((id, _, fresh, state)) => {
-                self.taken_with = fresh;
-                self.echo.hear(fresh, &state);
-                // The press that made the change is told with the next state.
-                let of = |p: &&mut Known| p.id.raw() == id;
-                if let Some(open) = self.pads.iter_mut().find(of).and_then(|p| p.open.as_mut()) {
-                    open.edges = state.edges;
-                    open.moves = state.moves;
-                }
-                Polled::Changed
+        if changed {
+            self.echo = Echo::default();
+            self.taken_with = 0;
+            if let Some(r) = &of {
+                self.taken_with = r.fresh.iter().fold(0, |m, p| m | p.bit);
+                self.echo.hear(&r.fresh, &r.state);
             }
-            None => Polled::Changed,
+            return Polled::Changed(of.map(|r| r.state));
         }
+        of.map_or(Polled::None, |r| Polled::State(r.state))
     }
 }
 

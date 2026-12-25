@@ -2,7 +2,7 @@
 
 use crate::detect::Kind;
 use crate::layout::Btn;
-use crate::mapper::PadState;
+use crate::mapper::{Move, PadState};
 
 /// A pad that is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +72,9 @@ pub enum Polled {
     None,
     State(PadState),
     /// Another pad than before drives the game, or none does any more. Everything that is held has
-    /// to be let go ([`crate::Mapper::release_all`]), and the next pad gets a new mapper.
-    Changed,
+    /// to be let go ([`crate::Mapper::release_all`]). Then the next pad gets a new mapper, which
+    /// takes this first state of it.
+    Changed(Option<PadState>),
 }
 
 /// The pad to use, given the one in use `now` and all that can be opened.
@@ -82,15 +83,21 @@ pub fn choose(now: Option<u32>, seen: &[Seen], pin: PadPin) -> Option<u32> {
     let is_real = |s: &Seen| s.kind != Kind::SteamVirtual;
     let real = seen.iter().any(|s| is_real(s) && pin.allows(s.kind));
     let fits = |s: &&Seen| pin.allows(s.kind) && (is_real(s) || !real);
-    let mut all: Vec<&Seen> = seen.iter().filter(fits).collect();
-    // The one in use goes first, then the Steam Controllers.
-    all.sort_by_key(|s| (now != Some(s.id), !s.kind.is_steam_controller(), s.id));
-    all.iter().find(|s| s.used).or(all.first()).map(|s| s.id)
+    // One that was used goes first, then the one in use, then the Steam Controllers.
+    let order = |s: &&Seen| {
+        (
+            !s.used,
+            now != Some(s.id),
+            !s.kind.is_steam_controller(),
+            s.id,
+        )
+    };
+    seen.iter().filter(fits).min_by_key(order).map(|s| s.id)
 }
 
 /// Bits above the buttons' ([`Btn::bit`]) for the sticks and the trackpads, left and right.
 const STICKS: [u32; 2] = [1 << 28, 1 << 29];
-const SLIDES: [u32; 2] = [1 << 30, 1 << 31];
+pub(crate) const SLIDES: [u32; 2] = [1 << 30, 1 << 31];
 
 /// How far a stick or a trigger goes to count as use.
 const USED: f32 = 0.5;
@@ -98,6 +105,15 @@ const USED: f32 = 0.5;
 /// How far a finger slides over a trackpad to count as use, in trackpad widths. A thumb that rests
 /// on it moves less.
 pub const SLIDE: f32 = 0.15;
+
+/// A new press on a pad: of a button, or a stick, a trigger or a finger that went far enough.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Press {
+    /// [`Btn::bit`], or a bit above those.
+    pub bit: u32,
+    /// The time of its event. Without one, the time at which it was seen.
+    pub at: f64,
+}
 
 /// A pad's use, for [`Seen::used`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,10 +125,33 @@ pub struct Use {
 }
 
 impl Use {
-    /// Takes a pad's new state and says what was newly pressed, pushed or slid on it. What is only
-    /// held, like a button that the pad lies on, is no use.
-    pub fn step(&mut self, s: &PadState) -> u32 {
+    /// Takes a pad's new state and says what was newly pressed, pushed or slid on it, also if it is
+    /// over already. What is only held, like a button that the pad lies on, is no use.
+    pub fn step(&mut self, s: &PadState) -> Vec<Press> {
+        let mut fresh: Vec<Press> = Vec::new();
+        for &(b, _, at) in s.edges.iter().filter(|e| e.1) {
+            fresh.push(Press { bit: b.bit(), at });
+        }
         let mut held = s.buttons;
+        // What is down in the first state may have been down for long.
+        let first = self.held.is_none();
+        let mut before = self.held.unwrap_or_default();
+        for &(at, m) in &s.moves {
+            let (bit, far) = match m {
+                Move::Lt(v) => (Btn::LTrigger.bit(), v),
+                Move::Rt(v) => (Btn::RTrigger.bit(), v),
+                Move::LStick(x, y) => (STICKS[0], x.hypot(y)),
+                Move::RStick(x, y) => (STICKS[1], x.hypot(y)),
+            };
+            if far <= USED {
+                before &= !bit;
+            } else if before & bit == 0 {
+                before |= bit;
+                if !first {
+                    fresh.push(Press { bit, at });
+                }
+            }
+        }
         for (bit, far) in [
             (STICKS[0], s.lx.hypot(s.ly)),
             (STICKS[1], s.rx.hypot(s.ry)),
@@ -130,26 +169,34 @@ impl Use {
             }
             let from = *self.from[i].get_or_insert((pad.x, pad.y));
             // Once a slide, it stays one until the finger is lifted.
-            if self.held.is_some_and(|h| h & SLIDES[i] != 0)
-                || (pad.x - from.0).hypot(pad.y - from.1) > SLIDE
-            {
+            if before & SLIDES[i] != 0 || (pad.x - from.0).hypot(pad.y - from.1) > SLIDE {
                 held |= SLIDES[i];
             }
         }
-        let tapped = s.edges.iter().filter(|e| e.1);
-        // What is down in the first state may have been down for long.
-        let before = self.held.replace(held).unwrap_or(held);
-        held & !before | tapped.fold(0, |m, e| m | e.0.bit())
+        if !first {
+            let told = fresh.iter().fold(0, |m, p| m | p.bit);
+            let mut rest = held & !before & !told;
+            while rest != 0 {
+                let bit = rest & rest.wrapping_neg();
+                fresh.push(Press { bit, at: s.now });
+                rest &= !bit;
+            }
+        }
+        self.held = Some(held);
+        fresh
     }
 }
 
-/// For so long after a press on the pad that drives the game, no other pad takes over.
+/// For so long after a press on the pad that drives the game, a pad that may be a copy of it does
+/// not take over.
 pub const ECHO_SECS: f64 = 0.25;
 
 /// Tells a second pad that is used from one that repeats the first. Steam's copy of a pad might be
 /// listed as an Xbox pad that does not say what it is. Whether Windows shows such a copy is not
 /// measured. It would say everything a moment later, and by a press of its own it would take over
 /// and send that press again.
+///
+/// All times are those of the events. A frame may read them late.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Echo {
     /// The last press on the pad in use.
@@ -160,9 +207,9 @@ pub struct Echo {
 
 impl Echo {
     /// The pad in use says `s`, with `fresh` from [`Use::step`].
-    pub fn hear(&mut self, fresh: u32, s: &PadState) {
-        if fresh != 0 {
-            self.at = Some(s.now);
+    pub fn hear(&mut self, fresh: &[Press], s: &PadState) {
+        for p in fresh {
+            self.at = Some(self.at.map_or(p.at, |at| at.max(p.at)));
         }
         let touch = s.left_pad.down || s.right_pad.down;
         self.out = 0;
@@ -179,12 +226,12 @@ impl Echo {
         }
     }
 
-    /// What of `fresh`, on another pad at `now`, is a press of its own.
-    pub fn own(&self, fresh: u32, now: f64) -> u32 {
-        if self.at.is_some_and(|at| now - at < ECHO_SECS) {
-            return 0;
-        }
-        fresh & !self.out
+    /// Whether a press on another pad makes that pad the last one used. One that `may_copy` the pad
+    /// in use has to do it by a press that cannot be a repeated one. Steam may have put another
+    /// button in its place, so all buttons count.
+    pub fn own(&self, p: &Press, may_copy: bool) -> bool {
+        let since = self.at.map_or(f64::INFINITY, |at| p.at - at);
+        since > 0.0 && !(may_copy && (since < ECHO_SECS || p.bit & self.out != 0))
     }
 }
 
@@ -291,6 +338,10 @@ mod tests {
         );
     }
 
+    fn step(u: &mut Use, s: &PadState) -> u32 {
+        u.step(s).iter().fold(0, |m, p| m | p.bit)
+    }
+
     #[test]
     fn only_a_new_press_is_use() {
         let idle = PadState::default();
@@ -323,24 +374,32 @@ mod tests {
             ),
         ] {
             let mut u = Use::default();
-            assert_eq!(u.step(&rest), 0);
-            assert_eq!(u.step(&used), bit);
-            assert_eq!(u.step(&used), 0, "it lies on the button");
-            assert_eq!(u.step(&rest), 0);
-            assert_eq!(u.step(&used), bit, "again");
+            assert_eq!(step(&mut u, &rest), 0);
+            assert_eq!(step(&mut u, &used), bit);
+            assert_eq!(step(&mut u, &used), 0, "it lies on the button");
+            assert_eq!(step(&mut u, &rest), 0);
+            assert_eq!(step(&mut u, &used), bit, "again");
         }
         let lies = PadState {
             buttons: Btn::South.bit(),
             ..idle.clone()
         };
-        assert_eq!(Use::default().step(&lies), 0, "down since before we looked");
+        assert_eq!(
+            step(&mut Use::default(), &lies),
+            0,
+            "down since before we looked"
+        );
         let tap = PadState {
             edges: vec![(Btn::South, true, 0.1), (Btn::South, false, 0.11)],
             ..idle.clone()
         };
         let mut u = Use::default();
-        assert_eq!(u.step(&tap), Btn::South.bit(), "over before the next look");
-        assert_eq!(u.step(&idle), 0);
+        assert_eq!(
+            step(&mut u, &tap),
+            Btn::South.bit(),
+            "over before the next look"
+        );
+        assert_eq!(step(&mut u, &idle), 0);
     }
 
     fn touch(x: f32, y: f32) -> PadState {
@@ -355,14 +414,36 @@ mod tests {
         let mut u = Use::default();
         for i in 0..200 {
             let wobble = 0.03 * (i as f32).sin();
-            assert_eq!(u.step(&touch(0.8 + wobble, 0.4 - wobble)), 0);
+            assert_eq!(step(&mut u, &touch(0.8 + wobble, 0.4 - wobble)), 0);
         }
-        assert_eq!(u.step(&PadState::default()), 0);
+        assert_eq!(step(&mut u, &PadState::default()), 0);
         // It counts from where the finger came down, and once.
-        let slide = (0..20).map(|i| u.step(&touch(0.2 + 0.02 * i as f32, 0.5)));
+        let slide = (0..20).map(|i| step(&mut u, &touch(0.2 + 0.02 * i as f32, 0.5)));
         let fresh: Vec<u32> = slide.filter(|f| *f != 0).collect();
         assert_eq!(fresh, [SLIDES[1]]);
-        assert_eq!(u.step(&touch(0.2, 0.5)), 0, "and back");
+        assert_eq!(step(&mut u, &touch(0.2, 0.5)), 0, "and back");
+    }
+
+    #[test]
+    fn a_pull_that_is_over_before_the_next_look_is_use() {
+        let mut u = Use::default();
+        let moves = vec![(1.0, Move::Rt(0.9)), (1.02, Move::Rt(0.0))];
+        let s = PadState {
+            now: 1.1,
+            moves,
+            ..PadState::default()
+        };
+        assert!(u.step(&s).is_empty(), "where the axes are at first");
+        let bit = Btn::RTrigger.bit();
+        assert_eq!(u.step(&s), [Press { bit, at: 1.0 }]);
+        let held = PadState {
+            now: 2.0,
+            rt: 0.9,
+            moves: vec![(1.5, Move::Rt(0.9))],
+            ..PadState::default()
+        };
+        assert_eq!(u.step(&held), [Press { bit, at: 1.5 }], "once");
+        assert!(u.step(&held).is_empty());
     }
 
     #[test]
@@ -370,29 +451,35 @@ mod tests {
         let mut echo = Echo::default();
         let a = Btn::South.bit();
         let rt = Btn::RTrigger.bit();
-        assert_eq!(echo.own(a, 0.0), a);
-        let at = |now: f64, rt: f32| PadState {
+        let press = |bit: u32, at: f64| Press { bit, at };
+        assert!(echo.own(&press(a, 0.0), true));
+        let state = |now: f64, rt: f32| PadState {
             now,
             rt,
             ..PadState::default()
         };
-        // A shot that is over before the copy tells of it.
-        echo.hear(rt, &at(1.0, 0.9));
-        echo.hear(0, &at(1.05, 0.0));
-        assert_eq!(echo.own(rt, 1.08), 0);
-        assert_eq!(echo.own(a, 1.08), 0, "Steam may have another button for it");
-        assert_eq!(echo.own(rt, 1.3), rt, "a press of its own");
+        // A shot that is over before the copy tells of it. The frame that reads it may be late.
+        echo.hear(&[press(rt, 1.0)], &state(1.0, 0.9));
+        echo.hear(&[], &state(1.4, 0.0));
+        assert!(!echo.own(&press(rt, 1.08), true));
+        assert!(
+            !echo.own(&press(a, 1.08), true),
+            "Steam may have another button for it"
+        );
+        assert!(echo.own(&press(rt, 1.3), true), "a press of its own");
+        // A pad that is no copy takes over at once, but not by a press from before.
+        assert!(echo.own(&press(a, 1.08), false));
+        assert!(!echo.own(&press(a, 0.98), false));
         // A slow pull passes the copy's threshold late.
-        echo.hear(rt, &at(2.0, 0.6));
-        echo.hear(0, &at(3.0, 0.4));
-        assert_eq!(echo.own(rt, 3.0), 0);
-        assert_eq!(
-            echo.own(a, 3.0),
-            a,
+        echo.hear(&[press(rt, 2.0)], &state(2.0, 0.6));
+        echo.hear(&[], &state(3.0, 0.4));
+        assert!(!echo.own(&press(rt, 3.0), true) && echo.own(&press(rt, 3.0), false));
+        assert!(
+            echo.own(&press(a, 3.0), true),
             "a button beside a trigger that is held"
         );
         // A trackpad may be a stick there.
-        echo.hear(0, &touch(0.5, 0.5));
-        assert_eq!(echo.own(STICKS[1] | STICKS[0], 9.0), 0);
+        echo.hear(&[], &touch(0.5, 0.5));
+        assert!(!echo.own(&press(STICKS[1], 9.0), true) && !echo.own(&press(STICKS[0], 9.0), true));
     }
 }

@@ -182,15 +182,25 @@ impl Mapper {
         if let Some(fresh) = self.taken_up.take() {
             self.dead = (self.dead | down) & !fresh;
             self.defuse_prev &= !fresh;
+            self.touch_dead[0] |= fresh & crate::choose::SLIDES[0] == 0;
         }
         self.stick_dead &= s.lx.hypot(s.ly) > self.cfg.move_dead_zone;
-        let masked;
-        let st = if self.dead != 0 || self.stick_dead {
+        self.touch_dead[0] &= s.left_pad.down;
+        self.touch_dead[1] &= s.right_pad.down;
+        let mut masked;
+        let mut st = if self.dead != 0 || self.stick_dead || self.touch_dead != [false; 2] {
             masked = self.without_dead(s);
             &masked
         } else {
             s
         };
+        let taps = self.trigger_taps(st);
+        if !taps.is_empty() {
+            masked = st.clone();
+            masked.edges.extend(taps);
+            masked.edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+            st = &masked;
+        }
         self.dead &= down;
         if up {
             self.aim_lock = false;
@@ -207,7 +217,7 @@ impl Mapper {
                 now: clock,
                 ..st.clone()
             };
-            let st = self.chords.apply(&timed, rose_open);
+            let st = self.chords.apply(timed, rose_open);
             out.extend(self.update_game(&st, dt));
         } else {
             out.extend(self.update_game(st, dt));
@@ -265,14 +275,58 @@ impl Mapper {
         if self.dead & Btn::LTrigger.bit() != 0 {
             t.lt = 0.0;
             t.moves.retain(|m| !matches!(m.1, Move::Lt(_)));
+            if let Some(before) = &mut t.before {
+                before.0 = 0.0;
+            }
         }
         if self.dead & Btn::RTrigger.bit() != 0 {
             t.rt = 0.0;
+            t.moves.retain(|m| !matches!(m.1, Move::Rt(_)));
         }
         if self.stick_dead {
             (t.lx, t.ly) = (0.0, 0.0);
         }
+        if self.touch_dead[0] {
+            t.left_pad = Touch::default();
+        }
+        if self.touch_dead[1] {
+            t.right_pad = Touch::default();
+        }
         t
+    }
+
+    /// Pulls of LT and RT that began and ended since the last frame, as events of a button. The
+    /// snapshots before and after do not show them.
+    fn trigger_taps(&mut self, s: &PadState) -> Vec<(Btn, bool, f64)> {
+        let (on, off) = (self.cfg.trigger_on, self.cfg.trigger_off);
+        let mut taps = Vec::new();
+        for (i, (b, end)) in [(Btn::LTrigger, s.lt), (Btn::RTrigger, s.rt)]
+            .into_iter()
+            .enumerate()
+        {
+            let was = self.pulled[i].down;
+            if was || self.pulled[i].update(end, on, off) {
+                self.pulled[i].update(end, on, off);
+                continue;
+            }
+            let way = s.moves.iter().filter_map(|&(t, m)| match (m, b) {
+                (Move::Lt(v), Btn::LTrigger) | (Move::Rt(v), Btn::RTrigger) => Some((t, v)),
+                _ => None,
+            });
+            let mut down = Hysteresis::default();
+            let mut tap = None;
+            for (t, v) in way {
+                let before = down.down;
+                if down.update(v, on, off) != before {
+                    let (from, _) = tap.unwrap_or((t, t));
+                    tap = Some((from, if down.down { s.now } else { t }));
+                }
+            }
+            if let Some((from, to)) = tap {
+                taps.extend([(b, true, from), (b, false, to)]);
+            }
+        }
+        taps
     }
 
     /// A key tap: down now, up after the configured time. A tap of a key whose last tap is
@@ -1121,5 +1175,135 @@ mod tests {
             0.02,
         );
         assert_eq!(downs(&again), 2, "{again:?}");
+    }
+
+    #[test]
+    fn a_touch_that_is_held_through_the_loss_of_focus_is_dead_until_it_is_lifted() {
+        let mut cfg = MapperCfg::default();
+        cfg.layout = cfg.layout.with_mods("[Engine.Input]\nEquals=SmartGoRose\n");
+        let mut m = Mapper::new(cfg);
+        let touch = |now: f64, x: f32, down: bool| {
+            let finger = Touch { down, x, y: 0.5 };
+            PadState {
+                left_pad: finger,
+                right_pad: finger,
+                now,
+                ..PadState::default()
+            }
+        };
+        let mut out = m.update(&touch(1.0, 0.5, true), 0.02);
+        out.extend(m.update(&touch(1.1, 0.5, true), 0.02));
+        assert_eq!(downs(&out), 1, "the rose's key: {out:?}");
+        assert_eq!(downs(&m.let_go()), 0);
+        for i in 0..30 {
+            let i = i as f32;
+            let outs = m.update(
+                &touch(1.2 + 0.02 * f64::from(i), 0.5 + 0.01 * i, true),
+                0.02,
+            );
+            assert!(outs.is_empty(), "{outs:?}");
+        }
+        assert!(m.update(&touch(3.0, 0.5, false), 0.02).is_empty());
+        assert_eq!(
+            downs(&m.update(&touch(3.1, 0.5, true), 0.02)),
+            1,
+            "a new touch"
+        );
+    }
+
+    #[test]
+    fn a_thumb_that_rests_on_the_pad_that_takes_over_opens_no_rose() {
+        let slid = crate::choose::SLIDES[0];
+        for (fresh, wanted) in [(Btn::West.bit(), 0), (slid, 1)] {
+            let mut cfg = MapperCfg::default();
+            cfg.layout = cfg.layout.with_mods("[Engine.Input]\nEquals=SmartGoRose\n");
+            let mut m = Mapper::new(cfg);
+            m.take_over(fresh);
+            let left_pad = Touch {
+                down: true,
+                x: 0.5,
+                y: 0.5,
+            };
+            let s = |now: f64| PadState {
+                left_pad,
+                now,
+                ..PadState::default()
+            };
+            let mut out = m.update(&s(1.0), 0.02);
+            out.extend(m.update(&s(1.1), 0.02));
+            assert_eq!(downs(&out), wanted, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_pull_of_rt_is_one_shot_or_the_roses_confirm() {
+        for (menu, mask) in [(false, 0), (true, 0), (false, ROSE_DOOR)] {
+            for end in [0.0, 0.45] {
+                let mut m = Mapper::new(MapperCfg::default());
+                let at = |now: f64, rt: f32| PadState {
+                    now,
+                    rt,
+                    menu_up: Some(menu),
+                    rose_mask: Some(mask),
+                    buttons: Btn::South.bit() * u32::from(mask != 0),
+                    ..PadState::default()
+                };
+                m.take_over(0);
+                m.update(&at(1.0, 0.0), 0.02);
+                let pull = PadState {
+                    moves: vec![(1.01, Move::Rt(1.0)), (1.02, Move::Rt(end))],
+                    ..at(1.03, end)
+                };
+                let mut out = m.update(&pull, 0.03);
+                for i in 0..10 {
+                    out.extend(m.update(&at(1.05 + 0.02 * f64::from(i), end), 0.02));
+                }
+                let click = |down| Out::MouseButton { button: 0, down };
+                assert_eq!(
+                    out,
+                    [click(true), click(false)],
+                    "menu {menu}, {mask}, {end}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_in_the_first_frame_of_the_door_rose_is_its_pick() {
+        for chords in [false, true] {
+            for (to, dx, dy) in [
+                (Btn::DRight, 1, 0),
+                (Btn::DLeft, -1, 0),
+                (Btn::DUp, 0, -1),
+                (Btn::DDown, 0, 1),
+            ] {
+                let mut cfg = MapperCfg::default();
+                cfg.chords.on = chords;
+                let mut m = Mapper::new(cfg);
+                let at = |now: f64, mask: u32, view: bool| PadState {
+                    now,
+                    rose_mask: Some(mask),
+                    buttons: Btn::South.bit() | if view { Btn::Back.bit() } else { 0 },
+                    ..PadState::default()
+                };
+                m.update(&at(1.0, 0, false), 0.02);
+                m.update(&at(1.02, 0, chords), 0.02);
+                let first = PadState {
+                    edges: vec![(to, true, 1.03), (to, false, 1.035)],
+                    ..at(1.04, ROSE_DOOR, chords)
+                };
+                let mut out = m.update(&first, 0.02);
+                for i in 0..10 {
+                    out.extend(m.update(&at(1.06 + 0.02 * f64::from(i), ROSE_DOOR, chords), 0.02));
+                }
+                assert_eq!(downs(&out), 0, "{to:?}, chords {chords}: {out:?}");
+                let moved = |o: &Out| match *o {
+                    Out::MouseDelta { dx, dy } => Some((dx.signum(), dy.signum())),
+                    _ => None,
+                };
+                let flicks: Vec<_> = out.iter().filter_map(moved).collect();
+                assert_eq!(flicks, [(dx, dy)], "{to:?}, chords {chords}: {out:?}");
+            }
+        }
     }
 }

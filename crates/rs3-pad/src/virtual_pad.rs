@@ -8,11 +8,13 @@ pub type Ids = (u16, u16);
 pub const XBOX: Ids = (0x045E, 0xFFFE);
 pub const XBOX_2: Ids = (0x045E, 0xFFFD);
 pub const STEAM: Ids = (0x28DE, 0x1302);
+/// Type and ids of a pad that nobody takes for an Xbox pad.
+pub const SONY: Ids = (0x054C, 0x0CE6);
 pub const COPY: Ids = (0x28DE, 0x11FF);
 
 /// Hides the pads that are plugged into the test machine. Call it before SDL starts.
 pub fn hide_real_pads() {
-    let ours: Vec<String> = [XBOX, XBOX_2, STEAM, COPY]
+    let ours: Vec<String> = [XBOX, XBOX_2, STEAM, SONY, COPY]
         .iter()
         .map(|(v, p)| format!("{v:#06x}/{p:#06x}"))
         .collect();

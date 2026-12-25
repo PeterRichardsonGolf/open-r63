@@ -58,6 +58,7 @@ const POSTURE: usize = 0;
 const VIEW: usize = 2;
 
 /// Something that happened within a frame.
+#[derive(Debug, Clone)]
 enum Step {
     Edge(Btn, bool),
     Move(Move),
@@ -72,6 +73,8 @@ pub struct Chords {
     given: u32,
     /// LT and the right stick at the end of the last frame.
     last: Option<(f32, (f32, f32))>,
+    /// Empty between two frames.
+    steps: Vec<(f64, u8, Step)>,
     /// This frame's events.
     edges: Vec<(Btn, bool, f64)>,
 }
@@ -97,7 +100,7 @@ impl Chords {
     /// What happened within the frame is gone through in its order, by the times of the events, so
     /// a long frame gives the same as many short ones. Where LT has no events, it is taken to be
     /// where it is now; the right stick, where it was at the last frame.
-    pub fn apply(&mut self, s: &PadState, rose_open: bool) -> PadState {
+    pub fn apply(&mut self, mut s: PadState, rose_open: bool) -> PadState {
         if rose_open {
             for p in &mut self.press {
                 if matches!(p, Press::Waits(..)) {
@@ -107,7 +110,7 @@ impl Chords {
         }
         // A button that has no event of its own changed with the snapshot.
         let told = s.edges.iter().fold(0, |m, e| m | e.0.bit());
-        let mut all: Vec<(f64, u8, Step)> = Vec::new();
+        let mut all = std::mem::take(&mut self.steps);
         for &(b, down, t) in &s.edges {
             all.push((t, 1, Step::Edge(b, down)));
         }
@@ -120,17 +123,22 @@ impl Chords {
         // At one and the same time LT comes before a button, and the stick after it: B's start is
         // where the stick was before the press.
         for &(t, m) in &s.moves {
-            let rank = if matches!(m, Move::Lt(_)) { 0 } else { 2 };
-            all.push((t, rank, Step::Move(m)));
+            match m {
+                Move::Lt(_) => all.push((t, 0, Step::Move(m))),
+                Move::RStick(..) => all.push((t, 2, Step::Move(m))),
+                Move::Rt(_) | Move::LStick(..) => {}
+            }
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
 
         let now = (s.lt, (s.rx, s.ry));
-        let (mut lt, mut stick) = self.last.replace(now).unwrap_or(now);
+        // A pad that just took over has no last frame here, but the reader knows it.
+        let last = self.last.replace(now).or(s.before);
+        let (mut lt, mut stick) = last.unwrap_or(now);
         if !s.moves.iter().any(|m| matches!(m.1, Move::Lt(_))) {
             lt = s.lt;
         }
-        for (t, _, step) in all {
+        for (t, _, step) in all.drain(..) {
             self.expire(t);
             match step {
                 Step::Edge(b, down) => self.edge(b, down, t, lt, stick, rose_open),
@@ -139,16 +147,16 @@ impl Chords {
                     stick = (x, y);
                     self.moved_to(stick, t);
                 }
+                Step::Move(_) => {}
             }
         }
+        self.steps = all;
         self.expire(s.now);
         self.moved_to(now.1, s.now);
         let mine = MINE.iter().fold(0, |m, b| m | b.bit());
-        PadState {
-            buttons: s.buttons & !mine | self.given,
-            edges: std::mem::take(&mut self.edges),
-            ..s.clone()
-        }
+        s.buttons = s.buttons & !mine | self.given;
+        s.edges = std::mem::take(&mut self.edges);
+        s
     }
 
     fn edge(&mut self, b: Btn, down: bool, t: f64, lt: f32, stick: (f32, f32), rose_open: bool) {
@@ -428,6 +436,8 @@ mod tests {
             match to {
                 Move::Lt(v) => s.lt = v,
                 Move::RStick(x, y) => (s.rx, s.ry) = (x, y),
+                Move::Rt(v) => s.rt = v,
+                Move::LStick(x, y) => (s.lx, s.ly) = (x, y),
             }
         }
         s.moves = moves.to_vec();
@@ -865,23 +875,92 @@ mod tests {
         hit
     }
 
+    /// What the pad reaches with and without the mods, playing and observing.
+    const ALWAYS: &[&str] = &[
+        "Action",
+        "FluidPosture",
+        "GoCodeZulu",
+        "GraduallyCloseDoor",
+        "GraduallyOpenDoor",
+        "LowerPosture",
+        "MapZoomIn",
+        "MapZoomOut",
+        "Menu",
+        "MoveBackward",
+        "MoveForward",
+        "NextTeam",
+        "OperativeSelector",
+        "PeekLeft",
+        "PeekRight",
+        "PreviousTeam",
+        "PrimaryFire",
+        "PrimaryWeapon",
+        "RaisePosture",
+        "Reload",
+        "Run",
+        "SecondaryFire",
+        "SecondaryWeapon",
+        "SkipDestination",
+        "StrafeLeft",
+        "StrafeRight",
+        "TeamsStatus",
+        "ToggleMap",
+        "ToggleNightVision",
+        "ToggleSniperControl",
+        "ToggleTeamHold",
+        "Zoom",
+    ];
+    /// Without the mods, beside those.
+    const VANILLA: &[&str] = &[
+        "GoCodeAlpha",
+        "GoCodeBravo",
+        "GoCodeCharlie",
+        "InventoryMenu",
+        "NextMember",
+        "PreviousMember",
+        "RegroupOnMe",
+        "RulesOfEngagement",
+        "ToggleAllTeamsHold",
+    ];
+    /// With the mods. Their roses have the other orders in them.
+    const MODS: &[&str] = &[
+        "NextMember_EX",
+        "PreviousMember_EX",
+        "SmartCommand",
+        "SmartGearRose",
+        "SmartGoRose",
+        "SmartGunRose",
+        "SmartPointAim",
+        "SmartRoe",
+        "SmartTeamRose",
+    ];
+    /// With the mods and observing: the host wheel, also its outer ring.
+    const MODS_WHEEL: &[&str] = &[
+        "Action_EX",
+        "Cover_EX",
+        "GoCodeAlpha",
+        "GoCodeBravo",
+        "GoCodeCharlie",
+        "Hold_EX",
+        "NextTeam_EX",
+        "PreviousTeam_EX",
+        "RegroupOnMe",
+        "SelectTeam_EX",
+        "ToggleAllTeamsHold",
+    ];
+
     #[test]
     fn every_action_of_the_steam_layout_is_reachable_without_grips_and_trackpads() {
         for mods in [false, true] {
             for observing in [false, true] {
                 let steam = reached(true, mods, observing);
                 let others = reached(false, mods, observing);
-                for action in [
-                    "FluidPosture",
-                    "SecondaryFire",
-                    "PrimaryFire",
-                    "GraduallyOpenDoor",
-                    "PreviousTeam",
-                    "Reload",
-                ] {
-                    assert!(steam.contains(action), "{action}: {steam:?}");
+                let mut wanted: BTreeSet<&str> = ALWAYS.iter().copied().collect();
+                wanted.extend(if mods { MODS } else { VANILLA });
+                if mods && observing {
+                    wanted.extend(MODS_WHEEL);
                 }
-                assert!(steam.contains(if mods { "NextMember_EX" } else { "NextMember" }));
+                assert_eq!(steam, wanted, "mods {mods}, observing {observing}");
                 // The mod opens no rose for an observer, and these pads have the wheel there.
                 let gone: Vec<_> = steam.difference(&others).copied().collect();
                 let wheel: &[&str] = if mods && observing {

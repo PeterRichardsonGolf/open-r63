@@ -15,11 +15,17 @@ fn main() {
         eprintln!("a Steam Controller is plugged in: NOTHING WAS TESTED");
         std::process::exit(2);
     }
+    // As with the usual harness, an argument picks the tests by name.
+    let wanted = std::env::args().skip(1).find(|a| !a.starts_with('-'));
+    let mut passed = 0;
     for (name, test) in tests::ALL {
-        test(&mut pads);
-        println!("test {name} ... ok");
+        if wanted.as_ref().is_none_or(|w| name.contains(w)) {
+            test(&mut pads);
+            println!("test {name} ... ok");
+            passed += 1;
+        }
     }
-    println!("test result: ok. {} passed", tests::ALL.len());
+    println!("test result: ok. {passed} passed");
 }
 
 #[cfg(feature = "sdl")]
@@ -32,11 +38,11 @@ mod tests {
     use rs3_pad::layout::Btn;
     use rs3_pad::mapper::{Mapper, MapperCfg, Move};
     use rs3_pad::sdl::{Pads, Polled};
-    use rs3_pad::virtual_pad::{COPY, STEAM, VirtualPad, XBOX, XBOX_2};
+    use rs3_pad::virtual_pad::{COPY, SONY, STEAM, VirtualPad, XBOX, XBOX_2};
     use rs3_pad::{Out, PadState};
 
     type Test = fn(&mut Pads);
-    pub const ALL: [(&str, Test); 7] = [
+    pub const ALL: [(&str, Test); 9] = [
         ("one_pad_at_a_time", one_pad_at_a_time),
         ("the_pin_and_steams_copy", the_pin_and_steams_copy),
         (
@@ -46,6 +52,14 @@ mod tests {
         (
             "a_copy_that_tells_nothing_adds_no_shot",
             a_copy_that_tells_nothing_adds_no_shot,
+        ),
+        (
+            "a_late_frame_lets_no_copy_through",
+            a_late_frame_lets_no_copy_through,
+        ),
+        (
+            "a_pad_that_is_no_copy_takes_over_at_once",
+            a_pad_that_is_no_copy_takes_over_at_once,
         ),
         (
             "a_press_wins_over_a_held_button",
@@ -71,8 +85,12 @@ mod tests {
         }
     }
 
-    fn changed(polled: Polled) {
-        assert!(matches!(polled, Polled::Changed), "{polled:?}");
+    /// The first state of the pad that takes over, if there is one.
+    fn changed(polled: Polled) -> Option<PadState> {
+        match polled {
+            Polled::Changed(first) => first,
+            other => panic!("no change: {other:?}"),
+        }
     }
 
     /// Past the time in which a second pad may repeat the first.
@@ -114,10 +132,9 @@ mod tests {
         pause();
         steam.press(9, true);
         steam.press(9, false);
-        changed(pads.poll(AUTO));
+        let s = changed(pads.poll(AUTO)).expect("its first state");
         assert_eq!(kind(pads), Some(Kind::Wired));
         assert_eq!(pads.taken_with(), Btn::LShoulder.bit());
-        let s = state(pads.poll(AUTO));
         let tap: Vec<bool> = s.edges.iter().map(|e| e.1).collect();
         assert_eq!(tap, [true, false]);
         assert!(state(pads.poll(AUTO)).edges.is_empty());
@@ -233,6 +250,54 @@ mod tests {
         clear(pads, &[xbox, copy]);
     }
 
+    fn a_late_frame_lets_no_copy_through(pads: &mut Pads) {
+        let xbox = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        let copy = VirtualPad::plug(XBOX_2);
+        state(pads.poll(AUTO));
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        // The copy's press comes in time to be known for one, and the frame that reads it is late.
+        xbox.press(0, true);
+        state(pads.poll(AUTO));
+        wait(50);
+        copy.press(0, true);
+        wait(400);
+        state(pads.poll(AUTO));
+        copy.press(0, false);
+        xbox.press(0, false);
+        state(pads.poll(AUTO));
+        // Both in the late frame.
+        xbox.press(0, true);
+        wait(50);
+        copy.press(0, true);
+        wait(400);
+        state(pads.poll(AUTO));
+        copy.press(0, false);
+        // A press of its own is one also when the frame is late.
+        copy.press(0, true);
+        wait(100);
+        changed(pads.poll(AUTO));
+        clear(pads, &[xbox, copy]);
+    }
+
+    fn a_pad_that_is_no_copy_takes_over_at_once(pads: &mut Pads) {
+        for (ids, is) in [(STEAM, Kind::Wired), (SONY, Kind::Gamepad)] {
+            let xbox = VirtualPad::plug(XBOX);
+            changed(pads.poll(AUTO));
+            let real = VirtualPad::plug(ids);
+            state(pads.poll(AUTO));
+            xbox.press(0, true);
+            xbox.axis(5, 1.0);
+            state(pads.poll(AUTO));
+            std::thread::sleep(Duration::from_millis(60));
+            real.press(2, true);
+            changed(pads.poll(AUTO));
+            assert_eq!(kind(pads), Some(is));
+            assert_eq!(pads.taken_with(), Btn::West.bit());
+            clear(pads, &[xbox, real]);
+        }
+    }
+
     fn a_press_wins_over_a_held_button(pads: &mut Pads) {
         let lies = VirtualPad::plug(XBOX);
         changed(pads.poll(AUTO));
@@ -260,7 +325,7 @@ mod tests {
             // Something lies on the second pad: that is no press.
             second.press(3, true);
             let mut polled = pads.poll(AUTO);
-            if matches!(polled, Polled::Changed) {
+            if matches!(polled, Polled::Changed(_)) {
                 // It counted as one when it came. Back to the first.
                 pause();
                 first.press(0, true);
@@ -274,7 +339,8 @@ mod tests {
             if tap {
                 second.press(0, false);
             }
-            changed(pads.poll(AUTO));
+            let mut first_state = changed(pads.poll(AUTO));
+            assert!(first_state.is_some());
             assert_eq!(pads.taken_with(), Btn::South.bit());
             let mut mapper = Mapper::new(MapperCfg::default());
             mapper.take_over(pads.taken_with());
@@ -283,7 +349,8 @@ mod tests {
                 if frame == 20 && !tap {
                     second.press(0, false);
                 }
-                let mut s = state(pads.poll(AUTO));
+                let next = first_state.take();
+                let mut s = next.unwrap_or_else(|| state(pads.poll(AUTO)));
                 s.menu_up = Some(menu);
                 let outs = mapper.update(&s, 0.016);
                 let is_down = |o: &Out| {
