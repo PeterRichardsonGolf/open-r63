@@ -1,21 +1,112 @@
-//! `render_size = native`: the game renders at the host window's
-//! size whatever its ini or menu asks, as EnhancedRS3's borderless `DisplayMode` does
-//! (`display_mode.cpp`, MIT): D3DDrv's `UD3DRenderDevice::SetRes(viewport, x, y, fullscreen)`
-//! gets the host size and windowed.
+//! `render_size = native`: a mission renders at the host window's size whatever the game's ini or
+//! menu asks, by the hook of EnhancedRS3's borderless `DisplayMode` (`display_mode.cpp`, MIT):
+//! D3DDrv's `UD3DRenderDevice::SetRes(viewport, x, y, fullscreen)` gets the host size and windowed.
+//! With a size of its own (`render_size = 1280x720`) it gets that one, and the picture is scaled
+//! into the window.
+//!
+//! The menus and the debriefing keep their own 640x480 (EnhancedRS3 gives them the screen's size
+//! too): they are drawn at a fixed size, so in a larger picture they would stand small in its
+//! middle, and the window scales a 640x480 picture to fit. `docs/re/menu-and-mission-size.md` has
+//! who asks for which.
 
+use win_api::window::Covers;
 use x86_jit::{ExecError, HostRet, Machine};
 
 use crate::hle::identity;
 
 const SET_RES: &str = "?SetRes@UD3DRenderDevice@@UAEHPAVUViewport@@HHH@Z";
-/// `UViewport::RenDev`: build 412 WinDrv's `TryRenderDevice` and `EndFullscreen` call
-/// `RenDev->SetRes(viewport, x, y, fullscreen)` through `[viewport+0x8c]` (vtable slot 0x6c,
-/// D3DDrv's `SetRes`). `ResizeViewport` only resizes the window; it never reaches `SetRes`.
-const VIEWPORT_RENDEV: u32 = 0x8c;
+/// Where `UGameEngine::Draw` answers a script's `Canvas.m_bChangeResRequested` with `SetRes`: the
+/// return address in Engine.dll of build 412. Its first argument slot, `[ebp+8]`, is then 1 when
+/// the script left the size open (0x0: "the player's resolution": a mission starts, or is played
+/// again from the debriefing) and 0 when it named one (the menus, 640x480). The numbers alone do
+/// not tell: a player may have picked 640x480 for missions.
+const DRAW_ASKS: u32 = 0xae597;
+/// A new size of the host window counts when it stayed for this many frames: on the way into or out
+/// of fullscreen a window can have others for a moment.
+const STEADY: u32 = 15;
+/// What the menus are drawn at.
+const MENU: (u32, u32) = (640, 480);
+
+/// What the game is drawing, by the last thing that `Draw` asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    /// Something with a size of its own: the menus, planning, the debriefing.
+    Own((u32, u32)),
+    Mission,
+}
+
+impl Default for Shows {
+    /// The main menu comes first, and the engine opens it at 640x480 whatever the ini says.
+    fn default() -> Self {
+        Shows::Own(MENU)
+    }
+}
+
+impl Shows {
+    /// After a `SetRes(asked)` that returns to `from` in Engine.dll. `open`: `Draw`'s flag for a
+    /// size that the script left open. Every other caller (the in-game Options, WinDrv)
+    /// changes nothing about what is shown.
+    fn after(self, from: Option<u32>, open: bool, asked: (u32, u32)) -> Shows {
+        match from {
+            Some(DRAW_ASKS) if open => Shows::Mission,
+            Some(DRAW_ASKS) => Shows::Own(asked),
+            _ => self,
+        }
+    }
+}
 
 /// The size to render at for a host client area `host`: the host's, never below 640x480.
 pub fn native_size(host: (u32, u32)) -> (u32, u32) {
     (host.0.max(640), host.1.max(480))
+}
+
+/// What a mission is rendered at, whatever the game asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderAt {
+    /// The host window's size. `Screen` is the borderless one, for as long as the window system does
+    /// not say what the window covers: its size is the desktop's then, as the host's own can still
+    /// be the game's client size (and is, headless).
+    Window,
+    Screen,
+    Size(u32, u32),
+}
+
+impl RenderAt {
+    /// The size for this host window and desktop.
+    pub fn size(
+        self,
+        covers: Option<Covers>,
+        host: (u32, u32),
+        desktop: (u32, u32),
+    ) -> (u32, u32) {
+        match (self, covers) {
+            (RenderAt::Size(w, h), _) => (w, h),
+            (_, Some(Covers::Part)) => native_size(host),
+            (_, Some(Covers::Screen(Some(whole)))) => native_size(whole),
+            (_, Some(Covers::Screen(None))) => native_target(host, desktop, true),
+            (at, None) => native_target(host, desktop, at == RenderAt::Screen),
+        }
+    }
+}
+
+/// Says when the running mission has to be rendered at another size.
+#[derive(Debug, Default)]
+struct Follow {
+    wanted: (u32, u32),
+    frames: u32,
+}
+
+impl Follow {
+    /// Once a frame: true when `wanted` is not the size `given` and was the same for [`STEADY`]
+    /// frames.
+    fn step(&mut self, wanted: (u32, u32), given: (u32, u32)) -> bool {
+        if wanted == given || wanted != self.wanted {
+            *self = Follow { wanted, frames: 0 };
+            return false;
+        }
+        self.frames += 1;
+        self.frames == STEADY
+    }
 }
 
 /// What the hook did.
@@ -24,20 +115,26 @@ pub struct Stats {
     pub calls: u64,
     pub asked: (u32, u32),
     pub given: (u32, u32),
+    pub shows: Shows,
+    /// How often a running mission got a new size because the host window has one.
+    pub followed: u64,
 }
 
 struct Hook {
-    /// `SetRes`'s entry (detoured: a call there goes through [`set_res`]) and the original.
+    /// `SetRes`'s entry (a call there comes to [`set_res`]) and the original, behind the detour.
     entry: u32,
     original: u32,
-    /// Borderless: the host window covers the monitor, whose size is the desktop's; the host's
-    /// own size can still be the game's client size until the window exists (and is, headless).
-    borderless: bool,
+    /// The render device and the viewport of the last call.
+    device: u32,
+    viewport: u32,
+    follow: Follow,
+    /// Engine.dll's base.
+    engine: u32,
+    at: RenderAt,
     stats: Stats,
 }
 
-/// The size `SetRes` is given, and the one the start resize asks for: [`host_target`] at no less
-/// than 640x480. Both must use it: a resize that asks for the client's own size changes nothing.
+/// The size that a mission gets: [`host_target`] at no less than 640x480.
 pub fn native_target(host: (u32, u32), desktop: (u32, u32), borderless: bool) -> (u32, u32) {
     native_size(host_target(host, desktop, borderless))
 }
@@ -48,22 +145,50 @@ pub fn host_target(host: (u32, u32), desktop: (u32, u32), borderless: bool) -> (
 }
 
 /// Detours D3DDrv.dll's `SetRes` (module at `d3ddrv`). False, with nothing changed, unless it is
-/// build 412's and exports it.
-pub fn install(m: &mut Machine, d3ddrv: u32, borderless: bool) -> Result<bool, ExecError> {
+/// build 412's and exports it, and Engine.dll is build 412's too, with the call that we tell a
+/// mission by.
+pub fn install(m: &mut Machine, d3ddrv: u32, render_at: RenderAt) -> Result<bool, ExecError> {
     if !identity::image_is_412(m, d3ddrv, "D3DDrv.dll") {
+        return Ok(false);
+    }
+    let engine = m.module_handle(Some("engine.dll"));
+    let Some(engine) = engine.filter(|&e| identity::image_is_412(m, e, "Engine.dll")) else {
+        return Ok(false);
+    };
+    // `call [esi+6Ch]`, and the read of the flag behind it.
+    let (mut call, mut flag) = ([0u8; 3], [0u8; 3]);
+    m.mem().read_bytes(engine + DRAW_ASKS - 3, &mut call)?;
+    m.mem().read_bytes(engine + DRAW_ASKS + 12, &mut flag)?;
+    if (call, flag) != ([0xFF, 0x56, 0x6C], [0x8B, 0x45, 0x08]) {
         return Ok(false);
     }
     let Some(at) = m.get_proc_address(d3ddrv, SET_RES) else { return Ok(false) };
     let d = crate::hle::detour::entry(m, at, "NativeSetRes", set_res)?;
-    m.set_ext(Hook { entry: at, original: d.original, borderless, stats: Stats::default() });
+    m.set_ext(Hook {
+        entry: at,
+        original: d.original,
+        device: 0,
+        viewport: 0,
+        follow: Follow::default(),
+        engine,
+        at: render_at,
+        stats: Stats::default(),
+    });
     Ok(true)
 }
 
-/// `SetRes(viewport, x, y, fullscreen)` (thiscall): the host size, windowed.
+/// `SetRes(viewport, x, y, fullscreen)` (thiscall): in a mission the size of [`RenderAt`], else the
+/// menus' own; always windowed.
 fn set_res(m: &mut Machine) -> Result<HostRet, ExecError> {
-    let esp = m.cpu().gpr[4];
+    let (device, esp, ebp) = (m.cpu().gpr[1], m.cpu().gpr[4], m.cpu().gpr[5]);
+    let viewport = m.mem().read_u32(esp + 4)?;
     let asked = (m.mem().read_u32(esp + 8)?, m.mem().read_u32(esp + 12)?);
-    let given = target(m);
+    let h = m.ext::<Hook>().expect("installed with the detour");
+    let from = m.mem().read_u32(esp)?.checked_sub(h.engine);
+    let was = h.stats.shows;
+    let open = from == Some(DRAW_ASKS) && m.mem().read_u32(ebp + 8)? != 0;
+    let shows = was.after(from, open, asked);
+    let given = target(m, shows);
     if m.ext::<Hook>().is_some_and(|h| h.stats.calls == 0) {
         eprintln!("[display] SetRes {}x{} asked, {}x{} given", asked.0, asked.1, given.0, given.1);
     }
@@ -74,44 +199,44 @@ fn set_res(m: &mut Machine) -> Result<HostRet, ExecError> {
     h.stats.calls += 1;
     h.stats.asked = asked;
     h.stats.given = given;
+    h.stats.shows = shows;
+    (h.device, h.viewport) = (device, viewport);
     let original = h.original;
     Ok(crate::hle::detour::pass(m, original))
 }
 
-/// The game's first `SetRes` runs during engine start, before the launcher can install the hook,
-/// so the start size is the ini's: once a viewport and its render device exist, `SetRes` is called
-/// once the way WinDrv calls it (`RenDev->SetRes(viewport, x, y, 0)`), through the hook.
-/// True when done (or there is nothing to do), false to try again later.
-pub fn resize_once(m: &mut Machine) -> Result<bool, ExecError> {
-    if m.ext::<Hook>().is_none_or(|h| h.stats.calls > 0) {
-        return Ok(true);
+/// The size to render at now for `shows`.
+fn target(m: &Machine, shows: Shows) -> (u32, u32) {
+    if let Shows::Own(size) = shows {
+        return size;
     }
-    let set_res = m.ext::<Hook>().map(|h| h.entry).expect("checked above");
-    let Some(r) = crate::devenv::guest_reflect::Reflect::new(m) else {
-        eprintln!("[display] native resize: reflection not ready");
-        return Ok(false);
-    };
-    let Some(&(viewport, _)) = r.objects_of_class(m, "WindowsViewport").first() else {
-        eprintln!("[display] native resize: no WindowsViewport yet");
-        return Ok(false);
-    };
-    let rendev = m.mem().read_u32(viewport + VIEWPORT_RENDEV)?;
-    if rendev == 0 {
-        eprintln!("[display] native resize: viewport {viewport:#x} has no render device yet");
-        return Ok(false);
-    }
-    let size = target(m);
-    eprintln!("[display] native resize: viewport {viewport:#x}, render device {rendev:#x}, asking {}x{}", size.0, size.1);
-    let ok = m.call_this(set_res, rendev, &[viewport, size.0, size.1, 0])?;
-    let calls = m.ext::<Hook>().map_or(0, |h| h.stats.calls);
-    eprintln!("[display] native resize: SetRes returned {ok}, hooked SetRes calls {calls}");
-    Ok(true)
+    let at = m.ext::<Hook>().map_or(RenderAt::Window, |h| h.at);
+    at.size(
+        win_api::window::covers(m),
+        win_api::window::host_size(m),
+        win_api::window::desktop(m),
+    )
 }
 
-/// The native size now (see [`native_target`]).
-fn target(m: &Machine) -> (u32, u32) {
-    let borderless = m.ext::<Hook>().is_some_and(|h| h.borderless);
-    native_target(win_api::window::host_size(m), win_api::window::desktop(m), borderless)
+/// Once a frame: a mission that runs gets the new size when the host window has one (F11,
+/// Alt+Enter, a screen that says its size late), by the same call as the in-game Options.
+pub fn follow_window(m: &mut Machine) -> Result<(), ExecError> {
+    let Some(Stats { shows: Shows::Mission, given, .. }) = stats(m) else {
+        return Ok(());
+    };
+    if win_api::window::is_minimized(m) {
+        return Ok(());
+    }
+    let wanted = target(m, Shows::Mission);
+    let h = m.ext_mut::<Hook>().expect("it has stats");
+    if !h.follow.step(wanted, given) {
+        return Ok(());
+    }
+    h.stats.followed += 1;
+    let (entry, device, viewport) = (h.entry, h.device, h.viewport);
+    eprintln!("[display] the window changed: the mission goes from {}x{} to {}x{}", given.0, given.1, wanted.0, wanted.1);
+    m.call_this(entry, device, &[viewport, wanted.0, wanted.1, 0])?;
+    Ok(())
 }
 
 /// What the hook did, if installed.
@@ -131,11 +256,79 @@ mod tests {
     }
 
     #[test]
-    fn the_resize_asks_for_what_set_res_gives() {
-        // Headless and before the window exists the host reads as the game's own 640x480: a
-        // resize to that changes nothing (the bug of 98da9190), so it asks for the desktop too.
+    fn a_mission_is_never_below_640x480() {
+        // Headless and before the window exists the host reads as the game's own 640x480.
         assert_eq!(native_target((640, 480), (2560, 1440), true), (2560, 1440));
         assert_eq!(native_target((320, 200), (320, 200), false), (640, 480));
+    }
+
+    #[test]
+    fn a_chosen_size_is_the_same_in_every_window() {
+        for host in [(640, 480), (1280, 720), (3840, 2160)] {
+            assert_eq!(
+                RenderAt::Size(1280, 720).size(None, host, (2560, 1440)),
+                (1280, 720)
+            );
+        }
+        assert_eq!(
+            RenderAt::Window.size(None, (1600, 900), (2560, 1440)),
+            (1600, 900)
+        );
+        assert_eq!(
+            RenderAt::Screen.size(None, (640, 480), (2560, 1440)),
+            (2560, 1440)
+        );
+    }
+
+    /// F11 and Alt+Enter change what the window covers, whatever `display_mode` it was opened with.
+    #[test]
+    fn the_window_as_it_is_now_decides() {
+        let desktop = (1920, 1080);
+        for at in [RenderAt::Window, RenderAt::Screen] {
+            let size = |covers, host| at.size(Some(covers), host, desktop);
+            assert_eq!(size(Covers::Part, (1632, 918)), (1632, 918));
+            assert_eq!(size(Covers::Screen(Some(desktop)), desktop), desktop);
+            // The window system has not said the size yet: the desktop's.
+            assert_eq!(size(Covers::Screen(None), (1632, 918)), desktop);
+            // The first start on a small screen that nobody named: the desktop is a guess.
+            let small = (1280, 800);
+            assert_eq!(size(Covers::Screen(Some(small)), small), small);
+        }
+        let chosen = RenderAt::Size(1280, 720);
+        assert_eq!(chosen.size(Some(Covers::Part), (640, 360), desktop), (1280, 720));
+    }
+
+    #[test]
+    fn a_running_mission_follows_a_size_that_stays() {
+        let mut f = Follow::default();
+        let (window, screen) = ((1632, 918), (1920, 1080));
+        for _ in 0..100 {
+            assert!(!f.step(screen, screen));
+        }
+        // On the way out of fullscreen: one size for a moment, then the window's.
+        for _ in 0..STEADY - 1 {
+            assert!(!f.step((640, 480), screen));
+        }
+        let asks: Vec<u32> = (0..100).filter(|_| f.step(window, screen)).collect();
+        assert_eq!(asks, [STEADY], "once, also when the game does not take it");
+        assert!(!f.step(window, window));
+        assert!((0..=STEADY).any(|_| f.step(screen, window)));
+    }
+
+    #[test]
+    fn only_draw_says_what_is_shown() {
+        let menu = Shows::default();
+        let draw = |s: Shows, open, asked| s.after(Some(DRAW_ASKS), open, asked);
+        // A mission by the open size, also for a player whose resolution is the menus' size.
+        assert_eq!(draw(menu, true, (1024, 768)), Shows::Mission);
+        assert_eq!(draw(menu, true, MENU), Shows::Mission);
+        assert_eq!(draw(Shows::Mission, false, MENU), menu);
+        // The in-game Options and WinDrv, in a mission and in the debriefing.
+        for from in [None, Some(0x877c2), Some(DRAW_ASKS + 1)] {
+            for shows in [menu, Shows::Mission] {
+                assert_eq!(shows.after(from, true, (1024, 768)), shows);
+            }
+        }
     }
 
     #[test]

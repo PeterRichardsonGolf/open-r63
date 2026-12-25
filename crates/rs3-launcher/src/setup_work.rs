@@ -1,11 +1,13 @@
 //! What Setup has done on the disk, each [`Job`] on a thread of its own. Nothing of the window.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use rs3_launch::devenv::NotChosen;
+use rs3_launch::launcher::log;
 use rs3_launch::setup::check::{CheckError, check_game};
 use rs3_launch::setup::copy::free_space;
 use rs3_launch::setup::run::{
@@ -93,19 +95,11 @@ impl Worker {
             }
             Job::Decline(pack) => {
                 if let Err(e) = decline_pack(&self.data, &pack) {
-                    eprintln!("[launcher] {e}");
+                    log::say(format_args!("[launcher] {e}"));
                 }
             }
             Job::AskSystem { title, start } => {
-                let asked = Instant::now();
-                tell(Did::Picked(
-                    match folder_pick::system_window(title, start.as_deref()) {
-                        Some(dir) => Picked::Folder(dir),
-                        // Nobody closes a window that fast: there was none.
-                        None if asked.elapsed() < Duration::from_secs(1) => Picked::NoWindow,
-                        None => Picked::Cancelled,
-                    },
-                ));
+                tell(Did::Picked(ask_system(title, start.as_deref())));
             }
             Job::List(dir) => tell(Did::Listed(folder_pick::list(dir.as_deref()))),
             // The window does these itself.
@@ -124,25 +118,7 @@ impl Worker {
         refresh: bool,
         tell: &mut impl FnMut(Did),
     ) -> Result<run::SetupReport, run::SetupError> {
-        let started = Instant::now();
-        let mut told: Option<(Instant, String)> = None;
-        let mut progress = |p: Progress<'_>| {
-            let news = told
-                .as_ref()
-                .is_none_or(|(when, layer)| when.elapsed() >= EVERY || layer != p.layer);
-            if news {
-                told = Some((Instant::now(), p.layer.to_string()));
-                tell(Did::Progress(Copied {
-                    layer: p.layer.into(),
-                    files_done: p.files_done,
-                    files: p.files,
-                    bytes_done: p.bytes_done,
-                    bytes: p.bytes,
-                    elapsed: started.elapsed(),
-                }));
-            }
-            !self.stop.load(Relaxed)
-        };
+        let mut progress = progress(&self.stop, |c| tell(Did::Progress(c)));
         let mut answer = |ask: &Ask| match ask {
             Ask::ImportPack(_) => true,
             // Setup's next screen is about it.
@@ -161,6 +137,43 @@ impl Worker {
     }
 }
 
+/// Opens the system's own window for picking a folder.
+pub fn ask_system(title: &str, start: Option<&Path>) -> Picked {
+    let asked = Instant::now();
+    match folder_pick::system_window(title, start) {
+        Some(dir) => Picked::Folder(dir),
+        // Nobody closes a window that fast: there was none.
+        None if asked.elapsed() < Duration::from_secs(1) => Picked::NoWindow,
+        None => Picked::Cancelled,
+    }
+}
+
+/// Tells the window how far a copy is, now and then, until `stop` is set.
+pub fn progress(
+    stop: &AtomicBool,
+    mut tell: impl FnMut(Copied),
+) -> impl FnMut(Progress<'_>) -> bool {
+    let started = Instant::now();
+    let mut told: Option<(Instant, String)> = None;
+    move |p: Progress<'_>| {
+        let news = told
+            .as_ref()
+            .is_none_or(|(when, layer)| when.elapsed() >= EVERY || layer != p.layer);
+        if news {
+            told = Some((Instant::now(), p.layer.to_string()));
+            tell(Copied {
+                layer: p.layer.into(),
+                files_done: p.files_done,
+                files: p.files,
+                bytes_done: p.bytes_done,
+                bytes: p.bytes,
+                elapsed: started.elapsed(),
+            });
+        }
+        !stop.load(Relaxed)
+    }
+}
+
 /// Open-R63 never writes in a game folder: not in the one it was set up with, nor in another
 /// install or a pack.
 fn outside_games(data: &Path) -> Result<(), String> {
@@ -176,11 +189,22 @@ fn outside_games(data: &Path) -> Result<(), String> {
 
 /// Makes the folder when it is not there, and writes in it to see that it can be done.
 fn can_write(dir: &Path) -> Result<(), String> {
-    let probe = dir.join(".can-write");
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&probe, "x"))
-        .and_then(|()| std::fs::remove_file(&probe))
-        .map_err(|e| e.to_string())
+    let probe = || {
+        std::fs::create_dir_all(dir)?;
+        for n in 0.. {
+            // Never a file that is there: that one is the player's, or of another launcher.
+            let probe = dir.join(format!(".can-write-{}-{n}", std::process::id()));
+            match std::fs::File::create_new(&probe) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => {
+                    let written = made.and_then(|mut f| f.write_all(b"x"));
+                    return written.and_then(|()| std::fs::remove_file(&probe));
+                }
+            }
+        }
+        Ok(())
+    };
+    probe().map_err(|e: std::io::Error| e.to_string())
 }
 
 /// The folder for the player's data in the one that was picked: that one when it is empty or is

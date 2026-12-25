@@ -655,6 +655,71 @@ fn the_host_window_fits_the_screen_and_the_game_scales_into_it() {
 }
 
 #[test]
+fn a_window_has_the_chosen_size_when_it_fits_on_the_screen() {
+    use win_api::window::chosen_host_size as size;
+    assert_eq!(size((1280, 720), Some((1920, 1080))), (1280, 720));
+    assert_eq!(size((640, 480), Some((1280, 800))), (640, 480));
+    assert_eq!(size((1280, 720), None), (1280, 720));
+    // As large as the screen or larger: smaller, in the same shape, with room for the title bar.
+    assert_eq!(size((1920, 1080), Some((1920, 1080))), (1632, 918));
+    assert_eq!(size((3840, 2160), Some((1920, 1080))), (1632, 918));
+    assert_eq!(size((3440, 1440), Some((1920, 1080))), (1728, 722));
+    assert_eq!(size((1024, 768), Some((1280, 800))), (906, 680));
+    // Never nothing at all.
+    assert_eq!(size((640, 480), Some((1, 1))), (2, 2));
+}
+
+#[test]
+fn a_screen_without_a_size_is_passed_over() {
+    use win_api::window::{chosen_host_size, default_host_size, screen_size};
+    assert_eq!(
+        screen_size([(0, 0), (1920, 1080), (800, 600)]),
+        Some((1920, 1080))
+    );
+    assert_eq!(screen_size([(1920, 0)]), None);
+    assert_eq!(screen_size([]), None);
+    // Such a one is as good as none.
+    assert_eq!(chosen_host_size((1280, 720), Some((0, 0))), (1280, 720));
+    assert_eq!(default_host_size(Some((0, 1080))), (1280, 960));
+    for tiny in [(1, 1), (2, 2), (1, 4000)] {
+        let (w, h) = default_host_size(Some(tiny));
+        assert!(w > 0 && h > 0, "{tiny:?}");
+    }
+}
+
+#[test]
+fn a_window_is_as_large_as_the_missions_picture() {
+    use win_api::window::Picture;
+    let full_hd = Some((1920, 1080));
+    assert_eq!(Picture::Size(1280, 720).window(full_hd), (1280, 720));
+    // The size of the screen: its shape, with room for the title bar.
+    assert_eq!(Picture::Screen.window(full_hd), (1632, 918));
+    assert_eq!(Picture::Screen.window(Some((1280, 800))), (1088, 680));
+    // The game's own size is not known here: a comfortable 4:3 window.
+    assert_eq!(Picture::Game.window(full_hd), (1224, 918));
+    for monitor in [None, Some((0, 0))] {
+        assert_eq!(Picture::Size(1280, 720).window(monitor), (1280, 720));
+        assert_eq!(Picture::Screen.window(monitor), (1280, 960));
+    }
+}
+
+/// A monitor that wakes up says 0x0 for a moment.
+#[test]
+fn a_screen_of_0x0_is_never_the_desktop() {
+    use win_api::window::{DEFAULT_DESKTOP, desktop};
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let mut here = screen(0, 0);
+    here.holds_window = true;
+    let only = HeadlessBackend::new(800, 600).with_screens(vec![here.clone()], 0);
+    win_api::install_window(&mut m, Box::new(only));
+    assert_eq!(desktop(&m), DEFAULT_DESKTOP);
+    let two = HeadlessBackend::new(800, 600).with_screens(vec![here, screen(1280, 800)], 0);
+    win_api::install_window(&mut m, Box::new(two));
+    assert_eq!(desktop(&m), (1280, 800));
+}
+
+#[test]
 fn input_log_records_pushed_events() {
     let (_d, mut m, class) = setup();
     create(&mut m, class);

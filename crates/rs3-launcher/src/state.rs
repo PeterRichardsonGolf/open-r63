@@ -1,19 +1,26 @@
 //! What is on the screens and what the player's input does to it. No window and no files here:
 //! the window shows what [`State::show`] says and does the [`Effect`]s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 
-use crate::facts::{Facts, Profile, Trouble, VANILLA};
-use crate::osk::{self, Does, Entry, Outcome, Place, TextAsk};
-use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt};
+use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
+use crate::mods::{self, Mods};
+use crate::news::News;
+use crate::osk::{self, Does, Entry, Outcome, Place};
+use crate::page::{Out, pairs, parts};
+use crate::settings_page::{self, SettingsPage};
+use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
 use crate::ui;
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::Ended;
-use rs3_launch::launcher::profiles::{RepairError, RepairReport};
+use rs3_launch::launcher::profiles::{Newer, RepairError, RepairReport};
+use rs3_launch::setup::releases::{LastCheck, Look};
 
 pub use crate::input::{Act, PadKind, PadNow};
+pub use crate::page::Lie;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -59,12 +66,24 @@ pub enum Effect {
     /// Read the game folder again, after Verify or after a drive came back.
     CheckAgain,
     Repair(String),
-    /// The player wrote the text that [`State::ask_text`] asked for.
-    Written(String),
     /// A part of Setup's work, for [`State::setup_did`] with this number.
     Setup(u64, Job),
     /// Scroll Setup's page to here ([`PageAt`]).
     Scroll(f32),
+    /// A part of the Mods page's work, for [`State::mods_did`] with this number.
+    Mods(u64, mods::Job),
+    /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it.
+    ReadSettings,
+    /// Write these keys into it, or take them out, for [`State::settings_saved`].
+    SaveSettings(Vec<(&'static str, Option<String>)>),
+    /// Turn the release check on or off, for [`State::update_check_saved`].
+    SetUpdateCheck(bool),
+    /// Ask GitHub for the newest release, for [`State::releases_checked`].
+    CheckReleases,
+    /// A page of the project, in the web browser.
+    OpenPage(String),
+    /// Scroll the page to here ([`Lie`]).
+    ScrollPage(f32),
 }
 
 /// What a button does.
@@ -85,6 +104,8 @@ pub(crate) enum Action {
     Close,
     Cancel,
     Setup(Do),
+    Mods(mods::Do),
+    Settings(settings_page::Do),
 }
 
 impl Action {
@@ -105,6 +126,9 @@ impl Action {
             Self::Close => "CLOSE",
             Self::Cancel => "CANCEL",
             Self::Setup(d) => d.in_dialog(),
+            Self::Mods(d) => d.in_dialog(),
+            Self::Settings(settings_page::Do::OpenFile) => "OPEN THE FILE",
+            Self::Settings(_) => "RESTORE",
         }
     }
 }
@@ -115,6 +139,14 @@ pub(crate) struct Dialog {
     pub text: String,
     pub path: Option<String>,
     pub lines: Vec<String>,
+    /// Amber, with the warning mark.
+    pub note: String,
+    /// What the buttons do, each with its label.
+    pub pairs: Vec<(String, String)>,
+    /// A box to tick, and whether it is.
+    pub check: Option<(String, bool)>,
+    /// The last line.
+    pub tail: String,
     /// The first line of the list that is shown.
     pub scroll: usize,
     pub buttons: Vec<Action>,
@@ -155,10 +187,19 @@ pub struct State {
     /// Something is being done that the game must wait for: what.
     busy: Option<&'static str>,
     setup: Flow,
+    mods: Mods,
+    settings: SettingsPage,
+    news: News,
+    /// How the page lies in the window.
+    lie: Lie,
 }
 
+/// What the pad's B does on a question of an import.
+const SKIP: Action = Action::Mods(mods::Do::Answer(Newer::Skip));
+
 impl State {
-    pub fn new(facts: Facts) -> Self {
+    pub fn new(mut facts: Facts) -> Self {
+        facts.name_profiles();
         let names = |n: &str| facts.profiles.iter().position(|p| p.name == n);
         let last = facts.last_profile.as_deref().and_then(names);
         let blocked = facts.set_up && !facts.vanilla_ready && facts.profiles.len() > 1;
@@ -183,25 +224,41 @@ impl State {
             note: None,
             busy: None,
             setup: Flow::default(),
+            mods: Mods::default(),
+            settings: SettingsPage::default(),
+            news: News::default(),
+            lie: Lie::default(),
         };
         s.trouble.extend(facts.trouble.clone());
         s.facts = facts;
+        s.mods.settle(&s.facts);
         s.tell_setup();
         s
     }
 
     /// New facts: the selection stays on its profile.
-    pub fn set_facts(&mut self, facts: Facts) {
-        let name = self.profile().name.clone();
+    pub fn set_facts(&mut self, mut facts: Facts) {
+        // These change on the window's thread, so what another thread read may be old.
+        if self.facts.set_up && facts.data == self.facts.data {
+            std::mem::swap(&mut facts.settings, &mut self.facts.settings);
+            facts.update_check = self.facts.update_check;
+        }
+        if self.facts.release.is_some() {
+            facts.release = self.facts.release.take();
+        }
+        let name = self.mods.name_now(&self.profile().name, &facts);
+        let in_mods = self.mods.selected(&self.facts);
         if let Some((n, t)) = &facts.trouble
             && !self.trouble.iter().any(|(have, _)| have == n)
         {
             self.trouble.push((n.clone(), t.clone()));
         }
+        facts.name_profiles();
         self.facts = facts;
         let at = self.facts.profiles.iter().position(|p| p.name == name);
         self.selected = at.unwrap_or(0);
         self.keep_spot();
+        self.mods.keep(in_mods, &self.facts);
         self.tell_setup();
     }
 
@@ -209,7 +266,10 @@ impl State {
     pub fn begin(&mut self) -> Vec<Effect> {
         match self.screen {
             Screen::Setup => self.open_setup(true),
-            _ => Vec::new(),
+            _ => {
+                self.news.check_once(&self.facts);
+                self.after_news()
+            }
         }
     }
 
@@ -248,7 +308,7 @@ impl State {
             has_files: f.has_files,
             can_leave: f.set_up,
             mod_profiles: mods.map(|p| p.title().to_string()).collect(),
-            saves: vanilla.map_or(String::new(), saves),
+            saves: vanilla.filter(|_| !f.unread).map_or(String::new(), saves),
             game: game.cloned(),
             stacked: self.stacked,
         });
@@ -307,18 +367,146 @@ impl State {
 
     /// The window is asked to close. Returns whether it may: not in the middle of a copy.
     pub fn may_close(&mut self) -> bool {
-        if !self.setup.is_copying() {
-            return true;
+        !self.ask_stop()
+    }
+
+    /// Asks whether to stop a copy, before the launcher ends. Returns whether there is one.
+    fn ask_stop(&mut self) -> bool {
+        if self.setup.is_copying() {
+            self.setup.ask_stop(true);
+            self.after_setup();
+        } else if self.mods.is_copying() {
+            self.mods.ask_stop(true);
+            self.after_mods();
+        } else {
+            return false;
         }
-        self.setup.ask_stop(true);
-        self.after_setup();
-        false
+        true
+    }
+
+    // ---- The pages
+
+    /// Does what a page asked for.
+    fn after(&mut self, out: Out) -> Vec<Effect> {
+        if let Some(button) = out.close_dialog {
+            self.dialog = self.dialog.take().filter(|d| !d.buttons.contains(&button));
+        }
+        if let Some(d) = out.dialog {
+            self.dialog = Some(d);
+        }
+        if let Some(ask) = out.ask {
+            self.entry = Some(Entry::new(ask, self.input == Input::Pad));
+        }
+        if out.leave {
+            self.leave();
+        }
+        out.effects
+    }
+
+    fn after_mods(&mut self) -> Vec<Effect> {
+        let out = std::mem::take(&mut self.mods.out);
+        self.after(out)
+    }
+
+    fn after_settings(&mut self) -> Vec<Effect> {
+        let out = std::mem::take(&mut self.settings.out);
+        self.after(out)
+    }
+
+    fn after_news(&mut self) -> Vec<Effect> {
+        let out = std::mem::take(&mut self.news.out);
+        self.after(out)
+    }
+
+    pub fn mods_view(&self) -> ui::ModsView {
+        self.mods.view(&self.facts, self.stacked)
+    }
+
+    pub fn settings_view(&self) -> ui::SettingsView {
+        let last = self.news.last_checked(&self.facts);
+        self.settings.view(&self.facts, last)
+    }
+
+    pub fn news_view(&self) -> ui::NewsView {
+        self.news.view(&self.facts)
+    }
+
+    /// How the page lies in its window: for the input that comes next.
+    pub fn set_lie(&mut self, lie: Lie) {
+        self.lie = lie;
+    }
+
+    /// A part of the Mods page's work ended, or goes on. What is in the profiles is read later: the
+    /// names are right at once.
+    pub fn mods_did(&mut self, turn: u64, did: mods::Did) -> Vec<Effect> {
+        if let Some(names) = self.mods.after(&did, &self.facts) {
+            self.set_facts(names);
+        }
+        self.mods.did(turn, did, &self.facts);
+        self.after_mods()
+    }
+
+    pub fn settings_read(&mut self, text: Result<String, String>) {
+        self.facts.settings = text;
+    }
+
+    /// `result`: what is in the file now, or why the change is not in it.
+    pub fn settings_saved(&mut self, result: Result<String, String>) {
+        self.settings
+            .saved(&result.as_ref().map(drop).map_err(Clone::clone));
+        if let Ok(text) = result {
+            self.facts.settings = Ok(text);
+        }
+    }
+
+    pub fn update_check_saved(&mut self, on: bool, result: Result<(), String>) -> Vec<Effect> {
+        self.settings.saved(&result);
+        match result {
+            Ok(()) => {
+                self.facts.update_check = on;
+                if !on {
+                    self.facts.release = None;
+                }
+                if self.screen == Screen::News {
+                    self.news.turned(&self.facts);
+                }
+            }
+            Err(why) if self.screen == Screen::News => {
+                self.dialog = Some(Dialog {
+                    title: "NOT SAVED".into(),
+                    text: why,
+                    buttons: vec![Action::Close],
+                    width: 640.0,
+                    ..Dialog::default()
+                });
+            }
+            Err(_) => {}
+        }
+        self.after_news()
+    }
+
+    /// What is known from earlier release checks.
+    pub fn set_last_check(&mut self, last: LastCheck) {
+        self.news.set_last(last);
+    }
+
+    pub fn releases_checked(&mut self, result: Result<Look, String>, last: LastCheck) {
+        self.news.checked(result, last, &self.facts);
+        // The check may have been turned off meanwhile.
+        if self.facts.update_check {
+            self.facts.release = self.news.newer();
+        }
     }
 
     /// A letter was typed where no text is written. Returns whether it means something here.
     pub fn letter(&mut self, letter: &str) -> bool {
-        let here = self.screen == Screen::Setup && self.dialog.is_none() && self.entry.is_none();
-        let used = here && self.setup.letter(letter);
+        let used = self.dialog.is_none()
+            && self.entry.is_none()
+            && match self.screen {
+                Screen::Setup => self.setup.letter(letter),
+                Screen::Mods => self.mods.letter(letter),
+                _ => false,
+            };
         if used {
             self.input = Input::Keys;
         }
@@ -327,18 +515,48 @@ impl State {
 
     /// The wheel over a list, by rows.
     pub fn scroll(&mut self, by: isize) {
-        self.setup.scroll(by);
+        if self.screen == Screen::Mods {
+            self.mods.scroll(by);
+        } else {
+            self.setup.scroll(by);
+        }
     }
 
     /// What the game must wait for.
-    fn waits_for(&self) -> Option<&'static str> {
+    pub fn waits_for(&self) -> Option<&'static str> {
         let copy = self.setup.is_copying();
         self.busy
             .or(copy.then_some("Setup is copying mod files..."))
+            .or(self.mods.waits_for())
+    }
+
+    /// Files are being deleted, and the game must wait for the lock of that.
+    pub fn set_tidying(&mut self, on: bool) {
+        self.set_held(on.then_some("Deleting files that are not needed any more..."));
+    }
+
+    /// The launcher looks for work that was cut short. It takes no time, but a game that is started
+    /// now would wait for it with no window.
+    pub fn set_looking(&mut self) {
+        self.set_held(Some("Looking at your Open-R63 folder..."));
+    }
+
+    fn set_held(&mut self, what: Option<&'static str>) {
+        self.mods.held = what;
+        self.mods.settle(&self.facts);
+    }
+
+    /// The size of the screen that the window is on, when it is known.
+    pub fn set_screen_size(&mut self, size: Option<(u32, u32)>) {
+        self.settings.screen = size;
     }
 
     pub fn set_stacked(&mut self, stacked: bool) {
         self.stacked = stacked;
+        if !stacked {
+            self.mods.leave_text();
+            self.settings.leave_text();
+        }
         self.keep_spot();
         self.tell_setup();
     }
@@ -360,17 +578,8 @@ impl State {
     }
 
     fn profile(&self) -> &Profile {
-        const NONE: &Profile = &Profile {
-            name: String::new(),
-            what: String::new(),
-            made: None,
-            source: String::new(),
-            plans: 0,
-            key_binds: false,
-            last_played: None,
-            layers: Vec::new(),
-        };
-        self.facts.profiles.get(self.selected).unwrap_or(NONE)
+        static NONE: LazyLock<Profile> = LazyLock::new(Profile::default);
+        self.facts.profiles.get(self.selected).unwrap_or(&NONE)
     }
 
     fn trouble_of(&self, name: &str) -> Option<&Trouble> {
@@ -400,34 +609,72 @@ impl State {
             return self.wrote(how);
         }
         match act {
-            Act::AskQuit if self.setup.is_copying() => {
-                self.setup.ask_stop(true);
-                return self.after_setup();
-            }
             Act::AskQuit => {
-                self.ask_quit();
+                self.settings.close_list();
+                if !self.ask_stop() {
+                    self.ask_quit();
+                }
                 return Vec::new();
             }
             _ if self.screen == Screen::Setup => {
                 self.setup.act(act, from);
                 return self.after_setup();
             }
-            Act::Tab(i) => self.go(i),
+            _ if self.screen == Screen::Settings && self.settings.is_open() => {
+                self.settings.act(act, &self.facts, self.lie, self.stacked);
+                return self.after_settings();
+            }
+            Act::Tab(i) => return self.go(i),
+            // A folder can hold thousands of others.
+            Act::PrevTab | Act::NextTab
+                if self.screen == Screen::Mods && self.mods.in_folders() =>
+            {
+                self.mods.leaf(if act == Act::NextTab { 1 } else { -1 });
+            }
             Act::PrevTab | Act::NextTab => {
                 if let Some(at) = PAGES.iter().position(|p| *p == self.screen) {
                     let n = PAGES.len();
-                    self.go((at + if act == Act::NextTab { 1 } else { n - 1 }) % n);
+                    return self.go((at + if act == Act::NextTab { 1 } else { n - 1 }) % n);
                 }
             }
-            _ if self.screen == Screen::Home => return self.act_at_home(act),
-            Act::Activate | Act::Back => self.leave(),
-            _ => {}
+            _ => {
+                return match self.screen {
+                    Screen::Mods => {
+                        self.mods
+                            .act(act, from, &self.facts, self.lie, self.stacked);
+                        self.after_mods()
+                    }
+                    Screen::Settings => {
+                        self.settings.act(act, &self.facts, self.lie, self.stacked);
+                        self.after_settings()
+                    }
+                    Screen::News => {
+                        self.news.act(act, &self.facts, self.lie, self.stacked);
+                        self.after_news()
+                    }
+                    _ => self.act_at_home(act),
+                };
+            }
         }
         Vec::new()
     }
 
-    fn go(&mut self, page: usize) {
-        self.screen = PAGES[page.min(PAGES.len() - 1)];
+    fn go(&mut self, page: usize) -> Vec<Effect> {
+        let to = PAGES[page.min(PAGES.len() - 1)];
+        if std::mem::replace(&mut self.screen, to) == to {
+            return Vec::new();
+        }
+        match to {
+            Screen::News => {
+                self.news.opened(&self.facts);
+                self.after_news()
+            }
+            Screen::Settings => {
+                self.settings.opened();
+                vec![Effect::ReadSettings]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// RETURN.
@@ -481,7 +728,7 @@ impl State {
             Act::Refresh => {
                 if self.facts.game_missing || self.blocked(self.profile()) {
                     return self.run(Action::CheckAgain);
-                } else if self.facts.folder_changed {
+                } else if self.facts.folder_changed && self.waits_for().is_none() {
                     return self.open_setup(true);
                 }
             }
@@ -642,11 +889,16 @@ impl State {
         match act {
             Act::Down if scrolls => d.scroll = (d.scroll + 1).min(d.lines.len() - LINES),
             Act::Up if scrolls => d.scroll = d.scroll.saturating_sub(1),
+            Act::Secondary => d.check.iter_mut().for_each(|c| c.1 = !c.1),
             Act::Left | Act::Up => d.focus = d.focus.saturating_sub(1),
             Act::Right | Act::Down => d.focus = (d.focus + 1).min(n - 1),
             Act::NextArea => d.focus = (d.focus + 1) % n,
             Act::PrevArea => d.focus = (d.focus + n - 1) % n,
             Act::Back => match d.back {
+                // The pad's B leaves one mod out; Escape leaves the import, as it leaves all else.
+                Some(SKIP) if self.input == Input::Keys => {
+                    return self.run(Action::Mods(mods::Do::CancelImport));
+                }
                 Some(a) => return self.run(a),
                 None => self.dialog = None,
             },
@@ -667,6 +919,9 @@ impl State {
                 d.focus = index;
                 let a = d.buttons[index];
                 return self.run(a);
+            }
+            if area == ui::Area::Field {
+                d.check.iter_mut().for_each(|c| c.1 = !c.1);
             }
             return Vec::new();
         }
@@ -690,9 +945,20 @@ impl State {
             self.setup.click(area, index);
             return self.after_setup();
         }
-        if self.screen != Screen::Home {
-            self.leave();
-            return Vec::new();
+        match self.screen {
+            Screen::Mods => {
+                self.mods.click(area, index, &self.facts);
+                return self.after_mods();
+            }
+            Screen::Settings => {
+                self.settings.click(area, index, &self.facts);
+                return self.after_settings();
+            }
+            Screen::News => {
+                self.news.click(area, index, &self.facts);
+                return self.after_news();
+            }
+            _ => {}
         }
         let spot = match area {
             ui::Area::List => {
@@ -713,11 +979,6 @@ impl State {
         self.activate()
     }
 
-    /// Asks the player for a line of text. The answer is [`Effect::Written`], or none.
-    pub fn ask_text(&mut self, ask: TextAsk) {
-        self.entry = Some(Entry::new(ask, self.input == Input::Pad));
-    }
-
     /// The field was changed with a keyboard. Returns what is in it now.
     pub fn typed(&mut self, text: &str) -> String {
         self.input = Input::Keys;
@@ -736,7 +997,9 @@ impl State {
             Outcome::Cancelled => self.entry = None,
             Outcome::Written(text) => {
                 self.entry = None;
-                return vec![Effect::Written(text)];
+                // Only that page asks for text.
+                self.mods.written(text);
+                return self.after_mods();
             }
         }
         Vec::new()
@@ -761,6 +1024,20 @@ impl State {
         self.pad.is_some_and(|p| p.kind == PadKind::PlayStation)
     }
 
+    /// The step of a setting that is nearest to where its knob is held.
+    pub fn slide(&self, index: usize, share: f32) -> ui::Slide {
+        self.settings.slide(index, share, &self.facts)
+    }
+
+    /// The knob of a setting was let go.
+    pub fn slid(&mut self, index: usize, share: f32) -> Vec<Effect> {
+        self.input = Input::Mouse;
+        if self.dialog.is_none() && self.screen == Screen::Settings {
+            self.settings.slid(index, share, &self.facts);
+        }
+        self.after_settings()
+    }
+
     /// The pointer moved. Returns whether that changes the screen.
     pub fn pointer(&mut self) -> bool {
         std::mem::replace(&mut self.input, Input::Mouse) != Input::Mouse
@@ -768,6 +1045,8 @@ impl State {
 
     fn run(&mut self, a: Action) -> Vec<Effect> {
         let report = self.dialog.as_ref().and_then(|d| d.report.clone());
+        let check = self.dialog.as_ref().and_then(|d| d.check.as_ref());
+        let check = check.is_some_and(|c| c.1);
         // The report is read beside the question whether to play again.
         if a != Action::ShowReport {
             self.dialog = None;
@@ -779,7 +1058,7 @@ impl State {
                 self.busy = Some("Looking at the game folder...");
                 return vec![Effect::CheckAgain];
             }
-            Action::Repair if self.busy.is_none() => {
+            Action::Repair if self.busy.is_none() && self.mods.held.is_none() => {
                 self.busy = Some("Repairing the profile...");
                 return vec![Effect::Repair(name)];
             }
@@ -798,8 +1077,18 @@ impl State {
                     ..Dialog::default()
                 });
             }
+            // Setup changes the same files.
+            Action::FindFolder if self.waits_for().is_some() => {}
             Action::FindFolder => return self.open_setup(false),
-            Action::Import | Action::Manage => self.screen = Screen::Mods,
+            Action::Import => {
+                self.screen = Screen::Mods;
+                self.mods.start_import(self.input, &self.facts);
+                return self.after_mods();
+            }
+            Action::Manage => {
+                self.screen = Screen::Mods;
+                self.mods.select(&name, &self.facts);
+            }
             Action::ShowLog => {
                 let log = self.trouble_of(&name).and_then(|t| t.report.clone());
                 return log.map(Effect::OpenFile).into_iter().collect();
@@ -812,15 +1101,23 @@ impl State {
                 self.setup.run(d, self.input);
                 return self.after_setup();
             }
+            Action::Mods(d) => {
+                self.mods.run(d, self.input, &self.facts, check);
+                return self.after_mods();
+            }
+            Action::Settings(d) => {
+                self.settings.run(d, &self.facts);
+                return self.after_settings();
+            }
         }
         Vec::new()
     }
 
     // ---- What became of it
 
-    /// The game ended (not to be started again): what the player sees of it. `trouble` is what is
-    /// known about the profile's files when it did not get to its menu.
-    pub fn ended(&mut self, profile: &str, how: Ended, trouble: Option<Trouble>) {
+    /// The game ended (not to be started again): what the player sees of it. When it did not get to
+    /// its menu, [`Self::files_checked`] comes after it.
+    pub fn ended(&mut self, profile: &str, how: Ended) {
         if let Some(i) = self.facts.profiles.iter().position(|p| p.name == profile) {
             self.select(i);
         }
@@ -828,10 +1125,6 @@ impl State {
         self.dialog = None;
         self.entry = None;
         let title = self.profile().title().to_string();
-        let mut mark = |t: Trouble| {
-            self.trouble.retain(|(n, _)| n != profile);
-            self.trouble.push((profile.to_string(), t));
-        };
         match how {
             Ended::Quit | Ended::Restart => {
                 self.trouble.retain(|(n, _)| n != profile);
@@ -841,13 +1134,14 @@ impl State {
                 report,
                 reached_menu,
             } => {
-                if reached_menu {
-                    self.trouble.retain(|(n, _)| n != profile);
-                } else {
-                    mark(Trouble {
+                self.trouble.retain(|(n, _)| n != profile);
+                if !reached_menu {
+                    let looks = Trouble {
                         report: report.clone(),
-                        ..trouble.unwrap_or_default()
-                    });
+                        looked: Looked::Now,
+                        ..Trouble::default()
+                    };
+                    self.trouble.push((profile.to_string(), looks));
                 }
                 let mut buttons = vec![Action::PlayAgain, Action::Close];
                 if report.is_some() {
@@ -868,13 +1162,6 @@ impl State {
                 });
             }
             Ended::CouldNotStart(why) => {
-                // Without damaged files the reason lies elsewhere, and the profile is not marked.
-                if let Some(t) = trouble.filter(|t| !t.damaged.is_empty()) {
-                    mark(Trouble {
-                        why: Some(why.clone()),
-                        ..t
-                    });
-                }
                 self.dialog = Some(Dialog {
                     title: format!("{} CAN'T START", title.to_uppercase()),
                     text: why,
@@ -884,6 +1171,36 @@ impl State {
                 });
             }
         }
+    }
+
+    /// The files of a profile were looked at, because the game `how` ended before its menu; `None`:
+    /// that broke off.
+    pub fn files_checked(&mut self, profile: &str, how: &Ended, found: Option<Trouble>) {
+        let marked = self.trouble.iter_mut().find(|(n, _)| n == profile);
+        match (how, marked) {
+            // Without damaged files the reason lies elsewhere, and the profile is not marked.
+            (Ended::CouldNotStart(why), marked) => {
+                let Some(t) = found.filter(|t| !t.damaged.is_empty()) else {
+                    return;
+                };
+                let why = Some(why.clone());
+                let t = Trouble { why, ..t };
+                match marked {
+                    Some((_, now)) => *now = t,
+                    None => self.trouble.push((profile.to_string(), t)),
+                }
+            }
+            (_, Some((_, now))) if now.looked == Looked::Now => {
+                let found = found.unwrap_or(Trouble {
+                    looked: Looked::Failed,
+                    ..Trouble::default()
+                });
+                let report = now.report.take();
+                *now = Trouble { report, ..found };
+            }
+            _ => {}
+        }
+        self.keep_spot();
     }
 
     /// Another game has the player's files.
@@ -1023,6 +1340,20 @@ impl State {
         shown.set_pad(self.input == Input::Pad);
         shown.set_home(self.home());
         shown.set_setup(self.setup.view());
+        match self.screen {
+            Screen::Mods => shown.set_mods(self.mods_view()),
+            Screen::Settings => {
+                let mut view = self.settings_view();
+                // Rows that say the same stay: a knob that is held is in one of them.
+                let now = shown.get_settings().rows;
+                if now.iter().eq(view.rows.iter()) {
+                    view.rows = now;
+                }
+                shown.set_settings(view);
+            }
+            Screen::News => shown.set_news(self.news_view()),
+            _ => {}
+        }
         shown.set_dialog(self.dialog_view());
         shown.set_entry(self.entry_view());
         shown.set_focus(self.focus());
@@ -1041,6 +1372,9 @@ impl State {
             (Some(d), _) => (ui::Area::Dialog, d.focus),
             _ if entry.is_some() => entry.unwrap_or_default(),
             _ if self.screen == Screen::Setup => self.setup.focus(),
+            _ if self.screen == Screen::Mods => self.mods.focus(),
+            _ if self.screen == Screen::Settings => self.settings.focus(),
+            _ if self.screen == Screen::News => self.news.focus(),
             (_, Spot::Row) => (ui::Area::List, 0),
             (_, Spot::Add) => (ui::Area::Add, 0),
             (_, Spot::Preview(i)) => (ui::Area::Preview, i),
@@ -1066,6 +1400,16 @@ impl State {
             path_key: "LAST SEEN".into(),
             path: d.path.as_deref().map(short_path).unwrap_or_default().into(),
             lines: strings(d.lines.iter().map(String::as_str)),
+            note: d.note.as_str().into(),
+            pairs: pairs(d.pairs.iter().map(|(k, v)| (k.as_str(), v.clone()))),
+            check: d
+                .check
+                .as_ref()
+                .map(|c| c.0.as_str())
+                .unwrap_or_default()
+                .into(),
+            checked: d.check.as_ref().is_some_and(|c| c.1),
+            tail: d.tail.as_str().into(),
             scroll: d.scroll as i32,
             buttons: strings(d.buttons.iter().map(|a| a.label())),
             primary: if d.primary { 0 } else { -1 },
@@ -1112,6 +1456,7 @@ impl State {
             open: true,
             title: e.title.as_str().into(),
             note: e.note.as_str().into(),
+            problem: e.problem().unwrap_or_default().into(),
             text: e.text.as_str().into(),
             can_save: e.can_save(),
             // A dialog over it takes the keyboard, and so do its buttons.
@@ -1132,11 +1477,14 @@ impl State {
             };
             ui::Row {
                 name: p.title().into(),
-                tag: plans(p.plans).into(),
+                parts: parts(p.title()),
+                author: p.author().unwrap_or_default().into(),
+                tag: if f.unread { "".into() } else { tag(p).into() },
                 status: status.into(),
                 status_short: status_short.into(),
                 what: p.what.as_str().into(),
-                saves: saves(p).into(),
+                saves: if f.unread { "".into() } else { saves(p).into() },
+                reading: f.unread,
             }
         });
         let new = f.new_mods.len();
@@ -1190,7 +1538,7 @@ impl State {
             let (happened, to_do) = trouble_text(p, t);
             pairs.push(("WHAT HAPPENED", happened));
             pairs.push(("WHAT TO DO", to_do));
-        } else {
+        } else if !self.facts.unread {
             pairs.push(("WHAT IT IS", p.what.clone()));
             pairs.extend(p.made.clone().map(|m| ("MADE FROM", m)));
             pairs.push(("SAVES", saves(p)));
@@ -1201,17 +1549,19 @@ impl State {
             key: key.into(),
             value: value.into(),
         });
-        let layers = p.layers.iter().map(|(name, files)| ui::Layer {
-            name: name.as_str().into(),
-            files: count(*files, "file").into(),
+        let layers = p.layers.iter().map(|l| ui::Layer {
+            name: l.title.as_str().into(),
+            files: count(l.files, "file").into(),
         });
         ui::Preview {
             name: p.title().into(),
+            author: p.author().unwrap_or_default().into(),
             status: status.into(),
             pairs: model(pairs.collect()),
             buttons: strings(self.actions().into_iter().map(Action::label)),
             layers: model(layers.collect()),
             dense,
+            reading: self.facts.unread,
         }
     }
 
@@ -1242,7 +1592,12 @@ impl State {
             amber = false;
             (
                 what.to_string(),
-                "PLAY waits for it: the game needs the same files.".to_string(),
+                if self.mods.held == Some(what) {
+                    "PLAY waits until that is done."
+                } else {
+                    "PLAY waits for it: the game needs the same files."
+                }
+                .to_string(),
             )
         } else if f.game_missing {
             short = Some("Raven Shield's game folder is missing.".to_string());
@@ -1304,8 +1659,16 @@ impl State {
             } else {
                 (
                     format!("{title} stopped with an error before its main menu."),
-                    "Its mod files are as they were copied. Other profiles are not affected."
-                        .into(),
+                    match t.looked {
+                        Looked::Yes => {
+                            "Its mod files are as they were copied. Other profiles are not affected."
+                        }
+                        Looked::Now => "Looking at its mod files...",
+                        Looked::Failed => {
+                            "Its mod files could not be checked. Other profiles are not affected."
+                        }
+                    }
+                    .into(),
                 )
             }
         } else if f.folder_changed {
@@ -1331,6 +1694,12 @@ impl State {
             (
                 head,
                 format!("Press {y} to run Setup again{make}. {plays} still plays."),
+            )
+        } else if f.unread {
+            amber = false;
+            (
+                "Reading your profiles and saves...".into(),
+                "PLAY works already.".into(),
             )
         } else if let Some(r) = &f.release {
             amber = false;
@@ -1381,6 +1750,14 @@ impl State {
             if d.lines.len() > LINES {
                 out.insert(1, hint(&["+"], &["↑", "↓"], "Scroll"));
             }
+            if d.check.is_some() {
+                out.insert(1, x("Keep plans on/off"));
+            }
+            // B is not always CANCEL. Escape is.
+            if pad && d.back == Some(SKIP) {
+                out.pop();
+                out.push(b("Skip"));
+            }
             return out;
         }
         if let Some(e) = &self.entry {
@@ -1407,8 +1784,17 @@ impl State {
                 _ => vec![done("Save"), b("Cancel")],
             };
         }
-        if self.screen == Screen::Setup {
-            let hints = self.setup.hints().into_iter().map(|(key, text)| match key {
+        if self.screen != Screen::Home {
+            let all = match self.screen {
+                Screen::Mods => self.mods.hints(&self.facts),
+                Screen::Settings => self.settings.hints(),
+                Screen::News => self.news.hints(&self.facts),
+                _ => self.setup.hints(),
+            };
+            let hints = all.into_iter().map(|(key, text)| match key {
+                'P' => hint(&["LB", "RB"], &["Ctrl", "Tab"], &text),
+                // B does the same as A.
+                'S' => hint(&["A", "B"], &["Enter", "Esc"], &text),
                 'A' => hint(&["A"], &["Enter"], &text),
                 'B' => hint(&["B"], &["Esc"], &text),
                 'X' => hint(&["X"], &["F2"], &text),
@@ -1416,12 +1802,10 @@ impl State {
                 // On the keyboard a letter goes to the next name that begins with it.
                 'L' if pad => hint(&["LB", "RB"], &[], &text),
                 'L' => hint(&[], &["A-Z"], "Go to a name"),
+                'V' => hint(&["+"], &["↑", "↓"], &text),
                 _ => hint(&["+"], &["←", "→", "↑", "↓"], &text),
             });
             return hints.collect();
-        }
-        if self.screen != Screen::Home {
-            return vec![a("Return"), pages, b("Back")];
         }
         let p = self.profile();
         let mut out = match self.spot {
@@ -1538,7 +1922,12 @@ fn trouble_text(p: &Profile, t: &Trouble) -> (String, String) {
     let why = t.why.clone();
     (
         why.unwrap_or("The game stopped with an error before its main menu.".into()),
-        "Its mod files are as they were copied. The log may say more.".into(),
+        match t.looked {
+            Looked::Yes => "Its mod files are as they were copied. The log may say more.",
+            Looked::Now => "Looking at its mod files...",
+            Looked::Failed => "Its mod files could not be checked. The log may say more.",
+        }
+        .into(),
     )
 }
 
@@ -1581,7 +1970,7 @@ pub(crate) fn sentence(label: &str) -> String {
         .replace("mods", "Mods")
 }
 
-fn plans(n: usize) -> String {
+pub(crate) fn plans(n: usize) -> String {
     if n == 0 {
         "No plans".into()
     } else {
@@ -1589,13 +1978,45 @@ fn plans(n: usize) -> String {
     }
 }
 
+/// For Home, in one line: campaign saves are named when there are no plans.
 fn saves(p: &Profile) -> String {
-    match (p.plans, p.key_binds) {
-        (0, false) => "No saves yet".into(),
-        (0, true) => "Your key binds".into(),
-        (n, false) => count(n, "plan"),
-        (n, true) => format!("{} and your key binds", count(n, "plan")),
+    let campaigns = if p.plans == 0 { p.campaigns } else { 0 };
+    let all = saves_of(p.plans, campaigns, p.key_binds, false);
+    all.unwrap_or_else(|| "No saves yet".into())
+}
+
+/// What of the player's is in a profile, for a list of profiles: the first that it has.
+pub(crate) fn tag(p: &Profile) -> String {
+    match () {
+        () if p.plans > 0 => plans(p.plans),
+        () if p.campaigns > 0 => count(p.campaigns, "save"),
+        () if p.key_binds => "Key binds".into(),
+        () if p.saves.files > 0 => "Settings".into(),
+        () => plans(0),
     }
+}
+
+/// These things of the player's in one line; none for nothing.
+pub(crate) fn saves_of(plans: usize, campaigns: usize, binds: bool, other: bool) -> Option<String> {
+    let mut all = Vec::new();
+    all.extend((plans > 0).then(|| count(plans, "plan")));
+    all.extend((campaigns > 0).then(|| count(campaigns, "campaign save")));
+    all.extend(binds.then(|| "your key binds".to_string()));
+    all.extend(other.then(|| "other files of yours".to_string()));
+    let last = all.pop()?;
+    let line = if all.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", all.join(", "))
+    };
+    let mut letters = line.chars();
+    let first = letters.next()?.to_uppercase();
+    Some(first.chain(letters).collect())
+}
+
+/// A path for the player to read.
+pub(crate) fn shown_path(p: &Path) -> String {
+    short_path(&shown(p))
 }
 
 /// A path that would take more than its three lines loses folders from its middle; the first two
@@ -1953,11 +2374,10 @@ mod tests {
             damaged: vec!["System/IronWrath.u".into()],
             ..Trouble::default()
         };
-        s.ended(
-            "Iron Wrath",
-            crashed(false, Some("/s/crash.txt")),
-            Some(bad),
-        );
+        let crash = crashed(false, Some("/s/crash.txt"));
+        s.ended("Iron Wrath", crash.clone());
+        assert_eq!(labels(&s.home().preview.buttons), ["SHOW THE LOG"]);
+        s.files_checked("Iron Wrath", &crash, Some(bad));
         let d = s.dialog_view();
         assert_eq!(d.title, "THE GAME CRASHED");
         assert!(d.text.starts_with("Iron Wrath"));
@@ -2010,7 +2430,7 @@ mod tests {
     #[test]
     fn a_crash_after_the_menu_marks_nothing() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", crashed(true, None), None);
+        s.ended("Zombies", crashed(true, None));
         assert_eq!(selected(&s), "Zombies");
         assert_eq!(labels(&s.dialog_view().buttons), ["PLAY AGAIN", "CLOSE"]);
         assert_eq!(s.home().preview.status, "");
@@ -2019,9 +2439,9 @@ mod tests {
             s.act(Act::Activate, Input::Pad),
             [Effect::Play("Zombies".into())]
         );
-        s.ended("Zombies", crashed(false, None), None);
+        s.ended("Zombies", crashed(false, None));
         assert_eq!(s.home().preview.status, "WON'T START");
-        s.ended("Zombies", Ended::Quit, None);
+        s.ended("Zombies", Ended::Quit);
         assert_eq!(s.home().preview.status, "", "it played since");
         assert!(!s.dialog_view().open);
     }
@@ -2029,9 +2449,9 @@ mod tests {
     #[test]
     fn a_crash_after_the_menu_takes_the_mark_of_an_earlier_one() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", crashed(false, None), None);
+        s.ended("Zombies", crashed(false, None));
         assert_eq!(s.home().preview.status, "WON'T START");
-        s.ended("Zombies", crashed(true, None), None);
+        s.ended("Zombies", crashed(true, None));
         assert_eq!(s.home().preview.status, "", "it got to its menu since");
         assert_eq!(s.dialog_view().title, "THE GAME CRASHED");
     }
@@ -2039,19 +2459,34 @@ mod tests {
     #[test]
     fn a_game_that_never_started_says_why() {
         let mut s = home(facts(&THREE));
-        s.ended("Zombies", Ended::AlreadyRunning, None);
+        s.ended("Zombies", Ended::AlreadyRunning);
         assert_eq!(s.dialog_view().title, "THE GAME IS ALREADY RUNNING");
-        s.ended(
-            "Zombies",
-            Ended::CouldNotStart("No program.".into()),
-            Some(Trouble::default()),
-        );
+        let how = Ended::CouldNotStart("No program.".into());
+        s.ended("Zombies", how.clone());
+        s.files_checked("Zombies", &how, Some(Trouble::default()));
         let d = s.dialog_view();
         assert_eq!(
             (d.title.as_str(), d.text.as_str()),
             ("ZOMBIES CAN'T START", "No program.")
         );
         assert_eq!(s.home().preview.status, "", "its files are fine");
+        let bad = Trouble {
+            damaged: vec!["System/Zombies.u".into()],
+            ..Trouble::default()
+        };
+        s.files_checked("Zombies", &how, Some(bad));
+        assert_eq!(labels(&s.home().preview.buttons), ["REPAIR"]);
+    }
+
+    /// The player went on before the files were looked at.
+    #[test]
+    fn a_late_look_at_the_files_does_not_mark_a_profile_that_played() {
+        let mut s = home(facts(&THREE));
+        let crash = crashed(false, None);
+        s.ended("Zombies", crash.clone());
+        s.ended("Zombies", Ended::Quit);
+        s.files_checked("Zombies", &crash, Some(Trouble::default()));
+        assert_eq!(s.home().preview.status, "");
     }
 
     #[test]

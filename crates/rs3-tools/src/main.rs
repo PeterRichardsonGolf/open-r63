@@ -113,15 +113,15 @@ enum Command {
         /// `gyro` in `settings.toml` counts (`off` when it has none).
         #[arg(long)]
         gyro: Option<String>,
-        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) set in the profile
-        /// when a pad is in use: raised to this level, never lowered. 0 leaves the profile alone.
+        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) while the pad aims.
+        /// The player's own level in the game stays as it is.
         /// Without the flag, `aim_assist` in `settings.toml` counts (1 when it has none).
         #[arg(long)]
         aim_assist: Option<u8>,
-        /// Wait for the display's refresh at each frame: `on` (default) or `off` (uncapped,
-        /// for measuring frame rate; may tear).
-        #[arg(long, default_value = "on")]
-        vsync: String,
+        /// Wait for the display's refresh at each frame: `on` or `off` (uncapped; may tear).
+        /// Without the flag, `vsync` in `settings.toml` counts (on when it has none).
+        #[arg(long)]
+        vsync: Option<String>,
         /// Run under `samply` (CPU profile, translated code named by guest address); the
         /// profile goes to the player folder's `profiles/`.
         #[arg(long)]
@@ -292,7 +292,8 @@ enum ModsCommand {
         as_name: Option<String>,
     },
     /// Copy a Community Edition pack (and optionally ECT) into mod layers and write one
-    /// launch profile per mod.
+    /// launch profile per mod. Your profiles stay as they are: a mod that you have with other
+    /// files gets a second profile, such as `zombies (pack)`.
     Import {
         /// The extracted pack folder.
         pack: PathBuf,
@@ -303,6 +304,11 @@ enum ModsCommand {
         /// `rs3 setup` remembered, else `./game`).
         #[arg(long)]
         game: Option<PathBuf>,
+        /// Put the pack's copy of a mod in the place of yours when the files differ. Yours is kept
+        /// under Removed profiles for 30 days, and its plans and key binds go into the new one. Its
+        /// campaign saves stay with the removed copy and are deleted with it.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -340,6 +346,26 @@ fn main() -> ExitCode {
     let Some(command) = Cli::parse().command else {
         return start_launcher();
     };
+    let in_data_dir = matches!(
+        command,
+        Command::Play { .. }
+            | Command::Testrun { .. }
+            | Command::Features { .. }
+            | Command::Mods { .. }
+            | Command::Overlay { .. }
+            | Command::Setup { command: None, .. }
+    );
+    if in_data_dir && let Some(absent) = rs3_launch::devenv::absent_data_dir() {
+        eprintln!("rs3: {absent}");
+        return ExitCode::FAILURE;
+    }
+    // The lock and the run's files go there before anything else is known.
+    if in_data_dir
+        && let Err(e) = rs3_launch::setup::run::guard_data_place(&rs3_launch::devenv::data_dir())
+    {
+        eprintln!("rs3: {e}");
+        return ExitCode::FAILURE;
+    }
     let result = match command {
         Command::Plan { command } => return plan_cmd::run(command),
         Command::Inspect {
@@ -429,8 +455,8 @@ fn main() -> ExitCode {
         Command::Mods { command: ModsCommand::SmartTarget { profile, package, as_name } } => {
             play_cmd::mods_smart_target(&profile, &package, as_name.as_deref()).map_err(Into::into)
         }
-        Command::Mods { command: ModsCommand::Import { pack, ect, game } } => {
-            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref()).map_err(Into::into)
+        Command::Mods { command: ModsCommand::Import { pack, ect, game, replace } } => {
+            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref(), replace).map_err(Into::into)
         }
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },

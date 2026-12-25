@@ -187,6 +187,7 @@ impl Mapper {
             s
         };
         self.dead &= down;
+        self.looked = (false, 0.0);
         if up {
             self.aim_lock = false;
             out.extend(self.menu_update(st, dt, clock));

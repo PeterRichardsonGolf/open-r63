@@ -1,4 +1,4 @@
-import { Area, Button, FocusFrame, Hit, Key as PadKey, KeyCap, Logic, Panel, Veil } from "components.slint";
+import { Area, Button, FocusFrame, Hit, Icon, Key as PadKey, KeyCap, Logic, Panel, Veil } from "components.slint";
 import { Caps, Line, Para, Theme } from "theme.slint";
 
 /// A key of the on-screen keyboard. The grid is ten columns wide.
@@ -21,6 +21,8 @@ export struct EntryView {
     open: bool,
     title: string,
     note: string,
+    /// Why the text cannot be saved.
+    problem: string,
     text: string,
     can-save: bool,
     /// Keys go to the field.
@@ -242,7 +244,7 @@ export component TextDialog inherits Rectangle {
             width: field.width;
             height: field.height;
             border-width: Theme.line(2);
-            border-color: root.view.typing ? Theme.cyan : #708098;
+            border-color: root.view.problem != "" ? Theme.amber : root.view.typing ? Theme.cyan : #708098;
         }
         clear := Button {
             x: box.width - root.pad - self.width;
@@ -253,9 +255,29 @@ export component TextDialog inherits Rectangle {
             focused: root.focus-shown && root.focus-area == Area.clear;
             clicked => { Logic.click(Area.clear, 0); }
         }
+        if root.view.problem != "": Icon {
+            x: root.pad;
+            y: field.y + field.height + Theme.px(12);
+            size: 16;
+            source: @image-url("icons/warning.svg");
+            colour: Theme.amber;
+        }
+        problem := Para {
+            visible: root.view.problem != "";
+            x: root.pad + Theme.px(24);
+            y: field.y + field.height + Theme.px(9);
+            width: box.inner - Theme.px(24);
+            height: self.visible ? self.preferred-height + Theme.px(4) : 0px;
+            text: root.view.problem;
+            size: 17;
+            pitch: 22;
+            max-lines: 2;
+            font-weight: 700;
+            color: Theme.amber;
+        }
         note := Para {
             x: root.pad;
-            y: field.y + field.height + Theme.px(9);
+            y: problem.y + problem.height;
             width: box.inner;
             height: self.preferred-height;
             text: root.view.note;

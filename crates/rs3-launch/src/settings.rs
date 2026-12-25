@@ -28,18 +28,26 @@ pub const FILE: &str = "settings.toml";
 pub enum DisplayMode {
     /// Borderless fullscreen on the monitor (F11 / Alt+Enter toggles).
     Borderless,
-    /// A window at the game's resolution.
+    /// A window as large as the mission's picture, or smaller in its shape when it does not fit.
     Windowed,
 }
 
-/// What size the game renders at (`render_size`).
+/// What size a mission is rendered at (`render_size`). The menus and the debriefing are 640x480
+/// with each of them, scaled into the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderSize {
     /// The game's own resolution (its ini and menu).
     Game,
-    /// The host window's size, whatever the game asks (EnhancedRS3's borderless mode).
+    /// The host window's size, whatever the game has set (EnhancedRS3's borderless mode).
     Native,
+    /// This size, whatever the game has set: [`RENDER_MIN`] to [`RENDER_MAX`].
+    Size(u32, u32),
 }
+
+/// The least and the most of a `render_size` of its own. The game's menus need 640x480, and every
+/// graphics card draws up to 8192x8192.
+pub const RENDER_MIN: (u32, u32) = (640, 480);
+pub const RENDER_MAX: (u32, u32) = (8192, 8192);
 
 impl DisplayMode {
     pub fn name(self) -> &'static str {
@@ -51,10 +59,12 @@ impl DisplayMode {
 }
 
 impl RenderSize {
-    pub fn name(self) -> &'static str {
+    /// As the settings file has it.
+    pub fn name(self) -> String {
         match self {
-            RenderSize::Game => "game",
-            RenderSize::Native => "native",
+            RenderSize::Game => "game".into(),
+            RenderSize::Native => "native".into(),
+            RenderSize::Size(w, h) => format!("{w}x{h}"),
         }
     }
 }
@@ -70,6 +80,8 @@ pub struct Settings {
     /// `fps_limit` applies there. On by default (60): uncapped menus run at hundreds of frames
     /// a second and only heat the machine.
     pub menu_fps_limit: u32,
+    /// Frames wait for the screen's refresh, so the picture does not tear. `rs3 play --vsync` wins.
+    pub vsync: bool,
     /// Skip the startup logos and the intro movie.
     pub skip_intros: bool,
     /// Image brightness as a percentage (100: neutral), 0 to 300.
@@ -113,8 +125,10 @@ pub struct Settings {
     pub tango_suicide: [Option<u8>; 3],
     /// The multiplier on physical mouse motion while playing, in thousandths
     /// (`look_sensitivity = 1.0` in the file is 1000), 100 to 10000. EnhancedRS3's
-    /// `LookSensitivity`; on top of the game's own slider. The pad is never scaled.
+    /// `LookSensitivity`; on top of the game's own slider. The pad has its own.
     pub look_sensitivity_milli: u32,
+    /// The same for the pad's look stick and right trackpad. The game's slider has no part in it.
+    pub pad_look_sensitivity_milli: u32,
     /// The same while a menu is up (EnhancedRS3's `CursorSensitivity`).
     pub cursor_sensitivity_milli: u32,
     /// The weapon zoom ramps at `zoom_rate` degrees a second at any frame rate above 30 fps
@@ -141,7 +155,7 @@ pub struct Settings {
     pub eax: bool,
     /// `display_mode`: borderless (default) or windowed.
     pub display_mode: DisplayMode,
-    /// `render_size`: game (default) or native.
+    /// `render_size`: game (default), native or a size.
     pub render_size: RenderSize,
     /// `fps_limit = auto` (or EnhancedRS3's -1): the monitor's refresh rate minus 3.
     pub fps_limit_auto: bool,
@@ -150,9 +164,11 @@ pub struct Settings {
     pub pad: PadMode,
     /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
     pub gyro: GyroMode,
-    /// `aim_assist`: the game's own auto-aim level with a pad, 0 (off) to 3.
+    /// `aim_assist`: the game's own auto-aim level while the pad aims, 0 (off) to 3.
     /// `rs3 play --aim-assist` wins.
     pub aim_assist: u8,
+    /// `mouse_aim_snap`: the same while the mouse aims; none (`game`): as set in the game.
+    pub mouse_aim_snap: Option<u8>,
     /// Our squad orders (the SmartTarget script mod, and ECTFix where the profile runs Elite
     /// Counter-Terror's squad AI) in every mod profile; see [`crate::builtin_layers`]. Off wins
     /// over a profile that lists the layers. Vanilla never has them.
@@ -168,6 +184,7 @@ impl Default for Settings {
             anisotropy: 16,
             fps_limit: 0,
             menu_fps_limit: 60,
+            vsync: true,
             skip_intros: false,
             brightness: 100,
             contrast: 100,
@@ -185,6 +202,7 @@ impl Default for Settings {
             // Our choice (2026-11-28): the pack's 26% and 44% are too lethal for a stack.
             tango_suicide: [Some(3), Some(5), Some(10)],
             look_sensitivity_milli: 1000,
+            pad_look_sensitivity_milli: 1000,
             cursor_sensitivity_milli: 1000,
             zoom_ramp: true,
             zoom_rate: 210,
@@ -202,6 +220,7 @@ impl Default for Settings {
             pad: PadMode::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
+            mouse_aim_snap: None,
             squad_orders: true,
             exec: ExecSetting::Auto,
         }
@@ -231,17 +250,18 @@ impl ExecSetting {
 const HUD_SCALE_PCT: (u32, u32) = (50, 150);
 const HUD_ASPECT_MILLI: (u32, u32) = (1333, 4000);
 
-/// The highest `aim_assist` level (the game's own auto-aim has 0 to 3).
+/// The highest `aim_assist` and `mouse_aim_snap` level (the game's own auto-aim has 0 to 3).
 pub const MAX_AIM_ASSIST: u8 = 3;
 
 /// The lowest frame-rate cap taken as meant.
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 36] = [
+const KEYS: [&str; 39] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
+    "vsync",
     "skip_intros",
     "brightness",
     "contrast",
@@ -259,6 +279,7 @@ const KEYS: [&str; 36] = [
     "tango_suicide_veteran",
     "tango_suicide_elite",
     "look_sensitivity",
+    "pad_look_sensitivity",
     "cursor_sensitivity",
     "zoom_ramp",
     "zoom_rate",
@@ -273,6 +294,7 @@ const KEYS: [&str; 36] = [
     "pad",
     "gyro",
     "aim_assist",
+    "mouse_aim_snap",
     "squad_orders",
     "exec",
 ];
@@ -285,7 +307,7 @@ fn msaa_count(n: u32) -> u8 {
     [8u8, 4, 2].into_iter().find(|&c| u32::from(c) <= n).unwrap_or(0)
 }
 
-/// `look_sensitivity` and `cursor_sensitivity` in thousandths: the least and the most.
+/// `look_sensitivity`, `pad_look_sensitivity` and `cursor_sensitivity` in thousandths: the least and the most.
 const SENSITIVITY_MILLI: (u32, u32) = (100, 10_000);
 /// `zoom_rate` in degrees a second: the least and the most.
 const ZOOM_RATE: (u32, u32) = (60, 2000);
@@ -293,7 +315,8 @@ const ZOOM_RATE: (u32, u32) = (60, 2000);
 /// Short environment names some keys also take (applied after the key's own `RS3_<KEY>`).
 const ENV_ALIASES: [(&str, &str); 1] = [("hud_fit_weapon_name", "RS3_HUD_FIT_NAME")];
 
-fn parse_bool(v: &str) -> Option<bool> {
+/// A true-or-false setting as the file and the environment write it.
+pub fn parse_bool(v: &str) -> Option<bool> {
     match v.to_ascii_lowercase().as_str() {
         "true" | "1" | "on" | "yes" => Some(true),
         "false" | "0" | "off" | "no" => Some(false),
@@ -345,7 +368,22 @@ impl Settings {
                 self.render_size = match value.to_ascii_lowercase().as_str() {
                     "game" => RenderSize::Game,
                     "native" => RenderSize::Native,
-                    _ => return Err(format!("{key} = {value:?} is not game or native; ignored")),
+                    text => {
+                        let (min, max) = (RENDER_MIN, RENDER_MAX);
+                        let size = text
+                            .split_once('x')
+                            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                        let fits = |s: &(u32, u32)| {
+                            (min.0..=max.0).contains(&s.0) && (min.1..=max.1).contains(&s.1)
+                        };
+                        let Some((w, h)) = size.filter(fits) else {
+                            return Err(format!(
+                                "{key} = {value:?} is not game, native or a size from {}x{} to {}x{}; ignored",
+                                min.0, min.1, max.0, max.1
+                            ));
+                        };
+                        RenderSize::Size(w, h)
+                    }
                 };
                 Ok(None)
             }
@@ -364,11 +402,12 @@ impl Settings {
                 *slot = n;
                 Ok(w)
             }
-            "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
+            "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
             | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
+                    "vsync" => self.vsync = on,
                     "smaa" => self.smaa = on,
                     "skip_intros" => self.skip_intros = on,
                     "widescreen_reticle" => self.widescreen_reticle = on,
@@ -411,7 +450,7 @@ impl Settings {
                 Ok((self.hud_max_aspect_milli != milli)
                     .then(|| format!("{key} = {value} is outside 1.333 to 4; using {}", self.hud_max_aspect())))
             }
-            "look_sensitivity" | "cursor_sensitivity" => {
+            "look_sensitivity" | "pad_look_sensitivity" | "cursor_sensitivity" => {
                 let v: f64 = value
                     .parse()
                     .ok()
@@ -419,7 +458,11 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not a number; ignored"))?;
                 let milli = (v * 1000.0).round().min(f64::from(u32::MAX)) as u32;
                 let got = milli.clamp(SENSITIVITY_MILLI.0, SENSITIVITY_MILLI.1);
-                *if key == "look_sensitivity" { &mut self.look_sensitivity_milli } else { &mut self.cursor_sensitivity_milli } = got;
+                *match key {
+                    "look_sensitivity" => &mut self.look_sensitivity_milli,
+                    "pad_look_sensitivity" => &mut self.pad_look_sensitivity_milli,
+                    _ => &mut self.cursor_sensitivity_milli,
+                } = got;
                 Ok((got != milli).then(|| format!("{key} = {value} is outside 0.1 to 10; using {}", f64::from(got) / 1000.0)))
             }
             "msaa" => {
@@ -490,6 +533,15 @@ impl Settings {
                 self.aim_assist = n as u8;
                 Ok(w)
             }
+            "mouse_aim_snap" if value.eq_ignore_ascii_case("game") => {
+                self.mouse_aim_snap = None;
+                Ok(None)
+            }
+            "mouse_aim_snap" => {
+                let (n, w) = num(u32::from(MAX_AIM_ASSIST))?;
+                self.mouse_aim_snap = Some(n as u8);
+                Ok(w)
+            }
             _ => Err(format!("unknown setting {key:?}; ignored")),
         }
     }
@@ -536,9 +588,19 @@ impl Settings {
         f64::from(self.look_sensitivity_milli) / 1000.0
     }
 
+    /// `pad_look_sensitivity` as a factor.
+    pub fn pad_look_sensitivity(&self) -> f64 {
+        f64::from(self.pad_look_sensitivity_milli) / 1000.0
+    }
+
     /// `cursor_sensitivity` as a factor.
     pub fn cursor_sensitivity(&self) -> f64 {
         f64::from(self.cursor_sensitivity_milli) / 1000.0
+    }
+
+    /// `mouse_aim_snap` as the settings file has it.
+    pub fn mouse_aim_snap_name(&self) -> String {
+        self.mouse_aim_snap.map_or_else(|| "game".into(), |n| n.to_string())
     }
 
     /// Whether the hip reticle is scaled: `widescreen_reticle`, and only with the widescreen
@@ -574,6 +636,7 @@ impl Settings {
             "anisotropy": self.anisotropy,
             "fps_limit": self.fps_limit,
             "menu_fps_limit": self.menu_fps_limit,
+            "vsync": self.vsync,
             "skip_intros": self.skip_intros,
             "brightness": self.brightness,
             "contrast": self.contrast,
@@ -589,6 +652,7 @@ impl Settings {
             "hud_max_aspect": self.hud_max_aspect(),
             "tango_suicide": self.tango_suicide,
             "look_sensitivity": self.look_sensitivity(),
+            "pad_look_sensitivity": self.pad_look_sensitivity(),
             "cursor_sensitivity": self.cursor_sensitivity(),
             "zoom_ramp": self.zoom_ramp,
             "zoom_rate": self.zoom_rate,
@@ -604,6 +668,7 @@ impl Settings {
             "pad": self.pad.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
+            "mouse_aim_snap": self.mouse_aim_snap_name(),
             "squad_orders": self.squad_orders,
             "exec": self.exec.name(),
         })
@@ -612,10 +677,11 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} squad_orders={} exec={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
+            self.vsync,
             self.skip_intros,
             self.brightness,
             self.contrast,
@@ -631,6 +697,7 @@ impl Settings {
             self.hud_max_aspect(),
             self.tango_suicide,
             self.look_sensitivity(),
+            self.pad_look_sensitivity(),
             self.cursor_sensitivity(),
             self.zoom_ramp,
             self.zoom_rate,
@@ -646,6 +713,7 @@ impl Settings {
             self.pad.name(),
             self.gyro.name(),
             self.aim_assist,
+            self.mouse_aim_snap_name(),
             self.squad_orders,
             self.exec.name()
         )
@@ -985,7 +1053,7 @@ mod tests {
                 ("exec", _) => "safe",
                 ("shadow_resolution", _) => "512",
                 ("fps_limit" | "menu_fps_limit" | "fov" | "zoom_rate" | "brightness" | "contrast" | "saturation", _) => "90",
-                ("hud_scale" | "look_sensitivity" | "cursor_sensitivity", _) => "1.25",
+                ("hud_scale" | "look_sensitivity" | "pad_look_sensitivity" | "cursor_sensitivity", _) => "1.25",
                 // A small number that every other key takes.
                 _ => "2",
             };

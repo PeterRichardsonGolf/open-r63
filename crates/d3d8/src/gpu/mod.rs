@@ -452,6 +452,31 @@ fn log_gpu_errors(device: &wgpu::Device) {
     }));
 }
 
+/// How frames get to the screen: with VSync each one waits its turn (Fifo, which every system
+/// has). Not wgpu's own choice for that, which prefers a kind that tears when a frame is late.
+/// Without it, the first of those that wait least; where there is none, it waits all the same.
+fn present_mode(vsync: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    let mut free = [Immediate, Mailbox].into_iter().filter(|m| !vsync && offered.contains(m));
+    free.next().unwrap_or(Fifo)
+}
+
+#[cfg(test)]
+mod present_tests {
+    use super::present_mode;
+    use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+
+    #[test]
+    fn vsync_never_tears_and_off_takes_what_there_is() {
+        let all = [Mailbox, Fifo, FifoRelaxed, Immediate];
+        assert_eq!(present_mode(true, &all), Fifo);
+        assert_eq!(present_mode(false, &all), Immediate);
+        assert_eq!(present_mode(false, &[Fifo, Mailbox]), Mailbox);
+        assert_eq!(present_mode(false, &[Fifo, FifoRelaxed]), Fifo);
+        assert_eq!(present_mode(true, &[]), Fifo);
+    }
+}
+
 /// A surface for the game's window. On macOS this must run on the main thread (the window's
 /// view is main-thread only); elsewhere on any thread.
 pub fn make_surface(
@@ -1381,12 +1406,14 @@ impl WgpuRenderer {
         if let Some(f) = caps.formats.iter().find(|f| !f.is_srgb()) {
             config.format = *f;
         }
-        // RS3_VSYNC=0 (`rs3 play --vsync off`): present without waiting for the refresh.
-        config.present_mode = if std::env::var("RS3_VSYNC").as_deref() == Ok("0") {
-            wgpu::PresentMode::AutoNoVsync
-        } else {
-            wgpu::PresentMode::AutoVsync
-        };
+        config.present_mode = present_mode(crate::tuning::vsync(), &caps.present_modes);
+        crate::tuning::set_present_mode(config.present_mode);
+        eprintln!(
+            "[d3d8] VSync {}: {:?} (this screen offers {:?})",
+            if crate::tuning::vsync() { "on" } else { "off" },
+            config.present_mode,
+            caps.present_modes
+        );
         surface.configure(&self.device, &config);
         let (blit, blit_layout) = pipeline::blit(&self.device, config.format, None);
         let (graded, graded_layout) = pipeline::blit_graded(&self.device, config.format);

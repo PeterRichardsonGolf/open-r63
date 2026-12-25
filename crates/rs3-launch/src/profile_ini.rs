@@ -131,34 +131,6 @@ pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::i
     Ok(true)
 }
 
-/// Raises the integer option `key` in `[section]` to at least `min`. `None` when it is already
-/// there or higher, or the section or key is missing. Line endings are kept.
-pub fn raise_int(text: &str, section: &str, key: &str, min: u8) -> Option<String> {
-    let mut inside = false;
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut found = None;
-    for (i, raw) in lines.iter().enumerate() {
-        let line = raw.trim();
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            inside = name.eq_ignore_ascii_case(section);
-        } else if inside
-            && let Some((k, v)) = line.split_once('=')
-            && k.trim().eq_ignore_ascii_case(key)
-        {
-            let now: u8 = v.trim().parse().ok()?;
-            if now >= min {
-                return None;
-            }
-            found = Some(i);
-        }
-    }
-    let i = found?;
-    let eol = &lines[i][lines[i].trim_end_matches(['\r', '\n']).len()..];
-    let new = format!("{key}={min}{eol}");
-    lines[i] = &new;
-    Some(lines.concat())
-}
-
 /// Sets `key=value` inside `[section]` (names match ignoring case). Only that line changes; the
 /// key is added at the end of the section, or the section at the end of the file, when missing.
 /// Line endings are kept (a new line uses the file's first line ending, else `\n`).
@@ -225,30 +197,6 @@ fn profile_source(game: &Path, layers: &[PathBuf], _overlay: &Path, out: &Path) 
         .map_or_else(|| game.join("Save").join("Profiles").join("user.ini"), |(p, _)| p)
 }
 
-/// Applies [`raise_int`] to the overlay's profile (started from the game's copy on a first run).
-pub fn seed_option_at_least(
-    game: &Path,
-    layers: &[PathBuf],
-    overlay: &Path,
-    section: &str,
-    key: &str,
-    min: u8,
-) -> std::io::Result<()> {
-    let rel = Path::new("Save").join("Profiles").join("user.ini");
-    let out = overlay.join(&rel);
-    let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = std::fs::read(&source) else {
-        return Ok(());
-    };
-    if let Some(new) = raise_int(&String::from_utf8_lossy(&bytes), section, key, min) {
-        if let Some(dir) = out.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(out, new)?;
-    }
-    Ok(())
-}
-
 /// Adds the Regroup binding to the overlay's `Save/Profiles/user.ini`. On a first run the file
 /// does not exist yet and is started from the game's own copy (read only).
 pub fn seed_bindings(
@@ -308,26 +256,6 @@ mod tests {
         let out = bind_if_free_or(t, "F4", "SmartAim", &["DrawingTool"]).unwrap();
         assert!(out.contains("F4=SmartAim\r\nF3=VotingMenu"), "{out}");
         assert_eq!(bind_if_free_or(t, "F3", "SmartAim", &["DrawingTool"]), None, "another binding is kept");
-    }
-
-    const OPTS: &str = "[Other]\r\nAutoTargetSlider=0\r\n[Engine.R6GameOptions]\r\nFoo=1\r\nAutoTargetSlider=0\r\nBar=2\r\n";
-
-    #[test]
-    fn raises_the_auto_aim_level_in_its_section_only() {
-        let out = raise_int(OPTS, "Engine.R6GameOptions", "AutoTargetSlider", 1).expect("changed");
-        assert!(out.contains("[Other]\r\nAutoTargetSlider=0\r\n"), "other section kept");
-        assert!(out.contains("AutoTargetSlider=1\r\nBar=2\r\n"));
-        assert_eq!(out.len(), OPTS.len());
-    }
-
-    #[test]
-    fn never_lowers_a_level_or_touches_a_missing_option() {
-        let high = OPTS.replace("Slider=0\r\nBar", "Slider=3\r\nBar");
-        assert_eq!(raise_int(&high, "Engine.R6GameOptions", "AutoTargetSlider", 1), None);
-        assert_eq!(raise_int(OPTS, "Engine.R6GameOptions", "Nope", 1), None);
-        assert_eq!(raise_int(OPTS, "Missing", "AutoTargetSlider", 1), None);
-        let done = raise_int(OPTS, "Engine.R6GameOptions", "AutoTargetSlider", 2).unwrap();
-        assert_eq!(raise_int(&done, "Engine.R6GameOptions", "AutoTargetSlider", 2), None);
     }
 
     #[test]

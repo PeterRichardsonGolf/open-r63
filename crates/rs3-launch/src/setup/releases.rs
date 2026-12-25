@@ -1,6 +1,7 @@
 //! Release check: parse release tags, compare them with the running build and read the list of
 //! published releases. Read only: nothing is downloaded or installed here.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The project's home on GitHub (`owner/name`). The one place a rename changes.
@@ -68,13 +69,31 @@ pub struct Release {
     pub prerelease: bool,
 }
 
+fn text(o: &serde_json::Value, key: &str) -> String {
+    o.get(key).and_then(|v| v.as_str()).unwrap_or("").to_owned()
+}
+
+fn flag(o: &serde_json::Value, key: &str) -> bool {
+    o.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+fn release(o: &serde_json::Value) -> Release {
+    let tag = text(o, "tag_name");
+    Release {
+        name: Some(text(o, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| tag.clone()),
+        tag,
+        published: text(o, "published_at"),
+        notes: text(o, "body"),
+        url: text(o, "html_url"),
+        prerelease: flag(o, "prerelease"),
+    }
+}
+
 /// The newest published release that is newer than `current`, from the JSON list GitHub returns.
 /// A pre-release build sees newer pre-releases and releases; a release build sees only newer
 /// releases. Drafts and tags that do not parse are ignored. Bad JSON gives `None`.
 pub fn newest_for(current: &Version, releases_json: &str) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(releases_json).ok()?;
-    let text = |o: &serde_json::Value, k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-    let flag = |o: &serde_json::Value, k: &str| o.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let mut best: Option<(Version, Release)> = None;
     for item in list.as_array()? {
         if flag(item, "draft") {
@@ -89,21 +108,60 @@ pub fn newest_for(current: &Version, releases_json: &str) -> Option<Release> {
         if v <= *current || best.as_ref().is_some_and(|(b, _)| v <= *b) {
             continue;
         }
-        let name = match text(item, "name") {
-            n if n.is_empty() => tag.clone(),
-            n => n,
-        };
-        let rel = Release {
-            tag,
-            name,
-            published: text(item, "published_at"),
-            notes: text(item, "body"),
-            url: text(item, "html_url"),
-            prerelease,
-        };
+        let rel = Release { prerelease, ..release(item) };
         best = Some((v, rel));
     }
     best.map(|(_, r)| r)
+}
+
+/// What the list of releases says to the running program.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Look {
+    /// See [`newest_for`].
+    pub newer: Option<Release>,
+    /// The release that the running program is of.
+    pub own: Option<Release>,
+}
+
+/// Reads the list that GitHub returned. An answer that is no such list is an error.
+pub fn look(current: &Version, releases_json: &str) -> Result<Look, String> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(releases_json)
+        .map_err(|_| "The answer is no list of releases.".to_string())?;
+    let own = list.iter().filter(|r| !flag(r, "draft"));
+    let own = own.map(release).find(|r| parse_tag(&r.tag) == Some(*current));
+    Ok(Look {
+        newer: newest_for(current, releases_json),
+        own,
+    })
+}
+
+/// When it was last looked for a newer release: a small file in the player's data folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LastCheck {
+    /// The last try, in seconds since 1970, and whether it got no answer.
+    pub tried: Option<u64>,
+    pub failed: bool,
+    /// The last answer, and the number of the newest release in it.
+    pub answered: Option<u64>,
+    pub newest: String,
+}
+
+impl LastCheck {
+    fn path(data: &Path) -> PathBuf {
+        data.join("release-check.json")
+    }
+
+    /// Without a file that can be read: never.
+    pub fn load(data: &Path) -> Self {
+        let text = std::fs::read(Self::path(data)).ok();
+        text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        super::copy::write_whole(&Self::path(data), &text)
+    }
 }
 
 /// One GET of the releases list. Sends only a fixed `User-Agent` and `Accept`; no retries, the
@@ -281,5 +339,36 @@ mod tests {
         let (base, server) = serve_once("404 Not Found", "{}");
         assert!(fetch_releases_from(&base, Duration::from_secs(10), false).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn the_list_says_what_is_newer_and_what_is_ours() {
+        let tags = |l: Look| (l.newer.map(|r| r.tag), l.own.map(|r| r.tag));
+        let some = |t: &str| Some(t.to_string());
+        let at = |v: &Version| tags(look(v, LIST).unwrap());
+        assert_eq!(at(&v(0, 1, 0, None)), (None, some("v0.1.0")));
+        assert_eq!(at(&v(0, 1, 0, Some(1))), (some("v0.2.0-pre.1"), None));
+        assert_eq!(at(&v(0, 2, 0, Some(1))), (None, some("v0.2.0-pre.1")));
+        assert_eq!(at(&v(0, 3, 0, None)), (None, None), "a draft is no release");
+        assert_eq!(tags(look(&v(0, 1, 0, None), "[]").unwrap()), (None, None));
+        for bad in ["", "{\"message\": \"rate limit\"}", "<html>"] {
+            assert!(look(&v(0, 1, 0, None), bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_last_check_is_remembered() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(LastCheck::load(d.path()), LastCheck::default());
+        let last = LastCheck {
+            tried: Some(7),
+            failed: true,
+            answered: Some(5),
+            newest: "0.1.0".into(),
+        };
+        last.save(d.path()).unwrap();
+        assert_eq!(LastCheck::load(d.path()), last);
+        std::fs::write(d.path().join("release-check.json"), "no JSON").unwrap();
+        assert_eq!(LastCheck::load(d.path()), LastCheck::default());
     }
 }

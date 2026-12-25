@@ -26,6 +26,8 @@ ue-package = { path = "../ue-package" }
 # Used under its GPL-3.0-only option.
 slint = { version = "1.19.1", default-features = false, features = [
     "std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility",
+    # The size of the screen.
+    "unstable-winit-030",
 ] }
 # Slint's own font crate, named here to open fontconfig when the program runs: building then
 # needs no fontconfig development files.

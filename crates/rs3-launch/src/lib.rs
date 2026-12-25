@@ -5,6 +5,7 @@
 pub mod devenv;
 pub mod backend;
 pub mod aim;
+pub mod aimdevice;
 pub mod crouchtest;
 pub mod interactions;
 pub mod pickadjust;
@@ -19,8 +20,10 @@ mod media;
 pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
+pub mod names;
 mod pad;
 mod parity;
+mod pack_ini;
 mod profile_ini;
 pub mod smarttarget;
 pub mod ectfix;
@@ -135,8 +138,7 @@ pub struct PlayConfig {
     /// `RS3_PAD_SCRIPT` environment variable sets it when this is `None`.
     pub pad_script: Option<PathBuf>,
     pub pad_gyro: rs3_pad::gyro::GyroMode,
-    /// The game's auto-aim level (`AutoTargetSlider`, 0 to 3) the profile is raised to when a
-    /// pad is in use. 0 leaves the profile alone.
+    /// The game's auto-aim level (0 to 3) while the player looks around with the pad.
     pub pad_aim_assist: u8,
     /// The player's data folder: each run gets a session there (telemetry, marks, crash
     /// bundles, recorded input). None: no session (tests).
@@ -1177,6 +1179,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     // The renderer reads these as it draws; set before it exists.
     d3d8::tuning::set_anisotropy(cfg.settings.anisotropy);
     d3d8::tuning::set_smaa(cfg.settings.smaa);
+    d3d8::tuning::set_vsync(cfg.settings.vsync);
     d3d8::tuning::set_msaa(u32::from(cfg.settings.msaa));
     d3d8::tuning::set_grade(d3d8::tuning::Grade {
         brightness: cfg.settings.brightness,
@@ -1731,10 +1734,19 @@ fn live_now(
             "reticle_ticks": ticks, "reticle_held": held,
             "hostile_lock": lock, "hostile_lock_ticks": locked_ticks,
         });
+        if let Some((device, level)) = aim::level_stats(m) {
+            v["aim"]["device"] = device.name().into();
+            v["aim"]["level"] = level.map(|l| l.0).into();
+            v["aim"]["own_level"] = level.map(|l| l.1).into();
+        }
     }
     // The weapon-name fit: whether it runs, its draws, those drawn in 12pt, and too-wide
     // names left in 14pt because the 12pt font was missing.
     v["input"] = ers3::input_json(m);
+    // The pad's own: its speed, the game's mouse speed (null: not known) and what takes it out.
+    let game_speed = aim::game_speed_now();
+    v["input"]["game_mouse_speed"] = game_speed.into();
+    v["input"]["pad_factor"] = rs3_pad::mapper::slider_factor(game_speed).into();
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
     v["hit_test"] = hitbatch::json(m);
@@ -1746,6 +1758,10 @@ fn live_now(
         "set_res_calls": ns.map_or(0, |s| s.calls),
         "asked": ns.map(|s| [s.asked.0, s.asked.1]),
         "given": ns.map(|s| [s.given.0, s.given.1]),
+        "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
+        "followed": ns.map_or(0, |s| s.followed),
+        "vsync": d3d8::tuning::vsync(),
+        "present_mode": d3d8::tuning::present_mode(),
     });
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
@@ -1970,7 +1986,8 @@ fn write_crash(
             unresolved.join("\n")
         ));
     }
-    s.write_anyway("crash.txt", text.as_bytes());
+    // Players send it in.
+    s.write_anyway("crash.txt", launcher::log::without_names(&text).as_bytes());
     // Input delivered since the loop's last flush (the frame that crashed).
     let mut rec = devenv::InputRecorder::new(Some(s));
     for e in win_api::window::take_input_log(m) {
@@ -2080,22 +2097,6 @@ fn run(
                 .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
         }
     }
-    // With a pad, the game's own auto-aim is on (its level lives in the profile, and the game
-    // copies it to the player each HUD update, so setting it here is the whole switch).
-    if cfg.pad != PadMode::Off
-        && cfg.pad_aim_assist > 0
-        && matches!(rs3_pad::detect::detect(), rs3_pad::detect::Presence::Ready(_))
-    {
-        profile_ini::seed_option_at_least(
-            &cfg.game_dir,
-            &cfg.layers,
-            &cfg.overlay_dir,
-            "Engine.R6GameOptions",
-            "AutoTargetSlider",
-            cfg.pad_aim_assist,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    }
     let system = win_api::run::system_dir(&cfg.game_dir);
     let source = DirSource::new(&system);
     let ucc = source
@@ -2137,6 +2138,11 @@ fn run(
             win_api::window::WinitBackend::with_options(
                 cfg.window_size,
                 cfg.settings.display_mode == settings::DisplayMode::Windowed,
+                match cfg.settings.render_size {
+                    settings::RenderSize::Size(w, h) => win_api::window::Picture::Size(w, h),
+                    settings::RenderSize::Native => win_api::window::Picture::Screen,
+                    settings::RenderSize::Game => win_api::window::Picture::Game,
+                },
             )
                 .map_err(ExecError::Host)?,
         ),
@@ -2280,14 +2286,17 @@ fn run(
     let layout = pad_layout(cfg);
     let wheel_labels = devenv::wheel::Labels::of(&layout);
     let mut wheel_shown: Option<rs3_pad::mapper::WheelView> = None;
+    let pad_look = cfg.settings.pad_look_sensitivity() as f32;
     let mut scripted = match cfg.pad_script.clone().or_else(|| std::env::var_os("RS3_PAD_SCRIPT").map(PathBuf::from)) {
-        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist) {
+        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist, pad_look) {
             Ok(d) => Some(d),
             Err(e) => return Err(ExecError::Host(format!("pad script: {e}"))),
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist);
+    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist, pad_look);
+    aim::set_levels(m, aim::Levels { pad: cfg.pad_aim_assist, mouse: cfg.settings.mouse_aim_snap });
+    let mut aim_device = aimdevice::AimDevice::default();
     let mut last = Instant::now();
     let mut frame_log = devenv::frames::FrameLog::new(std::time::Duration::from_secs(10));
     // `fps_limit = auto`: the monitor's refresh rate less 3 (EnhancedRS3's -1).
@@ -2392,9 +2401,18 @@ fn run(
     let mut zoom_error_seen = false;
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
-    // `render_size = native`: the game renders at the host window's size.
-    let mut native_tried = cfg.settings.render_size != settings::RenderSize::Native;
-    let mut native_resized = native_tried;
+    // `render_size` as `native` or a size: a mission is rendered at the host window's size, or at that one.
+    let render_at = match cfg.settings.render_size {
+        settings::RenderSize::Game => None,
+        settings::RenderSize::Native
+            if cfg.settings.display_mode == settings::DisplayMode::Borderless =>
+        {
+            Some(nativesize::RenderAt::Screen)
+        }
+        settings::RenderSize::Native => Some(nativesize::RenderAt::Window),
+        settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
+    };
+    let mut native_tried = render_at.is_none();
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
@@ -2660,8 +2678,13 @@ fn run(
         {
             reticle_tried = true;
             let centre = std::env::var("RS3_RETICLE_SLIDE").as_deref() != Ok("1");
-            // The per-tick hook also carries the FOV setting, so it goes in for that alone.
-            let wanted = centre || fov::is_on(m);
+            // The per-tick hook also carries the FOV setting and the auto-aim levels, so it goes
+            // in for one of them alone.
+            let wanted = centre
+                || fov::is_on(m)
+                || cfg.settings.mouse_aim_snap.is_some()
+                || cfg.pad != PadMode::Off
+                || scripted.is_some();
             if wanted || feature_log.is_some() {
                 let hooked = if wanted { aim::hook_controller(m, base, centre) } else { aim::hook_watch_only(m, base) };
                 if !matches!(hooked, Ok(true))
@@ -2859,16 +2882,6 @@ fn run(
                 Err(e) => eprintln!("[menu] key names failed: {e}"),
             }
         }
-        // The start size came from the ini before the hook: resize once a viewport exists.
-        if native_tried && !native_resized && (*frames).is_multiple_of(30) {
-            match nativesize::resize_once(m) {
-                Ok(done) => native_resized = done,
-                Err(e) => {
-                    native_resized = true;
-                    eprintln!("[display] native resize failed: {e}");
-                }
-            }
-        }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             sparks_tried = true;
             match sparks::install(m, engine) {
@@ -2877,14 +2890,20 @@ fn run(
                 Err(e) => eprintln!("[sparks] spark timer reset failed: {e}"),
             }
         }
-        if !native_tried && let Some(d3ddrv) = m.module_handle(Some("d3ddrv.dll")) {
+        if !native_tried
+            && let (Some(d3ddrv), Some(at)) = (m.module_handle(Some("d3ddrv.dll")), render_at)
+        {
             native_tried = true;
-            match nativesize::install(m, d3ddrv, cfg.settings.display_mode == settings::DisplayMode::Borderless) {
-                Ok(true) => eprintln!("[display] render size: native (the host window's)"),
-                Ok(false) => eprintln!("[display] D3DDrv.dll is not 1.60 build 412: native render size skipped"),
-                Err(e) => eprintln!("[display] native render size failed: {e}"),
+            let name = cfg.settings.render_size.name();
+            match nativesize::install(m, d3ddrv, at) {
+                Ok(true) => eprintln!("[display] render size: {name}"),
+                Ok(false) => eprintln!(
+                    "[display] D3DDrv.dll or Engine.dll is not 1.60 build 412: render size {name} skipped"
+                ),
+                Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
+        nativesize::follow_window(m)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
             let (size, detail) = (cfg.settings.shadow_resolution, cfg.settings.shadow_detail);
@@ -2986,6 +3005,21 @@ fn run(
                 win_api::window::push_event(m, e);
             }
         }
+        // What the player looks around with, for the auto-aim level. A script's mouse is one too.
+        let scripted_mouse: f64 = cfg
+            .events
+            .iter()
+            .filter(|(f, _)| *f == *frames)
+            .map(|(_, e)| match e {
+                win_api::window::HostEvent::MouseDelta { dx, dy } => f64::from(dx.unsigned_abs() + dy.unsigned_abs()),
+                _ => 0.0,
+            })
+            .sum();
+        let mouse = win_api::window::take_raw_motion(m) + scripted_mouse;
+        let pad_look = scripted.as_ref().map(|d| d.look()).or_else(|| pad.look());
+        // As with the mouse's gain, unknown counts as a menu.
+        let device = aim_device.frame(pad_look, mouse as f32, pad::menu_up_now() != Some(false), dt);
+        aim::set_device(m, device);
         // A silence from the pad over 50 ms is logged, to tell a stalling pad from a hitching game.
         for ms in pad.take_gaps() {
             if let Some(s) = session {
@@ -3869,9 +3903,19 @@ mod session_file_tests {
         assert!(session.is_off());
         let mut m = Machine::new(guest_mem::GuestMemory::new().unwrap()).unwrap();
         let cfg = PlayConfig::new(d.path(), d.path().join("overlay"));
-        let crash = write_crash(&mut m, &cfg, &session, "guest fault", &[], 7);
+        // Players send it in: it does not name them.
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok())
+            .expect("a home folder");
+        let error = format!("guest fault in {home}/Games/Maps/Peaks.rsm");
+        let crash = write_crash(&mut m, &cfg, &session, &error, &[], 7);
         let text = std::fs::read_to_string(crash).expect("crash.txt");
         assert!(text.contains("guest fault"), "{text}");
+        assert!(
+            !text.contains(&home) && text.contains("<home>/Games/Maps/Peaks.rsm"),
+            "{text}"
+        );
     }
 }
 

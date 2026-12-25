@@ -130,6 +130,26 @@ class ThirdPartyLicenses(unittest.TestCase):
             self.assertIn(part, str(e.exception))
         self.assertNotIn("choice", str(e.exception))
 
+    def test_slint_is_used_under_the_gpl(self):
+        choice = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+        self.crate("slint", choice, files={
+            "LICENSES/GPL-3.0-only.txt": "GPL text", "LICENSES/LicenseRef-Slint-Software-3.0.md": "paid text",
+        })
+        self.crate("other", "MIT OR GPL-3.0-only", files={"LICENSE-MIT": "MIT text", "LICENSE-GPL": "GPL 3"})
+        self.dep("rs3-tools", "slint")
+        self.dep("rs3-tools", "other")
+        out = self.render("slint", "other")
+        self.assertIn("slint 1.0.0 (GPL-3.0-only): text 3\n", out)
+        self.assertIn("other 1.0.0 (MIT OR GPL-3.0-only): text 1, 2\n", out)
+        self.assertNotIn("paid text", out)
+
+    def test_slint_without_its_gpl_text_is_an_error(self):
+        choice = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0"
+        self.crate("slint", choice, files={"LICENSES/LicenseRef-Slint-Royalty-free-2.0.md": "free text"})
+        self.dep("rs3-tools", "slint")
+        with self.assertRaisesRegex(tpl.LicenceError, "slint 1.0.0 has no text of GPL-3.0-only"):
+            self.render("slint")
+
     def test_ported_code_in_our_crates_is_listed(self):
         self.crate("d3d8", own=True, files={"src/gpu/SMAA-LICENSE.txt": "SMAA text"})
         self.dep("rs3-tools", "d3d8")
@@ -154,16 +174,27 @@ class ThirdPartyLicenses(unittest.TestCase):
         self.dep("rs3-tools", "a")
         out = os.path.join(self.root, "out.txt")
 
+        # The launcher is a program of its own, with crates of its own.
+        self.crate("rs3-launcher", own=True)
+        self.crate("window", files={"LICENSE": "window text"})
+        self.dep("rs3-launcher", "window")
+        self.dep("rs3-launcher", "a")
+
         def cargo(command, *args):
             self.assertIn("--locked", args)
-            return json.dumps(self.metadata()) if command == "metadata" else "rs3-tools v1.0.0 (/x)\na v1.0.0\n"
+            if command == "metadata":
+                return json.dumps(self.metadata())
+            if any("rs3-launcher" in a for a in args):
+                return "rs3-launcher v1.0.0 (/y)\na v1.0.0\nwindow v1.0.0\n"
+            return "rs3-tools v1.0.0 (/x)\na v1.0.0\n"
 
         err = io.StringIO()
         with mock.patch.object(tpl, "cargo", cargo), mock.patch.object(tpl, "TEXTS", self.texts):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 self.assertEqual(tpl.main(["--target", "t", "--out", out]), 0)
                 with open(out, encoding="utf-8") as f:
-                    self.assertIn("a text", f.read())
+                    text = f.read()
+                self.assertEqual((text.count("a text"), text.count("window text")), (1, 1))
                 os.remove(out)
                 os.remove(os.path.join(self.root, "a", "LICENSE"))
                 self.assertEqual(tpl.main(["--target", "t", "--out", out]), 1)

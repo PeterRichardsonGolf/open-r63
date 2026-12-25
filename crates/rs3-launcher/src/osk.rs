@@ -1,6 +1,7 @@
 //! A line of text that the player writes, and the on-screen keyboard for those who have a pad.
 //! No window here: `ui/osk.slint` draws it.
 
+use rs3_launch::launcher::profiles::check_name;
 use rs3_pad::menu::Act;
 
 /// What the player is asked to write.
@@ -11,8 +12,10 @@ pub struct TextAsk {
     pub note: String,
     /// What is in the field at first.
     pub text: String,
-    /// The most characters it takes.
+    /// The most characters of a new text.
     pub limit: usize,
+    /// The names that others have: the ones of their files, and what is shown for them.
+    pub taken: Vec<(String, String)>,
 }
 
 impl Default for TextAsk {
@@ -23,6 +26,7 @@ impl Default for TextAsk {
             text: String::new(),
             // Enough for a name. With none it would take no letter at all.
             limit: 40,
+            taken: Vec::new(),
         }
     }
 }
@@ -121,7 +125,12 @@ pub struct Entry {
     pub title: String,
     pub note: String,
     pub text: String,
+    /// What was in the field at first.
+    first: String,
+    /// The player changed it, though it may say the same by now.
+    edited: bool,
     limit: usize,
+    taken: Vec<(String, String)>,
     /// The on-screen keyboard is there. It comes with the first input of a pad and stays.
     pub grid: bool,
     pub at: Place,
@@ -134,8 +143,11 @@ impl Entry {
         let mut e = Self {
             title: ask.title,
             note: ask.note,
+            first: ask.text.clone(),
             text: ask.text,
+            edited: false,
             limit: ask.limit,
+            taken: ask.taken,
             grid: false,
             at: Place::Field,
             shift: false,
@@ -158,25 +170,64 @@ impl Entry {
     }
 
     pub fn can_save(&self) -> bool {
-        !self.text.trim().is_empty()
+        !self.text.trim().is_empty() && self.problem().is_none()
+    }
+
+    /// The text is no new name: it was not touched, or it is the first one again and no file can
+    /// have that.
+    fn is_as_it_was(&self) -> bool {
+        let name = self.text.trim();
+        !self.edited || name == self.first && self.of_its_own(name).is_some()
+    }
+
+    /// Why no file can have this name, whatever the others are called.
+    fn of_its_own(&self, name: &str) -> Option<String> {
+        let long = name.chars().count();
+        if long > self.limit {
+            let limit = self.limit;
+            return Some(format!(
+                "The name is too long: {long} of {limit} characters."
+            ));
+        }
+        check_name(name).err()
+    }
+
+    /// Why the text cannot be a name. Nothing is said while there is none.
+    pub fn problem(&self) -> Option<String> {
+        let name = self.text.trim();
+        if name.is_empty() || self.is_as_it_was() {
+            return None;
+        }
+        let same = |t: &String| t.to_lowercase() == name.to_lowercase();
+        match self
+            .taken
+            .iter()
+            .find(|(file, shown)| same(file) || same(shown))
+        {
+            Some((_, t)) => Some(format!("{t} already uses that name.")),
+            None => self.of_its_own(name),
+        }
     }
 
     fn write(&mut self, c: char) {
         if self.text.chars().count() < self.limit {
             self.text.push(c);
+            self.edited = true;
             self.changed();
         }
     }
 
     fn delete(&mut self) {
         self.text.pop();
+        self.edited = true;
         self.changed();
     }
 
     /// The field was changed with a real keyboard, or with Steam's.
     pub fn typed(&mut self, text: &str) {
-        let good = text.chars().filter(|c| !c.is_control());
-        self.text = good.take(self.limit).collect();
+        let good: String = text.chars().filter(|c| !c.is_control()).collect();
+        self.edited |= good != self.text;
+        self.text = good;
         self.changed();
         if !self.grid {
             self.at = Place::Field;
@@ -184,7 +235,9 @@ impl Entry {
     }
 
     fn done(&self) -> Outcome {
-        if self.can_save() {
+        if self.can_save() && self.is_as_it_was() {
+            Outcome::Cancelled
+        } else if self.can_save() {
             Outcome::Written(self.text.trim().to_string())
         } else {
             Outcome::Open
@@ -228,6 +281,7 @@ impl Entry {
             Place::Cancel => return Outcome::Cancelled,
             Place::Clear => {
                 self.text.clear();
+                self.edited = true;
                 self.changed();
                 if !self.grid {
                     self.at = Place::Field;
@@ -377,6 +431,33 @@ mod tests {
         );
     }
 
+    /// The name in the field at first may be one that no file can have.
+    #[test]
+    fn the_first_text_can_stay() {
+        let mut e = Entry::new(ask("RvS: Community Edition"), true);
+        assert_eq!((e.problem(), e.can_save()), (None, true));
+        assert_eq!(e.act(Act::Done, true, false), Outcome::Cancelled);
+        e.typed("RvS: Community");
+        assert!(e.problem().is_some());
+        e.typed("RvS: Community Edition ");
+        assert_eq!(e.problem(), None);
+        assert_eq!(e.act(Act::Done, true, false), Outcome::Cancelled);
+    }
+
+    #[test]
+    fn a_name_is_taken_by_what_is_shown_and_by_its_file() {
+        let ask = TextAsk {
+            taken: vec![("merc2".into(), "Mercenaries 2".into())],
+            ..ask("x")
+        };
+        let mut e = Entry::new(ask, true);
+        for name in ["MERC2", "mercenaries 2"] {
+            e.typed(name);
+            let want = "Mercenaries 2 already uses that name.";
+            assert_eq!(e.problem().as_deref(), Some(want));
+        }
+    }
+
     #[test]
     fn the_text_has_an_end_and_is_never_empty() {
         let mut e = Entry::new(
@@ -396,7 +477,9 @@ mod tests {
             "no space at the end"
         );
         e.typed("ab\ncdef");
-        assert_eq!(e.text, "abc", "as much as fits, and no control characters");
+        assert_eq!(e.text, "abcdef", "all of it, but no control characters");
+        assert_eq!((e.problem().is_some(), e.can_save()), (true, false));
+        e.typed("abc");
         for _ in 0..5 {
             e.act(Act::Secondary, true, false);
         }

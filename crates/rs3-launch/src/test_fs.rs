@@ -23,6 +23,21 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
     assert!(link.symlink_metadata().unwrap().is_symlink());
 }
 
+/// Takes away a link that [`link_dir`] made.
+pub(crate) fn unlink_dir(link: &Path) {
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    #[cfg(unix)]
+    std::fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+}
+
+/// Whether a message names the file. On Windows a path can be joined with either slash.
+pub(crate) fn names(text: &str, file: &Path) -> bool {
+    let plain = |s: &str| if cfg!(windows) { s.replace('/', "\\") } else { s.into() };
+    plain(text).contains(&plain(&file.to_string_lossy()))
+}
+
 /// Something that keeps a file or folder from being changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Block {
@@ -60,14 +75,14 @@ impl Block {
     #[cfg(unix)]
     pub(crate) fn set(self, at: &Path) -> Option<Blocked> {
         use std::os::unix::fs::PermissionsExt;
-        // SAFETY: it only asks.
-        if unsafe { libc::geteuid() } == 0 {
-            return None;
-        }
         let dir = if at.is_dir() { at } else { at.parent().unwrap() };
         let file = File::open(dir).unwrap();
         file.set_permissions(std::fs::Permissions::from_mode(0o555)).unwrap();
-        Some(Blocked { file: Some(file), at: at.to_path_buf() })
+        let blocked = Blocked { file: Some(file), at: at.to_path_buf() };
+        let probe = dir.join(".probe");
+        let stops_us = File::create(&probe).is_err();
+        let _ = std::fs::remove_file(&probe);
+        stops_us.then_some(blocked)
     }
 
     #[cfg(windows)]

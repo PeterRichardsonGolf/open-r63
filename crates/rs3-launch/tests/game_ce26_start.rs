@@ -1,7 +1,7 @@
 //! Community Edition 2.6 with the two DLLs it ships (`R6CommunityCoop.dll`, `R6CEMenuHD.dll`): the
-//! menus, the Mod Options page and a mission, at a size that gets the high-resolution menu pictures and
-//! at one that does not. A function either DLL lacks ends the run with its name, so a finished run
-//! called none. Game-gated: needs `RS3_SMART_TARGET_LAYER` (see `common/mod.rs`) and
+//! menus, the Mod Options page and a mission, with menus of a size that gets the high-resolution menu
+//! pictures and with the game's own 640x480, which does not. A function either DLL lacks ends the run
+//! with its name, so a finished run called none. Game-gated: needs `RS3_SMART_TARGET_LAYER` (see `common/mod.rs`) and
 //! `RS3_CE26_DATA_DIR`, a player data folder whose `overhaul` profile has the 2.6 layers.
 
 mod common;
@@ -41,7 +41,10 @@ fn mod_options_open(m: &mut Machine) -> bool {
     })
 }
 
-/// One run at `size`; gives what the probe saw and the game's log.
+/// The size of the screen.
+const SCREEN: (u32, u32) = (1920, 1080);
+
+/// One run with menus of `size`; gives what the probe saw and the game's log.
 fn run(size: (u32, u32), data: &std::path::Path, ours: &std::path::Path) -> (Seen, String) {
     let profile = ModProfile::load(data, "overhaul").expect("the overhaul profile");
     let layers = profile.resolve_layers(data).expect("its layers");
@@ -54,8 +57,12 @@ fn run(size: (u32, u32), data: &std::path::Path, ours: &std::path::Path) -> (See
 
     // The menus are 640x480 in the middle of the picture: Options, then Mod Options.
     let at = |x: u32, y: u32| format!("{} {}", (size.0 - 640) / 2 + x, (size.1 - 480) / 2 + y);
+    let set = match size {
+        (640, 480) => String::new(),
+        (w, h) => format!("35 console SETRES {w}x{h}\n"),
+    };
     let script = format!(
-        "300 shot menu\n310 click {}\n400 shot options\n410 click {}\n{MOD_OPTIONS} shot mod-options\n\
+        "{set}300 shot menu\n310 click {}\n400 shot options\n410 click {}\n{MOD_OPTIONS} shot mod-options\n\
          520 map Bank plan Banking House/Mission/BNK_MISSION.pln\n{MISSION} shot mission\n{} quit\n",
         at(560, 254),
         at(43, 362),
@@ -75,9 +82,13 @@ fn run(size: (u32, u32), data: &std::path::Path, ours: &std::path::Path) -> (See
         })
         .collect();
     cfg.start_mod = Some(profile.mod_keyword.clone());
-    cfg.backend = Backend::Headless(size.0, size.1);
-    cfg.desktop = Some(size);
+    cfg.backend = Backend::Headless(SCREEN.0, SCREEN.1);
+    cfg.desktop = Some(SCREEN);
     cfg.settings.render_size = RenderSize::Native;
+    if size != (640, 480) {
+        // The menus stay at a size of their own only without the hook, after the console's SETRES.
+        cfg.settings.render_size = RenderSize::Game;
+    }
     // The pictures are for a reader of a failure; the checks need no GPU.
     cfg.renderer = if common::skip_reason(true).is_none() {
         RendererKind::Wgpu
@@ -138,7 +149,7 @@ fn ce26_starts_a_mission() {
     };
     let ours = PathBuf::from(std::env::var_os("RS3_SMART_TARGET_LAYER").expect("checked above"));
     common::fixed_fps(30);
-    for size in [(1920, 1080), (800, 600)] {
+    for size in [SCREEN, (640, 480)] {
         let (seen, log) = run(size, &data, &ours);
         eprintln!("{size:?}: {seen:?}");
         assert!(

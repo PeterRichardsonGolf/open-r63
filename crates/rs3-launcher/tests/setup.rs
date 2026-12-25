@@ -2,7 +2,7 @@
 //! its real work behind it, but no window.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -87,11 +87,8 @@ impl Player {
     fn new(from: Input) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        // As the player knows it, without what Windows puts before it.
-        let root = match root.to_str().unwrap().strip_prefix(r"\\?\") {
-            Some(plain) => plain.into(),
-            None => root,
-        };
+        // Windows puts this before the path, and the launcher's list does not.
+        let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
         let steam = root.join("Steam");
         let game = steam.join("steamapps/common/Rainbow Six 3 Gold");
         for (path, bytes) in [
@@ -436,7 +433,7 @@ fn a_modded_game_goes_through_every_step() {
             names,
             [
                 "merc",
-                "zombies",
+                "Zombies",
                 "Shared by all profiles",
                 "Saves and key binds",
                 "Total"
@@ -512,7 +509,7 @@ fn the_mod_profiles_can_be_played_before_verify() {
         assert_eq!(p.state.screen, Screen::Home);
         let home = p.state.home();
         let row = home.rows.row_data(home.selected as usize).unwrap();
-        assert_eq!(row.name, "zombies");
+        assert_eq!(row.name, "Zombies");
         p.act(Act::Activate);
         assert_eq!(p.outside, ["Play(\"zombies\")"]);
     });
@@ -756,7 +753,7 @@ fn a_source_that_goes_away_in_the_middle() {
         let v = p.view();
         assert_eq!(
             v.box_text,
-            "Copy stopped at zombies: the folder it copies from can't be found any more. merc is \
+            "Copy stopped at Zombies: the folder it copies from can't be found any more. merc is \
              copied and kept."
         );
         assert_eq!(v.table.rows.row_data(1).unwrap().tag, "stopped");
@@ -811,17 +808,13 @@ fn go_to(p: &mut Player, dir: &Path) {
     while p.view().pairs.row_data(0).unwrap().value != "Your drives" {
         p.act(Act::Left);
     }
-    // A path begins with `/`, or on Windows with its drive and `\`.
-    let mut parts = dir.iter();
-    let first = parts.next().unwrap().to_string_lossy();
-    if cfg!(windows) {
-        parts.next();
-        p.press(&format!("Drive {first}"));
-    } else {
-        p.press("The whole system");
+    let mut parts = dir.components().peekable();
+    match parts.next_if(|c| matches!(c, Component::Prefix(_))) {
+        Some(drive) => p.press(&format!("Drive {}", drive.as_os_str().to_string_lossy())),
+        None => p.press("The whole system"),
     }
-    for part in parts {
-        let part = part.to_string_lossy();
+    for part in parts.skip(1) {
+        let part = part.as_os_str().to_string_lossy();
         while focused(&p.state) != part {
             p.act(Act::Down);
             let at = p.state.focus().area;
@@ -892,6 +885,30 @@ fn a_data_folder_that_cannot_be_written() {
         p.act(Act::Refresh);
         assert_eq!(p.stage(), Stage::Done);
     });
+}
+
+/// The test whether a folder can be written in writes over nothing of the player's.
+#[test]
+fn a_file_of_the_player_stays_when_the_folder_is_tried() {
+    let mut p = Player::new(Input::Keys);
+    let dir = p.root.join("Open-R63");
+    put(&dir, ".can-write", b"mine");
+    let (data, first) = use_data(&dir, |d| choose_data_dir_from(d, p.env())).unwrap();
+    assert_eq!(std::fs::read(data.join(".can-write")).unwrap(), b"mine");
+    drop(first);
+    p.worker.data = data.clone();
+    p.start();
+    p.act(Act::Activate);
+    assert_ne!(p.stage(), Stage::NoData);
+    assert_eq!(std::fs::read(data.join(".can-write")).unwrap(), b"mine");
+    let hidden = |p: &PathBuf| {
+        p.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".can-write")
+    };
+    let left = std::fs::read_dir(&data).unwrap().map(|e| e.unwrap().path());
+    assert_eq!(left.filter(hidden).count(), 1);
 }
 
 #[test]

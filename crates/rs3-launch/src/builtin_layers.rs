@@ -274,6 +274,18 @@ pub fn is_built_in(layer: &str) -> bool {
         .any(|b| layer.eq_ignore_ascii_case(b.layer))
 }
 
+/// Whether the player put in a build of our squad orders of their own, which every start uses in the
+/// place of the built-in one.
+pub fn own_build(data: &Path) -> bool {
+    [&SMART_TARGET, &ECT_FIX].iter().any(|b| {
+        let dir = b.dir(data);
+        b.has_package(&dir)
+            && !b.is_current(&dir)
+            && !b.is_newer(&dir)
+            && !b.wants_writing(&dir).unwrap_or(false)
+    })
+}
+
 /// Writes our layers from the program itself when missing or older; a player's own newer or changed
 /// copy stays.
 pub fn ensure_layers(data: &Path) -> io::Result<()> {
@@ -872,5 +884,31 @@ mod tests {
             ),
             "a file in data/prebuilt/ changed: raise VERSION and put its fingerprint here"
         );
+    }
+
+    #[test]
+    fn a_build_of_the_players_own_is_told_from_ours() {
+        let d = data();
+        assert!(!own_build(d.path()), "nothing is there yet");
+        ensure_layers(d.path()).unwrap();
+        assert!(!own_build(d.path()), "ours");
+        older(&SMART_TARGET, d.path());
+        assert!(!own_build(d.path()), "an older one of ours, which the next start replaces");
+        // One of a newer program.
+        let dir = SMART_TARGET.dir(d.path());
+        let stamp = fs::read_to_string(dir.join(STAMP_FILE)).unwrap();
+        let (_, prints) = stamp.split_once('\n').unwrap();
+        let newer = format!("version {}\n{prints}", VERSION + 1);
+        fs::write(dir.join(STAMP_FILE), newer).unwrap();
+        assert!(!own_build(d.path()));
+        for own in [&SMART_TARGET, &ECT_FIX] {
+            let d = data();
+            ensure_layers(d.path()).unwrap();
+            let package = own.dir(d.path()).join("system").join(own.package);
+            fs::write(&package, "my build").unwrap();
+            assert!(own_build(d.path()), "{}", own.layer);
+            fs::remove_file(&package).unwrap();
+            assert!(!own_build(d.path()), "no build at all");
+        }
     }
 }

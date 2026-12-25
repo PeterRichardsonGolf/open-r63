@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::RepairError;
+use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 use rs3_launcher::app::{Pictures, Screen, View};
-use rs3_launcher::facts::{Facts, NewRelease, Profile, Trouble, VANILLA};
-use rs3_launcher::osk::TextAsk;
+use rs3_launcher::facts::{Facts, Layer, NewRelease, Profile, Trouble, VANILLA};
 use rs3_launcher::setup_flow::Stage;
 use rs3_launcher::state::{Act, Input, PadKind, PadNow, State};
 use rs3_launcher::ui;
@@ -22,7 +22,9 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel};
 use ue_package::Rgba;
 
+mod page_states;
 mod setup_states;
+use page_states::{MODS, NEWS, SETTINGS, page_state};
 use setup_states::{SETUP, setup_state};
 
 struct NoDisplay(Rc<MinimalSoftwareWindow>);
@@ -75,6 +77,22 @@ fn setup_shot(name: &str, from: Input, w: u32, h: u32) -> Rgba {
     shot(Screen::Setup, &mut setup_state(name, from).state, w, h)
 }
 
+/// Every state of the Mods, Settings and News pages.
+fn pages() -> impl Iterator<Item = &'static str> {
+    MODS.into_iter().chain(SETTINGS).chain(NEWS)
+}
+
+fn page_shot(name: &str, w: u32, h: u32) -> Rgba {
+    page_opened(&mut page_state(name, Input::Pad), w, h)
+}
+
+/// A page as it is a moment after it opened.
+fn page_opened(d: &mut page_states::Desk, w: u32, h: u32) -> Rgba {
+    bench().view.app.invoke_scroll_page(0.0);
+    draw(d.state.screen, &mut d.state, w, h);
+    draw(d.state.screen, &mut d.state, w, h)
+}
+
 fn draw(screen: Screen, state: &mut State, w: u32, h: u32) -> Rgba {
     let b = bench();
     state.screen = screen;
@@ -109,7 +127,7 @@ fn facts() -> Facts {
         plans,
         key_binds: true,
         last_played: last.map(december),
-        layers: Vec::new(),
+        ..Profile::default()
     };
     let base = "Community Edition base";
     let mut profiles = vec![
@@ -131,7 +149,12 @@ fn facts() -> Facts {
         profile("SupplyDrop", &format!("{base} + SupplyDrop"), 33, Some(15)),
     ];
     profiles[0].made = Some("Your Steam folder (read in place)".into());
-    profiles[1].layers = vec![(base.into(), 316), ("Overhaul".into(), 96)];
+    let layer = |title: &str, files| Layer {
+        title: title.into(),
+        files,
+        ..Layer::default()
+    };
+    profiles[1].layers = vec![layer(base, 316), layer("Overhaul", 96)];
     Facts {
         set_up: true,
         game_dir: "/mnt/games/SteamLibrary/steamapps/common/Rainbow Six 3 Gold".into(),
@@ -147,8 +170,11 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 17] = [
+const HOME: [&str; 21] = [
     "home",
+    "home-pack",
+    "home-reading",
+    "home-tidying",
     "home-mouse",
     "home-vanilla-only",
     "home-vanilla-blocked",
@@ -160,6 +186,7 @@ const HOME: [&str; 17] = [
     "error-profile-wont-start",
     "error-repair-source-gone",
     "crashed",
+    "crashed-looking",
     "already-running",
     "could-not-start",
     "changed-files",
@@ -188,6 +215,11 @@ fn state(name: &str) -> State {
             .collect();
     };
     match name {
+        "home-reading" => {
+            f.release = None;
+            f = page_states::unread(f);
+        }
+        "home-pack" => f = page_states::pack_facts(),
         "home-vanilla-only" => {
             f.profiles.truncate(1);
             f.last_profile = None;
@@ -230,16 +262,25 @@ fn state(name: &str) -> State {
             s.input = Input::Pad;
         }
         "error-repair-source-gone" => s.repaired("Iron Wrath", f, Err(RepairError::SourceGone)),
-        "crashed" => s.ended(name_of, crash, None),
+        "crashed" => s.ended(name_of, crash),
+        "crashed-looking" => {
+            let crash = Ended::Crashed {
+                report: Some("crash.txt".into()),
+                reached_menu: false,
+            };
+            s.ended("Iron Wrath", crash);
+            s.act(Act::Back, Input::Pad);
+        }
+        "home-tidying" => s.set_tidying(true),
         "already-running" => {
             // The pads are the game's while it runs.
             s.pad_unplugged();
-            s.ended(name_of, Ended::AlreadyRunning, None);
+            s.ended(name_of, Ended::AlreadyRunning);
         }
         "could-not-start" => {
             let why = "The program that runs the game is missing: /opt/open-r63/rs3. Unpack the \
                        whole download again.";
-            s.ended(name_of, Ended::CouldNotStart(why.into()), None);
+            s.ended(name_of, Ended::CouldNotStart(why.into()));
         }
         "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
         "pad-not-in-game" | "pad-not-in-game-shapes" => {
@@ -254,14 +295,6 @@ fn state(name: &str) -> State {
             s.act(Act::Activate, Input::Pad);
         }
         _ if WRITING.contains(&name) => {
-            let ask = TextAsk {
-                title: "RENAME MOD PROFILE".into(),
-                note:
-                    "Each profile needs its own name. Files, saves and key binds stay as they are."
-                        .into(),
-                text: "Community Edition De".into(),
-                limit: 40,
-            };
             if name == "keyboard-shapes" {
                 s.pad_used(PadNow {
                     kind: PadKind::PlayStation,
@@ -271,7 +304,12 @@ fn state(name: &str) -> State {
             if name == "name-without-keyboard" {
                 s.input = Input::Keys;
             }
-            s.ask_text(ask);
+            s.screen = Screen::Mods;
+            s.act(Act::Secondary, s.input);
+            s.typed("Community Edition De");
+            if name != "keyboard-keys" && name != "name-without-keyboard" {
+                s.input = Input::Pad;
+            }
             if name == "keyboard-done" {
                 // On DONE, in either layout. With no text it does nothing there.
                 let text = s.typed("").to_string() + "Community Edition De";
@@ -320,7 +358,12 @@ fn made_up_game() -> tempfile::TempDir {
         }
     });
     std::fs::write(d.path().join("Backgrounds/main_menu_02.tga"), menu).unwrap();
-    let stripes = tga(&|_, y| if y < 52 { [90, 90, 110] } else { [20, 24, 40] });
+    // Two white lines, and the map that goes on below them.
+    let stripes = tga(&|_, y| match y - 3 {
+        12 | 44 => [255, 255, 255],
+        0..49 => [90, 90, 110],
+        _ => [20, 24, 40],
+    });
     std::fs::write(folder.join("option_bg.tga"), stripes).unwrap();
     d
 }
@@ -401,12 +444,10 @@ fn the_brackets_are_around_what_has_the_focus() {
     assert!(!near(at(&p, x, y), CYAN, 40), "none for the pointer");
     let p = shot(Screen::Home, &mut state("home-quit-confirm"), 1280, 720);
     assert!(!near(at(&p, x, y), CYAN, 40), "none under a dialog");
-    // RETURN, on the other pages.
+    // The list's selected row, on the Mods page.
     let has_brackets = |name: &str| {
         let p = shot(Screen::Mods, &mut state(name), 1280, 720);
-        (0..720 - 44).any(|y| {
-            (0..40).any(|x| at(&p, x, y)[2] > 90 && at(&p, x, y)[2] - 45 > at(&p, x, y)[0])
-        })
+        (0..720 - 44).any(|y| (40..59).any(|x| near(at(&p, x, y), CYAN, 12)))
     };
     let open = |name: &str| (has_brackets(name), name.to_string());
     assert_eq!(open("home"), (true, "home".into()));
@@ -616,6 +657,20 @@ fn every_state_is_drawn_at_every_size() {
             assert!(!same, "{name} at {w}x{h} looks like another");
             seen.push(p);
         }
+        let mut same = Vec::new();
+        for name in pages() {
+            // What is told apart by a line further down the one column.
+            let below = ["mods-only-copy", "mods-own-build"].contains(&name);
+            if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
+                continue;
+            }
+            let p = page_shot(name, w, h).px;
+            if seen.contains(&p) {
+                same.push(format!("{name} at {w}x{h}"));
+            }
+            seen.push(p);
+        }
+        assert_eq!(same, [""; 0], "they look like others");
     }
 }
 
@@ -714,6 +769,126 @@ fn all_of_a_page_of_setup_is_read_with_the_arrows_alone() {
     }
 }
 
+/// Gives a page an input, and scrolls it as the launcher does. The picture, when that changed
+/// something.
+fn go(d: &mut page_states::Desk, act: Act, w: u32, h: u32) -> Option<Rgba> {
+    let b = bench();
+    d.state.set_lie(b.view.lie());
+    d.asks();
+    let before = d.focus();
+    d.act(act);
+    let mut changed = d.focus() != before;
+    for e in d.asks() {
+        if let rs3_launcher::state::Effect::ScrollPage(to) = e {
+            b.view.app.invoke_scroll_page(to);
+            changed = true;
+        }
+    }
+    changed.then(|| shot(d.state.screen, &mut d.state, w, h))
+}
+
+/// What has the focus on the other pages is all in view, wherever the player goes.
+#[test]
+fn what_has_the_focus_on_a_page_is_all_in_view() {
+    for (w, h) in [(1280, 720), (390, 844), (390, 640), (1000, 700)] {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        for name in pages() {
+            let mut d = page_state(name, Input::Pad);
+            if d.state.dialog_view().open || d.state.entry_view().open {
+                continue;
+            }
+            d.from = Input::Pad;
+            d.state.input = Input::Pad;
+            let first = page_opened(&mut d, w, h);
+            // Down the page and up again, then through its areas.
+            let walk = [Act::Down; 24].into_iter().chain([Act::Up; 24]);
+            let walk = walk.chain([Act::NextArea; 5]).chain([Act::Right; 4]);
+            // The News page opens with its text, and its button may be below that.
+            let opened = (d.state.screen != Screen::News).then_some((None, Some(first)));
+            let mut walk = walk.map(|act| (Some(act), None));
+            for (act, p) in opened.into_iter().chain(&mut walk) {
+                let p = match act {
+                    Some(act) => go(&mut d, act, w, h),
+                    None => p,
+                };
+                let Some(p) = p else {
+                    continue;
+                };
+                let f = d.state.focus();
+                let page = lie();
+                // Text that is read can take what has the focus out of view, but not in the one
+                // column of these pages.
+                let stacked = rs3_launcher::scale::stacked(w as f32, h as f32);
+                let all = stacked && matches!(d.state.screen, Screen::Settings | Screen::Mods);
+                let reads = matches!(act, Some(Act::Down | Act::Up)) && page.beyond > 1.0 && !all;
+                if f.area == ui::Area::Quit || reads {
+                    continue;
+                }
+                let n = p.px.as_chunks::<4>().0.iter();
+                let n = n.filter(|c| near([c[0], c[1], c[2]], CYAN, 6)).count() as f32;
+                let want = 4.0 * (12.0 * 3.0 * 2.0 - 9.0) * u * u;
+                assert!(
+                    n > want * 0.93,
+                    "{name} at {w}x{h} after {act:?}: {:?} {} shows {n} of {want}",
+                    f.area,
+                    f.index
+                );
+            }
+        }
+    }
+}
+
+fn lie() -> rs3_launcher::state::Lie {
+    bench().view.lie()
+}
+
+/// All of the one column is seen with the arrows alone, and in the wide layout the text beside a
+/// list with the arrows from its buttons.
+#[test]
+fn all_of_a_page_is_read_with_the_arrows_alone() {
+    for (w, h) in [(390, 844), (390, 640), (1280, 720), (1000, 700)] {
+        for name in pages() {
+            let what = format!("{name} at {w}x{h}");
+            let mut d = page_state(name, Input::Pad);
+            // In an open list the arrows are the list's.
+            let list = d.state.settings_view().open >= 0;
+            if list || d.state.dialog_view().open || d.state.entry_view().open {
+                continue;
+            }
+            d.from = Input::Pad;
+            d.state.input = Input::Pad;
+            shot(d.state.screen, &mut d.state, w, h);
+            let stacked = rs3_launcher::scale::stacked(w as f32, h as f32);
+            if !stacked && lie().beyond < 1.0 {
+                continue;
+            }
+            if !stacked && d.state.screen == Screen::Mods {
+                go(&mut d, Act::Right, w, h);
+            }
+            // Up to the top first.
+            for _ in 0..40 {
+                go(&mut d, Act::Up, w, h);
+            }
+            let first = lie();
+            assert!(first.at < 40.0, "{what}: {first:?}");
+            let mut to = first.at + first.seen;
+            for _ in 0..60 {
+                go(&mut d, Act::Down, w, h);
+                let l = lie();
+                assert!(l.at <= to + 1.0, "{what}: {to} to {} is never seen", l.at);
+                to = to.max(l.at + l.seen);
+            }
+            // The way down goes through the list, so this is the last profile's text.
+            let last = lie();
+            let end = last.beyond + last.seen;
+            assert!(
+                to + end * 0.03 >= end,
+                "{what}: {to} to {end} is never seen"
+            );
+        }
+    }
+}
+
 /// The whole of the last step is on the smallest wide screen without scrolling.
 #[test]
 fn what_to_do_after_the_copy_fits_on_a_small_screen() {
@@ -771,10 +946,66 @@ fn the_other_pages_have_their_title() {
     for screen in [Screen::Setup, Screen::Mods, Screen::Settings, Screen::News] {
         let p = shot(screen, &mut state("home"), 1280, 720);
         let title = columns(&p, 700..1270, 15..60, [0xF0, 0xF3, 0xF6]).expect("a title");
-        assert!(title.1 > 1240, "{screen:?} {title:?}");
+        assert!(title.1 > 1230, "{screen:?} {title:?}");
         assert!(!seen.contains(&p.px));
         seen.push(p.px);
     }
+}
+
+/// The title is in the middle between the two white lines and ends where the panels end. The band
+/// ends with its lower line.
+#[test]
+fn a_title_is_in_the_middle_of_its_band() {
+    bench()
+        .view
+        .set_pictures(Pictures::load(made_up_game().path()));
+    for (w, h) in WINDOWS {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let p = shot(Screen::News, &mut state("home"), w, h);
+        let what = format!("{w}x{h}");
+        // Beside the title there is only the ground.
+        let light = |x: u32, y: u32| at(&p, x, y).iter().all(|c| *c > 200);
+        let band = h / 8;
+        let lines: Vec<u32> = (0..band).filter(|y| light(w / 2, *y)).collect();
+        let lower = *lines.last().unwrap();
+        let upper = *lines.iter().rfind(|y| **y < lower - h / 40).unwrap();
+        let first_lower = *lines.iter().find(|y| **y > upper + h / 40).unwrap();
+        let has = |x: &u32| (upper + 3..first_lower - 2).any(|y| light(*x, y));
+        let (left, right) = (
+            (w / 2..w).find(has).unwrap(),
+            (w / 2..w).rfind(has).unwrap(),
+        );
+        let ink = |y: &u32| (left..=right).filter(|x| light(*x, *y)).count() > 2;
+        let top = (upper + 3..first_lower - 2).find(ink).unwrap();
+        let bottom = (upper + 3..first_lower - 2).rfind(ink).unwrap();
+        let (above, below) = ((top - upper) as f32, (first_lower - bottom) as f32);
+        assert!(
+            (above - below).abs() <= 2.0 + 2.0 * u,
+            "{above} {below}, {what}"
+        );
+        assert!(
+            above > 3.0 * u && below > 3.0 * u,
+            "{above} {below}, {what}"
+        );
+        // The panels' right edge.
+        let y = h / 2;
+        let edge = (w / 2..w - 4).rfind(|x| near(at(&p, *x, y), [0xE2, 0xE8, 0xEE], 6));
+        let edge = edge.unwrap();
+        assert!(
+            right.abs_diff(edge) as f32 <= 1.0 + 3.0 * u,
+            "{right} {edge}, {what}"
+        );
+        // Nothing of the band below its line.
+        let below = at(&p, w / 2, lower + 3 + h / 474);
+        assert!(!near(below, [90, 90, 110], 30), "{below:?}, {what}");
+    }
+}
+
+fn write_ppm(to: &Path, p: &Rgba) {
+    let mut ppm = format!("P6 {} {} 255\n", p.w, p.h).into_bytes();
+    let px = p.px.as_chunks::<4>().0;
+    ppm.extend(px.iter().flat_map(|c| [c[0], c[1], c[2]]));
+    std::fs::write(to, ppm).unwrap();
 }
 
 #[test]
@@ -786,23 +1017,44 @@ fn write_the_pictures() {
     if let Some(game) = std::env::var_os("RS3_GAME_DIR") {
         bench().view.set_pictures(Pictures::load(Path::new(&game)));
     }
-    let write = |name: String, p: Rgba| {
-        let mut ppm = format!("P6 {} {} 255\n", p.w, p.h).into_bytes();
-        ppm.extend(
-            p.px.as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|c| [c[0], c[1], c[2]]),
-        );
-        std::fs::write(out.join(name + ".ppm"), ppm).unwrap();
-    };
+    let write = |name: String, p: Rgba| write_ppm(&out.join(name + ".ppm"), &p);
     for (w, h) in [
         (1280, 720),
         (390, 844),
         (1920, 1080),
         (3440, 1440),
         (1280, 800),
+        (1277, 716),
+        (1916, 1007),
+        (3840, 2040),
+        (3840, 2160),
     ] {
+        for (what, profiles, chosen) in [("home-long", 8, 6), ("home-longer", 12, 10)] {
+            let mut s = State::new(long_facts(profiles, chosen));
+            s.input = Input::Keys;
+            let p = shot(Screen::Home, &mut s, w, h);
+            write(format!("{what}-{w}x{h}"), p);
+            let mut d = page_states::Desk::new(long_facts(profiles, chosen), Input::Keys);
+            d.page(Screen::Mods);
+            d.click(ui::Area::List, chosen - 1);
+            let p = page_opened(&mut d, w, h);
+            write(format!("{what}-mods-{w}x{h}"), p);
+        }
+        for name in [
+            "settings",
+            "settings-no-file",
+            "settings-list",
+            "settings-list-up",
+            "settings-controls",
+            "settings-snap",
+            "news-checking",
+        ] {
+            write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
+        }
+        // The rest only at the sizes of the design.
+        if [(1277, 716), (1916, 1007), (3840, 2040), (3840, 2160)].contains(&(w, h)) {
+            continue;
+        }
         for name in HOME {
             write(
                 format!("{name}-{w}x{h}"),
@@ -821,11 +1073,742 @@ fn write_the_pictures() {
                 setup_shot(name, Input::Pad, w, h),
             );
         }
-        for screen in [Screen::Mods, Screen::Settings, Screen::News] {
-            write(
-                format!("{screen:?}-{w}x{h}"),
-                shot(screen, &mut state("home"), w, h),
-            );
+        for name in pages() {
+            write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
     }
+}
+
+/// Two mods have one long title, so the name of the file stands after it in brackets. That part is
+/// there also when the row is too narrow for all of it: another file name makes another picture.
+#[test]
+fn the_brackets_of_a_name_stay_when_a_row_is_too_narrow() {
+    let long = "The mod with a name of exactly forty let";
+    type Draw = fn(&str, [&str; 2], u32, u32) -> Rgba;
+    type AnyDraw = dyn Fn(&str, [&str; 2], u32, u32) -> Rgba;
+    let list = |screen: Screen| {
+        move |long: &str, files: [&str; 2], w: u32, h: u32| {
+            let mut d = page_state("mods-pack", Input::Pad);
+            let mut f = d.state.facts().clone();
+            for (p, file) in f.profiles[3..].iter_mut().zip(files) {
+                p.name = file.into();
+                p.own_title = Some(long.into());
+            }
+            d.state.set_facts(f);
+            shot(screen, &mut d.state, w, h)
+        }
+    };
+    let removed: Draw = |long, files, w, h| {
+        let mut d = page_state("mods-pack", Input::Pad);
+        let mut f = d.state.facts().clone();
+        // The first one has the selection.
+        f.removed = page_states::removed(&[files[0], files[1], "zombies"]);
+        for r in &mut f.removed[1..] {
+            r.title = Some(long.into());
+        }
+        d.state.set_facts(f);
+        d.click(ui::Area::List, 8);
+        page_opened(&mut d, w, h)
+    };
+    let pack: Draw = |long, files, w, h| {
+        let mut d = page_state("mods-pack", Input::Pad);
+        let mut l = page_states::pack_look();
+        for (m, file) in l.mods.iter_mut().zip(files) {
+            m.name = file.into();
+            m.title = Some(long.into());
+        }
+        page_states::looked(&mut d, l, 212_000);
+        page_opened(&mut d, w, h)
+    };
+    let setup: Draw = |long, files, w, h| {
+        let mut d = setup_state("setup-checking", Input::Pad);
+        let profiles = files.map(|file| PlannedProfile {
+            name: file.into(),
+            title: Some(long.into()),
+            have: Have::Nothing,
+            layers: vec!["steam-x".into()],
+            amount: Amount {
+                files: 5,
+                bytes: 5_000_000,
+            },
+        });
+        d.did(rs3_launcher::setup_flow::Did::Checked {
+            look: Ok(Preview {
+                profiles: profiles.into(),
+                ..Preview::default()
+            }),
+            no_data: None,
+        });
+        shot(Screen::Setup, &mut d.state, w, h)
+    };
+    let (home, mods) = (list(Screen::Home), list(Screen::Mods));
+    let all: [(&str, &AnyDraw); 5] = [
+        ("home", &home),
+        ("mods", &mods),
+        ("removed", &removed),
+        ("pack", &pack),
+        ("setup", &setup),
+    ];
+    let mut same = Vec::new();
+    for (what, draw) in all {
+        // High enough for the table under the list.
+        for (w, h) in [(390, 1800), (1280, 720)] {
+            draw(long, ["alpha", "bravo"], w, h);
+            let a = draw(long, ["alpha", "bravo"], w, h);
+            let again = draw(long, ["alpha", "bravo"], w, h);
+            assert!(
+                a.px == again.px,
+                "{what} {w}x{h} is drawn the same each time"
+            );
+            if a.px == draw(long, ["other", "third"], w, h).px {
+                same.push(format!("{what} {w}x{h}"));
+            }
+        }
+    }
+    assert!(same.is_empty(), "the same picture: {same:?}");
+}
+
+/// The windows that the layout is measured in: whole screens, a maximised window between a title
+/// bar and a task bar on three of them, and the one column.
+const WINDOWS: [(u32, u32); 10] = [
+    (1280, 720),
+    (1280, 800),
+    (1600, 900),
+    (1916, 1007),
+    (1920, 1080),
+    (2560, 1370),
+    (2560, 1440),
+    (3840, 2040),
+    (3840, 2160),
+    (390, 844),
+];
+
+/// The boxes are drawn as long as this is there: another test may follow on the same thread.
+struct Measure;
+
+impl Measure {
+    fn on() -> Self {
+        bench().view.app.global::<ui::Theme>().set_measure(true);
+        Self
+    }
+}
+
+impl Drop for Measure {
+    fn drop(&mut self) {
+        bench().view.app.global::<ui::Theme>().set_measure(false);
+    }
+}
+
+/// With `OPEN_R63_FAULTS` set to a folder, a picture of each size with a fault is written there.
+/// What is wrong in a picture with the boxes of its texts and buttons: two in one place, or one
+/// that is cut where a list ends.
+fn faults(p: &Rgba) -> Vec<String> {
+    let out = faults_in(p);
+    if let (false, Some(to)) = (out.is_empty(), std::env::var_os("OPEN_R63_FAULTS")) {
+        write_ppm(&Path::new(&to).join(format!("{}x{}.ppm", p.w, p.h)), p);
+    }
+    out
+}
+
+fn faults_in(p: &Rgba) -> Vec<String> {
+    let px = p.px.as_chunks::<4>().0;
+    let w = p.w as usize;
+    let mut out = Vec::new();
+    let twice = |[r, g, b, _]: [u8; 4]| r <= 70 && g >= 185 && b <= 110;
+    // The boxes of two lines may share a row or two of pixels.
+    let mut found = (0..px.len() - 4 * w).filter(|i| {
+        twice(px[*i]) && i % w < w - 4 && (0..9).all(|n| twice(px[i + n % 3 * 2 + n / 3 * 2 * w]))
+    });
+    if let Some(i) = found.next() {
+        out.push(format!("two in one place at {},{}", i % w, i / w));
+    }
+    // The first and the last row of what scrolls are blue under the boxes.
+    let cut = |[r, g, b, _]: &[u8; 4]| *r <= 70 && *g >= 110 && *b >= 110 && g.abs_diff(*b) < 40;
+    for (y, row) in px.chunks(w).enumerate() {
+        if row.iter().filter(|c| cut(c)).count() > 8 {
+            let x = row.iter().position(cut).unwrap_or(0);
+            out.push(format!("cut at {x},{y}"));
+        }
+    }
+    out
+}
+
+/// What a player has after an import: long texts, many plans, a day for everything.
+fn long_facts(profiles: usize, chosen: usize) -> Facts {
+    let mut f = page_states::pack_facts();
+    while f.profiles.len() < profiles {
+        let mut p = f.profiles[f.profiles.len() - 5].clone();
+        p.name = format!("{} (pack)", p.name);
+        f.profiles.push(p);
+    }
+    f.profiles.truncate(profiles);
+    for (i, p) in f.profiles.iter_mut().enumerate() {
+        p.plans = 409;
+        p.last_played = Some(december(23));
+        if i > 0 {
+            p.what = "Community Edition base + Iron Wrath + Athena Sword + Supply Drops".into();
+        }
+    }
+    f.last_profile = Some(f.profiles[chosen].name.clone());
+    f
+}
+
+#[test]
+fn nothing_on_home_overlaps_or_is_cut() {
+    let _measure = Measure::on();
+    let mut bad = Vec::new();
+    for (w, h) in WINDOWS {
+        for profiles in [6, 8, 9, 12] {
+            for chosen in [0, profiles / 2, profiles - 2, profiles - 1] {
+                let mut s = State::new(long_facts(profiles, chosen));
+                s.input = Input::Keys;
+                let found = faults(&shot(Screen::Home, &mut s, w, h));
+                let what = format!("{profiles} profiles, {chosen} at {w}x{h}: ");
+                bad.extend(found.into_iter().map(|f| what.clone() + &f));
+            }
+        }
+        for name in HOME.into_iter().filter(|_| w < 1950) {
+            let found = faults(&shot(Screen::Home, &mut state(name), w, h));
+            bad.extend(found.into_iter().map(|f| format!("{name} at {w}x{h}: {f}")));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The facts beside the list are the same ones on every wide window.
+#[test]
+fn home_says_the_same_on_every_screen() {
+    let _measure = Measure::on();
+    for (w, h) in WINDOWS.into_iter().filter(|(w, h)| w > h) {
+        let p = shot(Screen::Home, &mut State::new(long_facts(9, 6)), w, h);
+        let boxes: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+        // Just right of where the texts begin, from the panel's top to its end.
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let art = (boxes[3] - 70.0 * u).min((w as f32 - 40.0 * u - boxes[4]) * 0.46);
+        let x = (boxes[4] + 20.0 * u + art + 26.0 * u + 4.0) as u32;
+        let is = |y: &u32| at(&p, x, *y)[1] >= 110;
+        let ys = (boxes[1] + 40.0 * u) as u32..(boxes[1] + boxes[3]) as u32 - 4;
+        let starts = ys.clone().filter(|y| is(y) && !is(&(y - 1))).count();
+        if let (true, Some(to)) = (starts != 7, std::env::var_os("OPEN_R63_FAULTS")) {
+            write_ppm(&Path::new(&to).join("facts.ppm"), &p);
+        }
+        // Its name, its author, four facts and a button.
+        assert_eq!(starts, 7, "at {w}x{h}");
+    }
+}
+
+#[test]
+fn nothing_on_the_other_pages_overlaps_or_is_cut() {
+    let _measure = Measure::on();
+    let mut bad = Vec::new();
+    for (w, h) in WINDOWS {
+        let mut look = |what: String, p: &Rgba| {
+            // What is longer than its panel here scrolls, and fades out at the panel's edge.
+            let longer = [
+                "setup-done-renamed",
+                "setup-short-space",
+                "setup-refresh-only",
+            ];
+            let fades = longer.contains(&what.as_str());
+            let found = faults(p).into_iter();
+            let found = found.filter(|f| !(fades && f.starts_with("cut")));
+            bad.extend(found.map(|f| format!("{what} at {w}x{h}: {f}")));
+        };
+        // Every state in the sizes that differ in shape; the larger ones differ in rounding only.
+        let all = w < 1950 && (w, h) != (1600, 900);
+        let some = [
+            "import-preview",
+            "import-pack-newer",
+            "settings-controls",
+            "settings-launcher",
+            "news-newer",
+            "setup-checking",
+            "setup-changed-files",
+            "setup-pack",
+        ];
+        let wanted = |name: &&str| all || some.contains(name);
+        for name in pages().filter(wanted) {
+            look(name.into(), &page_shot(name, w, h));
+        }
+        for profiles in [8, 12] {
+            // The last one is the removed profiles.
+            for chosen in [0, profiles - 2, profiles - 1] {
+                let mut f = long_facts(profiles, 1);
+                f.removed = page_states::removed(&["Merc2", "Athena Sword"]);
+                let mut d = page_states::Desk::new(f, Input::Keys);
+                d.page(Screen::Mods);
+                d.click(ui::Area::List, chosen);
+                look(
+                    format!("mods, {chosen} of {profiles}"),
+                    &page_opened(&mut d, w, h),
+                );
+            }
+        }
+        for name in SETUP.into_iter().filter(wanted) {
+            look(name.into(), &setup_shot(name, Input::Pad, w, h));
+        }
+        for name in WRITING.into_iter().filter(|_| all) {
+            look(name.into(), &shot(Screen::Mods, &mut state(name), w, h));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The wheel goes through a long list to its end, and the list shows whole rows wherever it stops.
+#[test]
+fn the_wheel_moves_a_long_list_by_whole_rows() {
+    let _measure = Measure::on();
+    let mut s = State::new(long_facts(12, 0));
+    s.input = Input::Mouse;
+    let first = shot(Screen::Home, &mut s, 1280, 720);
+    let mut seen = vec![first.px];
+    for _ in 0..12 {
+        wheel(200.0, 400.0, -30.0);
+        let p = shot(Screen::Home, &mut s, 1280, 720);
+        assert_eq!(faults(&p), [""; 0]);
+        if !seen.contains(&p.px) {
+            seen.push(p.px);
+        }
+    }
+    // Eight of the twelve rows are seen at a time.
+    assert_eq!(seen.len(), 5);
+}
+
+fn wheel(x: f32, y: f32, by: f32) {
+    use slint::platform::WindowEvent;
+    bench().window.dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(x, y),
+        delta_x: 0.0,
+        delta_y: by,
+    });
+    CLOCK.set(CLOCK.get() + 1000);
+}
+
+/// Windows for the lists: also two that are hardly higher than wide, where a list has room for a
+/// row or two.
+const LISTS: [(u32, u32); 6] = [
+    (1280, 720),
+    (1916, 1007),
+    (3840, 2040),
+    (390, 844),
+    (800, 830),
+    (800, 980),
+];
+
+/// Rows of pixels in this part of the picture that have a pixel like this.
+fn rows_with(
+    p: &Rgba,
+    xs: std::ops::Range<f32>,
+    ys: std::ops::Range<f32>,
+    is: impl Fn([u8; 3]) -> bool,
+) -> Vec<u32> {
+    let xs = xs.start as u32..(xs.end as u32).min(p.w);
+    let some = |y: &u32| xs.clone().any(|x| is(at(p, x, *y)));
+    (ys.start as u32..(ys.end as u32).min(p.h))
+        .filter(some)
+        .collect()
+}
+
+/// The brackets around what has the focus.
+fn is_bracket([r, g, b]: [u8; 3]) -> bool {
+    [r, g, b] == [0x81, 0xD1, 0xEF]
+}
+
+#[test]
+fn a_list_is_never_blank_and_shows_the_chosen_row() {
+    let mut bad = Vec::new();
+    for (w, h) in LISTS {
+        for profiles in [0, 1, 8, 12] {
+            for chosen in [0, profiles / 2, profiles.max(1) - 1] {
+                let mut f = if profiles == 0 {
+                    Facts::default()
+                } else {
+                    long_facts(profiles, chosen)
+                };
+                f.set_up = true;
+                f.folder_changed = false;
+                let mut s = State::new(f.clone());
+                s.input = Input::Keys;
+                let what = format!("{chosen} of {profiles} at {w}x{h}");
+                let mut look = |s: &mut State, when: &str, bracket: bool| {
+                    let p = shot(Screen::Home, s, w, h);
+                    let b: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+                    let u = rs3_launcher::scale::unit(w as f32, h as f32);
+                    // Under the title, and the notice.
+                    let top = b[1] + if when.is_empty() { 31.0 } else { 71.0 } * u;
+                    let (xs, ys) = (b[0]..b[0] + b[2], top..b[1] + b[3] - 3.0 * u);
+                    let text = |[_, g, b]: [u8; 3]| g > 150 && b > 150;
+                    if rows_with(&p, xs.start + 20.0 * u..xs.end - 20.0 * u, ys.clone(), text)
+                        .is_empty()
+                    {
+                        bad.push(format!("blank, {what}{when}"));
+                        if let Some(to) = std::env::var_os("OPEN_R63_FAULTS") {
+                            write_ppm(&Path::new(&to).join("blank.ppm"), &p);
+                        }
+                    }
+                    if bracket && rows_with(&p, xs, ys, is_bracket).is_empty() {
+                        bad.push(format!("no chosen row, {what}{when}"));
+                    }
+                };
+                look(&mut s, "", profiles > 0);
+                // The disk was read, and the list gets lower.
+                f.folder_changed = true;
+                f.new_mods = vec!["Zombies 2".into()];
+                s.set_facts(f);
+                look(&mut s, ", with a notice", profiles > 0);
+                s.input = Input::Mouse;
+                let b: Vec<f32> = bench().view.app.get_boxes().iter().collect();
+                for _ in 0..4 {
+                    wheel(b[0] + b[2] / 2.0, b[1] + b[3] - 12.0, -2000.0);
+                }
+                look(&mut s, ", scrolled to the end", false);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn the_settings_scroll_by_whole_rows() {
+    for (w, h) in [(1280, 720), (1916, 1007), (3840, 2040)] {
+        let _measure = Measure::on();
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let mut d = page_states::Desk::new(facts(), Input::Mouse);
+        d.page(Screen::Settings);
+        page_opened(&mut d, w, h);
+        wheel(500.0 * u, 400.0 * u, 2000.0);
+        let mut ends = Vec::new();
+        for step in 0..12 {
+            let p = shot(Screen::Settings, &mut d.state, w, h);
+            assert_eq!(faults(&p), [""; 0], "after {step} at {w}x{h}");
+            let (top, end) = (163.0 * u, h as f32 - 157.0 * u);
+            let green = |[r, g, b]: [u8; 3]| r <= 70 && g >= 110 && b <= 110;
+            let ys = rows_with(&p, 295.0 * u..340.0 * u, top..end, green);
+            let gap = (ys[0] as f32 - top) / u;
+            assert!(gap < 20.0, "{gap} above the rows after {step} at {w}x{h}");
+            ends.push(p.px);
+            wheel(500.0 * u, 400.0 * u, -12.0 * u);
+        }
+        ends.dedup();
+        assert_eq!(ends.len(), 4, "12 rows, 9 at a time, at {w}x{h}");
+    }
+}
+
+#[test]
+fn the_focused_setting_is_seen_in_every_window() {
+    let mut d = page_states::Desk::new(facts(), Input::Keys);
+    d.page(Screen::Settings);
+    d.act(Act::Activate);
+    for i in 0..12 {
+        // The window gets another size under it.
+        for (w, h) in LISTS {
+            let p = shot(Screen::Settings, &mut d.state, w, h);
+            let xs = if w < h {
+                0.0..w as f32
+            } else {
+                w as f32 * 0.21..w as f32 * 0.7
+            };
+            let ys = rows_with(&p, xs, 0.0..h as f32, is_bracket);
+            assert!(!ys.is_empty(), "row {i} at {w}x{h}");
+        }
+        d.act(Act::Down);
+    }
+}
+
+/// The list of each choice is beside its control and inside the window, wherever the control is,
+/// and shows whole rows with the chosen one.
+#[test]
+fn the_list_of_a_setting_fits_every_window() {
+    let _measure = Measure::on();
+    let choices = [(0, 0), (0, 1), (0, 2), (0, 10), (0, 11), (2, 0), (2, 6)];
+    let mut ups = 0;
+    for (w, h) in WINDOWS.into_iter().chain(LISTS) {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        for (section, row) in choices {
+            let mut d = page_states::Desk::new(facts(), Input::Keys);
+            d.page(Screen::Settings);
+            d.click(ui::Area::List, section);
+            d.act(Act::Right);
+            d.acts(&vec![Act::Down; row]);
+            page_opened(&mut d, w, h);
+            d.act(Act::Activate);
+            draw(Screen::Settings, &mut d.state, w, h);
+            let p = draw(Screen::Settings, &mut d.state, w, h);
+            let what = format!("{section}, {row} at {w}x{h}");
+            let of: Vec<f32> = bench().view.app.get_choices().iter().collect();
+            let [x, y, bw, bh] = of[..] else {
+                panic!("no list, {what}");
+            };
+            assert!(x >= 0.0 && y >= 0.0 && bh > 40.0 * u, "{of:?}, {what}");
+            assert!(x + bw <= w as f32 && y + bh <= h as f32, "{of:?}, {what}");
+            let cuts: Vec<String> = faults(&p)
+                .into_iter()
+                .filter(|f| f.starts_with("cut"))
+                .collect();
+            assert_eq!(cuts, [""; 0], "{what}");
+            let ys = rows_with(&p, x..x + bw, y..y + bh, is_bracket);
+            assert!(!ys.is_empty(), "no chosen one, {what}");
+            // The control has a cyan frame, seen between its text and its arrow. It ends where the list begins, or the other way round.
+            let side = |ys| rows_with(&p, x + bw - 34.0 * u..x + bw - 28.0 * u, ys, is_bracket);
+            let above = side(y - 27.0 * u..y - 1.0);
+            let below = side(y + bh + 1.0..y + bh + 27.0 * u);
+            assert!(
+                above.is_empty() != below.is_empty(),
+                "{above:?} {below:?}, {what}"
+            );
+            ups += usize::from(above.is_empty());
+        }
+    }
+    assert!(ups > 4, "some of them open upwards: {ups}");
+}
+
+/// Where the white knobs are: the left edge and the middle row of each.
+fn knobs(p: &Rgba, u: f32) -> Vec<(u32, u32)> {
+    let white = |x, y| near(at(p, x, y), [0xF0, 0xF3, 0xF6], 2);
+    let mut found: Vec<(u32, u32, u32)> = Vec::new();
+    for y in 0..p.h {
+        let mut run = 0;
+        for x in 0..p.w {
+            run = if white(x, y) { run + 1 } else { 0 };
+            if (run as f32 - 22.0 * u).abs() < 1.0 && (x + 1 == p.w || !white(x + 1, y)) {
+                let left = x + 1 - run;
+                match found.iter_mut().find(|f| f.0 == left && f.2 + 1 == y) {
+                    Some(f) => f.2 = y,
+                    None => found.push((left, y, y)),
+                }
+            }
+        }
+    }
+    found.retain(|f| (f.2 - f.1) as f32 > 14.0 * u);
+    found.iter().map(|f| (f.0, (f.1 + f.2) / 2)).collect()
+}
+
+/// The pointer is pressed at the first place, goes on to the others and is let go.
+fn drag(places: &[(f32, f32)]) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = |(x, y): (f32, f32)| slint::LogicalPosition::new(x, y);
+    let send = |e| {
+        bench().window.dispatch_event(e);
+        CLOCK.set(CLOCK.get() + 200);
+        slint::platform::update_timers_and_animations();
+    };
+    let button = PointerEventButton::Left;
+    let (first, last) = (position(places[0]), position(places[places.len() - 1]));
+    send(WindowEvent::PointerMoved { position: first });
+    send(WindowEvent::PointerPressed {
+        position: first,
+        button,
+    });
+    for to in &places[1..] {
+        send(WindowEvent::PointerMoved {
+            position: position(*to),
+        });
+    }
+    send(WindowEvent::PointerReleased {
+        position: last,
+        button,
+    });
+}
+
+/// With 100% everywhere the four knobs stand one below the other, and each goes to its ends.
+#[test]
+fn the_knobs_stand_in_line_and_are_dragged() {
+    let slid: Rc<RefCell<Vec<(i32, f32)>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = slid.clone();
+    logic.on_slid(move |i, share| to.borrow_mut().push((i, share)));
+    logic.on_slide(|_, share| ui::Slide {
+        share,
+        word: false,
+        value: "".into(),
+    });
+    for (w, h) in WINDOWS.into_iter().chain(LISTS) {
+        let u = rs3_launcher::scale::unit(w as f32, h as f32);
+        let mut at_x = Vec::new();
+        for row in [6, 7, 8, 12] {
+            let mut d = page_states::Desk::new(facts(), Input::Keys);
+            d.page(Screen::Settings);
+            page_opened(&mut d, w, h);
+            d.act(Act::Right);
+            d.acts(&vec![Act::Down; row]);
+            draw(Screen::Settings, &mut d.state, w, h);
+            let p = draw(Screen::Settings, &mut d.state, w, h);
+            // The row of the focus is the one with the brackets around it.
+            let all = knobs(&p, u);
+            let mine = all.iter().find(|(x, y)| {
+                let (from, to) = (*y as f32 - 34.0 * u, *y as f32 + 34.0 * u);
+                let ys = rows_with(
+                    &p,
+                    *x as f32 - 0.4 * w as f32..w as f32,
+                    from..to,
+                    is_bracket,
+                );
+                let near = |a: f32| {
+                    ys.iter()
+                        .any(|b| (*b as f32 - *y as f32 - a).abs() < 8.0 * u)
+                };
+                near(18.0 * u) && (near(-18.0 * u) || near(-34.0 * u))
+            });
+            let what = format!("{row} at {w}x{h}: {all:?}");
+            let (x, y) = *mine.unwrap_or_else(|| panic!("no knob, {what}"));
+            at_x.push(x);
+            let start = (x as f32 + 11.0 * u, y as f32);
+            // It may drift up and down on the way: the page does not scroll then.
+            for (end, want) in [(0.0, 0.0), (w as f32 - 1.0, 1.0)] {
+                let between = ((start.0 + end) / 2.0, start.1 + 12.0 * u);
+                drag(&[start, between, (end, start.1 + 20.0 * u)]);
+                assert_eq!(slid.take(), [(row as i32, want)], "{what}");
+            }
+            drag(&[start]);
+            let click = slid.take();
+            assert!(
+                click.is_empty() || (click[0].1 - 0.5).abs() < 0.02,
+                "{click:?}, {what}"
+            );
+        }
+        assert!(at_x.iter().all(|x| *x == at_x[0]), "{at_x:?} at {w}x{h}");
+    }
+}
+
+/// Settings with the focus on this row of the Display section, and where its knobs are.
+fn sliders(w: u32, h: u32, row: usize) -> (page_states::Desk, Vec<(f32, f32)>) {
+    let mut d = page_states::Desk::new(facts(), Input::Keys);
+    d.page(Screen::Settings);
+    page_opened(&mut d, w, h);
+    d.act(Act::Right);
+    d.acts(&vec![Act::Down; row]);
+    draw(Screen::Settings, &mut d.state, w, h);
+    let p = draw(Screen::Settings, &mut d.state, w, h);
+    let u = rs3_launcher::scale::unit(w as f32, h as f32);
+    let at = |(x, y): (u32, u32)| (x as f32 + 11.0 * u, y as f32);
+    let all = knobs(&p, u).into_iter().map(at).collect();
+    (d, all)
+}
+
+fn pointer_at((x, y): (f32, f32)) {
+    use slint::platform::WindowEvent;
+    let position = slint::LogicalPosition::new(x, y);
+    let b = bench();
+    b.window
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    CLOCK.set(CLOCK.get() + 1000);
+    slint::platform::update_timers_and_animations();
+}
+
+/// The wheel is the list's or the page's also where a slider is.
+#[test]
+fn the_wheel_scrolls_with_the_pointer_on_a_slider() {
+    let b = bench();
+    for (w, h) in [(1280, 720), (390, 844)] {
+        let (mut d, all) = sliders(w, h, 6);
+        let before = draw(Screen::Settings, &mut d.state, w, h);
+        pointer_at(all[0]);
+        let mut moved = false;
+        for by in [-60.0, 120.0] {
+            wheel(all[0].0, all[0].1, by);
+            let u = rs3_launcher::scale::unit(w as f32, h as f32);
+            let now = draw(Screen::Settings, &mut d.state, w, h);
+            moved |= knobs(&now, u) != knobs(&before, u);
+        }
+        assert!(moved, "{w}x{h}");
+        // Another row may be there now, and nothing says that the pointer left the slider.
+        let logic = b.view.app.global::<ui::Logic<'_>>();
+        assert!(!logic.get_on_slider(), "{w}x{h}");
+        pointer_at((0.0, 0.0));
+    }
+}
+
+/// The keys scroll the list too.
+#[test]
+fn the_keys_move_the_list_away_from_a_resting_pointer() {
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let (mut d, all) = sliders(1280, 720, 6);
+    pointer_at(all[0]);
+    assert!(logic.get_on_slider());
+    d.acts(&[Act::Down; 6]);
+    draw(Screen::Settings, &mut d.state, 1280, 720);
+    draw(Screen::Settings, &mut d.state, 1280, 720);
+    assert!(!logic.get_on_slider());
+    pointer_at((0.0, 0.0));
+}
+
+/// Only the left button moves a knob: the others change nothing in the picture.
+#[test]
+fn a_slider_does_not_take_the_other_buttons() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let asked: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = asked.clone();
+    logic.on_slide(move |_, share| {
+        to.borrow_mut().push(share);
+        ui::Slide {
+            share,
+            word: false,
+            value: "".into(),
+        }
+    });
+    let (mut d, all) = sliders(1280, 720, 6);
+    let from = all[0];
+    pointer_at(from);
+    let before = draw(Screen::Settings, &mut d.state, 1280, 720);
+    for button in [PointerEventButton::Right, PointerEventButton::Middle] {
+        let position = slint::LogicalPosition::new(from.0, from.1);
+        b.window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        let held = draw(Screen::Settings, &mut d.state, 1280, 720);
+        assert!(held.px == before.px, "{button:?}");
+        pointer_at((from.0 + 30.0, from.1));
+        pointer_at(from);
+        b.window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(asked.take().is_empty(), "{button:?}");
+    }
+    pointer_at((0.0, 0.0));
+}
+
+/// The pointer rests where a slider was: the next page or section is dragged as always.
+#[test]
+fn nothing_is_left_of_a_slider_on_the_next_page() {
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    for (w, h) in [(1280, 720), (390, 844)] {
+        for section in [false, true] {
+            let (mut d, all) = sliders(w, h, 6);
+            pointer_at(all[0]);
+            assert!(logic.get_on_slider(), "{w}x{h}");
+            let page = if section {
+                d.click(ui::Area::List, 1);
+                Screen::Settings
+            } else {
+                d.page(Screen::News);
+                Screen::News
+            };
+            draw(page, &mut d.state, w, h);
+            draw(page, &mut d.state, w, h);
+            assert!(!logic.get_on_slider(), "section {section} at {w}x{h}");
+            pointer_at((0.0, 0.0));
+        }
+    }
+}
+
+/// A button that went down elsewhere and comes up on a slider does not set it.
+#[test]
+fn a_slider_wants_its_own_button_down() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let slid: Rc<RefCell<Vec<(i32, f32)>>> = Rc::default();
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic<'_>>();
+    let to = slid.clone();
+    logic.on_slid(move |i, share| to.borrow_mut().push((i, share)));
+    let (_d, all) = sliders(1280, 720, 6);
+    pointer_at(all[0]);
+    b.window.dispatch_event(WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(all[0].0, all[0].1),
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(slid.take(), []);
+    pointer_at((0.0, 0.0));
 }

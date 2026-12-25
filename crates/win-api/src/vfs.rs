@@ -758,6 +758,31 @@ mod hidden_tests {
     }
 
     #[test]
+    fn a_listing_tells_folders_from_files_also_through_links() {
+        let (game, _, overlay, _clean) = trees("links");
+        std::fs::write(game.join("System/file.u"), b"u").unwrap();
+        std::fs::create_dir(game.join("System/folder")).unwrap();
+        for (to, link) in [("file.u", "to_file"), ("folder", "to_folder"), ("nothing", "to_nothing")] {
+            let (to, link) = (game.join("System").join(to), game.join("System").join(link));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(to, link).unwrap();
+            // A junction leads to a folder only; a link to a file needs a special right.
+            #[cfg(windows)]
+            if !to.is_file() {
+                let mut mklink = std::process::Command::new("cmd");
+                mklink.args(["/D", "/C", "mklink", "/J"]).args([link, to]);
+                assert!(mklink.output().unwrap().status.success());
+            }
+        }
+        let list = Vfs::new(&game, &overlay).read_dir(r"C:\RS3\System").unwrap();
+        let got: Vec<(&str, bool)> = list.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+        let mut want =
+            vec![("file.u", false), ("folder", true), ("to_file", false), ("to_folder", true), ("to_nothing", false)];
+        want.retain(|(name, _)| cfg!(unix) || *name != "to_file");
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn an_entry_has_the_size_and_time_of_its_file() {
         let (game, _, overlay, _clean) = trees("sizes");
         let file = game.join("System/file.u");
@@ -769,23 +794,6 @@ mod hidden_tests {
         let got = entry.metadata().unwrap();
         let want = std::fs::metadata(&file).unwrap();
         assert_eq!((got.len(), got.modified().unwrap()), (12, want.modified().unwrap()));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_listing_tells_folders_from_files_also_through_links() {
-        let (game, _, overlay, _clean) = trees("links");
-        std::fs::write(game.join("System/file.u"), b"u").unwrap();
-        std::fs::create_dir(game.join("System/folder")).unwrap();
-        for (to, link) in [("file.u", "to_file"), ("folder", "to_folder"), ("nothing", "to_nothing")] {
-            std::os::unix::fs::symlink(to, game.join("System").join(link)).unwrap();
-        }
-        let list = Vfs::new(&game, &overlay).read_dir(r"C:\RS3\System").unwrap();
-        let got: Vec<(&str, bool)> = list.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
-        assert_eq!(
-            got,
-            [("file.u", false), ("folder", true), ("to_file", false), ("to_folder", true), ("to_nothing", false)]
-        );
     }
 
     #[test]

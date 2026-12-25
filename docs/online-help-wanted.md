@@ -1,6 +1,6 @@
 # Online play: help wanted
 
-Open-R63 plays single player well, but it has no online play yet. The maintainer plays single player and has little networking experience. If you know networking, Unreal Engine 2 netcode or Raven Shield servers, this is the place where you can help most.
+Open-R63 plays single player well, but it has no online play yet. The maintainer mostly plays single player and has little networking experience. Work has started on the first step below; the rest is open. If you know networking, Unreal Engine 2 netcode or Raven Shield servers, this is the place where you can help most.
 
 Please read [CONTRIBUTING.md](../CONTRIBUTING.md) first, then say hello in the **Online play** section of GitHub Discussions.
 
@@ -19,7 +19,9 @@ Please read [CONTRIBUTING.md](../CONTRIBUTING.md) first, then say hello in the *
 
 [OpenRVS](https://github.com/OpenRVS-devs/OpenRVS) (GPL-3) keeps online play alive for the original game. Its server list and beacon are the design to follow, and its community servers are the ones we want to talk to. Reimplement its behaviour; don't copy its code. The community's server registry and guides by [willroberts](https://github.com/willroberts) (raven-shield-2020, openrvs-registry) are useful too.
 
-## A suggested path
+## The plan
+
+The original networking and OpenRVS come first, so that players can meet people on the original game. A new system of our own could come later; tell us in Discussions whether you would want one.
 
 1. **Sockets over `std::net`.** Replace the stubs with real UDP and TCP sockets, with the same Winsock behaviour the game expects (blocking modes, `select`, error codes).
 2. **Join by IP** against an original 1.60 server, for example the original game run as a server under Wine or Proton.
@@ -27,7 +29,7 @@ Please read [CONTRIBUTING.md](../CONTRIBUTING.md) first, then say hello in the *
 4. **A dedicated server** run by Open-R63.
 5. **Talking to community servers** that run the original game with OpenRVS.
 
-Each step is useful on its own, and each can be a separate pull request.
+Each step is useful on its own, and each can be a separate pull request. Say hello in Discussions before you start one, so that two people don't build the same thing.
 
 ## How to test
 

@@ -4,7 +4,7 @@
 use rs3_launch::launcher::Ended;
 use rs3_launcher::facts::{Facts, Profile, Trouble, VANILLA};
 use rs3_launcher::input::{Act, Heard, PadKind, PadNow, Pads, Polled, act_of_key};
-use rs3_launcher::osk::TextAsk;
+use rs3_launcher::mods::{Did, Job};
 use rs3_launcher::state::{Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 use rs3_pad::PadState;
@@ -14,7 +14,15 @@ use slint::{Model, SharedString};
 
 mod setup_states;
 use setup_states::setup_state;
+mod page_states;
+use page_states::page_state;
 
+/// A whole path on this system.
+const GAME: &str = if cfg!(windows) {
+    "C:/games/rs3"
+} else {
+    "/games/rs3"
+};
 const XBOX: PadNow = PadNow {
     kind: PadKind::Other,
     game_supports: false,
@@ -26,13 +34,6 @@ const STEAM: PadNow = PadNow {
 const DUALSENSE: PadNow = PadNow {
     kind: PadKind::PlayStation,
     game_supports: false,
-};
-
-/// Where the game is. On Windows only a path with a drive says that.
-const GAME: &str = if cfg!(windows) {
-    "C:/games/rs3"
-} else {
-    "/games/rs3"
 };
 
 fn facts() -> Facts {
@@ -136,6 +137,10 @@ fn seen(s: &State, effects: &[Effect]) -> String {
         let home = s.home();
         let name = home.rows.row_data(home.selected as usize).unwrap().name;
         out += &format!(" {name} {:?}{}", f.area, f.index);
+    } else if s.entry_view().open {
+        out += &format!(" [{}]", s.entry_view().title);
+    } else if [Screen::Mods, Screen::Settings, Screen::News].contains(&s.screen) {
+        out += &format!(" {:?}{}", f.area, f.index);
     }
     for e in effects {
         out += &format!(" {e:?}");
@@ -201,11 +206,17 @@ fn not_set_up() -> State {
 /// the same, and what comes of it.
 #[test]
 fn every_row_of_the_pad_and_keyboard_tables() {
+    let check = format!("Setup Setup(1, Check({GAME:?}))").leak();
     use Btn::{DDown, DLeft, DRight, DUp, East, LShoulder, North, RShoulder, South, Start, West};
     let backtab = || Keys(Key::Backtab.into(), true, true);
     let tab = || Keys(Key::Tab.into(), true, false);
     let (enter, space, esc) = (key(Key::Return), key(Key::Space), key(Key::Escape));
     type Row = (&'static str, fn() -> State, Btn, Vec<Keys>, &'static str);
+    let import: &str = format!(
+        r#"Mods Preview0 Mods(3, Import {{ pack: {:?}, answers: [("Zombies", Answer {{ newer: KeepBoth, name: Some("Zombies (pack)") }})] }})"#,
+        page_states::PACK
+    )
+    .leak();
     let rows: Vec<Row> = vec![
         // A
         (
@@ -300,7 +311,7 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             changed,
             North,
             vec![key(Key::F5)],
-            "Setup Setup(1, Check(\"/games/rs3\"))",
+            check,
         ),
         // Setup
         (
@@ -331,16 +342,85 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             vec![esc.clone()],
             "Setup [STOP COPYING?]",
         ),
+        // The pages
+        (
+            "a mod profile",
+            || at(Screen::Mods),
+            West,
+            vec![key(Key::F2)],
+            "Mods [RENAME MOD PROFILE]",
+        ),
+        (
+            "Mods, a button",
+            || page_state("mods-button", Input::Keys).state,
+            East,
+            vec![esc.clone()],
+            "Mods List1",
+        ),
+        (
+            "Mods, importing",
+            || page_state("import-copying", Input::Keys).state,
+            East,
+            vec![esc.clone()],
+            "Mods [STOP THE IMPORT?] Dialog1",
+        ),
+        (
+            "Mods, a question about a mod",
+            || page_state("import-newer", Input::Keys).state,
+            South,
+            vec![enter.clone(), space.clone()],
+            import,
+        ),
+        (
+            "Settings, a row",
+            || page_state("settings-row", Input::Keys).state,
+            East,
+            vec![esc.clone()],
+            "Settings List0",
+        ),
+        (
+            "Settings, a number",
+            || page_state("settings-row", Input::Keys).state,
+            Btn::DRight,
+            vec![key(Key::RightArrow)],
+            r#"Settings Table4 SaveSettings([("fov", Some("95"))])"#,
+        ),
+        (
+            "Settings",
+            || page_state("settings", Input::Keys).state,
+            West,
+            vec![key(Key::F2)],
+            "Settings [RESTORE DISPLAY DEFAULTS?] Dialog1",
+        ),
+        (
+            "News, offline",
+            || page_state("news-offline", Input::Keys).state,
+            North,
+            vec![key(Key::F5)],
+            "News Preview0 CheckReleases",
+        ),
         // LB and RB
-        ("Home", home, RShoulder, vec![tab(), ctrl("2")], "Mods"),
+        (
+            "Home",
+            home,
+            RShoulder,
+            vec![tab(), ctrl("2")],
+            "Mods List0",
+        ),
         (
             "Mods",
             || at(Screen::Mods),
             RShoulder,
             vec![tab(), ctrl("3")],
-            "Settings",
+            "Settings List0 ReadSettings",
         ),
-        ("Home", home, LShoulder, vec![backtab(), ctrl("4")], "News"),
+        (
+            "Home",
+            home,
+            LShoulder,
+            vec![backtab(), ctrl("4")],
+            "News Preview0",
+        ),
         (
             "Mods",
             || at(Screen::Mods),
@@ -402,7 +482,6 @@ fn every_row_of_the_pad_and_keyboard_tables() {
         ("Home", home, Start, vec![], "Home Iron Wrath List0"),
     ];
     for (place, start, button, keys, wanted) in rows {
-        let wanted = wanted.replace("/games/rs3", GAME);
         let mut d = Desk::new(start(), &[STEAM]);
         let effects = d.press(button);
         assert_eq!(seen(&d.state, &effects), wanted, "{place}: {button:?}");
@@ -645,7 +724,7 @@ fn a_pad_that_the_game_cannot_use_is_told_once() {
     assert_eq!(seen(&d.state, &[]), "Home Iron Wrath List0");
     let play = [Effect::Play("Iron Wrath".into())];
     assert_eq!(d.press(Btn::South), play, "it is known now");
-    d.state.ended("Iron Wrath", Ended::Quit, None);
+    d.state.ended("Iron Wrath", Ended::Quit);
     assert_eq!(d.press(Btn::South), play, "after a game too");
 
     // PLAY ANYWAY
@@ -690,13 +769,21 @@ fn who_is_not_told() {
 
 // ---- The on-screen keyboard
 
-fn rename() -> TextAsk {
-    TextAsk {
-        title: "RENAME MOD PROFILE".into(),
-        note: "Each profile needs its own name.".into(),
-        text: "Community Edition".into(),
-        limit: 40,
-    }
+/// The Mods page of a player with the profile Community Edition.
+fn mods(pads: &[PadNow]) -> Desk {
+    let mut f = facts();
+    f.profiles[1].name = "Community Edition".into();
+    let mut s = State::new(f);
+    s.screen = Screen::Mods;
+    Desk::new(s, pads)
+}
+
+/// Asks for another name for it, with what the player has in hand.
+fn rename(d: &mut Desk) {
+    let from = d.state.input;
+    d.state.click(Area::List, 0);
+    assert_eq!(d.state.act(Act::Secondary, from), []);
+    assert!(d.state.entry_view().open);
 }
 
 /// The number of a wide key of the on-screen keyboard.
@@ -707,15 +794,22 @@ fn wide(d: &Desk, label: &str) -> usize {
         .unwrap_or_else(|| panic!("no {label}"))
 }
 
-fn written(text: &str) -> [Effect; 1] {
-    [Effect::Written(text.into())]
+/// The new name is asked for, and the profile gets it.
+fn written(d: &mut Desk, effects: &[Effect], text: &str) {
+    let [Effect::Mods(turn, Job::Rename { from, to })] = effects else {
+        panic!("{effects:?}");
+    };
+    assert_eq!((from.as_str(), to.as_str()), ("Community Edition", text));
+    assert!(!d.state.entry_view().open);
+    d.state
+        .mods_did(*turn, Did::Renamed(Ok("Community Edition".into())));
 }
 
 #[test]
 fn the_on_screen_keyboard_with_a_pad() {
-    let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+    let mut d = mods(&[XBOX]);
     d.press(Btn::DDown);
-    d.state.ask_text(rename());
+    rename(&mut d);
     let text = |d: &Desk| d.state.entry_view().text.to_string();
     let v = d.state.entry_view();
     assert_eq!(v.keys.row_count(), 45);
@@ -742,10 +836,11 @@ fn the_on_screen_keyboard_with_a_pad() {
         d.press(b);
     }
     assert_eq!(d.state.screen, Screen::Mods);
-    assert_eq!(d.press(Btn::Start), written("Community Edition De"), "Menu");
+    let next = d.press(Btn::Start);
+    written(&mut d, &next, "Community Edition De");
     assert!(!d.state.entry_view().open);
 
-    d.state.ask_text(rename());
+    rename(&mut d);
     d.press(Btn::North);
     assert_eq!(d.press(Btn::East), [], "B");
     assert!(!d.state.entry_view().open);
@@ -754,9 +849,9 @@ fn the_on_screen_keyboard_with_a_pad() {
 
 #[test]
 fn the_on_screen_keyboard_opens_after_pad_input_only() {
-    let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+    let mut d = mods(&[XBOX]);
     d.key(key(Key::Tab));
-    d.state.ask_text(rename());
+    rename(&mut d);
     let v = d.state.entry_view();
     assert_eq!((v.keys.row_count(), v.typing), (0, true));
     assert_eq!(d.state.typed("CE 2.6"), "CE 2.6");
@@ -768,9 +863,10 @@ fn the_on_screen_keyboard_opens_after_pad_input_only() {
         (Area::Dialog, 0)
     );
     assert!(!d.state.entry_view().typing, "Enter is for the button");
-    assert_eq!(d.key(key(Key::Return)), written("CE 2.6"));
+    let next = d.key(key(Key::Return));
+    written(&mut d, &next, "CE 2.6");
 
-    d.state.ask_text(rename());
+    rename(&mut d);
     d.state.pointer();
     assert_eq!(d.state.entry_view().keys.row_count(), 0);
     d.press(Btn::South);
@@ -785,16 +881,17 @@ fn the_on_screen_keyboard_opens_after_pad_input_only() {
     let done = wide(&d, "DONE");
     assert_eq!(d.state.click(Area::Key, done), [], "no empty name");
     d.state.typed("Z");
-    assert_eq!(d.state.click(Area::Key, done), written("Z"));
+    let next = d.state.click(Area::Key, done);
+    written(&mut d, &next, "Z");
 }
 
 #[test]
 fn done_is_off_while_there_is_no_name() {
     for stacked in [false, true] {
-        let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+        let mut d = mods(&[XBOX]);
         d.state.set_stacked(stacked);
         d.press(Btn::DDown);
-        d.state.ask_text(rename());
+        rename(&mut d);
         let off = |d: &Desk| {
             let keys = d.state.entry_view().keys;
             let off = keys.iter().filter(|k| k.off);
@@ -814,10 +911,10 @@ fn done_is_off_while_there_is_no_name() {
 fn the_on_screen_keyboard_has_a_cancel_key() {
     use Btn::{DDown, DRight};
     for (stacked, way) in [(false, [DDown, DDown, DRight]), (true, [DDown; 3])] {
-        let mut d = Desk::new(at(Screen::Mods), &[XBOX]);
+        let mut d = mods(&[XBOX]);
         d.state.set_stacked(stacked);
         d.press(DDown);
-        d.state.ask_text(rename());
+        rename(&mut d);
         let cancel = wide(&d, "CANCEL");
         let shown = |d: &Desk| {
             let key = d.state.entry_view().keys.row_data(cancel).unwrap();
@@ -831,7 +928,7 @@ fn the_on_screen_keyboard_has_a_cancel_key() {
         assert_eq!(d.press(Btn::South), []);
         assert!(!d.state.entry_view().open, "stacked: {stacked}");
 
-        d.state.ask_text(rename());
+        rename(&mut d);
         d.state.typed("Z");
         assert_eq!(shown(&d), if stacked { "Esc" } else { "" });
         let hints = d.state.hints();
@@ -843,7 +940,7 @@ fn the_on_screen_keyboard_has_a_cancel_key() {
         assert!(!d.state.entry_view().open);
 
         d.state.input = Input::Pad;
-        d.state.ask_text(rename());
+        rename(&mut d);
         assert_eq!(d.key(key(Key::Escape)), []);
         assert!(!d.state.entry_view().open);
     }

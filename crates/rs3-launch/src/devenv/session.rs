@@ -51,6 +51,13 @@ pub fn local_date(t: SystemTime) -> String {
     format!("{d} {} {y}", MONTHS[m as usize - 1])
 }
 
+/// `21:40`: the time of the day, on the computer's own clock.
+pub fn local_time(t: SystemTime) -> String {
+    let secs = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let of_day = (secs + utc_offset(secs)).rem_euclid(86_400);
+    format!("{:02}:{:02}", of_day / 3600, of_day / 60 % 60)
+}
+
 /// How far the computer's clock was ahead of UTC at a time, in seconds; 0 when it cannot be told.
 fn utc_offset(secs: i64) -> i64 {
     let at = secs as libc::time_t;

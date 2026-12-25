@@ -58,6 +58,9 @@ const CAPS: &[&str] = &[
     "SAVED",
     // Buttons
     "PLAY",
+    "PLAY ANYWAY",
+    "PLAY AGAIN",
+    "SHOW THE REPORT",
     "QUIT",
     "RETURN",
     "BACK",

@@ -5,10 +5,12 @@ says where the record goes and how to use it.
 
 ## Folders
 
-The player folder is `$RS3_DATA_DIR`, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3`. The launcher's Setup can
+The player folder is `$RS3_DATA_DIR`, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3` (on Windows
+`%APPDATA%\rs3`). One inside a game folder is refused before anything is written. The launcher's Setup can
 choose another folder: `data-folder.txt` in the settings
 folder (`$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`, on Windows `%LOCALAPPDATA%\rs3`) names it
-(`$RS3_DATA_DIR` still wins).
+(`$RS3_DATA_DIR` still wins). When that folder is missing or empty (its drive is not connected),
+the launcher and `rs3` say so and end: neither makes a new one in its place.
 
 | Path | What |
 |---|---|
@@ -19,7 +21,8 @@ folder (`$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`, on Windows `%LOCALAPPD
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
 | `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`), but never our own two script mods, which every mod profile plays with. Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
 | `kept/<layer>/` | Mod files that a repair or a setup refresh replaced. Nothing deletes them. |
-| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, so a killed game leaves the file of the run before it: compare `run`. |
+| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, and the one before is taken away at the start: a killed game leaves none. |
+| `launcher.log` | The launcher's messages and panics, with UTC times. At 256 KiB it becomes `launcher.log.old`. The home folder and the user's name in a path are replaced (`<home>`, `<user>`). |
 | `settings.toml` | The client settings (see Client settings). Optional. |
 | `cache/jit-<hash>.txt` | The translation list of the last run of a mod set (see Hitches). |
 | `profiles/` | `rs3 play --cpu-profile` output. |
@@ -71,6 +74,7 @@ the session's `start` event.
 | `anisotropy` | `16` | Forced anisotropic filtering, 0 to 16 (0 or 1 leaves the game's own request alone). It applies where min, mag and mip filters are all linear. `live.json` `gpu.anisotropic_samplers` shows it reached the GPU. |
 | `fps_limit` | `0` | Frame-rate cap (0 is off; at least 10 otherwise; `auto` or `-1`: the monitor's refresh rate, rounded to whole hertz, less 3, as EnhancedRS3's -1; no rate known: off with a warning). Sleeps, then spins the last 1.5 ms, whatever vsync does. |
 | `menu_fps_limit` | `60` | Frame-rate cap while a menu is up (`menu_mode` on); the lower of it and `fps_limit` applies there. 0 is off; at least 10 otherwise. Off for scripted-pad runs. Uncapped menus ran at hundreds of fps and only heated the machine. |
+| `vsync` | `true` | Each frame waits for the screen's refresh (Fifo), so the picture does not tear. `false`: the first of Immediate and Mailbox that the system offers, else Fifo; with no `fps_limit` a mission then runs as fast as it can (menus keep `menu_fps_limit`). Read at the start. `RS3_VSYNC` wins over `rs3 play --vsync on|off`, which wins over the file. The log has the modes offered, `live.json` `display` has `vsync` and `present_mode`. |
 | `skip_intros` | `false` | Skip the startup logos and intro movie (the same as `RS3_SKIP_MOVIES=startup`, which wins when set). |
 | `brightness` | `100` | Image brightness as a percentage, 0 to 300 (100 is neutral). |
 | `contrast` | `100` | Contrast around mid grey, 0 to 300. |
@@ -85,18 +89,20 @@ the session's `start` event.
 | `hud_scale` | `1.0` | The widescreen HUD's size against its 640x480 proportion, 0.5 to 1.5 (a value outside is clamped, with a warning). The stock rose is not part of the HUD and keeps its own size. |
 | `hud_max_aspect` | `1.778` | The widest aspect the HUD's left and right blocks spread to (16:9 by default, so on an ultrawide screen the HUD stays in the 16:9 middle), 1.333 to 4.0; `0` is the whole screen. |
 | `tango_suicide_recruit`, `tango_suicide_veteran`, `tango_suicide_elite` | `3`, `5`, `10` | Twi's Tango AI (Community Edition pack, `system/TangoAI.ini` in the `ce-base` layer) lets a terrorist run at the team and blow a grenade within 3 m. The pack ships the chance per engagement at 8 / 26 / 44 percent (recruit / veteran / elite); we chose 3 / 5 / 10. Each key is 0 to 100, or `shipped` for the pack's own value. At launch the values are written into the **overlay's** `system/TangoAI.ini` (`SUICIDE_recruit`, `SUICIDE_veteran`, `SUICIDE_elite` in `[TangoAI.UpgradeTangoAI]`; every other key stays as shipped); the pack's file under `mods/` is never touched. A profile with no `TangoAI.ini` in its layers ignores them. To raise them, edit `settings.toml` (for example `tango_suicide_elite = 25`) or set `RS3_TANGO_SUICIDE_ELITE=25`; the launch log says `Tango AI suicide chances ... written`. Does nothing unless Tango's controller is in use (see `docs/re/tango-load.md`). |
-| `look_sensitivity`, `cursor_sensitivity` | `1.0`, `1.0` | Multipliers on physical mouse motion (0.1 to 10), on top of the game's own slider: `look_sensitivity` while playing, `cursor_sensitivity` while a menu is up (the debounced `bShowWindowsMouse`; unknown counts as a menu). EnhancedRS3's `[Input] LookSensitivity`/`CursorSensitivity`, which a pack's ini gives as defaults. Applied to raw motion before its sub-pixel accumulation in the window backend, so the pad and scripted input are never scaled and recordings hold the scaled motion. `live.json` `input`: `look_sensitivity`, `cursor_sensitivity`, `gain_now`, `menu_up`. |
+| `look_sensitivity`, `cursor_sensitivity` | `1.0`, `1.0` | Multipliers on physical mouse motion (0.1 to 10), on top of the game's own slider: `look_sensitivity` while playing, `cursor_sensitivity` while a menu is up (the debounced `bShowWindowsMouse`; unknown counts as a menu). EnhancedRS3's `[Input] LookSensitivity`/`CursorSensitivity`, which a pack's ini gives as defaults. Applied to raw motion before its sub-pixel accumulation in the window backend, so the pad (see `pad_look_sensitivity`) and scripted input are never scaled and recordings hold the scaled motion. `live.json` `input`: `look_sensitivity`, `cursor_sensitivity`, `gain_now`, `menu_up`. |
+| `pad_look_sensitivity` | `1.0` | Multiplier on the look of the pad's right stick and right trackpad (0.1 to 10). Not on the gyro, the roses, the wheels or the menu cursor. The game's own mouse slider has no part in how fast the pad looks: its speed (1 to 15) is read from the player's input object and divided out, for the gyro too; 1.0 is what speed 2 gave before (the game starts with speed 3, the 2.6 mod pack with 1). `live.json` `input`: `game_mouse_speed` (null: not known, and the slider then still counts), `pad_factor`. |
 | `zoom_ramp`, `zoom_rate` | `true`, `210` | The weapon zoom ramps at `zoom_rate` degrees a second (60 to 2000) at any frame rate above 30 fps, as EnhancedRS3's ZoomRamp: `PlayerController.AdjustView`'s two ramp expressions are rewritten in memory (same length) once a player controller exists. Off is the stock ramp (7 degrees a frame at least: it snaps at high frame rates). `live.json` `zoom`: `ramp` (`patched`, `skipped`: not 1.60's script, `off`, `pending`), `rate`, `fov_angle`, `desired_fov`. Mods that animate the FOV themselves (CE `R6ModernHandling`, `R6UniformADS`, `R6OTS`) keep their own. |
 | `hide_crosshair_zoomed` | `0` | The hip crosshair while zoomed (`m_bHelmetCameraOn`): 0 stock (drawn over the optic), 1 without the weapon reticle's square centre dot, 2 hidden. EnhancedRS3's `[HUD] HideCrosshairWhenZoomed` (a pack's ini gives the default). `live.json` `hud.widescreen_reticle` `zoomed_tiles` and `collapsed`. |
 | `own_shadow` | `false` | The player's own shadow is queued in the level's shadow list every frame (EnhancedRS3's OwnShadow). Off by default for now: the reproduce step found that the renderer never queues the own pawn, before or after a pause (`game_own_shadow`), so it stays off until it is checked. Off still watches: `live.json` `shadow.own` (`frames`, `own_frames`, `own_queued_frames`, `own_added`, `light_updates`). |
 | `msaa` | `0` | Multisample antialiasing of the back buffer: 0 (off), 2, 4 or 8 samples; the most the GPU has for both target formats up to that (EnhancedRS3's `[Graphics] MSAA`, which a pack's ini gives as the default). Render-target textures (night vision, scopes) stay single-sample with their own depth; every back-buffer pass resolves, so hit tests, shots and SMAA see resolved pixels. Read at start. `live.json` `gpu.msaa`: `asked`, `taken`. Alpha-tested edges are SMAA's job. |
 | `shadow_resolution`, `shadow_detail` | `128`, `true` | Pawn shadow texture size (128 stock, 256, 512, 1024; 2048 waits until memory with many pawns is measured) and whether a larger one is also sharper (`true`) or keeps the stock softness. Only the game's own shadow level High makes shadow textures (stock: Rainbows Low, the rest None). Above 128 the six size fields are set after `UShadowBitmapMaterial`'s constructor and, after the stock blur, EnhancedRS3's extra Gaussian runs and the texture's border is filled white. `live.json` `shadow.resolution`: `size`, `pairs`, `materials`, `blurs`. |
 | `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending`, `listener_sets`, `reverb_us`. |
-| `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window at the game's own size. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
-| `render_size` | `game` | `game`: the game renders at its own resolution. `native`: D3DDrv's `SetRes` always gets the host window's size (at least 640x480), windowed, as EnhancedRS3's borderless mode does. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`. |
+| `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window as large as `render_size` (`native`: as the screen), or smaller in the same shape when that does not fit with the title bar; with `game`, 4:3 at 85% of the screen's height. F11 out of fullscreen gives the same window. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
+| `render_size` | `game` | `game`: the game renders at its own resolution. `native`: for a mission, D3DDrv's `SetRes` gets the host window's size (at least 640x480), windowed; when the window changes while a mission runs (F11), the mission follows after 15 frames. A size such as `1280x720` (640x480 to 8192x8192): it gets that one. The menus and the debriefing keep their own 640x480 with both (`docs/re/menu-and-mission-size.md`). The picture is scaled into the window with its shape kept (black bars where the shapes differ). A bad value is named in the log and counts as `game`. Setup writes `native` for a new player. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`, `mission`, `followed` (how often a running mission got the window's new size). |
 | `pad` | `auto` | Game pad: `auto` (use one if found), `on` (also say when none is) or `off`. `rs3 play --pad` wins over the file and `RS3_PAD`. Headless runs take no pad. |
 | `gyro` | `off` | Aim with the pad's gyro: `off`, `zoomed` (only while aiming down sights) or `always`. `rs3 play --gyro` wins. |
-| `aim_assist` | `1` | The game's own auto-aim level with a pad in use, 0 to 3: the profile's level is raised to it, never lowered; 0 leaves the profile alone and turns the pad's aim friction off. `rs3 play --aim-assist` wins. |
+| `aim_assist` | `1` | The game's own auto-aim level while the player looks around with the pad, 0 to 3 (0 also turns the pad's aim friction off). Single player only. The player's own level in the game's Options and the profile are not touched. `rs3 play --aim-assist` wins. `live.json` `aim`: `device`, `level`, `own_level`. |
+| `mouse_aim_snap` | `game` | The same while it is the mouse: `game` (the player's own level, which the game's Options and F2 change) or 0 to 3, which then counts instead. |
 | `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. `off` wins over a profile that lists the layers, and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
 | `exec` | `auto` | How the game's code runs: `auto` (directly on the processor where that is the system's default and the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
 
@@ -465,8 +471,8 @@ found`).
 draft pre-release; a manual run only keeps the files as artifacts. The tag must be `v` + the version
 of `crates/rs3-tools`. The same steps by hand:
 
-    cargo build --release --locked -p rs3-tools --features steam-controller-bundled
-    tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release/rs3 dist
+    cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled
+    tools/release/package.sh linux-x64 v0.1.0-pre.1 target/release dist
 
 `package.sh` allows glibc 2.35 at most, so a build from a newer system is refused; the workflow
 builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive through.
@@ -474,9 +480,12 @@ builds in an `ubuntu:22.04` container. `RS3_MAX_GLIBC=2.39` lets a trial archive
 For Windows (needs the mingw-w64 C and C++ compilers):
 
     export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-    cargo build --release --locked -p rs3-tools --features steam-controller-bundled \
+    cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled \
       --target x86_64-pc-windows-gnu
-    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release/rs3.exe dist
+    tools/release/package.sh windows-x64 v0.1.0-pre.1 target/x86_64-pc-windows-gnu/release dist
+
+Both programs go into the archive: the engine (`rs3`) and the launcher (`open-r63`), which starts the
+`rs3` beside it. `package.sh` checks that `open-r63.exe` is a window program and `rs3.exe` a terminal one.
 
 The compilers link parts of their runtime libraries into the program, so `package.sh` adds the notices
 of those libraries. It reads them where Debian and Ubuntu keep them and fails when one is missing. On
@@ -494,8 +503,8 @@ Before the first tag is pushed, add a tag ruleset for `v*` in the repository set
 updates and deletions. The workflow compares the tag with the built commit only when it makes the
 draft, so without the ruleset the tag could still move before the draft is published.
 
-`package.sh` checks the tag against the source's version, but it does not run the binary, so it cannot
-tell whether the binary has that version. The workflow's start checks do that. Do not publish an
+`package.sh` checks the tag against the source's version, but it does not run the programs, so it cannot
+tell whether they have that version. The workflow's start checks do that. Do not publish an
 archive built by hand: the program holds the folder paths of the machine that built it. Publish the
 workflow's files.
 

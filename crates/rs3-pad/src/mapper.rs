@@ -42,6 +42,10 @@ pub struct PadState {
     /// the other side (the launcher reads it in the controller tick, `aim::lock_now`). The
     /// aim-assist friction acts only while this is set.
     pub target_locked: bool,
+    /// How fast the game turns a mouse count, by its own mouse slider (1 to 15), when the
+    /// launcher can read it. The look is divided by it ([`REFERENCE_SPEED`]), so the slider is
+    /// the mouse's alone.
+    pub game_speed: Option<f32>,
     /// The pawn's posture as the game itself has it, when the launcher can read it (see
     /// [`PostureSnap`]). `None`: unknown (menus, no hook), and the mapper counts B presses.
     pub posture: Option<PostureSnap>,
@@ -125,6 +129,15 @@ impl Default for AssistCfg {
     fn default() -> Self {
         Self { friction: 0.0 }
     }
+}
+
+/// The speed of the game's mouse slider that the pad's look is made for (`PadState::game_speed`).
+pub const REFERENCE_SPEED: f32 = 2.0;
+
+/// What the pad's look is multiplied by so that it turns the same at every speed of the game's
+/// mouse slider. 1 when that is not known.
+pub fn slider_factor(game_speed: Option<f32>) -> f32 {
+    game_speed.filter(|v| v.is_finite() && *v > 0.0).map_or(1.0, |v| REFERENCE_SPEED / v)
 }
 
 /// How long A must be held before the game opens its command wheel (the game's own 0.4 s,
@@ -442,6 +455,9 @@ pub struct MapperCfg {
     pub look_counts_per_sec: f32,
     /// Look-stick speed multiplier while zoomed.
     pub zoom_look_scale: f32,
+    /// The player's look speed, on the look stick and the right trackpad. Not on the gyro, which
+    /// has a scale of its own (counts for an angle), and not on roses, wheels and menus.
+    pub look_scale: f32,
     /// A swipe on the left touchpad is previous / next member (a pad with one touchpad and no
     /// grips: the DualSense). Off by default: the Steam Controller's pad is the go-code rose.
     pub touch_swipe: bool,
@@ -502,6 +518,7 @@ impl Default for MapperCfg {
             // 1100 felt slightly slow in play: about 15% more.
             look_counts_per_sec: 1250.0,
             zoom_look_scale: 0.5,
+            look_scale: 1.0,
             touch_swipe: false,
             trigger_on: 0.50,
             trigger_off: 0.35,
@@ -685,6 +702,8 @@ pub struct Mapper {
     /// The aim-assist lock the last frame acted on: a hostile under the crosshair, in the game
     /// proper with no rose open ([`Mapper::aim_lock`]).
     aim_lock: bool,
+    /// What the last snapshot looked around with ([`Mapper::looked`]).
+    looked: (bool, f32),
     flash: Option<(Sel, f64)>,
     /// Door slide on the right pad: the pad's y at the last step, travel not yet a notch.
     door_y: Option<f32>,
@@ -864,6 +883,7 @@ impl Mapper {
             lb: TapHold::new(cfg.lb_hold_secs),
             haptic: None,
             aim_lock: false,
+            looked: (false, 0.0),
             flash: None,
             door_y: None,
             door_acc: 0.0,
@@ -1091,6 +1111,13 @@ impl Mapper {
     /// open. Friction itself is [`AssistCfg::friction`]; this is the signal, for telemetry.
     pub fn aim_lock(&self) -> bool {
         self.aim_lock
+    }
+
+    /// How the player looked around in the last snapshot: the look stick was past its dead zone,
+    /// and the counts from the right trackpad. Not the gyro, which is never quite still, and not
+    /// what moves the pointer of a rose or a menu.
+    pub fn looked(&self) -> (bool, f32) {
+        self.looked
     }
 
     pub fn take_haptic(&mut self) -> Option<Haptic> {
@@ -2582,13 +2609,15 @@ impl Mapper {
             self.door_acc = 0.0;
             self.aim_pad.update(&s.right_pad, dt)
         };
+        self.looked = (lx != 0.0 || ly != 0.0, px.abs() + py.abs());
         let (gx, gy) = s
             .gyro
             .map_or((0.0, 0.0), |g| gyro_counts(&c.gyro, g, dt, zoomed));
         let (gx, gy) = if rose_on { (0.0, 0.0) } else { (gx, gy) };
+        let to_game = friction * slider_factor(s.game_speed);
         let (dx, dy) = self.accum.add(
-            (lx * scale + px + gx) * friction,
-            (ly * scale + py + gy) * friction,
+            ((lx * scale + px) * c.look_scale + gx) * to_game,
+            ((ly * scale + py) * c.look_scale + gy) * to_game,
         );
         if dx != 0 || dy != 0 {
             out.push(Out::MouseDelta { dx, dy });
@@ -4068,6 +4097,83 @@ mod tests {
             lock = m.aim_lock();
         }
         (t, lock)
+    }
+
+    /// What a second of the state adds up to, across.
+    fn look_for_a_second(cfg: MapperCfg, state: &PadState) -> i32 {
+        let mut m = Mapper::new(cfg);
+        let across = |e: Out| if let Out::MouseDelta { dx, .. } = e { dx } else { 0 };
+        (0..60).flat_map(|_| m.update(state, DT)).map(across).sum()
+    }
+
+    #[test]
+    fn the_look_speed_is_the_sticks_and_not_the_gyros() {
+        let at = |look_scale: f32, s: &PadState| {
+            let mut cfg = MapperCfg { look_scale, ..Default::default() };
+            cfg.gyro.mode = crate::gyro::GyroMode::Always;
+            look_for_a_second(cfg, s)
+        };
+        let stick = PadState { rx: 1.0, ..Default::default() };
+        assert!((at(2.0, &stick) - 2 * at(1.0, &stick)).abs() <= 2);
+        assert!((at(0.5, &stick) * 2 - at(1.0, &stick)).abs() <= 2);
+        let gyro = PadState { gyro: Some([0.5, 0.5, 0.5]), ..Default::default() };
+        assert_ne!(at(1.0, &gyro), 0);
+        assert_eq!(at(2.0, &gyro), at(1.0, &gyro));
+    }
+
+    #[test]
+    fn the_right_trackpad_has_the_look_speed_too() {
+        let swipe = |look_scale: f32| {
+            let mut m = Mapper::new(MapperCfg { look_scale, ..Default::default() });
+            let mut sum = 0;
+            for i in 0..20 {
+                let right_pad = Touch { down: true, x: 0.2 + 0.03 * i as f32, y: 0.5 };
+                for e in m.update(&PadState { right_pad, ..Default::default() }, DT) {
+                    if let Out::MouseDelta { dx, .. } = e {
+                        sum += dx;
+                    }
+                }
+            }
+            sum
+        };
+        assert!(swipe(1.0) > 0);
+        assert!((swipe(2.0) - 2 * swipe(1.0)).abs() <= 2);
+    }
+
+    #[test]
+    fn the_games_mouse_slider_is_taken_out_of_the_look() {
+        // What the game makes of it: the counts times its speed.
+        let turned = |speed: f32| {
+            let s = PadState { rx: 1.0, game_speed: Some(speed), ..Default::default() };
+            look_for_a_second(MapperCfg::default(), &s) as f32 * speed
+        };
+        let wanted = turned(REFERENCE_SPEED);
+        for speed in [1.0, 3.0, 15.0] {
+            let got = turned(speed);
+            assert!((got - wanted).abs() <= wanted * 0.02, "{speed}: {got} for {wanted}");
+        }
+        assert_eq!(slider_factor(None), 1.0, "not known: as it is");
+        assert_eq!(slider_factor(Some(0.0)), 1.0);
+        assert_eq!(slider_factor(Some(f32::NAN)), 1.0);
+    }
+
+    #[test]
+    fn the_pointer_of_a_menu_has_neither() {
+        let s = |game_speed| PadState { rx: 1.0, lx: 1.0, menu_up: Some(true), game_speed, ..Default::default() };
+        let plain = look_for_a_second(MapperCfg::default(), &s(None));
+        let fast = MapperCfg { look_scale: 4.0, ..Default::default() };
+        assert_eq!(look_for_a_second(fast, &s(Some(15.0))), plain);
+    }
+
+    #[test]
+    fn the_mapper_tells_what_it_looked_with() {
+        let mut m = mapper();
+        run(&mut m, &PadState { rx: 1.0, ..Default::default() });
+        assert_eq!(m.looked(), (true, 0.0));
+        run(&mut m, &PadState { gyro: Some([1.0; 3]), lx: 1.0, ..Default::default() });
+        assert_eq!(m.looked(), (false, 0.0), "the gyro and the move stick are no look");
+        run(&mut m, &PadState { rx: 1.0, menu_up: Some(true), ..Default::default() });
+        assert_eq!(m.looked(), (false, 0.0), "a menu");
     }
 
     #[test]

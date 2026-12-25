@@ -12,10 +12,11 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
+use winit::monitor::MonitorHandle;
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use super::{HostEvent, WindowBackend};
+use super::{Covers, HostEvent, Picture, WindowBackend};
 
 mod keys;
 
@@ -39,13 +40,17 @@ struct App {
     motion: (f64, f64),
     /// The multiplier on raw motion (`set_mouse_gain`).
     gain: f64,
+    /// Raw motion since the last `take_raw_motion`, both ways added up, before the gain.
+    raw: f64,
     /// The pointer is over the client area (always, in fullscreen).
     inside: bool,
-    /// `display_mode = windowed`: a decorated window at the game's own size.
-    windowed: bool,
+    /// The size of a mission's picture (`render_size`): a window has it, as far as it fits.
+    picture: Picture,
     /// Borderless fullscreen (the default unless a window size was asked for); F11 or
     /// Alt+Enter toggles it.
     fullscreen: bool,
+    /// `host` was told by the window system since the window covers the screen.
+    covered: bool,
     modifiers: ModifiersState,
     /// Keys with no Win32 mapping, each reported once on stderr (the session log).
     dropped_keys: std::collections::HashSet<String>,
@@ -58,20 +63,39 @@ struct App {
     refresh: Option<u32>,
 }
 
+/// The size of the first of these screens that has one.
+fn first_screen(screens: impl Iterator<Item = MonitorHandle>) -> Option<(u32, u32)> {
+    super::screen_size(screens.map(|m| (m.size().width, m.size().height)))
+}
+
 impl App {
-    /// Borderless fullscreen on or off (back to the default window size).
+    /// The size of a window that was asked for: on the command line, or as the picture's.
+    fn window_size(&self, monitor: Option<(u32, u32)>) -> (u32, u32) {
+        self.host_wanted.unwrap_or_else(|| self.picture.window(monitor))
+    }
+
+    /// Borderless fullscreen on or off (then the size that the window opens at).
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
+        self.covered = false;
         let Some(win) = &self.window else { return };
         if self.fullscreen {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
         } else {
             win.set_fullscreen(None);
-            let monitor = win.current_monitor().map(|m| (m.size().width, m.size().height));
-            let (w, h) = self
-                .host_wanted
-                .unwrap_or_else(|| super::default_host_size(monitor));
-            let _ = win.request_inner_size(PhysicalSize::new(w, h));
+            let monitor = first_screen(
+                win.current_monitor()
+                    .into_iter()
+                    .chain(win.primary_monitor())
+                    .chain(win.available_monitors()),
+            );
+            let (w, h) = self.window_size(monitor);
+            // A size that comes back is in force at once, and no event says so. One without
+            // an area is a window that is not shown, as in `Resized`.
+            let now = win.request_inner_size(PhysicalSize::new(w, h));
+            if let Some(host) = super::screen_size(now.map(|s| (s.width, s.height))) {
+                self.host = host;
+            }
         }
     }
 
@@ -121,7 +145,8 @@ impl App {
             .collect();
         if self.window.is_some() {
             self.screen_reads += 1;
-            self.screens_settled = (here.is_some() && !screens.is_empty()) || self.screen_reads >= 50;
+            let known = screens.iter().any(|s| s.holds_window && super::screen_size([s.size]).is_some());
+            self.screens_settled = known || self.screen_reads >= 50;
         }
         if !screens.is_empty() {
             self.screens = screens;
@@ -141,13 +166,12 @@ impl App {
         let Some((title, w, h, borderless)) = self.request.clone() else {
             return;
         };
-        let monitor = el
-            .primary_monitor()
-            .or_else(|| el.available_monitors().next())
-            .map(|m| (m.size().width, m.size().height));
-        let host = self.host_wanted.unwrap_or_else(|| {
-            if self.windowed { (w, h) } else { super::default_host_size(monitor) }
-        });
+        let monitor = first_screen(
+            el.primary_monitor()
+                .into_iter()
+                .chain(el.available_monitors()),
+        );
+        let host = self.window_size(monitor);
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(host.0, host.1))
@@ -176,6 +200,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let (true, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (self.grabbed, event) {
+            self.raw += dx.abs() + dy.abs();
             // Sub-pixel motion accumulates until it makes a whole pixel, after the gain.
             if let Some((dx, dy)) = super::scale_motion(&mut self.motion, (dx, dy), self.gain) {
                 self.events.push(HostEvent::MouseDelta { dx, dy });
@@ -192,6 +217,7 @@ impl ApplicationHandler for App {
                 } else {
                     // The host window's size changed; the game's client size did not.
                     self.host = (s.width, s.height);
+                    self.covered = self.fullscreen;
                     HostEvent::Resize {
                         w: self.size.0,
                         h: self.size.1,
@@ -275,16 +301,20 @@ impl WinitBackend {
         Self::with_host_size(None)
     }
 
-    /// As [`Self::new`], with the host window's size (else fitted to the monitor).
-    /// [`WinitBackend::with_host_size`], windowed at the game's size when `windowed` and no
-    /// host size is asked for (`display_mode = windowed`).
-    pub fn with_options(host: Option<(u32, u32)>, windowed: bool) -> Result<Self, String> {
+    /// [`WinitBackend::with_host_size`], in a window when `windowed` (`display_mode = windowed`).
+    /// Without a host size, a window has the size of `picture`, as far as it fits on the screen.
+    pub fn with_options(
+        host: Option<(u32, u32)>,
+        windowed: bool,
+        picture: Picture,
+    ) -> Result<Self, String> {
         let mut b = Self::with_host_size(host)?;
-        b.app.windowed = windowed;
+        b.app.picture = picture;
         b.app.fullscreen = host.is_none() && !windowed;
         Ok(b)
     }
 
+    /// As [`Self::new`], with the host window's size (else fitted to the monitor).
     pub fn with_host_size(host: Option<(u32, u32)>) -> Result<Self, String> {
         let event_loop = EventLoop::new().map_err(|e| format!("no display: {e}"))?;
         Ok(Self {
@@ -302,9 +332,11 @@ impl WinitBackend {
                 focused: true,
                 motion: (0.0, 0.0),
                 gain: 1.0,
+                raw: 0.0,
                 inside: true,
-                windowed: false,
+                picture: Picture::Game,
                 fullscreen: host.is_none(),
+                covered: false,
                 modifiers: ModifiersState::empty(),
                 dropped_keys: std::collections::HashSet::new(),
                 screens: Vec::new(),
@@ -325,6 +357,10 @@ impl WinitBackend {
 impl WindowBackend for WinitBackend {
     fn set_mouse_gain(&mut self, gain: f64) {
         self.app.gain = gain;
+    }
+
+    fn take_raw_motion(&mut self) -> f64 {
+        std::mem::take(&mut self.app.raw)
     }
 
     fn refresh_millihz(&mut self) -> Option<u32> {
@@ -387,6 +423,15 @@ impl WindowBackend for WinitBackend {
 
     fn host_size(&self) -> (u32, u32) {
         self.app.host
+    }
+
+    fn covers(&self) -> Option<Covers> {
+        self.app.window.as_ref()?;
+        Some(if self.app.fullscreen {
+            Covers::Screen(self.app.covered.then_some(self.app.host))
+        } else {
+            Covers::Part
+        })
     }
 
     fn set_title(&mut self, title: &str) {

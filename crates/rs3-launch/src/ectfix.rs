@@ -156,10 +156,17 @@ pub fn install(
     }
     let _lock = crate::launcher::profiles::begin(data)?;
     let mut profile = ModProfile::load(data, base)?;
+    if !ModProfile::list(data).iter().any(|n| n == name) {
+        crate::launcher::profiles::check_new_name(data, name)
+            .map_err(|e| format!("{name:?}: {e}"))?;
+    }
     let layer = data.join("mods").join(LAYER);
     let io = |e: std::io::Error| format!("installing {}: {e}", layer.display());
     write_layer(data, &std::fs::read(package).map_err(io)?).map_err(io)?;
     crate::builtin_layers::stamp_installed(data, LAYER).map_err(io)?;
+    if name != base {
+        profile.title = Some(name.into());
+    }
     profile.name = name.to_string();
     if !profile.layers.iter().any(|l| l == LAYER) {
         profile.layers.push(LAYER.to_string());
@@ -171,6 +178,38 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rules of the launcher's RENAME: the file and the folder must work on every system.
+    #[test]
+    fn a_new_profile_has_a_name_that_no_other_has() {
+        let d = tempfile::tempdir().unwrap();
+        let package = d.path().join("ECTFix.u");
+        std::fs::write(&package, "x").unwrap();
+        let data = d.path().join("data");
+        for name in ["Campaign", "old."] {
+            let p = ModProfile {
+                name: name.into(),
+                ..ModProfile::vanilla()
+            };
+            p.save(&data).unwrap();
+        }
+        for bad in ["Campaign.", "new ", "con", "a:b", "CAMPAIGN", "old"] {
+            let e = install(&data, &package, "vanilla", Some(bad));
+            assert!(e.is_err(), "{bad}: {e:?}");
+        }
+        assert_eq!(ModProfile::list(&data), ["vanilla", "Campaign", "old."]);
+        assert!(!data.join("mods").exists(), "nothing is installed");
+        // Its own name is no new one.
+        assert_eq!(install(&data, &package, "old.", None).unwrap(), "old.");
+        assert_eq!(
+            install(&data, &package, "vanilla", Some("Campaign")).unwrap(),
+            "Campaign"
+        );
+        assert_eq!(
+            install(&data, &package, "vanilla", Some("new")).unwrap(),
+            "new"
+        );
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rs3-ectfix-{tag}-{}", std::process::id()));
@@ -215,7 +254,17 @@ mod tests {
         let d = tmp("install");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }.save(&d).unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec![],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(&d)
+        .unwrap();
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(install(&d, &pkg, "sd", None).unwrap(), "sd");
         assert_eq!(ModProfile::load(&d, "sd").unwrap().layers, [LAYER]);
@@ -229,7 +278,17 @@ mod tests {
         let d = tmp("ini");
         let pkg = d.join("ECTFix.u");
         std::fs::write(&pkg, b"pkg").unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec![], hidden_gadgets: Vec::new(), features: None, made_by_setup: false }.save(&d).unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec![],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(&d)
+        .unwrap();
         install(&d, &pkg, "sd", None).unwrap();
         let ini = d.join("mods/ect-fix/system/ECTFix.ini");
         let text = std::fs::read_to_string(&ini).unwrap();

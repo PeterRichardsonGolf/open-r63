@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::launcher::staging::{self, Staging};
+
 /// The player's data folder: `RS3_DATA_DIR`, else the one the player chose in the launcher (see
 /// [`choose_data_dir`]), else the usual one: `XDG_DATA_HOME/rs3`, else `APPDATA/rs3` (Windows),
 /// else `HOME/.local/share/rs3` (else `.rs3` here, with no home at all).
@@ -29,7 +31,61 @@ pub fn chosen_data_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
         return usual;
     }
     let chosen = choice_file(&env).and_then(|f| std::fs::read_to_string(f).ok());
-    chosen.map(|t| PathBuf::from(t.trim())).filter(|p| p.is_absolute()).unwrap_or(usual)
+    // Only the end of the line, which an editor adds: a folder's name can end in a space.
+    let line = |t: String| {
+        PathBuf::from(
+            t.strip_suffix('\n')
+                .map_or(&*t, |t| t.strip_suffix('\r').unwrap_or(t)),
+        )
+    };
+    chosen
+        .map(line)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(usual)
+}
+
+/// The player's chosen data folder is not there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Absent {
+    pub folder: PathBuf,
+    /// The file that names it.
+    pub choice: PathBuf,
+}
+
+/// The message for the player.
+impl std::fmt::Display for Absent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Your Open-R63 folder is not there, or it is empty:\n{}\n\nIts drive may not be connected. \
+             Nothing was made or changed. Connect the drive and start again. To begin anew with the usual \
+             folder, delete this file:\n{}",
+            self.folder.display(),
+            self.choice.display()
+        )
+    }
+}
+
+/// The data folder that the player chose, when it is not there or has nothing in it (an empty folder
+/// can be the place of a drive). A new one in its place would look as if all saves were gone, so
+/// ask this before anything is written.
+pub fn absent_data_dir() -> Option<Absent> {
+    absent_data_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`absent_data_dir`] of an environment.
+pub fn absent_data_dir_from(env: impl Fn(&str) -> Option<OsString>) -> Option<Absent> {
+    let folder = chosen_data_dir(&env);
+    if is_set_by_hand(&env) || folder == data_dir_from(&env) {
+        return None;
+    }
+    let there = match std::fs::read_dir(&folder) {
+        Ok(mut files) => files.next().is_some(),
+        // Another message is for that.
+        Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+    };
+    let choice = choice_file(&env)?;
+    (!there).then_some(Absent { folder, choice })
 }
 
 fn is_set_by_hand(env: impl Fn(&str) -> Option<OsString>) -> bool {
@@ -54,6 +110,24 @@ pub struct NotChosen {
 pub fn can_choose_data_dir() -> bool {
     let env = |k: &str| std::env::var_os(k);
     !is_set_by_hand(env) && choice_file(env).is_some()
+}
+
+/// How the player goes on with a copy of the data folder in another place, when no launcher can be
+/// opened to choose it: what to change, as the end of a sentence.
+pub fn how_to_use_a_copy() -> String {
+    how_to_use_a_copy_from(|k| std::env::var_os(k))
+}
+
+/// [`how_to_use_a_copy`] of an environment.
+fn how_to_use_a_copy_from(env: impl Fn(&str) -> Option<OsString>) -> String {
+    match choice_file(&env).filter(|_| !is_set_by_hand(&env)) {
+        Some(file) => format!(
+            "write the full path of the copy, and nothing else, into the file {} (make the file if \
+             it is not there)",
+            file.display()
+        ),
+        None => "set RS3_DATA_DIR to the full path of the copy".into(),
+    }
 }
 
 /// [`choose_data_dir`] of an environment.
@@ -100,19 +174,20 @@ pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     // Under another name until all of it is there: an overlay is only filled while there is none.
-    let mut part = overlay.as_os_str().to_owned();
-    part.push(".moving");
-    let part = PathBuf::from(part);
-    crate::setup::copy::clear_dir(&part)?;
-    let copied = KEPT
-        .iter()
-        .filter(|name| legacy.join(name).is_dir())
-        .try_for_each(|name| copy_tree(&legacy.join(name), &part.join(name)))
-        .and_then(|()| std::fs::rename(&part, overlay));
-    if copied.is_err() {
-        let _ = std::fs::remove_dir_all(&part);
+    let parent = overlay.parent().unwrap_or(Path::new("."));
+    let name = overlay.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!(".{name}.moving");
+    for left in staging::left_in(parent) {
+        if left.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&name)) {
+            let _ = staging::delete(&left);
+        }
     }
-    copied.map(|()| true)
+    let part = Staging::make(parent, &name)?;
+    for name in KEPT.iter().filter(|name| legacy.join(name).is_dir()) {
+        copy_tree(&legacy.join(name), &part.path().join(name))?;
+    }
+    part.publish(overlay)?;
+    Ok(true)
 }
 
 /// Links to folders are left out.
@@ -134,6 +209,50 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A folder's name can end in a space, but not on Windows. The line may have an end, from an
+    /// editor.
+    #[test]
+    fn a_chosen_folder_is_read_back_as_it_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let env = |k: &str| (k == "XDG_CONFIG_HOME").then(|| d.path().as_os_str().to_owned());
+        let dir = d.path().join(if cfg!(windows) { " my games" } else { " my games " });
+        choose_data_dir_from(&dir, env).unwrap();
+        assert_eq!(chosen_data_dir(env), dir);
+        for end in ["\n", "\r\n"] {
+            let file = d.path().join("rs3/data-folder.txt");
+            std::fs::write(file, format!("{}{end}", dir.display())).unwrap();
+            assert_eq!(chosen_data_dir(env), dir, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn the_way_to_a_copy_names_what_decides() {
+        let env = |by_hand: bool| {
+            move |k: &str| match k {
+                "XDG_CONFIG_HOME" => std::env::temp_dir().join("conf").into_os_string().into(),
+                "RS3_DATA_DIR" if by_hand => Some("/by/hand".into()),
+                _ => None,
+            }
+        };
+        let file = std::env::temp_dir().join("conf/rs3/data-folder.txt");
+        let how = how_to_use_a_copy_from(env(false));
+        assert!(crate::test_fs::names(&how, &file), "{how}");
+        assert!(!how.contains("RS3_DATA_DIR"), "{how}");
+        for how in [
+            how_to_use_a_copy_from(env(true)),
+            how_to_use_a_copy_from(|_| None),
+        ] {
+            assert!(how.starts_with("set RS3_DATA_DIR"), "{how}");
+        }
+        // Doing what it says works.
+        let d = tempfile::tempdir().unwrap();
+        let env = |k: &str| (k == "XDG_CONFIG_HOME").then(|| d.path().as_os_str().to_owned());
+        std::fs::create_dir(d.path().join("rs3")).unwrap();
+        let copy = if cfg!(windows) { "C:/a/copy" } else { "/a/copy" };
+        std::fs::write(choice_file(env).unwrap(), copy).unwrap();
+        assert_eq!(chosen_data_dir(env), Path::new(copy));
+    }
+
     #[test]
     fn a_migration_that_fails_half_way_is_made_again() {
         let d = tempfile::tempdir().unwrap();
@@ -146,7 +265,9 @@ mod tests {
         crate::test_fs::link_dir(d.path(), &legacy.join("Save/link"));
         for name in ["a", "b", "c"] {
             // What a run that was cut short left.
-            std::fs::create_dir_all(d.path().join("data/overlay.moving/Save/Plan/old")).unwrap();
+            let mut left = Staging::make(&d.path().join("data"), ".overlay.moving").unwrap();
+            left.keep();
+            std::fs::create_dir_all(left.path().join("Save/Plan/old")).unwrap();
             crate::test_fs::unreadable(&legacy.join(format!("Save/Plan/{name}.pln")), || {
                 assert!(migrate_legacy(&legacy, &overlay).is_err());
                 assert!(!overlay.exists(), "or the next start takes it for done");
@@ -180,15 +301,35 @@ mod tests {
             assert_eq!(chosen_data_dir(env), usual);
             choose_data_dir_from(&other, env).unwrap();
             assert_eq!(chosen_data_dir(env), other, "also when its drive is not there");
+            let _ = std::fs::remove_dir_all(&other);
+            let absent = absent_data_dir_from(env).expect("the folder is not there");
+            assert_eq!(
+                absent,
+                Absent {
+                    folder: other.clone(),
+                    choice: home.join(config).join("rs3/data-folder.txt")
+                }
+            );
+            std::fs::create_dir_all(&other).unwrap();
+            assert!(absent_data_dir_from(env).is_some(), "the place of a drive");
+            std::fs::write(other.join("launcher.lock"), "").unwrap();
+            assert_eq!(absent_data_dir_from(env), None);
+            std::fs::remove_dir_all(&other).unwrap();
             assert!(choose_data_dir_from(Path::new("not/absolute"), env).is_err());
             assert_eq!(chosen_data_dir(env), other);
             // RS3_DATA_DIR has the last word.
             let by_hand = |k: &str| if k == "RS3_DATA_DIR" { Some("/by/hand".into()) } else { env(k) };
             assert_eq!(chosen_data_dir(by_hand), Path::new("/by/hand"));
+            assert_eq!(absent_data_dir_from(by_hand), None);
             assert!(choose_data_dir_from(&other, by_hand).is_err());
             // A file that says nothing useful is no choice.
             std::fs::write(home.join(config).join("rs3/data-folder.txt"), "\n").unwrap();
             assert_eq!(chosen_data_dir(env), usual);
+            assert_eq!(
+                absent_data_dir_from(env),
+                None,
+                "the usual one is made when it is not there"
+            );
         }
         assert!(choose_data_dir_from(&home, |_| None).is_err());
     }

@@ -42,6 +42,7 @@ fn fails_to_start(mut cmd: Command, data: &Path, needle: &str) {
     let want = serde_json::json!({
         "run": "this-run", "profile": json["profile"], "ok": false, "restart": false,
         "reached_menu": false, "report": null, "error": reason,
+        "exec": null, "exec_reason": null,
     });
     assert_eq!(json, want);
     assert!(
@@ -74,6 +75,37 @@ fn a_refresh_that_was_cut_short_is_finished_before_a_profile_plays() {
     fails_to_start(play(d.path()), d.path(), "nope");
     assert_eq!(std::fs::read(at("mods/x/a.u")).unwrap(), b"new");
     assert_eq!(std::fs::read(at("kept/x/a.u")).unwrap(), b"old");
+}
+
+/// A run that is killed leaves no word of the run before it, which may have been one that ended
+/// before the menu.
+#[cfg(unix)]
+#[test]
+fn a_killed_run_leaves_no_older_last_run() {
+    let d = tempfile::tempdir().unwrap();
+    let old = d.path().join("last-run.json");
+    std::fs::write(&old, "an older run's").unwrap();
+    // A pipe that nobody writes in holds the run where it reads what a refresh left.
+    let pipe = d.path().join(".refreshing.json");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let mut run = std::process::Command::new(assert_cmd::cargo::cargo_bin("rs3"))
+        .env("RS3_DATA_DIR", d.path())
+        .current_dir(d.path())
+        .args(["play", "--profile", "nope"])
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if !old.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ended = run.try_wait().unwrap();
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert_eq!(ended, None, "it was killed in the middle");
+    assert!(!old.exists());
 }
 
 /// Setup's memory of a game folder.
