@@ -1,9 +1,10 @@
-//! Steam Controller (2026) support: the pad becomes a host-side keyboard and mouse.
+//! Pad support, the Steam Controller (2026) first: the pad becomes a host-side keyboard and mouse.
 //!
 //! Everything except [`sdl`] is pure arithmetic with no device access, so it is unit-tested
 //! without hardware. [`mapper::Mapper`] turns one frame of [`mapper::PadState`] into [`Out`]
 //! events, which the launcher converts to the window layer's host events.
 
+pub mod choose;
 pub mod detect;
 pub mod dpad;
 pub mod ds5;

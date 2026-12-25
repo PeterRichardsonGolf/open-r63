@@ -88,6 +88,7 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         record_audio: None,
         screenshot_after_frames: Vec::new(),
         pad: None,
+        pad_device: None,
         gyro: None,
         aim_assist: None,
         vsync: "on".into(),

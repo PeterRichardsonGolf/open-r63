@@ -1,11 +1,13 @@
-//! Steam Controller input for the frame loop: pad events become the same host events a
+//! Pad input for the frame loop: pad events become the same host events a
 //! keyboard and mouse produce. The mapping lives in `rs3-pad`; this is the glue.
 
 use rs3_pad::Out;
+use rs3_pad::choose::PadPin;
+use rs3_pad::detect::Kind;
 use rs3_pad::gyro::GyroMode;
 use win_api::window::HostEvent;
 
-/// Whether to read a Steam Controller.
+/// Whether to read a pad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PadMode {
     Off,
@@ -151,29 +153,38 @@ fn input_active(s: &rs3_pad::PadState) -> bool {
         || s.buttons != 0
 }
 
-/// How often a missing pad is looked for again: one switched on, woken or reconnected over
-/// Bluetooth mid-game is picked up (until it is, it stays in its own mouse/keyboard mode).
+/// The mapper of the pad that drives the game, and what every new one is made with.
 #[cfg_attr(not(feature = "steam-controller"), allow(dead_code))]
-pub(crate) const RECONNECT_SECS: f32 = 2.0;
-
-/// Paces the reconnect attempts.
-#[cfg_attr(not(feature = "steam-controller"), allow(dead_code))]
-#[derive(Debug, Default)]
-pub(crate) struct Reconnect {
-    waited: f32,
+struct Mapping {
+    mapper: Option<rs3_pad::Mapper>,
+    gyro: GyroMode,
+    layout: rs3_pad::layout::Layout,
+    rose_mode: rs3_pad::mapper::RoseMode,
+    /// The player's aim-assist setting (0 off).
+    aim_assist: u8,
 }
 
 #[cfg_attr(not(feature = "steam-controller"), allow(dead_code))]
-impl Reconnect {
-    /// True once [`RECONNECT_SECS`] have passed since the last attempt.
-    pub fn due(&mut self, dt: f32) -> bool {
-        self.waited += dt;
-        if self.waited >= RECONNECT_SECS {
-            self.waited = 0.0;
-            true
-        } else {
-            false
-        }
+impl Mapping {
+    /// Another pad drives the game, or none (`None`): lets go of all that the last one holds and
+    /// starts afresh.
+    fn change(&mut self, to: Option<Kind>) -> Vec<HostEvent> {
+        let mut last = self.mapper.take();
+        self.mapper = to.map(|kind| rs3_pad::Mapper::new(self.cfg(kind)));
+        let outs = last.as_mut().map(rs3_pad::Mapper::release_all);
+        outs.unwrap_or_default()
+            .into_iter()
+            .map(out_to_host)
+            .collect()
+    }
+
+    fn cfg(&self, _kind: Kind) -> rs3_pad::mapper::MapperCfg {
+        let mut cfg = rs3_pad::mapper::MapperCfg::default();
+        cfg.gyro.mode = self.gyro;
+        cfg.layout = self.layout.clone();
+        cfg.rose_mode = self.rose_mode;
+        cfg.assist = rs3_pad::mapper::AssistCfg::for_level(self.aim_assist);
+        cfg
     }
 }
 
@@ -227,56 +238,85 @@ impl ScriptedDriver {
     }
 }
 
+/// The running SDL with the pads. It is started before the game boots, as the profile is seeded for
+/// a pad then, and lasts as long as the game.
+#[cfg(feature = "steam-controller")]
+pub(crate) struct Reader {
+    pads: Option<rs3_pad::sdl::Pads>,
+    pin: PadPin,
+}
+
+#[cfg(feature = "steam-controller")]
+impl Reader {
+    pub fn start(mode: PadMode, pin: PadPin) -> Self {
+        if mode == PadMode::Off {
+            return Self { pads: None, pin };
+        }
+        #[cfg(target_os = "linux")]
+        if pin != PadPin::Gamepad
+            && let Some(advice) = rs3_pad::detect::advice(&rs3_pad::detect::detect())
+        {
+            eprintln!("{advice}");
+        }
+        let pads = rs3_pad::sdl::Pads::start();
+        let pads = pads
+            .map_err(|e| eprintln!("[pad] no pads, SDL does not start: {e}"))
+            .ok();
+        let mut reader = Self { pads, pin };
+        if mode == PadMode::On && !reader.any() {
+            eprintln!("[pad] none found yet; one that is switched on later is used");
+        }
+        reader
+    }
+
+    /// Whether a pad is there to play with.
+    pub fn any(&mut self) -> bool {
+        let pin = self.pin;
+        self.pads.as_mut().is_some_and(|p| p.any(pin)) || self.receiver()
+    }
+
+    /// A Steam Controller's receiver whose pad SDL does not list, because it has sent nothing yet.
+    fn receiver(&self) -> bool {
+        cfg!(target_os = "linux")
+            && self.pads.is_some()
+            && self.pin != PadPin::Gamepad
+            && matches!(
+                rs3_pad::detect::detect(),
+                rs3_pad::detect::Presence::Ready(_)
+            )
+    }
+}
+
+#[cfg(not(feature = "steam-controller"))]
+pub(crate) struct Reader;
+
+#[cfg(not(feature = "steam-controller"))]
+impl Reader {
+    pub fn start(mode: PadMode, _pin: PadPin) -> Self {
+        if mode == PadMode::On {
+            eprintln!(
+                "[pad] this build has no controller support \
+                 (rebuild with --features steam-controller)"
+            );
+        }
+        Self
+    }
+
+    pub fn any(&mut self) -> bool {
+        false
+    }
+}
+
 #[cfg(feature = "steam-controller")]
 pub(crate) struct PadDriver {
-    live: Option<(rs3_pad::sdl::SdlPad, rs3_pad::Mapper)>,
-    mode: PadMode,
-    gyro: GyroMode,
-    layout: rs3_pad::layout::Layout,
-    rose_mode: rs3_pad::mapper::RoseMode,
-    /// The player's aim-assist setting (0 off).
-    aim_assist: u8,
+    reader: Reader,
+    map: Mapping,
     /// Possession changes seen as of the last frame.
     pawn_seen: u32,
-    retry: Reconnect,
     /// Haptic pulses SDL refused in a row; after a few the pad is left alone.
     haptic_fails: u8,
     /// Report timing and look counts for the telemetry, and the gaps not yet logged.
     meter: rs3_pad::telemetry::ReportMeter,
-}
-
-#[cfg(feature = "steam-controller")]
-fn open_pad(
-    gyro: GyroMode,
-    layout: &rs3_pad::layout::Layout,
-    rose_mode: rs3_pad::mapper::RoseMode,
-    aim_assist: u8,
-    quiet: bool,
-) -> Option<(rs3_pad::sdl::SdlPad, rs3_pad::Mapper)> {
-    match rs3_pad::sdl::SdlPad::open() {
-        Ok(Some(pad)) => {
-            eprintln!(
-                "Steam Controller: {:?} ({}), gyro {}, {} trackpads",
-                pad.name,
-                pad.kind.label(),
-                if pad.has_gyro { "yes" } else { "no" },
-                pad.touchpads
-            );
-            let mut cfg = rs3_pad::mapper::MapperCfg::default();
-            cfg.gyro.mode = gyro;
-            cfg.layout = layout.clone();
-            cfg.rose_mode = rose_mode;
-            cfg.assist = rs3_pad::mapper::AssistCfg::for_level(aim_assist);
-            Some((pad, rs3_pad::Mapper::new(cfg)))
-        }
-        Ok(None) => None,
-        Err(e) => {
-            if !quiet {
-                eprintln!("Steam Controller: SDL error: {e}");
-            }
-            None
-        }
-    }
 }
 
 #[cfg(not(feature = "steam-controller"))]
@@ -285,44 +325,35 @@ pub(crate) struct PadDriver;
 #[cfg(feature = "steam-controller")]
 impl PadDriver {
     pub fn start(
-        mode: PadMode,
+        reader: Reader,
         gyro: GyroMode,
         layout: rs3_pad::layout::Layout,
         rose_mode: rs3_pad::mapper::RoseMode,
         aim_assist: u8,
     ) -> Self {
-        let mut d = Self {
-            live: None,
-            mode,
-            gyro,
-            layout,
-            rose_mode,
-            aim_assist,
+        Self {
+            reader,
+            map: Mapping {
+                mapper: None,
+                gyro,
+                layout,
+                rose_mode,
+                aim_assist,
+            },
             pawn_seen: crate::aim::pawn_changes(),
-            retry: Reconnect::default(),
             haptic_fails: 0,
             meter: Default::default(),
-        };
-        if mode == PadMode::Off {
-            return d;
         }
-        let presence = rs3_pad::detect::detect();
-        if let Some(advice) = rs3_pad::detect::advice(&presence) {
-            eprintln!("{advice}");
-        }
-        if presence.worth_opening() {
-            d.live = open_pad(gyro, &d.layout, rose_mode, aim_assist, false);
-        }
-        if d.live.is_none() && mode == PadMode::On {
-            eprintln!("Steam Controller: none found (looking again every {RECONNECT_SECS} s)");
-        }
-        d
+    }
+
+    fn pad(&self) -> Option<&rs3_pad::sdl::SdlPad> {
+        self.reader.pads.as_ref().and_then(|p| p.current())
     }
 
     /// What is connected, and how its reports are arriving (telemetry, the F10 line).
     pub fn status(&self) -> String {
-        match &self.live {
-            Some((pad, _)) => format!(
+        match self.pad() {
+            Some(pad) => format!(
                 "{} ({}), {}",
                 pad.name,
                 pad.kind.label(),
@@ -334,7 +365,7 @@ impl PadDriver {
 
     /// The input telemetry now, while a pad is connected.
     pub fn input_stats(&self) -> Option<rs3_pad::telemetry::PadTelemetry> {
-        self.live.as_ref().map(|_| self.meter.stats())
+        self.pad().map(|_| self.meter.stats())
     }
 
     /// The gaps (ms with no new report from the pad) that ended since the last call.
@@ -344,48 +375,69 @@ impl PadDriver {
 
     /// The rose decisions since the last call.
     pub fn take_rose_log(&mut self) -> Vec<rs3_pad::mapper::RoseNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_rose_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_rose_log())
     }
 
     /// The door decisions since the last call.
     pub fn take_door_log(&mut self) -> Vec<rs3_pad::mapper::DoorNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_door_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_door_log())
     }
 
     /// The LB tap decisions since the last call.
     pub fn take_lb_log(&mut self) -> Vec<rs3_pad::mapper::LbNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_lb_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_lb_log())
     }
 
     /// The fast-order latch decisions since the last call.
     pub fn take_fast_log(&mut self) -> Vec<rs3_pad::mapper::FastNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_fast_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_fast_log())
     }
 
     /// D-pad items and View chords since the last call (`pad_control` events).
     pub fn take_control_log(&mut self) -> Vec<rs3_pad::mapper::ControlNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_control_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_control_log())
     }
 
     /// The Zoom key changes since the last call (clock, reason, down).
     pub fn take_zoom_log(&mut self) -> Vec<(f64, rs3_pad::mapper::ZoomReason, bool)> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_zoom_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_zoom_log())
     }
 
     /// The menu-mode changes since the last call.
     pub fn take_menu_log(&mut self) -> Vec<rs3_pad::mapper::MenuNote> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| m.take_menu_log())
+        self.map
+            .mapper
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.take_menu_log())
     }
 
     /// What the on-screen command wheel shows.
     pub fn wheel_view(&self) -> Option<rs3_pad::mapper::WheelView> {
-        self.live.as_ref().map(|(_, m)| m.wheel_view())
+        self.map.mapper.as_ref().map(|m| m.wheel_view())
     }
 
     /// The TEST RUN's pad chords: on or off, the note box open or not; returns the verdicts the
     /// pad gave since the last call (the mapper's `testrun`).
     pub fn test_run(&mut self, on: bool, note: bool) -> Vec<rs3_pad::mapper::TestPad> {
-        self.live.as_mut().map_or_else(Vec::new, |(_, m)| {
+        self.map.mapper.as_mut().map_or_else(Vec::new, |m| {
             m.set_test_run(on);
             m.set_test_note(note);
             m.take_test_verdicts()
@@ -395,103 +447,99 @@ impl PadDriver {
 
     /// Host events for this frame.
     pub fn frame(&mut self, dt: f32) -> Vec<HostEvent> {
-        // The cheap sysfs scan first: opening SDL stalls this thread for about 200 ms, and with no
-        // pad on the machine it would do so every RECONNECT_SECS.
-        if self.live.is_none()
-            && self.mode != PadMode::Off
-            && self.retry.due(dt)
-            && rs3_pad::detect::detect().worth_opening()
-        {
-            self.live = open_pad(self.gyro, &self.layout, self.rose_mode, self.aim_assist, true);
-        }
-        let Some((pad, mapper)) = &mut self.live else {
+        use rs3_pad::choose::Polled;
+        let pin = self.reader.pin;
+        let Some(pads) = &mut self.reader.pads else {
             return Vec::new();
         };
-        match pad.poll() {
-            Some(mut state) => {
-                state.posture = crate::aim::posture_now();
-                state.rose_mask = rose_mask_now();
-                state.observing = observing_now();
-                state.menu_up = menu_up_now();
-                state.target_locked = crate::aim::lock_now().unwrap_or(false);
-                let changes = crate::aim::pawn_changes();
-                state.pawn_changed = changes != self.pawn_seen;
-                self.pawn_seen = changes;
-                let outs = mapper.update(&state, dt);
-                set_aim_lock(mapper.aim_lock());
-                for (t, heart) in pad.take_reports() {
-                    self.meter.report(t, heart);
+        let mut state = match pads.poll(pin) {
+            Polled::None => return Vec::new(),
+            Polled::Changed => {
+                match pads.current() {
+                    Some(pad) => eprintln!(
+                        "[pad] {:?} ({}) drives the game, gyro {}, {} trackpads",
+                        pad.name,
+                        pad.kind.label(),
+                        if pad.has_gyro { "yes" } else { "no" },
+                        pad.touchpads
+                    ),
+                    None => eprintln!("[pad] disconnected (reconnects when it is back)"),
                 }
-                let looked: u32 = outs
-                    .iter()
-                    .map(|o| match o {
-                        Out::MouseDelta { dx, dy } => dx.unsigned_abs() + dy.unsigned_abs(),
-                        _ => 0,
-                    })
-                    .sum();
-                self.meter.frame(
-                    state.now,
-                    input_active(&state),
-                    state.rx.hypot(state.ry).min(1.0),
-                    looked,
-                );
-                let ev = outs.into_iter().map(out_to_host).collect();
-                if let Some(h) = mapper.take_haptic()
-                    && self.haptic_fails < 3
-                {
-                    // A short rumble: a light tick on a new entry, a firmer pulse on a fire.
-                    let (lo, hi, ms) = match h {
-                        rs3_pad::mapper::Haptic::Tick => (0, 0x5000, 25),
-                        rs3_pad::mapper::Haptic::Fire => (0x6000, 0xA000, 70),
-                        rs3_pad::mapper::Haptic::Sent => (0x2000, 0x7000, 40),
-                        rs3_pad::mapper::Haptic::Refused => (0x9000, 0x1000, 220),
-                        rs3_pad::mapper::Haptic::Breach => (0xA000, 0xC000, 110),
-                    };
-                    if pad.rumble(lo, hi, ms) {
-                        self.haptic_fails = 0;
-                    } else {
-                        self.haptic_fails += 1;
-                        if self.haptic_fails == 3 {
-                            eprintln!("[pad] SDL refused the haptic pulses: no tick on the wheel");
-                        }
-                    }
-                }
-                ev
-            }
-            None => {
-                eprintln!("Steam Controller: disconnected (reconnects when it is back)");
-                let ev = mapper.release_all().into_iter().map(out_to_host).collect();
-                self.live = None;
+                self.haptic_fails = 0;
                 self.meter = Default::default();
-                ev
+                let kind = pads.current().map(|p| p.kind);
+                return self.map.change(kind);
+            }
+            Polled::State(state) => state,
+        };
+        let Some(mapper) = &mut self.map.mapper else {
+            return Vec::new();
+        };
+        state.posture = crate::aim::posture_now();
+        state.rose_mask = rose_mask_now();
+        state.observing = observing_now();
+        state.menu_up = menu_up_now();
+        state.target_locked = crate::aim::lock_now().unwrap_or(false);
+        let changes = crate::aim::pawn_changes();
+        state.pawn_changed = changes != self.pawn_seen;
+        self.pawn_seen = changes;
+        let outs = mapper.update(&state, dt);
+        set_aim_lock(mapper.aim_lock());
+        for (t, heart) in pads.take_reports() {
+            self.meter.report(t, heart);
+        }
+        let looked: u32 = outs
+            .iter()
+            .map(|o| match o {
+                Out::MouseDelta { dx, dy } => dx.unsigned_abs() + dy.unsigned_abs(),
+                _ => 0,
+            })
+            .sum();
+        self.meter.frame(
+            state.now,
+            input_active(&state),
+            state.rx.hypot(state.ry).min(1.0),
+            looked,
+        );
+        if let Some(h) = mapper.take_haptic()
+            && self.haptic_fails < 3
+            && let Some(pad) = pads.current()
+        {
+            // A short rumble: a light tick on a new entry, a firmer pulse on a fire.
+            let (lo, hi, ms) = match h {
+                rs3_pad::mapper::Haptic::Tick => (0, 0x5000, 25),
+                rs3_pad::mapper::Haptic::Fire => (0x6000, 0xA000, 70),
+                rs3_pad::mapper::Haptic::Sent => (0x2000, 0x7000, 40),
+                rs3_pad::mapper::Haptic::Refused => (0x9000, 0x1000, 220),
+                rs3_pad::mapper::Haptic::Breach => (0xA000, 0xC000, 110),
+            };
+            if pad.rumble(lo, hi, ms) {
+                self.haptic_fails = 0;
+            } else {
+                self.haptic_fails += 1;
+                if self.haptic_fails == 3 {
+                    eprintln!("[pad] SDL refused the haptic pulses: no tick on the wheel");
+                }
             }
         }
+        outs.into_iter().map(out_to_host).collect()
     }
 
     /// Releases everything at exit.
     pub fn finish(&mut self) -> Vec<HostEvent> {
-        self.live
-            .as_mut()
-            .map(|(_, m)| m.release_all().into_iter().map(out_to_host).collect())
-            .unwrap_or_default()
+        self.map.change(None)
     }
 }
 
 #[cfg(not(feature = "steam-controller"))]
 impl PadDriver {
     pub fn start(
-        mode: PadMode,
+        _reader: Reader,
         _gyro: GyroMode,
         _layout: rs3_pad::layout::Layout,
         _rose_mode: rs3_pad::mapper::RoseMode,
         _aim_assist: u8,
     ) -> Self {
-        if mode == PadMode::On {
-            eprintln!(
-                "Steam Controller: this build has no controller support \
-                 (rebuild with --features steam-controller)"
-            );
-        }
         Self
     }
 
@@ -674,19 +722,65 @@ mod tests {
         assert!(input_active(&s));
     }
 
+    /// Review Focus 1 and 2 of the plan: a pad that is pulled out, or another pad that takes over,
+    /// leaves nothing held.
     #[test]
-    fn reconnect_is_tried_every_two_seconds() {
-        let mut r = Reconnect::default();
-        assert!(!r.due(1.0));
-        assert!(r.due(1.5), "2 s since the pad went away");
-        assert!(!r.due(1.9));
-        assert!(r.due(0.2));
+    fn a_change_of_pad_releases_every_key() {
+        let mut layout = rs3_pad::layout::Layout::default_rs3();
+        layout.hold_aim = true;
+        let mut map = Mapping {
+            mapper: None,
+            gyro: GyroMode::default(),
+            layout,
+            rose_mode: rs3_pad::mapper::RoseMode::Hold,
+            aim_assist: 1,
+        };
+        let frame = |map: &mut Mapping, s: &rs3_pad::PadState| -> Vec<HostEvent> {
+            let mapper = map.mapper.as_mut().expect("a pad");
+            let outs = mapper.update(s, 0.016);
+            outs.into_iter().map(out_to_host).collect()
+        };
+        let down = |events: &[HostEvent]| -> Vec<(bool, u16, bool)> {
+            let of = |e: &HostEvent| match *e {
+                HostEvent::Key { vk, down, .. } => Some((true, u16::from(vk), down)),
+                HostEvent::MouseButton { button, down } => Some((false, u16::from(button), down)),
+                _ => None,
+            };
+            events.iter().filter_map(of).collect()
+        };
+        let pulled = rs3_pad::PadState {
+            lt: 1.0,
+            rt: 1.0,
+            ..Default::default()
+        };
+        for to in [Some(Kind::Gamepad), Some(Kind::Wired), None] {
+            assert!(map.change(Some(Kind::Puck)).is_empty());
+            let held = down(&frame(&mut map, &pulled));
+            assert_eq!(held.len(), 2, "fire and aim: {held:?}");
+            assert!(held.iter().all(|h| h.2));
+            let mut up = down(&map.change(to));
+            up.sort();
+            let mut wanted: Vec<_> = held.iter().map(|h| (h.0, h.1, false)).collect();
+            wanted.sort();
+            assert_eq!(up, wanted);
+            if to.is_some() {
+                assert!(
+                    frame(&mut map, &Default::default()).is_empty(),
+                    "nothing is left"
+                );
+                assert_eq!(down(&frame(&mut map, &pulled)), held, "the new pad's own");
+                assert_eq!(map.change(None).len(), 2);
+            }
+            assert!(map.mapper.is_none());
+        }
     }
 
     #[test]
     fn a_driver_that_is_off_reads_nothing() {
+        let mut reader = Reader::start(PadMode::Off, PadPin::Auto);
+        assert!(!reader.any());
         let mut d = PadDriver::start(
-            PadMode::Off,
+            reader,
             GyroMode::default(),
             rs3_pad::layout::Layout::default_rs3(),
             rs3_pad::mapper::RoseMode::Hold,

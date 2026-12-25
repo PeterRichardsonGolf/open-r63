@@ -21,8 +21,10 @@ pub struct Options {
     pub window: Option<String>,
     pub record_audio: Option<PathBuf>,
     pub screenshot_after_frames: Vec<u64>,
-    /// `--pad`, `--gyro`, `--aim-assist`; without one, the settings file's key counts.
+    /// `--pad`, `--pad-device`, `--gyro`, `--aim-assist`; without one, the settings file's key
+    /// counts.
     pub pad: Option<String>,
+    pub pad_device: Option<String>,
     pub gyro: Option<String>,
     pub aim_assist: Option<u8>,
     pub vsync: String,
@@ -258,7 +260,14 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         cfg.window_size = Some(size);
     }
     cfg.record_audio = o.record_audio.clone();
-    apply_pad_flags(&mut cfg.settings, o.pad.as_deref(), o.gyro.as_deref(), o.aim_assist)?;
+    apply_pad_flags(
+        &mut cfg.settings,
+        o.pad.as_deref(),
+        o.pad_device.as_deref(),
+        o.gyro.as_deref(),
+        o.aim_assist,
+    )?;
+    cfg.pad_device = cfg.settings.pad_device;
     (cfg.pad, cfg.pad_gyro, cfg.pad_aim_assist) = (cfg.settings.pad, cfg.settings.gyro, cfg.settings.aim_assist);
     match o.vsync.as_str() {
         "on" => {}
@@ -647,15 +656,20 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
     })
 }
 
-/// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
+/// Puts the `--pad`, `--pad-device`, `--gyro` and `--aim-assist` given over the settings.
 fn apply_pad_flags(
     s: &mut rs3_launch::settings::Settings,
     pad: Option<&str>,
+    pad_device: Option<&str>,
     gyro: Option<&str>,
     aim_assist: Option<u8>,
 ) -> Result<(), String> {
     if let Some(v) = pad {
         s.pad = PadMode::parse(v).ok_or_else(|| format!("unknown --pad {v:?} (auto, on or off)"))?;
+    }
+    if let Some(v) = pad_device {
+        s.pad_device = rs3_pad::choose::PadPin::parse(v)
+            .ok_or_else(|| format!("unknown --pad-device {v:?} (auto, steam or gamepad)"))?;
     }
     if let Some(v) = gyro {
         s.gyro = rs3_pad::gyro::GyroMode::parse(v)
@@ -680,16 +694,19 @@ mod tests {
         use rs3_pad::gyro::GyroMode;
         let (file, _) = rs3_launch::settings::parse("pad = off\ngyro = always\naim_assist = 3\n");
         let mut s = file;
-        apply_pad_flags(&mut s, None, None, None).unwrap();
+        apply_pad_flags(&mut s, None, None, None, None).unwrap();
         assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::Off, GyroMode::Always, 3));
-        apply_pad_flags(&mut s, Some("on"), Some("off"), Some(0)).unwrap();
+        apply_pad_flags(&mut s, Some("on"), Some("steam"), Some("off"), Some(0)).unwrap();
+        assert_eq!(s.pad_device, rs3_pad::choose::PadPin::Steam);
         assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::On, GyroMode::Off, 0));
-        let e = apply_pad_flags(&mut s, Some("maybe"), None, None).unwrap_err();
+        let e = apply_pad_flags(&mut s, Some("maybe"), None, None, None).unwrap_err();
         assert_eq!(e, "unknown --pad \"maybe\" (auto, on or off)");
-        let e = apply_pad_flags(&mut s, None, Some("on"), None).unwrap_err();
+        let e = apply_pad_flags(&mut s, None, None, Some("on"), None).unwrap_err();
         assert_eq!(e, "unknown --gyro \"on\" (zoomed, always or off)");
-        let e = apply_pad_flags(&mut s, None, None, Some(4)).unwrap_err();
+        let e = apply_pad_flags(&mut s, None, None, None, Some(4)).unwrap_err();
         assert_eq!(e, "--aim-assist 4 (0 to 3)");
+        let e = apply_pad_flags(&mut s, None, Some("xbox"), None, None).unwrap_err();
+        assert_eq!(e, "unknown --pad-device \"xbox\" (auto, steam or gamepad)");
     }
 
     #[test]

@@ -115,12 +115,14 @@ pub struct PlayConfig {
     pub events: Vec<(u64, win_api::window::HostEvent)>,
     /// Frames after which the back buffer is captured.
     pub screenshot_frames: Vec<u64>,
-    /// Steam Controller input (needs the `steam-controller` feature).
     /// Also write the mixed audio to this WAV file.
     pub record_audio: Option<PathBuf>,
     /// The host window's size (`None`: fitted to the monitor); the game is scaled into it.
     pub window_size: Option<(u32, u32)>,
+    /// Pad input (needs the `steam-controller` feature).
     pub pad: PadMode,
+    /// Which pads may drive the game.
+    pub pad_device: rs3_pad::choose::PadPin,
     /// A scripted pad (see `rs3_pad::script`) instead of a real one, for headless runs; the
     /// `RS3_PAD_SCRIPT` environment variable sets it when this is `None`.
     pub pad_script: Option<PathBuf>,
@@ -241,6 +243,7 @@ impl PlayConfig {
             window_size: None,
             record_audio: None,
             pad: PadMode::Off,
+            pad_device: Default::default(),
             pad_script: None,
             pad_gyro: rs3_pad::gyro::GyroMode::default(),
             pad_aim_assist: 1,
@@ -1940,12 +1943,11 @@ fn run(
                 .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
         }
     }
+    // SDL starts here, before the game, the renderer and the sound, and stays until the end.
+    let mut pads = pad::Reader::start(cfg.pad, cfg.pad_device);
     // With a pad, the game's own auto-aim is on (its level lives in the profile, and the game
     // copies it to the player each HUD update, so setting it here is the whole switch).
-    if cfg.pad != PadMode::Off
-        && cfg.pad_aim_assist > 0
-        && matches!(rs3_pad::detect::detect(), rs3_pad::detect::Presence::Ready(_))
-    {
+    if cfg.pad_aim_assist > 0 && pads.any() {
         profile_ini::seed_option_at_least(
             &cfg.game_dir,
             &cfg.layers,
@@ -2144,7 +2146,13 @@ fn run(
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist);
+    let mut pad = pad::PadDriver::start(
+        pads,
+        cfg.pad_gyro,
+        layout,
+        cfg.settings.rose_mode,
+        cfg.pad_aim_assist,
+    );
     let mut last = Instant::now();
     let mut frame_log = devenv::frames::FrameLog::new(std::time::Duration::from_secs(10));
     // `fps_limit = auto`: the monitor's refresh rate less 3 (EnhancedRS3's -1).

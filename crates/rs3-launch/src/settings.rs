@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+use rs3_pad::choose::PadPin;
 use rs3_pad::gyro::GyroMode;
 use serde_json::{Value, json};
 
@@ -147,6 +148,9 @@ pub struct Settings {
     /// `pad`: `auto` (use a pad if one is found), `on` (also say when none is) or `off`.
     /// `rs3 play --pad` wins.
     pub pad: PadMode,
+    /// `pad_device`: which pads may drive the game, `auto` (the one that is used), `steam` (Steam
+    /// Controllers) or `gamepad` (all others). `rs3 play --pad-device` wins.
+    pub pad_device: PadPin,
     /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
     pub gyro: GyroMode,
     /// `aim_assist`: the game's own auto-aim level with a pad, 0 (off) to 3.
@@ -192,6 +196,7 @@ impl Default for Settings {
             render_size: RenderSize::Game,
             fps_limit_auto: false,
             pad: PadMode::Auto,
+            pad_device: PadPin::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
         }
@@ -209,7 +214,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 34] = [
+const KEYS: [&str; 35] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -242,6 +247,7 @@ const KEYS: [&str; 34] = [
     "display_mode",
     "render_size",
     "pad",
+    "pad_device",
     "gyro",
     "aim_assist",
 ];
@@ -440,6 +446,12 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not auto, on or off; ignored"))?;
                 Ok(None)
             }
+            "pad_device" => {
+                self.pad_device = PadPin::parse(&value.to_ascii_lowercase()).ok_or_else(|| {
+                    format!("{key} = {value:?} is not auto, steam or gamepad; ignored")
+                })?;
+                Ok(None)
+            }
             "gyro" => {
                 self.gyro = GyroMode::parse(&value.to_ascii_lowercase())
                     .ok_or_else(|| format!("{key} = {value:?} is not off, zoomed or always; ignored"))?;
@@ -561,6 +573,7 @@ impl Settings {
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
             "pad": self.pad.name(),
+            "pad_device": self.pad_device.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
         })
@@ -569,7 +582,7 @@ impl Settings {
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} pad_device={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -602,7 +615,8 @@ impl Settings {
             self.fps_limit_auto,
             self.pad.name(),
             self.gyro.name(),
-            self.aim_assist
+            self.aim_assist,
+            self.pad_device.name()
         )
     }
 }
