@@ -222,6 +222,15 @@ fn space_at(dir: &Path) -> Option<u64> {
     (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, none, none) } != 0).then_some(free)
 }
 
+/// Deletes a folder that an earlier run may have left, so that nothing in it gets among new files.
+/// A link is deleted, not what it leads to.
+pub(crate) fn clear_dir(dir: &Path) -> io::Result<()> {
+    if dir.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(dir)
+}
+
 /// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
@@ -463,6 +472,49 @@ fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_copy_that_cannot_read_a_file_leaves_no_part_of_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        put(&from, "Plan/a.pln", "plan a");
+        put(&from, "Plan/b.pln", "plan b");
+        crate::test_fs::unreadable(&from.join("Plan/b.pln"), || {
+            assert!(copy_missing(&from, &to, d.path()).is_err());
+            let names: Vec<_> = fs::read_dir(to.join("Plan")).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(names, ["a.pln"]);
+            // The player's file there is kept, though it cannot be compared.
+            put(&to, "Plan/b.pln", "mine");
+            assert_eq!(copy_missing(&from, &to, d.path()).unwrap().skipped_existing, [to.join("Plan/b.pln")]);
+            fs::remove_file(to.join("Plan/b.pln")).unwrap();
+        });
+        copy_missing(&from, &to, d.path()).unwrap();
+        assert_eq!(fs::read_to_string(to.join("Plan/b.pln")).unwrap(), "plan b");
+    }
+
+    #[test]
+    fn a_file_that_is_written_whole_is_the_old_one_or_the_new_one() {
+        use crate::test_fs::blocks;
+        let start = || {
+            let d = tempfile::tempdir().unwrap();
+            put(d.path(), "setup.json", "old");
+            put(d.path(), ".setup.json.writing", "left over");
+            d
+        };
+        for at in ["", "setup.json", ".setup.json.writing"] {
+            for block in blocks(&start().path().join(at)) {
+                let d = start();
+                let file = d.path().join("setup.json");
+                let Some(blocked) = block.set(&d.path().join(at)) else { return };
+                let done = write_whole(&file, b"new");
+                drop(blocked);
+                let want = if done.is_ok() { "new" } else { "old" };
+                assert_eq!(fs::read_to_string(&file).unwrap(), want, "{block:?} at {at:?}");
+                write_whole(&file, b"newer").unwrap();
+                assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{block:?} at {at:?}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_full_drive_is_told_from_a_file_that_cannot_be_read() {
@@ -611,24 +663,24 @@ mod tests {
         assert!(check_copy(&dir.path().join("none"), &want).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_linked_destination_is_not_followed() {
+        use crate::test_fs::link_dir;
         let dir = tempfile::tempdir().unwrap();
         let (from, data, elsewhere) = (dir.path().join("from"), dir.path().join("data"), dir.path().join("elsewhere"));
         put(&from, "Profiles/user.ini", "theirs");
         fs::create_dir_all(data.join("overlay")).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
         // The overlay's Save is a link to another folder (a game folder, say).
-        std::os::unix::fs::symlink(&elsewhere, data.join("overlay/Save")).unwrap();
+        link_dir(&elsewhere, &data.join("overlay/Save"));
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert!(r.copied.is_empty());
         assert_eq!(r.skipped_existing, [data.join("overlay/Save")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing written through the link");
         // A link deeper down is left as it is too.
-        fs::remove_file(data.join("overlay/Save")).unwrap();
+        fs::remove_dir_all(data.join("overlay/Save")).unwrap();
         fs::create_dir_all(data.join("overlay/Save")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, data.join("overlay/Save/Profiles")).unwrap();
+        link_dir(&elsewhere, &data.join("overlay/Save/Profiles"));
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert_eq!(r.skipped_existing, [data.join("overlay/Save/Profiles")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);

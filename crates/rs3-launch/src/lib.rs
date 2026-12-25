@@ -47,6 +47,8 @@ pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
 pub mod setup;
+#[cfg(test)]
+mod test_fs;
 
 pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};

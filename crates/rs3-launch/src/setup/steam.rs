@@ -371,14 +371,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn same_library_via_two_roots_counts_once() {
         let t = tempfile::tempdir().unwrap();
         let real = t.path().join("share/Steam");
         lib_with_manifest(&real, "RS3");
         fs::create_dir_all(t.path().join(".steam")).unwrap();
-        std::os::unix::fs::symlink(&real, t.path().join(".steam/steam")).unwrap();
+        crate::test_fs::link_dir(&real, &t.path().join(".steam/steam"));
         let found = find_installs(&[real.clone(), t.path().join(".steam/steam")]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].library, strip_verbatim(&real.canonicalize().unwrap()));

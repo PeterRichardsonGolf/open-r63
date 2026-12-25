@@ -99,15 +99,23 @@ pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
     if overlay.exists() || !legacy.join("Save").is_dir() {
         return Ok(false);
     }
-    for name in KEPT {
-        let from = legacy.join(name);
-        if from.is_dir() {
-            copy_tree(&from, &overlay.join(name))?;
-        }
+    // Under another name until all of it is there: an overlay is only filled while there is none.
+    let mut part = overlay.as_os_str().to_owned();
+    part.push(".moving");
+    let part = PathBuf::from(part);
+    crate::setup::copy::clear_dir(&part)?;
+    let copied = KEPT
+        .iter()
+        .filter(|name| legacy.join(name).is_dir())
+        .try_for_each(|name| copy_tree(&legacy.join(name), &part.join(name)))
+        .and_then(|()| std::fs::rename(&part, overlay));
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
     }
-    Ok(true)
+    copied.map(|()| true)
 }
 
+/// Links to folders are left out.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -115,7 +123,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         let dest = to.join(e.file_name());
         if e.file_type()?.is_dir() {
             copy_tree(&e.path(), &dest)?;
-        } else {
+        } else if !e.path().is_dir() {
             std::fs::copy(e.path(), dest)?;
         }
     }
@@ -125,6 +133,30 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_migration_that_fails_half_way_is_made_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(legacy.join("Save/Plan")).unwrap();
+            std::fs::write(legacy.join(format!("Save/Plan/{name}.pln")), name).unwrap();
+        }
+        // A link to a folder is not followed, and does not stop the rest.
+        crate::test_fs::link_dir(d.path(), &legacy.join("Save/link"));
+        for name in ["a", "b", "c"] {
+            // What a run that was cut short left.
+            std::fs::create_dir_all(d.path().join("data/overlay.moving/Save/Plan/old")).unwrap();
+            crate::test_fs::unreadable(&legacy.join(format!("Save/Plan/{name}.pln")), || {
+                assert!(migrate_legacy(&legacy, &overlay).is_err());
+                assert!(!overlay.exists(), "or the next start takes it for done");
+            });
+        }
+        assert!(migrate_legacy(&legacy, &overlay).unwrap());
+        assert_eq!(std::fs::read_dir(overlay.join("Save/Plan")).unwrap().count(), 3);
+        assert!(overlay.join("Save/link").symlink_metadata().is_err());
+        assert_eq!(std::fs::read_dir(d.path().join("data")).unwrap().count(), 1);
+    }
 
     #[test]
     fn the_player_can_choose_another_data_folder() {
