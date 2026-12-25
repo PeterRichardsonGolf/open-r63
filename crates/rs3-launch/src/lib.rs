@@ -1856,7 +1856,7 @@ fn live_now(
     // Pawnless terrorist AIs CallVisibleTerrorist skipped instead of crashing (visible_terrorist.rs).
     v["visible_terrorist_skipped"] = visible_terrorist::skipped(m).into();
     let (changes, delivered) = interactions::stats();
-    v["interactions"] = serde_json::json!({ "level_changes": changes, "notified": delivered });
+    v["interactions"] = serde_json::json!({ "level_changes": changes, "notified": delivered, "scan_ms": interactions::scan_ms() });
     if let Some((ticks, held)) = aim::reticle_stats(m) {
         let (lock, locked_ticks) = aim::lock_stats(m).unwrap_or_default();
         v["aim"] = serde_json::json!({
@@ -1880,7 +1880,7 @@ fn live_now(
     v["spark_timer_resets"] = sparks::resets(m).into();
     // Actors whose stale render batches were emptied (staticbatch.rs).
     if let Some(b) = staticbatch::stats(m) {
-        v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials });
+        v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials, "collections": b.collections });
     }
     v["hit_test"] = hitbatch::json(m);
     let host = win_api::window::host_size(m);

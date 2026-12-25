@@ -987,7 +987,9 @@ so a rising count is a hint to look at the source it names.
 
 ## Pawns alive (always on, with a session)
 
-Once a second the host counts the level's `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns
+Once a second the host counts the `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns of the level
+the player at this machine is in (its viewport's controller's level, not that of a network connection; not
+those of an old map that is still in memory; all of them while that level is not known)
 (a mod's subclass counts as its base) by `Pawn.m_eHealth`: healthy, wounded, incapacitated, dead.
 `alive` is healthy plus wounded: the pawns whose AI still runs. A destroyed pawn leaves the count.
 It is read-only on the guest and cheap: the object table is scanned for the classes every 10 s
@@ -1013,7 +1015,12 @@ grows. The host counts the whole table by class and lists the `Level` objects:
 | `RavenShield.log` | The game's own `Garbage: objects: <before>-><after>; refs: <n>` after each collection: the `after` of successive map changes is the same leak seen from the engine. |
 
 Read it as: in a mission `level_count` is 2 (the running map and the menus' `Entry`) and in the
-menus 1 or 2. More than that is a retained map; `actors` and the pawn counts climb with it.
+menus 1 or 2: `UGameEngine::LoadMap` skips its collection on the way to `Entry`, so the map just
+left is still in the table there, held or not. `exec obj garbage` in the menus tells which: only
+`Entry` may be left. More than that is a retained map; `actors` and the pawn counts climb with it.
+A load is counted after two collections (`LoadMap`'s and the mission start's; a start that reloads a plan
+has one more between them) since the engine announced the change, or after 30 s. They are counted as they
+run (`live.json` `static_batch.collections`), not from the game log, which reaches the host in blocks.
 The count is a single pass over the table (a few ms per 100k objects) once a minute and after
 each level change. `live.json` `interactions` has `level_changes` (announced by the engine) and
 `notified` (see Mod interactions below).
@@ -1036,17 +1043,33 @@ handler is dead code, so each interaction keeps the actors of the map it was bui
 map stays in memory after every mission (details in `crates/rs3-launch/src/interactions.rs`;
 found with `exec obj refs`, which printed `GameEngine > Level (current) > R6PlanningCtrl >
 WindowsViewport > WireDefusalPanel > WireDefusalActor (old map) > Level (old map)`). The launcher
-patches the `UGameEngine::NotifyLevelChange` vtable slot: the engine's function runs, then
-`NotifyLevelChange` is called on every live non-console `Interaction`.
+patches the `UGameEngine::NotifyLevelChange` vtable slot: one pass over the object table finds the
+interactions and the menu pages (below), the engine's function runs, then `NotifyLevelChange` is
+called on every non-console `Interaction` that is still alive.
 `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook still counts the level changes).
-`live.json` `interactions`: `level_changes`, `notified`.
+`live.json` `interactions`: `level_changes`, `notified`, `scan_ms` (that pass, at the last change).
+
+### A menu page that keeps the old map
+
+The menus' root window is built while the mission's map still runs. OpenRVS's server list page
+(`OpenMultiPlayerWidget`, or a pack's subclass) spawns its `OpenServerList` actor in that level and keeps
+it in `OS`, so the map lived as long as the page: through the collections of the next load
+(`GameEngine > R6GameManager > AdvancedConsole > MMCoopRoot > MMReadyBrowser > OpenServerList (old map) >
+Level (old map)`). With the Community Edition 2.6 the page went only after the last of them, and the old
+map stayed for the whole next mission. The level-change hook now empties `OS` (the page checks it before
+use). The engine announces a change while the old level still runs, so an actor of the running level goes
+too; only one in `Entry`, which is never unloaded, stays (the page of the game's start). `RS3_NOTIFY_INTERACTIONS=0` turns this off too. `obj refs` in the mission says `(Object is not
+currently rooted)` for such a map: ask on the planning screen, and for an object only the old map has.
 
 ### A scripted mission chain
 
 A script can run missions back to back: `<frame> map ...` more than once, with
 `<frame> leave [step]` between them (`R6Console.LeaveR6Game`, default step 5, the custom
 mission menu: the cleanup the game does between missions, which a console `open <map>` skips and
-which leaves `R6ServerInfo.m_GameInfo` and the planning nodes pointing at the old map). Leave
+which leaves `R6ServerInfo.m_GameInfo` and the planning nodes pointing at the old map). Step 0 goes
+to the main menu, step 4 to the planning screen of the same map. Step 3, the multiplayer menu, is the
+game's way out of a multiplayer game: it keeps the plan, and after a retried mission the next `map`
+crashed on the old map's waypoints (`UR6PlanningInfo::execDeletePoint`). Leave
 about 1200 frames for the menus. A chained `map` without `plan` takes the map's own plan, not
 the last one: a plan with waypoints made for another map ended in a guest crash at the start
 (`eip 0x00550065` in `FLevelSceneNode::Render`: `Viewport.Actor` is the destroyed planning
@@ -1054,7 +1077,8 @@ controller; seen with the Embassy observe plan followed by Penthouse or Garage, 
 on and off; Embassy then Embassy, and stock plans, ran clean). See `docs/re/mission-start-1.60.md`.
 `crash.txt` has a `== cpu at the end ==` section (registers and stack at the fault, the objects
 among them with class, flags and vtable) and the interactions told of the last level change. `tests/game_mission_leak.rs` runs four missions this way and
-asserts that after each level change only `Entry` and the running map are in the object table.
+asserts that after each level change only `Entry` and the running map are in the object table, and only
+`Entry` after a collection in the menus; a second chain has a retry and the server list page.
 
 ### Stuck operators (`rainbow_stuck`)
 
