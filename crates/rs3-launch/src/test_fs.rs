@@ -60,13 +60,10 @@ pub(crate) fn blocks(_: &Path) -> &'static [Block] {
 }
 
 #[cfg(windows)]
-pub(crate) fn blocks(at: &Path) -> &'static [Block] {
-    if at.is_dir() {
-        // As the folder of a window of the Explorer or of a command prompt.
-        &[Block::Open(3), Block::Open(7)]
-    } else {
-        &[Block::Open(0), Block::Open(1), Block::Open(3), Block::Open(7), Block::ReadOnly]
-    }
+pub(crate) fn blocks(_: &Path) -> &'static [Block] {
+    // A folder too: a window of the Explorer or a command prompt has it open, and it can have the
+    // mark of a read-only file.
+    &[Block::Open(0), Block::Open(1), Block::Open(3), Block::Open(7), Block::ReadOnly]
 }
 
 impl Block {
@@ -137,10 +134,12 @@ impl Drop for Blocked {
 /// Runs `f` while `file` cannot be renamed or deleted: nothing can be in its folder `dir` on Unix,
 /// and on Windows another program has the file open. Not as root, whom nothing stops.
 pub(crate) fn stuck(dir: &Path, file: &Path, f: impl FnOnce()) {
+    assert!(dir.is_dir(), "{} is not there", dir.display());
+    assert!(file.symlink_metadata().is_ok(), "{} is not there", file.display());
     #[cfg(unix)]
-    let blocked = Block::FolderMode.set(dir).filter(|_| file.exists());
+    let blocked = Block::FolderMode.set(dir);
     #[cfg(windows)]
-    let blocked = Block::Open(1).set(file).filter(|_| dir.exists());
+    let blocked = Block::Open(1).set(file);
     if let Some(blocked) = blocked {
         f();
         drop(blocked);

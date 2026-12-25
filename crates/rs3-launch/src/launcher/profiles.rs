@@ -1756,22 +1756,27 @@ fn put_file(
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dir = dst.parent().unwrap_or(dst);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let part = dir.join(format!(".{}.repairing", file_name(dst)));
-    let _ = std::fs::remove_file(&part);
+    let [part, whole] = ["repairing", "repaired"].map(|s| dir.join(format!(".{}.{s}", file_name(dst))));
+    let clean = || {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&whole);
+    };
+    clean();
     let mut put = || {
         meter.copy(src, &part).map_err(|e| io(src, e))?;
         check_copy(&part, id).map_err(|e| io(dst, e))?;
+        // While a program has the folder for itself, the old file could leave it, but neither of
+        // the two get in.
+        std::fs::rename(&part, &whole).map_err(|e| io(dst, e))?;
         let kept = free_file(kept, &exists);
         let moved = move_one(dst, &kept)?;
-        std::fs::rename(&part, dst).map_err(|e| {
+        std::fs::rename(&whole, dst).map_err(|e| {
             let _ = move_one(&kept, dst);
             io(dst, e)
         })?;
         Ok(moved.then_some(kept))
     };
-    put().inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+    put().inspect_err(|_| clean())
 }
 
 /// `p`, or the first of `name (2).ext`, `name (3).ext`... that is not taken.
@@ -2675,12 +2680,15 @@ fn replace(
     let io = |e: std::io::Error| format!("{}: {e}", overlay.display());
     let mut staged = None;
     if let Some(overlays) = overlay.parent().filter(|_| exists(&overlay)) {
-        let to = Staging::make(overlays, &format!(".{}.new", new.name))
+        let mut to = Staging::make(overlays, &format!(".{}.new", new.name))
             .inspect_err(|e| meter.write_failed(e))
             .map_err(io)?;
         for part in ["Plan", "Profiles"] {
             copy_save_folder(data, &overlay, to.path(), part, &mut || meter.tell())?;
         }
+        // While a program has the folder of the saves for itself, the old saves could leave it but
+        // not come back.
+        to.try_rename().map_err(io)?;
         staged = Some(to);
     }
     // The last time that a stop is heard.
@@ -3712,7 +3720,8 @@ mod tests {
                     }
                     if what == "remove" && data.join("mods/zombies").exists() {
                         // Another profile could not be read, so its layers stay for that one.
-                        assert_eq!(place, Path::new("mod-profiles/merc.json"), "{at}");
+                        let unread = ["mod-profiles", "mod-profiles/merc.json"];
+                        assert!(unread.iter().any(|p| place == Path::new(p)), "{at}");
                         restore(data, &removed(data)[0]).unwrap();
                         assert_eq!(unlike(&files_of(data), &before), [""; 0], "{at}");
                         continue;
@@ -3774,12 +3783,12 @@ mod tests {
             import(&f, &not_asked).unwrap();
             put(&f.data, "overlays/zombies/Save/Plan/a.pln", "plan");
             put(&f.data, "overlays/zombies/Save/Profiles/user.ini", "mine");
-            put(&f.data, "mods/zombies/mine.txt", "mine");
+            put(&f.data, "mods/zombies/mine.txt", "my mod");
             f
         };
         let theirs = |data: &Path| {
             let mut kept: Vec<_> = tree(data).into_values().flatten().collect();
-            kept.retain(|b| b == b"plan" || b == b"mine");
+            kept.retain(|b| [&b"plan"[..], b"mine", b"my mod"].contains(&&b[..]));
             kept.sort();
             kept.dedup();
             kept.len()
@@ -3823,7 +3832,7 @@ mod tests {
                         assert_eq!(files_of(&f.data), before, "{at}: {e}");
                     }
                     change().unwrap_or_else(|e| panic!("{at}, again: {e}"));
-                    assert_eq!(theirs(&f.data), 2, "{at}");
+                    assert_eq!(theirs(&f.data), 3, "{at}");
                     let overlay = f.data.join("overlays/zombies/Save");
                     assert_eq!(read(overlay.join("Plan/a.pln")), "plan", "{at}");
                     assert_eq!(read(overlay.join("Profiles/user.ini")), "mine", "{at}");
