@@ -47,7 +47,8 @@ pub enum PadKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadNow {
     pub kind: PadKind,
-    /// The game can be played with it: with every pad that SDL can open.
+    /// The game can be played with it: with every pad that SDL can open, unless the
+    /// `pad_device` setting excludes it.
     pub game_supports: bool,
 }
 

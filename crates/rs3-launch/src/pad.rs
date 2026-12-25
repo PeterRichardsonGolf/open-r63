@@ -167,10 +167,14 @@ struct Mapping {
 #[cfg_attr(not(feature = "steam-controller"), allow(dead_code))]
 impl Mapping {
     /// Another pad drives the game, or none (`None`): lets go of all that the last one holds and
-    /// starts afresh.
-    fn change(&mut self, to: Option<Kind>) -> Vec<HostEvent> {
+    /// starts afresh. `by` is what was pressed to change it ([`rs3_pad::Mapper::take_over`]).
+    fn change(&mut self, to: Option<Kind>, by: u32) -> Vec<HostEvent> {
         let mut last = self.mapper.take();
-        self.mapper = to.map(|kind| rs3_pad::Mapper::new(self.cfg(kind)));
+        self.mapper = to.map(|kind| {
+            let mut mapper = rs3_pad::Mapper::new(self.cfg(kind));
+            mapper.take_over(by);
+            mapper
+        });
         let outs = last.as_mut().map(rs3_pad::Mapper::release_all);
         outs.unwrap_or_default()
             .into_iter()
@@ -264,7 +268,7 @@ impl Reader {
             .map_err(|e| eprintln!("[pad] no pads, SDL does not start: {e}"))
             .ok();
         let mut reader = Self { pads, pin };
-        if mode == PadMode::On && !reader.any() {
+        if mode == PadMode::On && reader.pads.is_some() && !reader.any() {
             eprintln!("[pad] none found yet; one that is switched on later is used");
         }
         reader
@@ -469,7 +473,8 @@ impl PadDriver {
                 self.haptic_fails = 0;
                 self.meter = Default::default();
                 let kind = pads.current().map(|p| p.kind);
-                return self.map.change(kind);
+                let by = pads.taken_with();
+                return self.map.change(kind, by);
             }
             Polled::State(state) => state,
         };
@@ -528,7 +533,14 @@ impl PadDriver {
 
     /// Releases everything at exit.
     pub fn finish(&mut self) -> Vec<HostEvent> {
-        self.map.change(None)
+        self.map.change(None, 0)
+    }
+
+    /// The window lost the focus: nothing stays held.
+    pub fn let_go(&mut self) -> Vec<HostEvent> {
+        let mapper = self.map.mapper.as_mut();
+        let outs = mapper.map(rs3_pad::Mapper::let_go).unwrap_or_default();
+        outs.into_iter().map(out_to_host).collect()
     }
 }
 
@@ -593,6 +605,10 @@ impl PadDriver {
     }
 
     pub fn test_run(&mut self, _on: bool, _note: bool) -> Vec<rs3_pad::mapper::TestPad> {
+        Vec::new()
+    }
+
+    pub fn let_go(&mut self) -> Vec<HostEvent> {
         Vec::new()
     }
 
@@ -749,17 +765,19 @@ mod tests {
             };
             events.iter().filter_map(of).collect()
         };
+        use rs3_pad::layout::Btn;
+        const PULLED: u32 = Btn::LTrigger.bit() | Btn::RTrigger.bit();
         let pulled = rs3_pad::PadState {
             lt: 1.0,
             rt: 1.0,
             ..Default::default()
         };
         for to in [Some(Kind::Gamepad), Some(Kind::Wired), None] {
-            assert!(map.change(Some(Kind::Puck)).is_empty());
+            assert!(map.change(Some(Kind::Puck), PULLED).is_empty());
             let held = down(&frame(&mut map, &pulled));
             assert_eq!(held.len(), 2, "fire and aim: {held:?}");
             assert!(held.iter().all(|h| h.2));
-            let mut up = down(&map.change(to));
+            let mut up = down(&map.change(to, PULLED));
             up.sort();
             let mut wanted: Vec<_> = held.iter().map(|h| (h.0, h.1, false)).collect();
             wanted.sort();
@@ -770,9 +788,61 @@ mod tests {
                     "nothing is left"
                 );
                 assert_eq!(down(&frame(&mut map, &pulled)), held, "the new pad's own");
-                assert_eq!(map.change(None).len(), 2);
+                assert_eq!(map.change(None, 0).len(), 2);
             }
             assert!(map.mapper.is_none());
+        }
+    }
+
+    /// The whole way: a pad that is pulled out in the middle of B's chord, and what the game hears.
+    #[cfg(feature = "steam-controller")]
+    #[test]
+    fn a_pad_that_is_unplugged_in_a_chord_lets_go_of_its_keys() {
+        use rs3_pad::virtual_pad::{VirtualPad, XBOX, XBOX_2, hide_real_pads};
+        let _turn = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_rose_mask(None);
+        set_menu_up(None);
+        hide_real_pads();
+        let reader = Reader::start(PadMode::On, PadPin::Gamepad);
+        assert!(reader.pads.is_some(), "SDL");
+        let mut d = PadDriver::start(
+            reader,
+            GyroMode::default(),
+            rs3_pad::layout::Layout::default_rs3(),
+            rs3_pad::mapper::RoseMode::Hold,
+            1,
+        );
+        let keys = |events: Vec<HostEvent>| -> Vec<(u8, bool)> {
+            let of = |e: &HostEvent| match *e {
+                HostEvent::Key { vk, down, .. } => Some((vk, down)),
+                HostEvent::MouseButton { button, down } => Some((button, down)),
+                _ => None,
+            };
+            events.iter().filter_map(of).collect()
+        };
+        let ctrl = rs3_pad::Key::Ctrl.codes().0;
+        for next in [false, true] {
+            let pad = VirtualPad::plug(XBOX);
+            let other = next.then(|| VirtualPad::plug(XBOX_2));
+            assert!(d.frame(0.016).is_empty(), "the change");
+            assert!(keys(d.frame(0.016)).is_empty());
+            pad.press(1, true);
+            assert!(keys(d.frame(0.016)).is_empty(), "B waits");
+            pad.axis(2, 0.8);
+            assert_eq!(keys(d.frame(0.016)), [(ctrl, true)]);
+            pad.axis(5, 1.0);
+            assert_eq!(keys(d.frame(0.016)), [(0, true)]);
+            pad.unplug();
+            let mut up = keys(d.frame(0.016));
+            up.sort();
+            assert_eq!(up, [(0, false), (ctrl, false)]);
+            assert!(keys(d.frame(0.016)).is_empty(), "and nothing comes back");
+            assert_eq!(d.pad().is_some(), next);
+            if let Some(other) = other {
+                other.unplug();
+                d.frame(0.016);
+            }
+            d.frame(0.016);
         }
     }
 

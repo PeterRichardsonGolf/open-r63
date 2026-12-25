@@ -322,6 +322,11 @@ fn main() -> ExitCode {
     let Some(command) = Cli::parse().command else {
         return start_launcher();
     };
+    #[cfg(feature = "steam-controller")]
+    // SAFETY: no thread has been started yet, so none reads the environment now.
+    unsafe {
+        std::env::set_var(rs3_pad::sdl::ALLOW_STEAM_COPY, "1");
+    }
     let result = match command {
         Command::Plan { command } => return plan_cmd::run(command),
         Command::Inspect {

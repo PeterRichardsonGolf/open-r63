@@ -1,5 +1,6 @@
 //! The SDL3 reader: finds the pads through SDL, on every system, and reads one [`PadState`] per
-//! frame from the one that drives the game ([`Pads`]). Steam Input is not used.
+//! frame from the one that drives the game ([`Pads`]). Steam Input is not needed: its virtual pad is
+//! used only when no real pad that may be used can be opened.
 //!
 //! This layer holds no mapping logic; it only converts SDL's values to [`PadState`].
 
@@ -12,10 +13,10 @@ use sdl3_sys::gamepad as sys;
 use sdl3_sys::sensor::SDL_SENSOR_GYRO;
 
 pub use crate::choose::Polled;
-use crate::choose::{PadPin, Seen, Use, choose};
+use crate::choose::{Echo, PadPin, Seen, Use, choose};
 use crate::detect::{Kind, classify, kind_of};
 use crate::layout::Btn;
-use crate::mapper::PadState;
+use crate::mapper::{Move, PadState};
 use crate::menu::{PadKind, PadNow};
 use crate::trackpad::Touch;
 
@@ -37,6 +38,9 @@ pub struct SdlPad {
     reports: Vec<(f64, bool)>,
     /// Button events that no [`PadState`] has had yet.
     edges: Vec<(Btn, bool, f64)>,
+    /// The same for LT and the right stick, and where the stick was last.
+    moves: Vec<(f64, Move)>,
+    stick: (f32, f32),
     /// The pad's own keyboard/mouse ("lizard mode") held away from the desktop and the game
     /// while we read it; released with the pad. Empty for one of [`Pads`], which holds them all.
     pub lizard: crate::lizard::LizardGrab,
@@ -145,15 +149,7 @@ impl SdlPad {
     fn of(sub: &sdl3::GamepadSubsystem, id: JoystickId, kind: Kind) -> Result<Self, String> {
         let pad = sub.open(id).map_err(|e| e.to_string())?;
         let raw = pad.raw();
-        // In a program that Steam started, SDL gives Steam's virtual pad the ids of the pad behind
-        // it; the handle then tells them apart. From SDL's source, not measured.
         // SAFETY: `raw` is the live handle `pad` owns.
-        let kind = if unsafe { sys::SDL_GetGamepadSteamHandle(raw) } != 0 {
-            Kind::SteamVirtual
-        } else {
-            kind
-        };
-        // SAFETY: as above.
         let has_gyro = unsafe { sys::SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO) };
         if has_gyro {
             // SAFETY: as above.
@@ -185,6 +181,8 @@ impl SdlPad {
             raw: raw_map,
             reports: Vec::new(),
             edges: Vec::new(),
+            moves: Vec::new(),
+            stick: (0.0, 0.0),
         })
     }
 
@@ -283,6 +281,8 @@ impl SdlPad {
     fn state(&mut self) -> PadState {
         let buttons = self.down();
         let edges = std::mem::take(&mut self.edges);
+        let moves = std::mem::take(&mut self.moves);
+        self.stick = (axis(&self.pad, Axis::RightX), axis(&self.pad, Axis::RightY));
         // SAFETY: plain SDL call.
         let now = unsafe { sdl3_sys::timer::SDL_GetTicksNS() } as f64 / 1e9;
         let gyro = if self.has_gyro {
@@ -307,7 +307,7 @@ impl SdlPad {
             right_pad: self.touch(1),
             gyro,
             edges,
-            moves: Vec::new(),
+            moves,
             now,
             target_locked: false,
             posture: None,
@@ -328,10 +328,29 @@ impl SdlPad {
     fn hear(&mut self, heard: &[Heard]) {
         for h in heard.iter().filter(|h| h.which == self.id) {
             self.reports.push((h.stamp, matches!(h.what, What::Sensor)));
-            if let What::Button(number, down) = h.what
-                && let Some(&(_, ours)) = self.raw.iter().find(|(r, _)| *r == number)
-            {
-                self.edges.push((ours, down, h.stamp));
+            match h.what {
+                What::Button(number, down) => {
+                    if let Some(&(_, ours)) = self.raw.iter().find(|(r, _)| *r == number) {
+                        self.edges.push((ours, down, h.stamp));
+                    }
+                }
+                What::Axis(number, value) => {
+                    let to = (f32::from(value) / 32767.0).clamp(-1.0, 1.0);
+                    let number = i32::from(number);
+                    let moved = if number == sys::SDL_GAMEPAD_AXIS_LEFT_TRIGGER.0 {
+                        Move::Lt(to.max(0.0))
+                    } else if number == sys::SDL_GAMEPAD_AXIS_RIGHTX.0 {
+                        self.stick.0 = to;
+                        Move::RStick(self.stick.0, self.stick.1)
+                    } else if number == sys::SDL_GAMEPAD_AXIS_RIGHTY.0 {
+                        self.stick.1 = to;
+                        Move::RStick(self.stick.0, self.stick.1)
+                    } else {
+                        continue;
+                    };
+                    self.moves.push((h.stamp, moved));
+                }
+                What::Sensor | What::Other => {}
             }
         }
     }
@@ -348,6 +367,8 @@ struct Heard {
 enum What {
     /// SDL's number of the button, and whether it is down.
     Button(i32, bool),
+    /// SDL's number of the axis, and where it is.
+    Axis(u8, i16),
     /// A gyro report, which also comes when nothing is moved.
     Sensor,
     Other,
@@ -397,7 +418,7 @@ fn take_events() -> Vec<Heard> {
             } else if kind == u32::from(ev::SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
                 (e.gsensor.which, What::Sensor)
             } else if kind == u32::from(ev::SDL_EVENT_GAMEPAD_AXIS_MOTION) {
-                (e.gaxis.which, What::Other)
+                (e.gaxis.which, What::Axis(e.gaxis.axis, e.gaxis.value))
             } else {
                 (e.gtouchpad.which, What::Other)
             };
@@ -452,14 +473,31 @@ fn devices_changed() -> bool {
 /// How often a pad that could not be opened is tried again.
 pub const RETRY: Duration = Duration::from_secs(2);
 
+/// SDL lists Steam's virtual pad only with this in the environment, set to `1`; a hint does not do
+/// it. Whoever wants that pad sets it before the first thread starts: nothing here does, as another
+/// thread may read the environment at that moment.
+pub const ALLOW_STEAM_COPY: &str = "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD";
+
+/// Steam's number for a pad that is its copy of another, else 0.
+fn steam_handle(id: u32) -> u64 {
+    let id = sdl3_sys::joystick::SDL_JoystickID(id);
+    // SAFETY: SDL checks the handle; there is none for a pad that is not open.
+    unsafe { sys::SDL_GetGamepadSteamHandle(sys::SDL_GetGamepadFromID(id)) }
+}
+
 /// All pads, for the game. One of them drives it at a time ([`choose`]). SDL is started once and
-/// kept: its start takes about 200 ms, and later pads are found by the running SDL. Everything
-/// happens on the thread that called [`Pads::start`].
+/// kept: its start took about 200 ms on the one Windows machine that was measured, and later pads
+/// are found by the running SDL. Everything happens on the thread that called [`Pads::start`].
 pub struct Pads {
     pads: Vec<Known>,
     /// The pad that drives the game.
     now: Option<u32>,
     pin: PadPin,
+    echo: Echo,
+    taken_with: u32,
+    /// How Steam's number of a pad is read. Tests have another way.
+    #[doc(hidden)]
+    pub steam_handle: fn(u32) -> u64,
     lizard: crate::lizard::LizardHold,
     since: Instant,
     tried: Instant,
@@ -472,6 +510,9 @@ pub struct Pads {
 struct Known {
     id: JoystickId,
     kind: Kind,
+    /// The kind that its ids name. In a program that Steam started, SDL gives Steam's copy the ids
+    /// of the pad behind it. From SDL's source, not measured.
+    ids: Kind,
     open: Option<SdlPad>,
     used: Use,
     /// It could not be opened the last time, and whether the player was told.
@@ -485,10 +526,7 @@ impl Known {
             return;
         }
         match SdlPad::of(gamepads, self.id, self.kind) {
-            Ok(pad) => {
-                self.kind = pad.kind;
-                self.open = Some(pad);
-            }
+            Ok(pad) => self.open = Some(pad),
             Err(e) => {
                 if !std::mem::replace(&mut self.told, true) {
                     eprintln!("[pad] a {} cannot be opened: {e}", self.kind.label());
@@ -498,19 +536,19 @@ impl Known {
         }
     }
 
-    fn is_real(&self) -> bool {
-        self.kind != Kind::SteamVirtual && !self.failed
+    /// Steam's number was found on it: it is a copy, whatever its ids say.
+    fn is_copy(&mut self) {
+        self.kind = Kind::SteamVirtual;
+        if let Some(open) = &mut self.open {
+            open.kind = self.kind;
+            open.touchpads = 0;
+        }
     }
 }
 
 impl Pads {
-    /// Starts SDL. Call it before the renderer and the sound start.
+    /// Starts SDL. Without [`ALLOW_STEAM_COPY`] in the environment, Steam's virtual pad is not seen.
     pub fn start() -> Result<Self, String> {
-        // SDL lists Steam's virtual pad only with this in the environment; a hint does not do it.
-        // It is wanted for when no real pad can be opened.
-        // SAFETY: the libraries that read the environment from threads of their own (graphics,
-        // sound) are not running yet, as the caller promises.
-        unsafe { std::env::set_var("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1") };
         for name in [
             // Without it the pads stop reporting when the game's window loses the focus, and SDL
             // knows of no window here.
@@ -518,6 +556,8 @@ impl Pads {
             // SDL would take SIGTERM and Ctrl+C for itself.
             "SDL_NO_SIGNAL_HANDLERS",
             "SDL_JOYSTICK_HIDAPI_STEAM",
+            // Taking the events is what updates the pads.
+            "SDL_AUTO_UPDATE_JOYSTICKS",
         ] {
             // A plain hint loses to the environment, which is where Steam sets its own.
             sdl3::hint::set_with_priority(name, "1", &sdl3::hint::Hint::Override);
@@ -533,6 +573,9 @@ impl Pads {
             pads: Vec::new(),
             now: None,
             pin: PadPin::Auto,
+            echo: Echo::default(),
+            taken_with: 0,
+            steam_handle,
             lizard: Default::default(),
             since,
             tried: since,
@@ -552,6 +595,12 @@ impl Pads {
     pub fn current(&self) -> Option<&SdlPad> {
         let of = |p: &&Known| Some(p.id.raw()) == self.now;
         self.pads.iter().find(of).and_then(|p| p.open.as_ref())
+    }
+
+    /// The controls whose press made the last change of pad ([`Btn::bit`]; none where the last pad
+    /// is gone), for [`crate::Mapper::take_over`].
+    pub fn taken_with(&self) -> u32 {
+        self.taken_with
     }
 
     /// The reports of the pad that drives the game, see [`SdlPad::take_reports`].
@@ -579,6 +628,7 @@ impl Pads {
             self.pads.push(Known {
                 id,
                 kind,
+                ids: kind,
                 open: None,
                 used: Use::default(),
                 failed: false,
@@ -590,35 +640,60 @@ impl Pads {
             self.pads.iter_mut().for_each(|p| p.failed = false);
         }
         for p in &mut self.pads {
-            if p.is_real() && pin.allows(p.kind) {
+            if p.kind == Kind::SteamVirtual {
+                continue;
+            }
+            if pin.allows(p.kind) {
                 p.open(&self.gamepads);
-            } else if !pin.allows(p.kind) {
+            } else {
                 p.open = None;
             }
         }
-        // Steam's virtual pad doubles a real one: it is opened only when there is none.
-        let real = self.pads.iter().any(Known::is_real);
-        for p in self
-            .pads
-            .iter_mut()
-            .filter(|p| p.kind == Kind::SteamVirtual)
-        {
-            if real {
-                p.open = None;
-            } else {
+        self.find_copies();
+        // Steam's virtual pad doubles a real one: it is open only when there is none. A pad that the
+        // pin excludes, or that does not open, is none.
+        let real = |p: &Known| p.kind != Kind::SteamVirtual && p.open.is_some();
+        let real = self.pads.iter().any(real);
+        for p in &mut self.pads {
+            if p.kind != Kind::SteamVirtual {
+                continue;
+            }
+            if !real && pin.allows_copy(p.ids) {
                 p.open(&self.gamepads);
+            } else {
+                p.open = None;
             }
         }
     }
 
+    /// Looks at Steam's numbers of the open pads. SDL may learn them only after a pad was opened.
+    /// Returns whether a pad turned out to be a copy.
+    fn find_copies(&mut self) -> bool {
+        let mut found = false;
+        for p in &mut self.pads {
+            if p.kind != Kind::SteamVirtual
+                && p.open.is_some()
+                && (self.steam_handle)(p.id.raw()) != 0
+            {
+                p.is_copy();
+                found = true;
+                if self.now == Some(p.id.raw()) {
+                    // It gets a new mapper, if it stays at all.
+                    self.now = None;
+                }
+            }
+        }
+        found
+    }
+
     /// Reads all pads and says what the one that drives the game does.
     pub fn poll(&mut self, pin: PadPin) -> Polled {
-        // SAFETY: plain SDL call; the gamepad subsystem runs as long as `self`.
-        unsafe { sys::SDL_UpdateGamepads() };
+        let before = self.now;
         let heard = take_events();
         let gone = |p: &Known| p.open.as_ref().is_some_and(|o| !o.pad.connected());
         let retry = self.pads.iter().any(|p| p.failed) && self.tried.elapsed() >= RETRY;
-        if devices_changed() || self.pin != pin || retry || self.pads.iter().any(gone) {
+        let changed = devices_changed();
+        if self.find_copies() || changed || self.pin != pin || retry || self.pads.iter().any(gone) {
             self.look(pin);
         }
         let steam: Vec<u32> = self
@@ -636,28 +711,33 @@ impl Pads {
             );
         }
 
-        let mut seen = Vec::new();
         let mut states = Vec::new();
         for p in &mut self.pads {
-            let id = p.id.raw();
-            let mut used = false;
             if let Some(open) = &mut p.open {
                 open.hear(&heard);
                 let state = open.state();
-                used = p.used.step(&state, self.now == Some(id));
-                states.push((id, state));
-            }
-            if !p.failed {
-                seen.push(Seen {
-                    id,
-                    kind: p.kind,
-                    used,
-                });
+                states.push((p.id.raw(), p.kind, p.used.step(&state), state));
             }
         }
+        if let Some((_, _, fresh, state)) = states.iter().find(|s| Some(s.0) == self.now) {
+            self.echo.hear(*fresh, state);
+        }
+        for (id, _, fresh, state) in &mut states {
+            if self.now.is_some_and(|now| now != *id) {
+                *fresh = self.echo.own(*fresh, state.now);
+            }
+        }
+        let seen: Vec<Seen> = states
+            .iter()
+            .map(|&(id, kind, fresh, _)| Seen {
+                id,
+                kind,
+                used: fresh != 0,
+            })
+            .collect();
         let next = choose(self.now, &seen, pin);
-        let state = states.into_iter().find(|s| Some(s.0) == next).map(|s| s.1);
-        let changed = next != self.now;
+        let state = states.into_iter().find(|s| Some(s.0) == next);
+        let changed = next != self.now || self.now != before;
         self.now = next;
         for p in &mut self.pads {
             if let Some(open) = &mut p.open
@@ -667,12 +747,15 @@ impl Pads {
             }
         }
         match state {
-            _ if !changed => state.map_or(Polled::None, Polled::State),
-            Some(state) => {
+            _ if !changed => state.map_or(Polled::None, |s| Polled::State(s.3)),
+            Some((id, _, fresh, state)) => {
+                self.taken_with = fresh;
+                self.echo.hear(fresh, &state);
                 // The press that made the change is told with the next state.
-                let of = |p: &&mut Known| Some(p.id.raw()) == next;
+                let of = |p: &&mut Known| p.id.raw() == id;
                 if let Some(open) = self.pads.iter_mut().find(of).and_then(|p| p.open.as_mut()) {
                     open.edges = state.edges;
+                    open.moves = state.moves;
                 }
                 Polled::Changed
             }

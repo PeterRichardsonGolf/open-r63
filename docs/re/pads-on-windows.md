@@ -57,6 +57,7 @@ the last run.
 | Does it open and report beside Steam | not measured yet | |
 | Do the reports of an open but untouched Steam Controller arrive | not measured yet | |
 | Steam's virtual pad: ids, path, Steam handle | not measured yet | |
+| Is a copy listed as an Xbox pad without a Steam handle, and how late are its presses | not measured yet; the game assumes less than 0.25 s | |
 | How Steam's mouse moves and keys are marked | not measured yet | |
 | The same, started by Steam: is the real pad hidden, what is set in the environment | not measured yet | |
 | Who wins on the pad's mouse and keyboard mode | not measured yet | |

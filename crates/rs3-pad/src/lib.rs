@@ -25,6 +25,9 @@ pub mod trackpad;
 
 #[cfg(feature = "sdl")]
 pub mod sdl;
+#[cfg(feature = "sdl")]
+#[doc(hidden)]
+pub mod virtual_pad;
 
 pub use keys::Key;
 pub use mapper::{Mapper, PadState};

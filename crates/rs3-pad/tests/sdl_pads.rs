@@ -1,150 +1,352 @@
 //! The game's SDL reader against virtual pads: one pad drives the game at a time. Needs the `sdl`
-//! feature and libSDL3 at run time. A real pad that is connected is opened as well: do not touch it.
-#![cfg(feature = "sdl")]
+//! feature and libSDL3 at run time. It has no test harness, so it is the only thread and may set
+//! the environment. A wired Steam Controller that is plugged in is opened as well: do not touch it.
 
-use rs3_pad::PadState;
-use rs3_pad::choose::PadPin;
-use rs3_pad::detect::Kind;
-use rs3_pad::layout::Btn;
-use rs3_pad::sdl::{Pads, Polled};
-use sdl3_sys::joystick as joy;
+#[cfg(not(feature = "sdl"))]
+fn main() {}
 
-fn plug(vendor: u16, product: u16) -> joy::SDL_JoystickID {
-    let desc = joy::SDL_VirtualJoystickDesc {
-        r#type: joy::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16,
-        vendor_id: vendor,
-        product_id: product,
-        naxes: 6,
-        nbuttons: 18,
-        name: c"virtual pad".as_ptr(),
-        ..Default::default()
-    };
-    // SAFETY: `desc` outlives the call; SDL copies it.
-    let id = unsafe { joy::SDL_AttachVirtualJoystick(&desc) };
-    assert_ne!(id.0, 0, "virtual pad attached");
-    id
-}
-
-fn unplug(id: joy::SDL_JoystickID) {
-    // SAFETY: a virtual pad of ours.
-    unsafe { joy::SDL_DetachVirtualJoystick(id) };
-}
-
-fn is_open(id: joy::SDL_JoystickID) -> bool {
-    // SAFETY: SDL is running; it has a handle only for a pad that is open.
-    unsafe { !joy::SDL_GetJoystickFromID(id).is_null() }
-}
-
-fn press(id: joy::SDL_JoystickID, button: i32, down: bool) {
-    // SAFETY: the pad is open in the reader, so SDL has a live handle for its id.
-    unsafe {
-        let handle = joy::SDL_GetJoystickFromID(id);
-        assert!(!handle.is_null());
-        assert!(joy::SDL_SetJoystickVirtualButton(handle, button, down));
-        joy::SDL_UpdateJoysticks();
+#[cfg(feature = "sdl")]
+fn main() {
+    // SAFETY: this is the only thread.
+    unsafe { std::env::set_var(rs3_pad::sdl::ALLOW_STEAM_COPY, "1") };
+    rs3_pad::virtual_pad::hide_real_pads();
+    let mut pads = rs3_pad::sdl::Pads::start().expect("SDL");
+    if pads.any(rs3_pad::choose::PadPin::Auto) {
+        eprintln!("a Steam Controller is plugged in: NOTHING WAS TESTED");
+        std::process::exit(2);
     }
+    for (name, test) in tests::ALL {
+        test(&mut pads);
+        println!("test {name} ... ok");
+    }
+    println!("test result: ok. {} passed", tests::ALL.len());
 }
 
-fn kind(pads: &Pads) -> Option<Kind> {
-    pads.current().map(|p| p.kind)
-}
+#[cfg(feature = "sdl")]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
 
-fn state(polled: Polled) -> PadState {
-    match polled {
-        Polled::State(s) => s,
-        other => panic!("no state: {other:?}"),
+    use rs3_pad::choose::{ECHO_SECS, PadPin};
+    use rs3_pad::detect::Kind;
+    use rs3_pad::layout::Btn;
+    use rs3_pad::mapper::{Mapper, MapperCfg, Move};
+    use rs3_pad::sdl::{Pads, Polled};
+    use rs3_pad::virtual_pad::{COPY, STEAM, VirtualPad, XBOX, XBOX_2};
+    use rs3_pad::{Out, PadState};
+
+    type Test = fn(&mut Pads);
+    pub const ALL: [(&str, Test); 7] = [
+        ("one_pad_at_a_time", one_pad_at_a_time),
+        ("the_pin_and_steams_copy", the_pin_and_steams_copy),
+        (
+            "a_copy_that_tells_late_is_dropped",
+            a_copy_that_tells_late_is_dropped,
+        ),
+        (
+            "a_copy_that_tells_nothing_adds_no_shot",
+            a_copy_that_tells_nothing_adds_no_shot,
+        ),
+        (
+            "a_press_wins_over_a_held_button",
+            a_press_wins_over_a_held_button,
+        ),
+        (
+            "the_press_that_takes_over_works_once",
+            the_press_that_takes_over_works_once,
+        ),
+        ("moves_come_with_their_times", moves_come_with_their_times),
+    ];
+
+    const AUTO: PadPin = PadPin::Auto;
+
+    fn kind(pads: &Pads) -> Option<Kind> {
+        pads.current().map(|p| p.kind)
     }
-}
 
-const XBOX: (u16, u16) = (0x045E, 0x028E);
-const STEAM: (u16, u16) = (0x28DE, 0x1302);
-const COPY: (u16, u16) = (0x28DE, 0x11FF);
-
-// One test: SDL is initialised from one thread.
-#[test]
-fn one_pad_at_a_time_drives_the_game() {
-    let auto = PadPin::Auto;
-    let mut pads = Pads::start().expect("SDL");
-    if pads.any(auto) {
-        eprintln!("a real pad is connected: nothing is tested");
-        return;
+    fn state(polled: Polled) -> PadState {
+        match polled {
+            Polled::State(s) => s,
+            other => panic!("no state: {other:?}"),
+        }
     }
-    assert!(matches!(pads.poll(auto), Polled::None));
 
-    // Steam's copy, while there is nothing else.
-    let copy = plug(COPY.0, COPY.1);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::SteamVirtual));
-    assert_eq!(state(pads.poll(auto)).buttons, 0);
-
-    // A real pad that is plugged in later. The copy is closed.
-    let xbox = plug(XBOX.0, XBOX.1);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::Gamepad));
-    assert!(is_open(xbox) && !is_open(copy));
-
-    // A second one changes nothing until it is used, and its first press is not lost.
-    let steam = plug(STEAM.0, STEAM.1);
-    for _ in 0..3 {
-        state(pads.poll(auto));
+    fn changed(polled: Polled) {
+        assert!(matches!(polled, Polled::Changed), "{polled:?}");
     }
-    press(xbox, 0, true);
-    let s = state(pads.poll(auto));
-    assert_eq!(s.edges.len(), 1);
-    assert_eq!(s.buttons.count_ones(), 1);
-    press(steam, 9, true);
-    state(pads.poll(auto));
-    assert_eq!(
-        kind(&pads),
-        Some(Kind::Gamepad),
-        "the first one is still held"
-    );
-    press(steam, 9, false);
-    press(xbox, 0, false);
-    assert_eq!(state(pads.poll(auto)).edges.len(), 1, "only its own");
-    press(steam, 9, true);
-    press(steam, 9, false);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::Wired));
-    let s = state(pads.poll(auto));
-    let tap: Vec<bool> = s.edges.iter().map(|e| e.1).collect();
-    assert_eq!(tap, [true, false]);
-    assert!(state(pads.poll(auto)).edges.is_empty());
 
-    // The numbers of a Steam Controller's own buttons mean nothing on another pad.
-    press(steam, 17, true);
-    assert_ne!(state(pads.poll(auto)).buttons & Btn::LPadClick.bit(), 0);
-    press(steam, 17, false);
-    state(pads.poll(auto));
-    press(xbox, 17, true);
-    press(xbox, 0, true);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(state(pads.poll(auto)).buttons & Btn::LPadClick.bit(), 0);
-    press(xbox, 17, false);
-    press(xbox, 0, false);
-    state(pads.poll(auto));
+    /// Past the time in which a second pad may repeat the first.
+    fn pause() {
+        std::thread::sleep(Duration::from_secs_f64(ECHO_SECS + 0.05));
+    }
 
-    // Pinned: the other kind is not even opened, so it stays the desktop's.
-    assert!(matches!(pads.poll(PadPin::Steam), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::Wired));
-    assert!(!is_open(xbox));
-    assert!(matches!(pads.poll(PadPin::Gamepad), Polled::Changed));
-    assert!(is_open(xbox) && !is_open(steam));
+    /// Unplugs all, so that the next test starts with nothing.
+    fn clear(pads: &mut Pads, plugged: &[VirtualPad]) {
+        plugged.iter().for_each(|p| p.unplug());
+        pads.poll(AUTO);
+        assert!(matches!(pads.poll(AUTO), Polled::None));
+        assert!(!pads.any(AUTO));
+    }
 
-    // Unplugged: the next one, and at last nothing. Steam's copy only then.
-    unplug(xbox);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::Wired));
-    unplug(steam);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), Some(Kind::SteamVirtual));
-    unplug(copy);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    assert_eq!(kind(&pads), None);
-    assert!(matches!(pads.poll(auto), Polled::None));
-    assert!(!pads.any(auto));
-    // It is found again without a new start.
-    let again = plug(XBOX.0, XBOX.1);
-    assert!(matches!(pads.poll(auto), Polled::Changed));
-    unplug(again);
+    fn one_pad_at_a_time(pads: &mut Pads) {
+        assert!(matches!(pads.poll(AUTO), Polled::None));
+        let copy = VirtualPad::plug(COPY);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::SteamVirtual));
+        assert_eq!(state(pads.poll(AUTO)).buttons, 0);
+
+        // A real pad that is plugged in later. The copy is closed.
+        let xbox = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Gamepad));
+        assert!(xbox.is_open() && !copy.is_open());
+
+        // A second one changes nothing until it is used, and its first press is not lost.
+        let steam = VirtualPad::plug(STEAM);
+        for _ in 0..3 {
+            state(pads.poll(AUTO));
+        }
+        xbox.press(0, true);
+        let s = state(pads.poll(AUTO));
+        assert_eq!((s.edges.len(), s.buttons.count_ones()), (1, 1));
+        xbox.press(0, false);
+        assert_eq!(state(pads.poll(AUTO)).edges.len(), 1, "only its own");
+        pause();
+        steam.press(9, true);
+        steam.press(9, false);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        assert_eq!(pads.taken_with(), Btn::LShoulder.bit());
+        let s = state(pads.poll(AUTO));
+        let tap: Vec<bool> = s.edges.iter().map(|e| e.1).collect();
+        assert_eq!(tap, [true, false]);
+        assert!(state(pads.poll(AUTO)).edges.is_empty());
+
+        // The numbers of a Steam Controller's own buttons mean nothing on another pad.
+        let click = Btn::LPadClick.bit();
+        steam.press(17, true);
+        assert_ne!(state(pads.poll(AUTO)).buttons & click, 0);
+        steam.press(17, false);
+        state(pads.poll(AUTO));
+        pause();
+        xbox.press(17, true);
+        xbox.press(0, true);
+        changed(pads.poll(AUTO));
+        assert_eq!(state(pads.poll(AUTO)).buttons & click, 0);
+
+        // Unplugged: the next one, and at last nothing. Steam's copy only then.
+        xbox.unplug();
+        changed(pads.poll(AUTO));
+        assert_eq!((kind(pads), pads.taken_with()), (Some(Kind::Wired), 0));
+        steam.unplug();
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::SteamVirtual));
+        copy.unplug();
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), None);
+        assert!(matches!(pads.poll(AUTO), Polled::None));
+        // It is found again without a new start.
+        let again = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        clear(pads, &[again]);
+    }
+
+    fn the_pin_and_steams_copy(pads: &mut Pads) {
+        let xbox = VirtualPad::plug(XBOX);
+        let steam = VirtualPad::plug(STEAM);
+        let copy = VirtualPad::plug(COPY);
+        // The other kind is not even opened, so it stays the desktop's.
+        changed(pads.poll(PadPin::Steam));
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        assert!(!xbox.is_open() && !copy.is_open());
+        changed(pads.poll(PadPin::Gamepad));
+        assert!(xbox.is_open() && !steam.is_open() && !copy.is_open());
+        // The excluded pad is no real one here, so the copy is not kept away by it.
+        xbox.unplug();
+        changed(pads.poll(PadPin::Gamepad));
+        assert_eq!(kind(pads), Some(Kind::SteamVirtual));
+        // It does not say that a Steam Controller is behind it.
+        steam.unplug();
+        changed(pads.poll(PadPin::Steam));
+        assert_eq!(kind(pads), None);
+        assert!(!copy.is_open());
+        clear(pads, &[copy]);
+    }
+
+    /// The pad that has a number of Steam's.
+    static MARKED: AtomicU32 = AtomicU32::new(0);
+
+    fn a_copy_that_tells_late_is_dropped(pads: &mut Pads) {
+        let real = pads.steam_handle;
+        pads.steam_handle = |id| u64::from(id == MARKED.load(Ordering::Relaxed));
+        // Alone, with a Steam Controller's ids. It drives the game, and then the number comes.
+        let steam = VirtualPad::plug(STEAM);
+        changed(pads.poll(PadPin::Steam));
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        MARKED.store(steam.id(), Ordering::Relaxed);
+        changed(pads.poll(PadPin::Steam));
+        assert_eq!(
+            kind(pads),
+            Some(Kind::SteamVirtual),
+            "with an Xbox pad's layout now"
+        );
+        state(pads.poll(PadPin::Steam));
+        // Next to a real one it goes at once, and its press is nothing.
+        let xbox = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Gamepad));
+        assert!(!steam.is_open());
+        let second = VirtualPad::plug(XBOX_2);
+        state(pads.poll(AUTO));
+        second.press(0, true);
+        MARKED.store(second.id(), Ordering::Relaxed);
+        state(pads.poll(AUTO));
+        assert!(!second.is_open() && xbox.is_open());
+        // A copy of an Xbox pad is no Steam Controller.
+        xbox.unplug();
+        steam.unplug();
+        assert!(!matches!(pads.poll(PadPin::Steam), Polled::State(_)));
+        assert_eq!(kind(pads), None);
+        pads.steam_handle = real;
+        clear(pads, &[second]);
+    }
+
+    fn a_copy_that_tells_nothing_adds_no_shot(pads: &mut Pads) {
+        let xbox = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        let copy = VirtualPad::plug(XBOX_2);
+        state(pads.poll(AUTO));
+        assert!(copy.is_open());
+        let first = pads.current().map(|p| p.name.clone());
+        for _ in 0..3 {
+            // RT is over on the pad before the copy tells of it.
+            xbox.axis(5, 1.0);
+            assert!(state(pads.poll(AUTO)).rt > 0.9);
+            xbox.axis(5, 0.0);
+            assert!(state(pads.poll(AUTO)).rt < 0.1);
+            copy.axis(5, 1.0);
+            assert!(state(pads.poll(AUTO)).rt < 0.1, "no second shot");
+            copy.axis(5, 0.0);
+            state(pads.poll(AUTO));
+        }
+        assert_eq!(pads.current().map(|p| p.name.clone()), first);
+        clear(pads, &[xbox, copy]);
+    }
+
+    fn a_press_wins_over_a_held_button(pads: &mut Pads) {
+        let lies = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        let other = VirtualPad::plug(STEAM);
+        lies.press(9, true);
+        state(pads.poll(AUTO));
+        pause();
+        state(pads.poll(AUTO));
+        other.press(0, true);
+        changed(pads.poll(AUTO));
+        assert_eq!(kind(pads), Some(Kind::Wired));
+        // And it stays there: the button that is held does not win it back.
+        pause();
+        state(pads.poll(AUTO));
+        clear(pads, &[lies, other]);
+    }
+
+    /// A on the second pad: its key or click goes down once, in play and in a menu.
+    fn the_press_that_takes_over_works_once(pads: &mut Pads) {
+        for (menu, tap) in [(false, false), (true, false), (false, true), (true, true)] {
+            let first = VirtualPad::plug(XBOX);
+            changed(pads.poll(AUTO));
+            let second = VirtualPad::plug(XBOX_2);
+            state(pads.poll(AUTO));
+            // Something lies on the second pad: that is no press.
+            second.press(3, true);
+            let mut polled = pads.poll(AUTO);
+            if matches!(polled, Polled::Changed) {
+                // It counted as one when it came. Back to the first.
+                pause();
+                first.press(0, true);
+                changed(pads.poll(AUTO));
+                first.press(0, false);
+                polled = pads.poll(AUTO);
+            }
+            state(polled);
+            pause();
+            second.press(0, true);
+            if tap {
+                second.press(0, false);
+            }
+            changed(pads.poll(AUTO));
+            assert_eq!(pads.taken_with(), Btn::South.bit());
+            let mut mapper = Mapper::new(MapperCfg::default());
+            mapper.take_over(pads.taken_with());
+            let mut downs = Vec::new();
+            for frame in 0..60 {
+                if frame == 20 && !tap {
+                    second.press(0, false);
+                }
+                let mut s = state(pads.poll(AUTO));
+                s.menu_up = Some(menu);
+                let outs = mapper.update(&s, 0.016);
+                let is_down = |o: &Out| {
+                    matches!(
+                        o,
+                        Out::Key { down: true, .. } | Out::MouseButton { down: true, .. }
+                    )
+                };
+                downs.extend(outs.into_iter().filter(is_down));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(downs.len(), 1, "menu {menu}, tap {tap}: {downs:?}");
+            assert_eq!(matches!(downs[0], Out::MouseButton { button: 0, .. }), menu);
+            clear(pads, &[first, second]);
+        }
+    }
+
+    fn moves_come_with_their_times(pads: &mut Pads) {
+        let xbox = VirtualPad::plug(XBOX);
+        changed(pads.poll(AUTO));
+        state(pads.poll(AUTO));
+        let wait = || std::thread::sleep(Duration::from_millis(3));
+        // All within one frame: LT, Y, LT back, then B and the stick.
+        xbox.axis(4, 1.0);
+        wait();
+        xbox.press(3, true);
+        wait();
+        xbox.axis(4, 0.0);
+        wait();
+        xbox.press(1, true);
+        wait();
+        xbox.axis(2, 0.8);
+        let s = state(pads.poll(AUTO));
+        // SDL says at first where the other axes are.
+        let when = |is: &dyn Fn(Move) -> bool| s.moves.iter().find(|m| is(m.1)).expect("told").0;
+        let pulled = when(&|m| matches!(m, Move::Lt(v) if v > 0.9));
+        let back = when(&|m| matches!(m, Move::Lt(v) if v < 0.1));
+        let stick = when(&|m| matches!(m, Move::RStick(x, _) if x > 0.7));
+        let presses: Vec<Btn> = s.edges.iter().map(|e| e.0).collect();
+        assert_eq!(presses, [Btn::North, Btn::East]);
+        let (y, b) = (s.edges[0].2, s.edges[1].2);
+        assert!(pulled < y && y < back && back < b && b < stick, "{s:?}");
+        // The whole way to the keys: the sight's second function and the fluid posture.
+        let mut cfg = MapperCfg::default();
+        cfg.chords.on = true;
+        let mut mapper = Mapper::new(cfg);
+        let first = PadState {
+            now: s.now - 1.0,
+            ..PadState::default()
+        };
+        mapper.update(&first, 0.016);
+        let outs = mapper.update(&s, 0.016);
+        for key in [rs3_pad::Key::Alt, rs3_pad::Key::Ctrl] {
+            let (vk, scan) = key.codes();
+            assert!(
+                outs.contains(&Out::Key {
+                    vk,
+                    scan,
+                    down: true
+                }),
+                "{outs:?}"
+            );
+        }
+        clear(pads, &[xbox]);
+    }
 }

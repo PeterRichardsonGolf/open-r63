@@ -21,6 +21,11 @@ sdl3-sys = { version = "0.7.3", optional = true }
 [dev-dependencies]
 tempfile = "3"
 
+# It sets an environment variable, for which it has to be the only thread.
+[[test]]
+name = "sdl_pads"
+harness = false
+
 # For the probe example.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = [
