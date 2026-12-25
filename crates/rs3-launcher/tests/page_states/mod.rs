@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rs3_launch::backend::Choice;
+use rs3_launch::devenv::native_marker::Deaths;
 use rs3_launch::launcher::profiles::{self, ModHave, PackLook, PackMod, Removed};
 use rs3_launch::modimport::{ImportReport, Renamed};
 use rs3_launch::modprofile::ModProfile;
@@ -15,6 +17,7 @@ use rs3_launcher::facts::{Facts, Layer, Profile, Source, VANILLA};
 use rs3_launcher::folder_pick::{Folder, Listing};
 use rs3_launcher::mods::{Did, Job};
 use rs3_launcher::setup_flow::Copied;
+use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
@@ -61,7 +64,7 @@ pub const MODS: [&str; 40] = [
     "import-full",
 ];
 
-pub const SETTINGS: [&str; 16] = [
+pub const SETTINGS: [&str; 23] = [
     "settings",
     "settings-no-file",
     "settings-mouse",
@@ -71,6 +74,13 @@ pub const SETTINGS: [&str; 16] = [
     "settings-row",
     "settings-saved",
     "settings-gameplay",
+    "settings-speed",
+    "settings-speed-list",
+    "settings-speed-refused",
+    "settings-speed-crashed",
+    "settings-speed-windows",
+    "settings-speed-windows-crashed",
+    "settings-speed-forced",
     "settings-controls",
     "settings-snap",
     "settings-launcher",
@@ -673,6 +683,57 @@ fn mods_state(name: &str, from: Input) -> Desk {
 /// A file of the player's, with some settings of their own.
 pub const TOML: &str = "# mine\nfov = 90\nsmaa = true\nfps_limit = 75\n";
 
+/// What is known for Game speed mode.
+fn speed_state(name: &str) -> Speed {
+    let known = Speed {
+        auto_is_fast: !name.contains("windows"),
+        ..Speed::default()
+    };
+    let last = |fast, why: Option<&str>| {
+        let why = why.map(String::from);
+        Some(Last { fast, why })
+    };
+    let twice = "direct mode ended 2 times without a report on this computer";
+    let deaths = Deaths { counted: 2, new: 0 };
+    match name {
+        "settings-speed-refused" => Speed {
+            // The longest one that the game writes, about.
+            last: last(
+                false,
+                Some(
+                    "the memory at 0x7c3a0000, which is for msvcp71.dll, is taken by \
+                     C:\\Windows\\System32\\DriverStore\\FileRepository\\display.inf_amd64\\driver.dll",
+                ),
+            ),
+            ..known
+        },
+        "settings-speed-crashed" => Speed {
+            last: last(false, Some(twice)),
+            deaths,
+            ..known
+        },
+        "settings-speed-windows" => Speed {
+            last: last(false, None),
+            ..known
+        },
+        "settings-speed-windows-crashed" => Speed {
+            last: last(false, Some(twice)),
+            deaths,
+            forced: Some(Choice::Auto),
+            ..known
+        },
+        "settings-speed-forced" => Speed {
+            last: last(false, None),
+            forced: Some(Choice::Jit),
+            ..known
+        },
+        _ => Speed {
+            last: last(true, None),
+            ..known
+        },
+    }
+}
+
 fn settings_state(name: &str, from: Input) -> Desk {
     let mut f = facts();
     f.settings = Ok(match name {
@@ -682,6 +743,7 @@ fn settings_state(name: &str, from: Input) -> Desk {
     if name.starts_with("settings-unreadable") {
         f.settings = Err(format!("{DATA}/settings.toml is not UTF-8 text"));
     }
+    f.speed = speed_state(name);
     let from = if name.ends_with("mouse") {
         Input::Mouse
     } else {
@@ -714,6 +776,8 @@ fn settings_state(name: &str, from: Input) -> Desk {
             });
         }
         "settings-gameplay" => d.acts(&[Act::Down, Act::Right]),
+        "settings-speed-list" => d.acts(&[Act::Down, Act::Right, Act::Down, Act::Activate]),
+        _ if name.starts_with("settings-speed") => d.acts(&[Act::Down, Act::Right, Act::Down]),
         "settings-controls" | "settings-snap" => {
             d.acts(&[Act::Down; 2]);
             d.act(Act::Right);

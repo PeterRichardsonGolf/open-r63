@@ -660,7 +660,8 @@ fn every_state_is_drawn_at_every_size() {
         let mut same = Vec::new();
         for name in pages() {
             // What is told apart by a line further down the one column.
-            let below = ["mods-only-copy", "mods-own-build"].contains(&name);
+            let below = ["mods-only-copy", "mods-own-build"].contains(&name)
+                || name.starts_with("settings-speed-");
             if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
                 continue;
             }
@@ -1320,6 +1321,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             "import-preview",
             "import-pack-newer",
             "settings-controls",
+            "settings-speed-windows-crashed",
             "settings-launcher",
             "news-newer",
             "setup-checking",
@@ -1520,7 +1522,16 @@ fn the_focused_setting_is_seen_in_every_window() {
 #[test]
 fn the_list_of_a_setting_fits_every_window() {
     let _measure = Measure::on();
-    let choices = [(0, 0), (0, 1), (0, 2), (0, 10), (0, 11), (2, 0), (2, 6)];
+    let choices = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (0, 10),
+        (0, 11),
+        (1, 1),
+        (2, 0),
+        (2, 6),
+    ];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
         let u = rs3_launcher::scale::unit(w as f32, h as f32);

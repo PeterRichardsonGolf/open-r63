@@ -395,7 +395,7 @@ the log (`[backend] native execution refused, the JIT runs the game: ...`) and i
 On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
 takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
-the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it).
+the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it, and so does choosing Automatic again for Game speed mode in the launcher).
 `RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
 `RS3_TEST_NATIVE_DEATH=<how>@<frame>` ends a native run on purpose at that frame: `esp` (a lost stack pointer: on Windows no
 report is possible, only the marker tells) or `recursion` (a stack overflow, which leaves a crash bundle). On Windows the

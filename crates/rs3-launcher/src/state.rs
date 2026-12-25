@@ -13,6 +13,7 @@ use crate::osk::{self, Does, Entry, Outcome, Place};
 use crate::page::{Out, pairs, parts};
 use crate::settings_page::{self, SettingsPage};
 use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
+use crate::speed::Speed;
 use crate::ui;
 use rs3_launch::devenv::local_date;
 use rs3_launch::launcher::Ended;
@@ -72,9 +73,11 @@ pub enum Effect {
     Scroll(f32),
     /// A part of the Mods page's work, for [`State::mods_did`] with this number.
     Mods(u64, mods::Job),
-    /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it.
+    /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it. And
+    /// how the last run ran, for [`State::speed_read`].
     ReadSettings,
-    /// Write these keys into it, or take them out, for [`State::settings_saved`].
+    /// Write these keys into it, or take them out, for [`State::settings_saved`]. Automatic for Game
+    /// speed mode is also a new try of the fast mode after it crashed.
     SaveSettings(Vec<(&'static str, Option<String>)>),
     /// Turn the release check on or off, for [`State::update_check_saved`].
     SetUpdateCheck(bool),
@@ -241,6 +244,7 @@ impl State {
         // These change on the window's thread, so what another thread read may be old.
         if self.facts.set_up && facts.data == self.facts.data {
             std::mem::swap(&mut facts.settings, &mut self.facts.settings);
+            facts.speed = std::mem::take(&mut self.facts.speed);
             facts.update_check = self.facts.update_check;
         }
         if self.facts.release.is_some() {
@@ -448,6 +452,11 @@ impl State {
 
     pub fn settings_read(&mut self, text: Result<String, String>) {
         self.facts.settings = text;
+    }
+
+    /// How the game's code runs, read at the same times as the file.
+    pub fn speed_read(&mut self, speed: Speed) {
+        self.facts.speed = speed;
     }
 
     /// `result`: what is in the file now, or why the change is not in it.

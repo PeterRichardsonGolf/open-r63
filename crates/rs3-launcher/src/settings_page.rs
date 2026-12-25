@@ -8,6 +8,7 @@ use rs3_launch::setup::size_text;
 use crate::facts::Facts;
 use crate::page::{Lie, Out, pairs, sheet};
 use crate::setup_flow::listed;
+use crate::speed;
 use crate::state::{Act, Action, Dialog, Effect, count, model, shown_path};
 use crate::ui;
 
@@ -157,14 +158,24 @@ const DISPLAY: [Item; 13] = [
     ),
 ];
 
-const GAMEPLAY: [Item; 1] = [item(
-    "squad_orders",
-    Check,
-    "Squad orders",
-    "squad orders",
-    "Open-R63's own orders for your team, in every mod profile. Off, mod profiles play with the \
-     game's own orders. Vanilla never has them.",
-)];
+const GAMEPLAY: [Item; 2] = [
+    item(
+        "squad_orders",
+        Check,
+        "Squad orders",
+        "squad orders",
+        "Open-R63's own orders for your team, in every mod profile. Off, mod profiles play with \
+         the game's own orders. Vanilla never has them.",
+    ),
+    item(
+        speed::KEY,
+        Choice,
+        "Game speed mode",
+        "game speed mode",
+        // It depends on the system, see `Speed::help`.
+        "",
+    ),
+];
 
 const CONTROLS: [Item; 7] = [
     item(
@@ -331,6 +342,7 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
         }
         "msaa" => numbers(&mut [0, 2, 4, 8].into_iter()),
         "shadow_resolution" => numbers(&mut [128, 256, 512, 1024].into_iter()),
+        speed::KEY => named(&[(speed::AUTO, "Automatic"), ("safe", "Safe")]),
         "pad" => named(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]),
         "gyro" => named(&[
             ("off", "Off"),
@@ -394,6 +406,7 @@ fn value(key: &str, s: &Settings) -> Stop {
         "pad_look_sensitivity" => number((s.pad_look_sensitivity_milli + 5) / 10),
         "msaa" => number(s.msaa.into()),
         "shadow_resolution" => number(s.shadow_resolution),
+        speed::KEY => word(s.exec.name()),
         "pad" => word(s.pad.name()),
         "gyro" => word(s.gyro.name()),
         "rose_mode" => word(match s.rose_mode {
@@ -557,7 +570,7 @@ impl SettingsPage {
                 Act::Down => list.at = (list.at + 1).min(list.all.len() - 1),
                 Act::Activate => {
                     let at = list.at;
-                    self.pick(at);
+                    self.pick(at, f);
                 }
                 Act::Back => self.list = None,
                 _ => {}
@@ -630,7 +643,7 @@ impl SettingsPage {
     pub(crate) fn click(&mut self, area: ui::Area, i: usize, f: &Facts) {
         if self.is_open() {
             match area {
-                ui::Area::Choice => self.pick(i),
+                ui::Area::Choice => self.pick(i, f),
                 _ => self.list = None,
             }
             return;
@@ -693,15 +706,19 @@ impl SettingsPage {
         });
     }
 
-    /// Closes the list and saves this one of it, when it is another than before.
-    fn pick(&mut self, i: usize) {
+    /// Closes the list and saves this one of it, when it is another than before. Automatic is also
+    /// saved again when that is a new try of the fast mode.
+    fn pick(&mut self, i: usize, f: &Facts) {
         let Some(list) = self.list.take() else {
             return;
         };
-        if let Some(to) = list.all.get(i)
-            && i != list.chosen
-        {
-            self.save(&self.items()[list.row], to);
+        let Some(to) = list.all.get(i) else {
+            return;
+        };
+        let item = &self.items()[list.row];
+        let again = item.key == speed::KEY && to.0 == speed::AUTO && f.speed.can_choose_again();
+        if i != list.chosen || again {
+            self.save(item, to, f);
         }
     }
 
@@ -729,7 +746,7 @@ impl SettingsPage {
         }
         let item = &self.items()[i];
         if all[at] != Self::now(item, f) {
-            self.save(item, &all[at]);
+            self.save(item, &all[at], f);
         }
     }
 
@@ -759,10 +776,10 @@ impl SettingsPage {
             (false, at) if at > 0 => at - 1,
             _ => return,
         };
-        self.save(item, &all[to]);
+        self.save(item, &all[to], f);
     }
 
-    fn save(&mut self, item: &Item, (value, text): &Stop) {
+    fn save(&mut self, item: &Item, (value, text): &Stop, f: &Facts) {
         if item.key == CHECK {
             let yes = value == "true";
             self.saving = Some(format!(
@@ -777,10 +794,12 @@ impl SettingsPage {
             Check => "off",
             _ => text,
         };
-        self.saving = Some(format!(
-            "{} {text}. It applies the next time a profile starts.",
-            item.name
-        ));
+        let then = if item.key == speed::KEY && value == speed::AUTO {
+            f.speed.when_chosen()
+        } else {
+            speed::APPLIES
+        };
+        self.saving = Some(format!("{} {text}. {then}", item.name));
         self.out
             .effects
             .push(Effect::SaveSettings(vec![(item.key, Some(value.clone()))]));
@@ -986,7 +1005,7 @@ impl SettingsPage {
                 Some(b) => format!("{} on that drive", size_text(b)).into(),
                 None => "It cannot be told".into(),
             },
-            about: self.about(item, last_checked),
+            about: self.about(item, last_checked, f),
             said: if self.said.is_some() || f.settings.is_err() {
                 head.as_str().into()
             } else {
@@ -999,12 +1018,15 @@ impl SettingsPage {
     }
 
     /// The description of a setting.
-    fn about(&self, item: &Item, last_checked: String) -> ui::SheetView {
+    fn about(&self, item: &Item, last_checked: String, f: &Facts) -> ui::SheetView {
         let mut more: Vec<(&str, String)> = Vec::new();
         if item.key == CHECK {
             more.push(("LAST CHECKED", last_checked));
             more.push(("YOUR BUILD", crate::news::OUR_BUILD.into()));
             more.push(("RELEASE NOTES", "Under News".into()));
+        } else if item.key == speed::KEY {
+            // Its text names the choices and the default.
+            more.extend(f.speed.pairs(Self::now(item, f).0 == speed::AUTO));
         } else {
             let all = stops(item.key, self.screen);
             let names: Vec<&str> = all.iter().map(|(_, t)| t.as_str()).collect();
@@ -1035,7 +1057,10 @@ impl SettingsPage {
             }
         }
         ui::SheetView {
-            text: item.help.into(),
+            text: match item.key {
+                speed::KEY => f.speed.help().into(),
+                _ => item.help.into(),
+            },
             text_size: 18.0,
             pairs: pairs(more),
             stacked: true,

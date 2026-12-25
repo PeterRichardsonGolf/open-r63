@@ -17,6 +17,7 @@ pub mod settings_page;
 pub mod setup_flow;
 pub mod setup_work;
 pub mod single;
+pub mod speed;
 pub mod state;
 pub mod system;
 

@@ -1,6 +1,8 @@
 //! What the Mods, Settings and News pages do and say, from made-up answers: no window, no files
 //! and no request.
 
+use rs3_launch::backend::Choice;
+use rs3_launch::devenv::native_marker::Deaths;
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
 use rs3_launch::modimport::{ImportReport, NotMade};
 use rs3_launch::setup::run::SetupError;
@@ -8,6 +10,7 @@ use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
 use rs3_launcher::input::act_of_key;
 use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Lie, Screen};
 use rs3_launcher::ui::{self, Area};
 use slint::{Model, ModelRc, SharedString};
@@ -1222,7 +1225,7 @@ fn down_goes_through_the_buttons_of_the_one_column() {
 // ---- Settings
 
 /// Each row's label, what it shows, and the file's key.
-const ROWS: [(usize, &str, &str, &str, &str); 22] = [
+const ROWS: [(usize, &str, &str, &str, &str); 23] = [
     // Section, label, default, a line of the file, what is shown then.
     (
         0,
@@ -1262,6 +1265,7 @@ const ROWS: [(usize, &str, &str, &str, &str); 22] = [
     ),
     (0, "HUD size", "100%", "hud_scale = 1.25", "125%"),
     (1, "Squad orders", "On", "squad_orders = false", "Off"),
+    (1, "Game speed mode", "Automatic", "exec = \"safe\"", "Safe"),
     (2, "Game pad", "Auto", "pad = \"off\"", "Off"),
     (2, "Gyro aiming", "Off", "gyro = \"always\"", "Always"),
     (
@@ -1417,7 +1421,7 @@ fn squad_orders_are_under_gameplay() {
     let mut d = on_page(Screen::Settings, Input::Pad);
     d.acts(&[Act::Down, Act::Activate]);
     let v = settings(&d);
-    assert_eq!((v.title.as_str(), v.rows.row_count()), ("GAMEPLAY", 1));
+    assert_eq!((v.title.as_str(), v.rows.row_count()), ("GAMEPLAY", 2));
     assert_eq!(v.restore, "RESTORE GAMEPLAY DEFAULTS");
     d.act(Act::Activate);
     let off = Effect::SaveSettings(vec![("squad_orders", Some("false".into()))]);
@@ -1425,6 +1429,238 @@ fn squad_orders_are_under_gameplay() {
     d.state.settings_saved(Ok("squad_orders = false\n".into()));
     assert!(!settings(&d).rows.row_data(0).unwrap().on);
     assert!(settings(&d).help.starts_with("Saved: squad orders off."));
+}
+
+/// On the row of Game speed mode, with this known about it and this in the file.
+fn speed(known: Speed, file: &str, from: Input) -> Desk {
+    let mut f = facts();
+    f.speed = known;
+    f.settings = Ok(file.into());
+    let mut d = Desk::new(f, from);
+    d.page(Screen::Settings);
+    d.acts(&[Act::Down, Act::Right, Act::Down]);
+    d.asks();
+    assert_eq!(settings(&d).about.panel, "GAME SPEED MODE");
+    d
+}
+
+/// What `last-run.json` can say: how it ran, and why not in the fast mode.
+fn ran(fast: bool, why: Option<&str>) -> Option<Last> {
+    let why = why.map(String::from);
+    Some(Last { fast, why })
+}
+
+const ONE_DEATH: &str = "the last run in direct mode ended without a report";
+const TWO_DEATHS: &str = "direct mode ended 2 times without a report on this computer";
+const STAYS: &str = "Safe mode, because the fast mode ended more than once without a report. Pick \
+                     Automatic again, or update Open-R63, to try the fast mode.";
+
+/// Both systems' words, on any of them.
+#[test]
+fn game_speed_mode_says_what_each_choice_does_here() {
+    let about = |auto_is_fast| {
+        let known = Speed {
+            auto_is_fast,
+            ..Speed::default()
+        };
+        let v = settings(&speed(known, "", Input::Pad)).about;
+        assert_eq!(pair(&v.pairs, "LAST RUN"), "Not known");
+        assert_eq!(pair(&v.pairs, "NEXT START"), "");
+        v.text.to_string()
+    };
+    let linux = about(true);
+    assert!(
+        linux.starts_with("Automatic, the default, uses the fast mode"),
+        "{linux}"
+    );
+    assert!(!linux.contains("Windows"), "{linux}");
+    let windows = about(false);
+    let same = "On Windows both choices use the safe mode for now";
+    assert!(windows.starts_with(same), "{windows}");
+}
+
+#[test]
+fn game_speed_mode_says_how_the_last_run_ran_and_why() {
+    let no_room = Some("the low 4 GiB of the address space is already in use");
+    for (auto_is_fast, last, want) in [
+        (true, ran(true, None), "Fast mode"),
+        (true, ran(false, None), "Safe mode, as it was chosen."),
+        (
+            true,
+            ran(false, no_room),
+            "Safe mode, because the fast mode could not start: the low 4 GiB of the address space \
+             is already in use.",
+        ),
+        (false, ran(true, None), "Fast mode"),
+        (
+            false,
+            ran(false, None),
+            "Safe mode, as always on Windows for now.",
+        ),
+    ] {
+        let known = Speed {
+            auto_is_fast,
+            last,
+            ..Speed::default()
+        };
+        let v = settings(&speed(known, "", Input::Pad)).about;
+        assert_eq!(pair(&v.pairs, "LAST RUN"), want);
+        assert_eq!(pair(&v.pairs, "NEXT START"), "", "{want}");
+    }
+}
+
+/// `RS3_EXEC` wins, so the page says so.
+#[test]
+fn game_speed_mode_says_when_it_does_not_count() {
+    for (forced, want) in [
+        (
+            Choice::Jit,
+            "to jit on this computer, and it wins: every start uses the safe mode",
+        ),
+        (
+            Choice::Native,
+            "to native on this computer, and it wins: a start uses the fast mode",
+        ),
+        (
+            Choice::Auto,
+            "to auto on this computer, and it wins: a start uses the fast mode",
+        ),
+    ] {
+        let known = Speed {
+            forced: Some(forced),
+            ..crashed(1, 1, None)
+        };
+        // On either system: the words for Windows are not true then.
+        let windows = Speed {
+            auto_is_fast: false,
+            ..known.clone()
+        };
+        let text = |known| settings(&speed(known, "", Input::Pad)).about.text;
+        assert_eq!(text(windows), text(known.clone()));
+        let v = settings(&speed(known, "", Input::Pad)).about;
+        let start = format!("This setting does not count now. RS3_EXEC is set {want}");
+        assert!(v.text.starts_with(&start), "{}", v.text);
+        // Only `auto` looks at how the last runs ended.
+        let next = if forced == Choice::Auto { STAYS } else { "" };
+        assert_eq!(pair(&v.pairs, "NEXT START"), next, "{forced:?}");
+    }
+}
+
+/// After the fast mode ended without a word: so many runs that were counted, and new ones.
+fn crashed(counted: u32, new: u32, why: Option<&str>) -> Speed {
+    Speed {
+        auto_is_fast: true,
+        last: why.and_then(|w| ran(false, Some(w))),
+        deaths: Deaths { counted, new },
+        ..Speed::default()
+    }
+}
+
+#[test]
+fn after_a_crash_game_speed_mode_says_what_the_next_start_does() {
+    let ended = "Fast mode. It ended without a report.";
+    let because = "Safe mode, because the fast mode had ended without a report.";
+    let again = "It tries the fast mode again.";
+    let once = "Safe mode, this one time. Pick Automatic again to try the fast mode at once.";
+    for (known, last, next) in [
+        (crashed(0, 1, None), ended, once),
+        (crashed(1, 0, Some(ONE_DEATH)), because, again),
+        (crashed(1, 1, None), ended, STAYS),
+        (crashed(2, 0, Some(TWO_DEATHS)), because, STAYS),
+        // Chosen again: the last run stays what it was.
+        (crashed(0, 0, Some(TWO_DEATHS)), because, again),
+    ] {
+        for (file, next) in [("", next), ("exec = safe\n", "")] {
+            let v = settings(&speed(known.clone(), file, Input::Pad)).about;
+            assert_eq!(pair(&v.pairs, "LAST RUN"), last, "{known:?}");
+            assert_eq!(pair(&v.pairs, "NEXT START"), next, "{known:?} {file:?}");
+        }
+        // Without the fast mode there is nothing to try again.
+        let windows = Speed {
+            auto_is_fast: false,
+            ..known
+        };
+        let v = settings(&speed(windows, "", Input::Pad)).about;
+        assert_eq!(pair(&v.pairs, "NEXT START"), "");
+    }
+}
+
+/// Automatic is set all the time, but choosing it again is the way back to the fast mode.
+#[test]
+fn automatic_can_be_chosen_again_after_a_crash() {
+    let auto = || Effect::SaveSettings(vec![("exec", Some("auto".into()))]);
+    let choose = |known: Speed, from| {
+        let mut d = speed(known, "", from);
+        if from == Input::Mouse {
+            d.click(Area::More, 1);
+            d.click(Area::Choice, 0);
+        } else {
+            d.acts(&[Act::Activate, Act::Activate]);
+        }
+        assert_eq!(settings(&d).open, -1);
+        d
+    };
+    for from in [Input::Mouse, Input::Keys, Input::Pad] {
+        let mut d = choose(crashed(2, 0, Some(TWO_DEATHS)), from);
+        assert_eq!(d.asks(), [auto()], "{from:?}");
+        d.state.settings_saved(Ok("exec = auto\n".into()));
+        d.state.speed_read(crashed(0, 0, Some(TWO_DEATHS)));
+        let v = settings(&d);
+        assert_eq!(
+            v.help,
+            "Saved: game speed mode Automatic. The next start tries the fast mode again."
+        );
+        let next = pair(&v.about.pairs, "NEXT START");
+        assert_eq!(next, "It tries the fast mode again.");
+        // Now it is only what is set already.
+        d.acts(&[Act::Activate, Act::Activate]);
+        assert_eq!(d.asks(), [], "{from:?}");
+        // As it is without a crash.
+        assert_eq!(choose(crashed(0, 0, None), from).asks(), []);
+    }
+    // Where Automatic is not the fast mode, nothing else is promised.
+    let mut windows = crashed(2, 0, Some(TWO_DEATHS));
+    windows.auto_is_fast = false;
+    let mut d = choose(windows, Input::Pad);
+    assert_eq!(d.asks(), [auto()]);
+    d.state.settings_saved(Ok("exec = auto\n".into()));
+    let applies = "Saved: game speed mode Automatic. It applies the next time a profile starts.";
+    assert_eq!(settings(&d).help, applies);
+    // Safe is not chosen twice.
+    let mut d = speed(crashed(2, 0, None), "exec = safe\n", Input::Pad);
+    d.acts(&[Act::Activate, Act::Activate]);
+    assert_eq!(d.asks(), []);
+}
+
+/// A word that the game does not know counts as Automatic for it, and here.
+#[test]
+fn an_unknown_game_speed_mode_harms_nothing() {
+    let file = "# mine\nexec = turbo\nfov = 90\nnew_thing = 7\n";
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("settings.toml"), file).unwrap();
+    let mut d = speed(Speed::default(), file, Input::Pad);
+    assert_eq!(shown(&d, "Game speed mode").1, "Automatic");
+    d.act(Act::Right);
+    let asks = d.asks();
+    let [Effect::SaveSettings(all)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+    let saved = rs3_launch::launcher::settings_edit::change(folder.path(), &all).unwrap();
+    assert!(saved.starts_with("# mine\n") && saved.contains("fov = 90\nnew_thing = 7\n"));
+    assert!(!saved.contains("turbo"), "{saved}");
+    d.state.settings_saved(Ok(saved));
+    assert_eq!(shown(&d, "Game speed mode").1, "Safe");
+}
+
+/// What the page knows is read when it is opened; facts that were read before do not undo it.
+#[test]
+fn older_facts_do_not_bring_the_crash_back() {
+    let mut d = speed(crashed(2, 0, Some(TWO_DEATHS)), "", Input::Pad);
+    let old = d.state.facts().clone();
+    d.state.speed_read(crashed(0, 0, None));
+    d.state.set_facts(old);
+    assert_eq!(d.state.facts().speed, crashed(0, 0, None));
 }
 
 /// A number that the player wrote into the file stays among the choices until another is picked.
@@ -1622,7 +1858,7 @@ fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
             assert_eq!(d.focus(), (Area::Table, row));
         }
     }
-    assert_eq!(lists, 10);
+    assert_eq!(lists, 11);
 }
 
 #[test]
