@@ -27,27 +27,28 @@ pub const DEFINES_SECTION: &str = "UWindow.UWindowMenuClassDefines";
 pub const DEFINES_KEY: &str = "InGameSingleRoot";
 pub const VANILLA_ROOT: &str = "R6Menu.R6MenuInGameRootWindow";
 pub const ROOT: &str = "SmartTarget.SmartTargetRoot";
-/// The alias the go-code rose listens to; bound to [`rs3_pad::layout::GO_ROSE_KEY`].
+/// The alias the go-code rose listens to.
+/// The standard keys of these are in [`crate::keys::functions`].
 pub const GO_ROSE_ALIAS: &str = rs3_pad::layout::ROSE_ACTION;
-/// The alias of the team rose on its own key; bound to [`rs3_pad::layout::TEAM_ROSE_KEY`].
+/// The alias of the team rose on its own key.
 pub const TEAM_ROSE_ALIAS: &str = "SmartTeamRose";
-/// The one-tap context order alias, bound to [`rs3_pad::layout::COMMAND_KEY`].
+/// The one-tap context order alias.
 pub const COMMAND_ALIAS: &str = "SmartCommand";
 /// The aim sample an LB tap sends first, bound to [`rs3_pad::layout::AIM_KEY`].
 pub const AIM_ALIAS: &str = rs3_pad::layout::SMART_AIM_ACTION;
 /// What the game binds to the aim key: a multiplayer drawing tool. The key is ours while the layer is on.
 pub const AIM_KEY_STOCK: &str = "DrawingTool";
-/// The weapon rose alias, bound to [`rs3_pad::layout::GUN_ROSE_KEY`].
+/// The weapon rose alias.
 pub const GUN_ROSE_ALIAS: &str = "SmartGunRose";
 /// The point-aim toggle's alias (`TogglePointAim` in the gun rose), bound to its own key.
 pub const POINT_AIM_ALIAS: &str = rs3_pad::layout::POINT_AIM_ACTION;
-/// The equipment rose alias, bound to [`rs3_pad::layout::GEAR_ROSE_KEY`].
+/// The equipment rose alias.
 pub const GEAR_ROSE_ALIAS: &str = "SmartGearRose";
-/// Closes any open mod rose, bound to [`rs3_pad::layout::ROSE_CANCEL_KEY`].
+/// Closes any open mod rose.
 pub const ROSE_CANCEL_ALIAS: &str = "SmartRoseCancel";
 /// Held while the pad is in use (the mod's hints name pad inputs then).
 pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
-/// The mod's ROE cycle (with a caption), bound to [`rs3_pad::layout::ROE_KEY`]: the pad's D-pad up
+/// The mod's ROE cycle (with a caption): the pad's D-pad up
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
 
@@ -55,8 +56,7 @@ pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
 /// Hold. The mod sends it (SmartTargetCA.COMPLY_KEY); nothing binds it in the profile.
 pub const COMPLY_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::V;
 /// ECT's ToggleRadioSilence, bound in the overlay's profile when the ECT fix layer is on.
-pub const RADIO_SILENCE_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::NumPad8;
-pub const RADIO_SILENCE_ACTION: &str = "ToggleRadioSilence";
+pub const RADIO_SILENCE_ACTION: &str = crate::keys::functions::RADIO_SILENCE;
 /// Pre-Recorded Messages leaves V (Comply's key) for I.
 pub const PRE_REC_ACTION: &str = "PreRecMessages";
 pub const PRE_REC_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::I;

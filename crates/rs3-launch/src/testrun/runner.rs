@@ -572,8 +572,10 @@ mod tests {
     #[test]
     fn the_hide_key_is_free_in_the_stock_and_pack_profiles() {
         assert_eq!(KEY_HIDE, 0x6E);
-        assert!(!rs3_pad::layout::RAW_READ_KEYS.contains(&"NumPadPeriod"));
-        assert!(rs3_pad::layout::RAW_READ_KEYS.contains(&"Minus"), "the reason for the move still holds");
+        use crate::keys::readers::{self, By};
+        let packs = |k| readers::of(k).any(|r| matches!(r.by, By::Pack(_)));
+        assert!(!packs(rs3_pad::Input::Key(rs3_pad::Key::NumPadPeriod)));
+        assert!(packs(rs3_pad::Input::Key(rs3_pad::Key::Minus)), "the reason for the move still holds");
     }
 
     #[test]

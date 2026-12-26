@@ -17,6 +17,7 @@ pub mod mapstart;
 mod modstate;
 mod obscam;
 mod media;
+pub mod keys;
 pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
@@ -621,7 +622,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::GO_ROSE_KEY.ini_name(),
+        keys::functions::standard(smarttarget::GO_ROSE_ALIAS).ini_name(),
         smarttarget::GO_ROSE_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -629,12 +630,12 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // profile that already has the menu on any key is left as it is: an old default of ours there
     // reads the same as the player's own choice.
     {
-        use rs3_pad::layout::{GUN_ROSE_KEY, OLD_GUN_ROSE_KEY, OLD_TEAM_ROSE_KEY, TEAM_ROSE_KEY};
-        for (keys, alias) in [
-            ([TEAM_ROSE_KEY, OLD_TEAM_ROSE_KEY], smarttarget::TEAM_ROSE_ALIAS),
-            ([GUN_ROSE_KEY, OLD_GUN_ROSE_KEY], smarttarget::GUN_ROSE_ALIAS),
+        use rs3_pad::Key;
+        for (both, alias) in [
+            ([keys::functions::standard(smarttarget::TEAM_ROSE_ALIAS), Key::F7], smarttarget::TEAM_ROSE_ALIAS),
+            ([keys::functions::standard(smarttarget::GUN_ROSE_ALIAS), Key::F8], smarttarget::GUN_ROSE_ALIAS),
         ] {
-            for key in keys {
+            for key in both {
                 profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), alias)
                     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
             }
@@ -644,7 +645,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::COMMAND_KEY.ini_name(),
+        keys::functions::standard(smarttarget::COMMAND_ALIAS).ini_name(),
         smarttarget::COMMAND_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -663,7 +664,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::GEAR_ROSE_KEY.ini_name(),
+        keys::functions::standard(smarttarget::GEAR_ROSE_ALIAS).ini_name(),
         smarttarget::GEAR_ROSE_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -671,7 +672,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::ROSE_CANCEL_KEY.ini_name(),
+        keys::functions::standard(smarttarget::ROSE_CANCEL_ALIAS).ini_name(),
         smarttarget::ROSE_CANCEL_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -679,7 +680,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::POINT_AIM_KEY.ini_name(),
+        keys::functions::standard(smarttarget::POINT_AIM_ALIAS).ini_name(),
         smarttarget::POINT_AIM_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -695,7 +696,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.game_dir,
         &cfg.layers,
         &cfg.overlay_dir,
-        rs3_pad::layout::ROE_KEY.ini_name(),
+        keys::functions::standard(smarttarget::ROE_ALIAS).ini_name(),
         smarttarget::ROE_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -705,7 +706,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             &cfg.game_dir,
             &cfg.layers,
             &cfg.overlay_dir,
-            smarttarget::RADIO_SILENCE_KEY.ini_name(),
+            keys::functions::standard(smarttarget::RADIO_SILENCE_ACTION).ini_name(),
             smarttarget::RADIO_SILENCE_ACTION,
         )
         .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
@@ -1080,7 +1081,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
 /// The rose key an `RS3_PAD_ROSE_KEY` value names.
 fn rose_key_from(v: &str) -> Option<rs3_pad::Key> {
     if v.trim().eq_ignore_ascii_case("default") {
-        return Some(rs3_pad::layout::ROSE_PLACEHOLDER_KEY);
+        return Some(keys::functions::standard(smarttarget::GO_ROSE_ALIAS));
     }
     rs3_pad::Key::from_mod_name(v)
 }
@@ -4678,7 +4679,7 @@ mod start_mod_tests {
         let out = fs::read_to_string(overlay.join("Save/Profiles/user.ini")).unwrap();
         assert!(out.contains("NumPad8=ToggleRadioSilence\r\n"), "{out}");
         assert!(out.contains("I=PreRecMessages\r\n") && out.contains("V=\r\n"), "{out}");
-        assert_eq!(smarttarget::RADIO_SILENCE_KEY.ini_name(), "NumPad8");
+        assert_eq!(keys::functions::standard(smarttarget::RADIO_SILENCE_ACTION).ini_name(), "NumPad8");
         // Without the ECT fix layer: no radio silence bind.
         let (g2, o2) = dirs("radio-off");
         fs::create_dir_all(g2.join("Save/Profiles")).unwrap();
