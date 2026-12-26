@@ -857,6 +857,9 @@ fn an_import_ends_with_the_names_and_shows_the_new_profile() {
     let v = mods(&page_state("import-done-renamed", Input::Pad)).detail;
     let lines = pair(&v.pairs, "OTHER NAME");
     assert!(lines.contains("smart-target-2") && lines.contains("ect-fix-2"));
+    let v = mods(&page_state("import-done-left-out", Input::Pad)).detail;
+    let lines = pair(&v.pairs, "LEFT OUT");
+    assert!(lines.contains("Plan/my link 4 and 2 more. The old profile"), "{lines}");
     // An import that found nothing to do.
     let mut d = page_state("import-copying", Input::Pad);
     d.did(Did::Imported(Ok(ImportReport::default())));

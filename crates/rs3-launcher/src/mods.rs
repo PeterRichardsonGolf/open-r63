@@ -56,6 +56,8 @@ pub enum Job {
 
 /// What became of a [`Job`].
 #[derive(Debug)]
+// There is one at a time.
+#[allow(clippy::large_enum_variant)]
 pub enum Did {
     Renamed(Result<String, RenameError>),
     /// The plans that Vanilla did not get.
@@ -1785,6 +1787,22 @@ impl Mods {
                 if !r.renamed.is_empty() {
                     let lines: Vec<String> = r.renamed.iter().map(ToString::to_string).collect();
                     more.push(("OTHER NAME", lines.join("\n")));
+                }
+                if !r.left_out.is_empty() {
+                    let lines = r.left_out.iter().map(|(name, links)| {
+                        let more = match links.len().saturating_sub(5) {
+                            0 => String::new(),
+                            n => format!(" and {n} more"),
+                        };
+                        let named = &links[..links.len().min(5)];
+                        format!(
+                            "{}: links are not copied: {}{more}. The old profile, in Removed profiles for \
+                             30 days, has them.",
+                            f.shown(name),
+                            named.join(", ")
+                        )
+                    });
+                    more.push(("LEFT OUT", lines.collect::<Vec<_>>().join("\n")));
                 }
                 ui::SheetView {
                     pairs: pairs(more),
