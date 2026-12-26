@@ -59,7 +59,8 @@ fn migration_copies_saves_once() {
     write(&legacy.join("Save/Plan/a/b.pln"), b"plan");
     write(&legacy.join("ScreenShots/rs3-0001.png"), b"png");
     write(&legacy.join("system/RavenShield.log"), b"log");
-    assert!(devenv::migrate_legacy(&legacy, &overlay).unwrap());
+    let done = devenv::migrate_legacy(&legacy, &overlay).unwrap();
+    assert_eq!((done.moved.len(), done.kept.len()), (2, 0));
     assert_eq!(
         std::fs::read(overlay.join("Save/Plan/a/b.pln")).unwrap(),
         b"plan"
@@ -69,7 +70,7 @@ fn migration_copies_saves_once() {
         b"png"
     );
     assert!(!overlay.join("system").exists(), "only saves and shots move");
-    assert!(!devenv::migrate_legacy(&legacy, &overlay).unwrap());
+    assert_eq!(devenv::migrate_legacy(&legacy, &overlay).unwrap(), devenv::OldSaves::default());
     assert!(legacy.join("Save/Plan/a/b.pln").exists(), "legacy left in place");
 }
 
@@ -77,7 +78,7 @@ fn migration_copies_saves_once() {
 fn migration_skips_without_legacy_save() {
     let root = tmp("nolegacy");
     let overlay = root.join("data/overlay");
-    assert!(!devenv::migrate_legacy(&root.join("legacy"), &overlay).unwrap());
+    assert_eq!(devenv::migrate_legacy(&root.join("legacy"), &overlay).unwrap(), devenv::OldSaves::default());
     assert!(!overlay.exists());
 }
 

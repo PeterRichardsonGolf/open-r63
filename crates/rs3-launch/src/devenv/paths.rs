@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::launcher::staging::{self, Staging};
+use crate::setup::copy::{GoOn, Links, child_ci, copy_missing_while, dead_link, write_whole};
 
 /// The player's data folder: `RS3_DATA_DIR`, else the one the player chose in the launcher (see
 /// [`choose_data_dir`]), else the usual one: `XDG_DATA_HOME/rs3`, else `APPDATA/rs3` (Windows),
@@ -145,7 +146,7 @@ pub fn choose_data_dir_from(dir: &Path, env: impl Fn(&str) -> Option<OsString>) 
     let file = choice_file(&env).ok_or_else(|| no("there is no home folder to write it down in"))?;
     let folder = file.parent().unwrap_or(&file);
     std::fs::create_dir_all(folder)
-        .and_then(|()| crate::setup::copy::write_whole(&file, name.as_bytes()))
+        .and_then(|()| write_whole(&file, name.as_bytes()))
         .map_err(|error| NotChosen { settings: Some(folder.to_path_buf()), error })
 }
 
@@ -170,23 +171,57 @@ pub fn data_dir_from(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
 /// The folders a player keeps (saved plans and profiles, screenshots).
 const KEPT: [&str; 2] = ["Save", "ScreenShots"];
 
-/// First run with a new player folder: copies the saves (and screenshots) of the old
-/// in-repo overlay across, with all that links in them lead to. Only when `overlay` doesn't exist
-/// yet and `legacy/Save` does; `legacy` is left as it was. Returns whether it copied. After an error
-/// there is no `overlay`, so that the next call is another try: the caller makes none either.
-pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
-    if overlay.exists() {
-        return Ok(false);
+/// In an overlay: the old folders whose saves it has got, one on each line.
+const MOVED: &str = ".old-saves-moved";
+
+/// What [`migrate_legacy`] did. Paths as they are in both folders, such as `Save/Profiles/user.ini`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OldSaves {
+    pub moved: Vec<PathBuf>,
+    /// They stay where they were: the overlay has files of its own by these names, and those win.
+    pub kept: Vec<PathBuf>,
+}
+
+/// Copies the saves (and screenshots) of the old in-repo overlay `legacy` into `overlay`, with all that
+/// links in them lead to. No file of `overlay` is replaced, and `legacy` is left as it was. It is done
+/// once for each `legacy`: what the player deletes later does not come back. After an error the next
+/// call is another try. A new `overlay` is only there when all of it is, so the caller makes none
+/// after an error either.
+pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<OldSaves> {
+    migrate_legacy_while(legacy, overlay, &mut || Ok(()))
+}
+
+/// [`migrate_legacy`] that can be stopped.
+pub(crate) fn migrate_legacy_while(
+    legacy: &Path,
+    overlay: &Path,
+    go_on: &mut GoOn<'_>,
+) -> io::Result<OldSaves> {
+    let done = overlay.join(MOVED);
+    let mut from = std::fs::read_to_string(&done).unwrap_or_default();
+    let name = std::path::absolute(legacy)?.to_string_lossy().into_owned();
+    if from.lines().any(|line| line == name) {
+        return Ok(OldSaves::default());
     }
+    from.push_str(&name);
+    from.push('\n');
     // A link that leads nowhere is not the same as no saves.
     let folders = KEPT.iter().map(|name| legacy.join(name));
-    if let Some(dead) = std::iter::once(legacy.into()).chain(folders).find_map(|at: PathBuf| dead_link(&at)) {
+    if let Some(dead) = std::iter::once(legacy.into()).chain(folders).find_map(|at: PathBuf| dead_link(&at, true)) {
         return Err(dead);
     }
-    if !legacy.join("Save").is_dir() {
-        return Ok(false);
+    if !KEPT.iter().any(|name| legacy.join(name).is_dir()) {
+        return Ok(OldSaves::default());
     }
-    // Under another name until all of it is there: an overlay is only filled while there is none.
+    if overlay.exists() {
+        if overlay.canonicalize()? == legacy.canonicalize()? {
+            return Ok(OldSaves::default());
+        }
+        let moved = move_into(legacy, overlay, go_on)?;
+        write_whole(&done, from.as_bytes())?;
+        return Ok(moved);
+    }
+    // Under another name until all of it is there.
     let parent = overlay.parent().unwrap_or(Path::new("."));
     let name = overlay.file_name().unwrap_or_default().to_string_lossy();
     let name = format!(".{name}.moving");
@@ -196,62 +231,23 @@ pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
         }
     }
     let part = Staging::make(parent, &name)?;
-    let new = part.path().canonicalize()?;
-    for name in KEPT.iter().filter(|name| legacy.join(name).is_dir()) {
-        copy_tree(&legacy.join(name), &part.path().join(name), &new, &mut Vec::new())?;
-    }
+    let moved = move_into(legacy, part.path(), go_on)?;
+    write_whole(&part.path().join(MOVED), from.as_bytes())?;
     part.publish(overlay)?;
-    Ok(true)
+    Ok(moved)
 }
 
-/// Copies what links lead to, files and folders: nothing is left out without a word. A link that
-/// leads nowhere is an error (the player's files may be behind it, on a drive that is not
-/// connected), and so is one that never ends. `new`: the real name of the folder that is being
-/// filled. `around`: the real names of the folders that `from` was reached through.
-fn copy_tree(from: &Path, to: &Path, new: &Path, around: &mut Vec<PathBuf>) -> io::Result<()> {
-    let real = from.canonicalize()?;
-    if new.starts_with(&real) || around.iter().any(|dir| dir.starts_with(&real)) {
-        return Err(io::Error::other(if from.is_symlink() {
-            format!(
-                "{} is a link to {}, and a copy of that would never end, because it leads back to \
-                 where it began. Delete the link (not what it leads to) and try again.",
-                from.display(),
-                real.display()
-            )
-        } else {
-            format!("the new folder {} lies inside the old one, {}", new.display(), real.display())
-        }));
+/// Copies what `overlay` does not have.
+fn move_into(legacy: &Path, overlay: &Path, go_on: &mut GoOn<'_>) -> io::Result<OldSaves> {
+    let mut out = OldSaves::default();
+    for name in KEPT {
+        let to = child_ci(overlay, name).unwrap_or_else(|| overlay.join(name));
+        let report = copy_missing_while(&legacy.join(name), &to, overlay, Links::Follow, go_on)?;
+        let short = |p: PathBuf| p.strip_prefix(overlay).map(Path::to_path_buf).unwrap_or(p);
+        out.moved.extend(report.copied.into_iter().map(short));
+        out.kept.extend(report.skipped_existing.into_iter().map(short));
     }
-    around.push(real);
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let (at, dest) = (e.path(), to.join(e.file_name()));
-        if at.is_dir() {
-            copy_tree(&at, &dest, new, around)?;
-        } else {
-            std::fs::copy(&at, dest).map_err(|err| dead_link(&at).unwrap_or(err))?;
-        }
-    }
-    around.pop();
-    Ok(())
-}
-
-/// What to say when `at` is a link that leads nowhere, or where nobody can look.
-fn dead_link(at: &Path) -> Option<io::Error> {
-    let to = std::fs::read_link(at).ok()?;
-    let e = std::fs::metadata(at).err()?;
-    let (at, to) = (at.display(), to.display());
-    let text = if e.kind() == io::ErrorKind::NotFound {
-        format!(
-            "{at} is a link to {to}, which is not there. If that is on a drive that is not connected, \
-             connect it and try again. If you do not need what the link led to, delete the link and \
-             try again."
-        )
-    } else {
-        format!("{at} is a link to {to}, which cannot be opened: {e}")
-    };
-    Some(io::Error::new(e.kind(), text))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -324,7 +320,7 @@ mod tests {
                 assert!(!overlay.exists(), "or the next start takes it for done");
             });
         }
-        assert!(migrate_legacy(&legacy, &overlay).unwrap());
+        assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
         assert_eq!(std::fs::read_dir(overlay.join("Save/Plan")).unwrap().count(), 3);
         // A folder of its own, that does not need the other place any more.
         assert!(overlay.join("Save/link").symlink_metadata().unwrap().is_dir());
@@ -359,18 +355,20 @@ mod tests {
             std::fs::remove_dir(&to).unwrap();
             let said = migrate_legacy(&legacy, &overlay).expect_err(at).to_string();
             assert!(crate::test_fs::names(&said, &link) && said.contains("other drive"), "{said}");
-            assert!(said.contains("delete the link"), "{said}");
+            // Never the whole folder of the saves.
+            let (delete, rename) = (said.contains("delete the link"), said.contains("another name"));
+            assert_eq!((delete, rename), (at == "Save/link", at != "Save/link"), "{said}");
             assert!(!overlay.exists() && link.symlink_metadata().is_ok());
             // Either way that it names works.
             if connect {
                 let far = if at.is_empty() { "Save/far.pln" } else { "far.pln" };
                 std::fs::create_dir_all(to.join(far).parent().unwrap()).unwrap();
                 std::fs::write(to.join(far), "far").unwrap();
-                assert!(migrate_legacy(&legacy, &overlay).unwrap());
+                assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
                 assert_eq!(std::fs::read_to_string(overlay.join(at).join(far)).unwrap(), "far", "{at}");
             } else {
                 crate::test_fs::unlink_dir(&link);
-                assert!(migrate_legacy(&legacy, &overlay).unwrap());
+                assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
                 assert!(!overlay.join(at).exists());
             }
             if legacy.join("Save/a.pln").exists() {
@@ -401,7 +399,7 @@ mod tests {
             assert!(!overlay.exists());
             assert_eq!(std::fs::read_dir(d.path().join("data")).unwrap().count(), 0, "{to}");
             crate::test_fs::unlink_dir(&link);
-            assert!(migrate_legacy(&legacy, &overlay).unwrap());
+            assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
             assert_eq!(std::fs::read_to_string(overlay.join("Save/a.pln")).unwrap(), "a");
         }
     }
@@ -416,23 +414,120 @@ mod tests {
         for link in ["Save/one", "Save/two"] {
             crate::test_fs::link_dir(&legacy.join("Save/Plan"), &legacy.join(link));
         }
-        assert!(migrate_legacy(&legacy, &overlay).unwrap());
+        assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
         for dir in ["Plan", "one", "two"] {
             let copy = overlay.join("Save").join(dir).join("a.pln");
             assert_eq!(std::fs::read_to_string(copy).unwrap(), "a", "{dir}");
         }
     }
 
+    /// The plain game or a mod was played before the old saves were seen.
+    #[test]
+    fn old_saves_fill_the_gaps_of_an_overlay_once_and_replace_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        let put = |root: &Path, rel: &str, text: &str| {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        };
+        let read = |root: &Path, rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+        for (rel, text) in [
+            ("Save/Profiles/user.ini", "old"),
+            ("Save/Plan/both.pln", "same"),
+            ("Save/Plan/old.pln", "old"),
+            ("ScreenShots/1.png", "old"),
+        ] {
+            put(&legacy, rel, text);
+        }
+        put(&overlay, ".last-played", "");
+        // The game reads names in any case.
+        put(&overlay, "save/profiles/USER.INI", "new");
+        put(&overlay, "save/Plan/both.pln", "same");
+        put(&overlay, "save/Plan/new.pln", "new");
+        // A try that fails in the middle is no move.
+        crate::test_fs::unreadable(&legacy.join("ScreenShots/1.png"), || {
+            assert!(migrate_legacy(&legacy, &overlay).is_err());
+            std::fs::remove_file(overlay.join("save/Plan/old.pln")).unwrap();
+        });
+        let done = migrate_legacy(&legacy, &overlay).unwrap();
+        let same = |a: &[PathBuf], b: &[&str]| {
+            let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+            assert_eq!(a.iter().map(|p| low(p)).collect::<Vec<_>>(), b);
+        };
+        same(&done.moved, &["save/plan/old.pln", "screenshots/1.png"]);
+        same(&done.kept, &["save/profiles/user.ini"]);
+        assert_eq!(read(&overlay, "save/profiles/USER.INI"), "new");
+        assert_eq!(read(&legacy, "Save/Profiles/user.ini"), "old");
+        for (rel, text) in [("old", "old"), ("both", "same"), ("new", "new")] {
+            assert_eq!(read(&overlay, &format!("save/Plan/{rel}.pln")), text);
+        }
+        // Once: a plan that the player deletes stays deleted, and nothing is named again.
+        std::fs::remove_file(overlay.join("save/Plan/old.pln")).unwrap();
+        assert_eq!(migrate_legacy(&legacy, &overlay).unwrap(), OldSaves::default());
+        assert!(!overlay.join("save/Plan/old.pln").exists());
+        // Another old folder is another matter.
+        let other = d.path().join("other");
+        put(&other, "Save/Plan/other.pln", "other");
+        same(&migrate_legacy(&other, &overlay).unwrap().moved, &["save/plan/other.pln"]);
+        assert_eq!(migrate_legacy(&legacy, &overlay).unwrap(), OldSaves::default());
+    }
+
+    #[test]
+    fn a_plan_deleted_after_the_first_move_stays_deleted_and_an_old_link_can_go_dead() {
+        let d = tempfile::tempdir().unwrap();
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        std::fs::create_dir_all(legacy.join("Save")).unwrap();
+        std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
+        assert!(!migrate_legacy(&legacy, &overlay).unwrap().moved.is_empty());
+        std::fs::remove_file(overlay.join("Save/a.pln")).unwrap();
+        std::fs::create_dir(d.path().join("drive")).unwrap();
+        crate::test_fs::link_dir(&d.path().join("drive"), &legacy.join("ScreenShots"));
+        std::fs::remove_dir(d.path().join("drive")).unwrap();
+        assert_eq!(migrate_legacy(&legacy, &overlay).unwrap(), OldSaves::default());
+        assert!(!overlay.join("Save/a.pln").exists());
+    }
+
+    /// `RS3_DATA_DIR=.run` makes them one folder, and a link can.
+    #[test]
+    fn an_old_folder_that_is_the_overlay_itself_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let overlay = d.path().join("overlay");
+        std::fs::create_dir_all(overlay.join("Save")).unwrap();
+        std::fs::write(overlay.join("Save/a.pln"), "a").unwrap();
+        crate::test_fs::link_dir(&overlay, &d.path().join("old"));
+        for legacy in [overlay.clone(), d.path().join("old")] {
+            assert_eq!(migrate_legacy(&legacy, &overlay).unwrap(), OldSaves::default());
+        }
+        assert_eq!(std::fs::read_dir(&overlay).unwrap().count(), 1);
+    }
+
     /// Nobody is told to delete a folder of saves.
     #[test]
     fn a_new_folder_inside_the_saves_is_refused_without_a_word_of_deleting() {
+        for linked in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let legacy = d.path().join("legacy");
+            let saves = if linked { d.path().join("drive/saves") } else { legacy.join("Save") };
+            std::fs::create_dir_all(&saves).unwrap();
+            std::fs::write(saves.join("a.pln"), "a").unwrap();
+            if linked {
+                std::fs::create_dir_all(&legacy).unwrap();
+                crate::test_fs::link_dir(&saves, &legacy.join("Save"));
+            }
+            let said = migrate_legacy(&legacy, &saves.join("data/overlay")).unwrap_err().to_string();
+            assert!(said.contains("lies inside") && !said.to_lowercase().contains("delete"), "{said}");
+            assert!(legacy.join("Save/a.pln").is_file());
+        }
+    }
+
+    #[test]
+    fn screenshots_without_saves_are_moved_too() {
         let d = tempfile::tempdir().unwrap();
-        let legacy = d.path().join("legacy");
-        std::fs::create_dir_all(legacy.join("Save")).unwrap();
-        std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
-        let said = migrate_legacy(&legacy, &legacy.join("Save/data/overlay")).unwrap_err().to_string();
-        assert!(said.contains("lies inside") && !said.to_lowercase().contains("delete"), "{said}");
-        assert!(legacy.join("Save/a.pln").is_file());
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        std::fs::create_dir_all(legacy.join("ScreenShots")).unwrap();
+        std::fs::write(legacy.join("ScreenShots/1.png"), "1").unwrap();
+        assert_eq!(migrate_legacy(&legacy, &overlay).unwrap().moved, [Path::new("ScreenShots").join("1.png")]);
+        assert!(overlay.join("ScreenShots/1.png").is_file());
     }
 
     #[test]

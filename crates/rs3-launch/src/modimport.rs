@@ -15,7 +15,7 @@ use crate::launcher::staging::{Staging, has_mark, take_back};
 use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
-    CopyReport, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, stopped,
+    CopyReport, Links, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, save_in, stopped,
     sync_files, sync_names, write_whole,
 };
 use crate::setup::stocklist::{StockList, is_player_written_path};
@@ -171,7 +171,7 @@ pub(crate) fn copy_save(
     meter: &mut Meter<'_>,
 ) -> Result<CopyReport, String> {
     let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
-    copy_missing_while(from, &to, data, &mut || meter.tell())
+    copy_missing_while(from, &to, data, Links::Follow, &mut || meter.tell())
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
@@ -775,7 +775,7 @@ pub(crate) fn plan_checked(
             title: None,
         });
     }
-    let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
+    let saves = save_in(pack).into_iter().collect();
     Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
 }
 

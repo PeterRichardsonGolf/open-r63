@@ -42,7 +42,7 @@ use crate::modimport::{
 use crate::modprofile::{ModProfile, valid_name};
 use crate::names;
 use crate::setup::copy::{
-    CopyReport, FileId, GoOn, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
+    CopyReport, FileId, GoOn, Links, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
     same_bytes, write_whole,
 };
 use crate::setup::run::{
@@ -842,7 +842,7 @@ fn copy_save_folder(
         child_ci(&save, part).unwrap_or_else(|| save.join(part))
     };
     let (from, to) = (folder(from), folder(to));
-    let report = copy_missing_while(&from, &to, data, go_on)
+    let report = copy_missing_while(&from, &to, data, Links::Leave, go_on)
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;
     let mut out: Vec<String> = report
         .skipped_existing

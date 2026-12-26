@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ue_package::PackageSummary;
 
+use super::run::canonical_lenient;
 use crate::launcher::staging::has_mark;
 
 /// What tells a file from another version of it: its size and, for a package, the GUID in its
@@ -365,15 +366,32 @@ pub fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
     hits.into_iter().next()
 }
 
+/// The `Save` folder in `root`, or a link in its place, also one that leads nowhere: the copy of it
+/// says so.
+pub(crate) fn save_in(root: &Path) -> Option<PathBuf> {
+    child_ci(root, "Save").filter(|s| s.is_dir() || s.is_symlink())
+}
+
+/// What a copy does with the links (and Windows junctions) in its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Links {
+    /// What they lead to is copied, files and folders. One that leads nowhere is an error (the
+    /// player's files may be behind it, on a drive that is not connected), and so is one that leads
+    /// round in a circle.
+    Follow,
+    /// They are passed over. Only for a caller that names them.
+    Leave,
+}
+
 /// Copies every file under `from` into `to` at the same relative path, making folders as needed.
 /// A file that already exists at the destination (its name in any case) is left as it is and
 /// listed in [`CopyReport::already_there`] when its bytes are the source's, else in
-/// [`CopyReport::skipped_existing`]. Symbolic links (and Windows junctions) are never
-/// followed: not in `from`, and not on the destination path below `base` (the folder the copy
-/// writes into, such as the data folder), where a link is left as it is and listed as skipped.
+/// [`CopyReport::skipped_existing`]. What links in `from` lead to is copied too, see
+/// [`Links::Follow`]. A link on the destination path below `base` (the folder the copy writes into,
+/// such as the data folder) is never followed: it is left as it is and listed as skipped.
 /// A missing `from` copies nothing.
 pub fn copy_missing(from: &Path, to: &Path, base: &Path) -> io::Result<CopyReport> {
-    copy_missing_while(from, to, base, &mut || Ok(()))
+    copy_missing_while(from, to, base, Links::Follow, &mut || Ok(()))
 }
 
 /// [`copy_missing`] that can be stopped. What it copied before that stays.
@@ -381,11 +399,22 @@ pub(crate) fn copy_missing_while(
     from: &Path,
     to: &Path,
     base: &Path,
+    links: Links,
     go_on: &mut GoOn<'_>,
 ) -> io::Result<CopyReport> {
-    let mut report = CopyReport::default();
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
-        return Ok(report);
+    let mut walk = Walk { links, around: Vec::new(), report: CopyReport::default(), go_on };
+    match links {
+        Links::Leave if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) => return Ok(walk.report),
+        Links::Leave => {}
+        Links::Follow => {
+            if let Some(dead) = dead_link(from, true) {
+                return Err(dead);
+            }
+            // The same folder by another way has nothing to copy.
+            if !from.is_dir() || canonical_lenient(from) == canonical_lenient(to) {
+                return Ok(walk.report);
+            }
+        }
     }
     // Every folder from `base` down to `to` that exists must be a real folder.
     if let Ok(below) = to.strip_prefix(base) {
@@ -394,66 +423,129 @@ pub(crate) fn copy_missing_while(
             at.push(c);
             match std::fs::symlink_metadata(&at) {
                 Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
-                    report.skipped_existing.push(at);
-                    return Ok(report);
+                    walk.report.skipped_existing.push(at);
+                    return Ok(walk.report);
                 }
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
     } else if std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink()) {
-        report.skipped_existing.push(to.to_path_buf());
-        return Ok(report);
+        walk.report.skipped_existing.push(to.to_path_buf());
+        return Ok(walk.report);
     }
-    copy_dir(from, to, &mut report, go_on)?;
-    Ok(report)
+    walk.copy_dir(from, to)?;
+    Ok(walk.report)
 }
 
-fn copy_dir(
-    from: &Path,
-    to: &Path,
-    report: &mut CopyReport,
-    go_on: &mut GoOn<'_>,
-) -> io::Result<()> {
-    let mut items = std::fs::read_dir(from)?.collect::<io::Result<Vec<_>>>()?;
-    items.sort_by_key(|e| e.file_name());
-    for item in items {
-        let src = item.path();
-        let meta = std::fs::symlink_metadata(&src)?;
-        let name = item.file_name();
-        if meta.is_file() && has_mark(Path::new(&name)) {
-            // The launcher's own, nobody's save.
-            continue;
+/// A [`copy_missing_while`] on its way.
+struct Walk<'a, 'g> {
+    links: Links,
+    /// The real names of the folders that the present one was reached through.
+    around: Vec<PathBuf>,
+    report: CopyReport,
+    go_on: &'a mut GoOn<'g>,
+}
+
+impl Walk<'_, '_> {
+    fn copy_dir(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.links == Links::Follow {
+            let (real, new) = (canonical_lenient(from), canonical_lenient(to));
+            if real == new {
+                return Ok(());
+            }
+            if new.starts_with(&real) || self.around.iter().any(|dir| dir.starts_with(&real)) {
+                return Err(no_end(from, &real, &new, self.around.is_empty()));
+            }
+            self.around.push(real);
         }
-        let dst = child_ci(to, &name).unwrap_or_else(|| to.join(&name));
+        let mut items = std::fs::read_dir(from)
+            .and_then(|items| items.collect::<io::Result<Vec<_>>>())
+            .map_err(|e| in_file(from, e))?;
+        items.sort_by_key(|e| e.file_name());
+        for item in items {
+            self.copy_item(&item.path(), &item.file_name(), to)?;
+        }
+        if self.links == Links::Follow {
+            self.around.pop();
+        }
+        Ok(())
+    }
+
+    fn copy_item(&mut self, src: &Path, name: &OsStr, to: &Path) -> io::Result<()> {
+        let meta = match self.links {
+            Links::Follow => std::fs::metadata(src).map_err(|e| dead_link(src, false).unwrap_or_else(|| in_file(src, e)))?,
+            Links::Leave => std::fs::symlink_metadata(src)?,
+        };
+        if meta.is_file() && has_mark(Path::new(name)) {
+            // The launcher's own, nobody's save.
+            return Ok(());
+        }
+        let dst = child_ci(to, name).unwrap_or_else(|| to.join(name));
         let there = std::fs::symlink_metadata(&dst).ok();
         if meta.is_dir() {
             if there.is_some_and(|m| m.file_type().is_symlink() || !m.is_dir()) {
                 // A file or a link where the folder would go: the player's, left as it is.
-                report.skipped_existing.push(dst);
-                continue;
+                self.report.skipped_existing.push(dst);
+                return Ok(());
             }
-            copy_dir(&src, &dst, report, go_on)?;
+            self.copy_dir(src, &dst)?;
         } else if meta.is_file() {
             if let Some(m) = there {
-                if m.is_file() && same_bytes(&src, &dst, go_on)? {
-                    report.already_there.push(dst);
+                if m.is_file() && same_bytes(src, &dst, self.go_on)? {
+                    self.report.already_there.push(dst);
                 } else {
-                    report.skipped_existing.push(dst);
+                    self.report.skipped_existing.push(dst);
                 }
-                continue;
+                return Ok(());
             }
             std::fs::create_dir_all(to)?;
-            let copied = copy_new(&src, to, &name, &dst, go_on)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+            let copied = copy_new(src, to, name, &dst, self.go_on).map_err(|e| in_file(src, e))?;
             if copied {
-                report.copied.push(dst);
+                self.report.copied.push(dst);
             } else {
-                report.skipped_existing.push(dst);
+                self.report.skipped_existing.push(dst);
             }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Why the folder `from`, by its real name `real`, is not copied to `new`: that has no end. `top`: it is
+/// the whole folder of saves, and nobody is told to delete that, also when it is a link.
+fn no_end(from: &Path, real: &Path, new: &Path, top: bool) -> io::Error {
+    io::Error::other(if from.is_symlink() && !top {
+        format!(
+            "{} is a link to {}, and a copy of that would never end, because it leads back to \
+             where it began. Delete the link (not what it leads to) and try again.",
+            from.display(),
+            real.display()
+        )
+    } else {
+        format!("the new folder {} lies inside the old one, {}", new.display(), real.display())
+    })
+}
+
+/// What to say when `at` is a link that leads nowhere, or where nobody can look. `top`: it is in the
+/// place of a whole folder of saves, and nobody is told to delete that.
+pub(crate) fn dead_link(at: &Path, top: bool) -> Option<io::Error> {
+    let to = std::fs::read_link(at).ok()?;
+    let e = std::fs::metadata(at).err()?;
+    let (at, to) = (at.display(), to.display());
+    let text = if e.kind() == io::ErrorKind::NotFound {
+        let or = if top {
+            "If it is gone for good, give the link another name and try again."
+        } else {
+            "If you do not need what the link led to, delete the link and try again."
+        };
+        format!(
+            "{at} is a link to {to}, which is not there. If that is on a drive that is not connected, \
+             connect it and try again. {or}"
+        )
+    } else {
+        format!("{at} is a link to {to}, which cannot be opened: {e}")
+    };
+    Some(io::Error::new(e.kind(), text))
 }
 
 /// Copies `part` to `dst`, created exclusively (never replacing a file); a copy that fails part
