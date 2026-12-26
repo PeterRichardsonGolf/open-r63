@@ -63,7 +63,7 @@ mod tests {
     use rs3_pad::{Out, PadState};
 
     type Test = fn(&mut Pads);
-    pub const ALL: [(&str, Test); 17] = [
+    pub const ALL: [(&str, Test); 18] = [
         ("one_pad_at_a_time", one_pad_at_a_time),
         ("the_pin_and_steams_copy", the_pin_and_steams_copy),
         (
@@ -110,6 +110,10 @@ mod tests {
         (
             "nothing_opens_a_steam_controller_without_focus",
             nothing_opens_a_steam_controller_without_focus,
+        ),
+        (
+            "a_steam_controller_that_is_wanted_again_waits_for_its_key_to_go_up",
+            a_steam_controller_that_is_wanted_again_waits_for_its_key_to_go_up,
         ),
         (
             "a_copy_beside_an_excluded_pad_gives_advice_when_it_tells",
@@ -325,6 +329,39 @@ mod tests {
         assert!(!steam.is_open(), "it is tried again");
         wakes(pads, &steam);
         clear(pads, &[steam]);
+    }
+
+    /// With the focus: after a try that failed, and after it was excluded.
+    fn a_steam_controller_that_is_wanted_again_waits_for_its_key_to_go_up(pads: &mut Pads) {
+        let (refuses, key) = (pads.refuses, pads.own_key_down);
+        for failed in [true, false] {
+            let steam = VirtualPad::plug(STEAM);
+            if failed {
+                pads.refuses = |id| id == REFUSES.load(Ordering::Relaxed);
+                REFUSES.store(steam.id(), Ordering::Relaxed);
+                pads.poll(AUTO);
+                pads.refuses = refuses;
+            } else {
+                pads.poll(PadPin::Gamepad);
+            }
+            assert!(!steam.is_open());
+            pads.own_key_down = || true;
+            if failed {
+                std::thread::sleep(rs3_pad::sdl::RETRY);
+            }
+            for _ in 0..20 {
+                pads.poll(AUTO);
+                assert!(!steam.is_open(), "its key is still down (failed: {failed})");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pads.own_key_down = || false;
+            std::thread::sleep(Duration::from_millis(60));
+            pads.poll(AUTO);
+            assert!(steam.is_open());
+            pads.own_key_down = key;
+            wake(pads);
+            clear(pads, &[steam]);
+        }
     }
 
     /// Whether there is advice in the next 3.5 s; it takes 3.

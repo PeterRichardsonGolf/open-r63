@@ -767,11 +767,6 @@ impl Pads {
             let vendor = self.gamepads.vendor_for_id(id).unwrap_or_default();
             let product = self.gamepads.product_for_id(id).unwrap_or_default();
             let kind = kind_of(vendor, product);
-            // Opening a Steam Controller switches its own mouse and keys off. When one of them is
-            // down (its click may have brought the window to the front), it is treated as one that
-            // was closed without focus: the desktop sees the key go up, then come its desktop
-            // devices.
-            let asleep = kind.is_steam_controller() && (self.own_key_down)();
             self.pads.push(Known {
                 id,
                 kind,
@@ -781,7 +776,7 @@ impl Pads {
                 used: Use::default(),
                 failed: false,
                 told: false,
-                asleep,
+                asleep: false,
                 woke: None,
             });
         }
@@ -789,13 +784,18 @@ impl Pads {
             self.tried = Instant::now();
             self.pads.iter_mut().for_each(|p| p.failed = false);
         }
+        let own_key_down = self.own_key_down;
         for p in &mut self.pads {
             if p.kind == Kind::SteamVirtual {
                 continue;
             }
             if pin.allows(p.kind) {
-                // Whatever the reason to look was. Its desktop devices come first here too.
-                if away && p.kind.is_steam_controller() && p.open.is_none() && !p.failed {
+                // Whatever the reason to look was, its desktop devices come first. Opening a Steam
+                // Controller switches its own mouse and keys off. When one of them is down (its click
+                // may have brought the window to the front), it is treated as one that was closed
+                // without focus: the desktop sees the key go up, then come its desktop devices.
+                let new = p.kind.is_steam_controller() && p.open.is_none() && !p.failed;
+                if new && (away || own_key_down()) {
                     p.asleep = true;
                 }
                 p.open(&self.gamepads, self.refuses);
