@@ -133,9 +133,19 @@ mod tests {
     /// At its place it ends inside the smallest window we open.
     #[test]
     fn the_notice_of_a_software_driver_fits_the_window() {
-        for host in [(320, 240), (640, 480), (1000, 900), (1920, 1080)] {
+        let fits = |host: (u32, u32)| {
             let img = notice(&d3d8::software_notice(), host);
             assert!(img.w + 32 <= host.0 && img.h + 32 <= host.1, "{}x{} in {host:?}", img.w, img.h);
+            img.w
+        };
+        for host in [(320, 240), (640, 480), (1920, 1080)] {
+            fits(host);
         }
+        // The large letters alone would fit from here on, but not with what stays free beside them.
+        let large = fits((1920, 1080));
+        for free in [0, 16, 31] {
+            assert_eq!(fits((large + free, 1000)), large / 2, "{free} pixels to spare");
+        }
+        assert_eq!(fits((large + 32, 1000)), large);
     }
 }
