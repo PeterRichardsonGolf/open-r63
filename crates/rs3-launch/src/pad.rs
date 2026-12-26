@@ -504,11 +504,13 @@ impl PadDriver {
             self.meter = Default::default();
             return if had_focus { self.let_go() } else { Vec::new() };
         }
+        let polled = pads.poll(pin);
+        // After the poll, which may just have found the pad.
         if let Some(advice) = pads.take_advice() {
             eprintln!("[pad] {advice}");
         }
         let mut released = Vec::new();
-        let mut state = match pads.poll(pin) {
+        let mut state = match polled {
             Polled::None => return Vec::new(),
             Polled::Changed(first) => {
                 match pads.current() {

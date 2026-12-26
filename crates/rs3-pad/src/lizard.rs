@@ -112,7 +112,7 @@ impl LizardGrab {
 }
 
 /// Whether a key or a mouse button of a pad's lizard keyboard and mouse is down.
-fn lizard_key_down() -> bool {
+pub(crate) fn lizard_key_down() -> bool {
     #[cfg(target_os = "linux")]
     for node in pad_event_nodes(Path::new("/sys"), Path::new("/dev/input")) {
         use std::os::fd::AsRawFd;
@@ -170,7 +170,12 @@ impl LizardHold {
 
     /// Takes nothing while a key is down: whoever saw the press (the desktop, when the click of a
     /// trackpad brought the window to the front) must see the release too, or it stays pressed.
-    fn keep_unless(&mut self, now: f64, pads: &[u32], key_down: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn keep_unless(
+        &mut self,
+        now: f64,
+        pads: &[u32],
+        key_down: impl FnOnce() -> bool,
+    ) -> bool {
         if pads.is_empty() {
             *self = Self {
                 looks: self.looks,

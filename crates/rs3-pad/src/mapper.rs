@@ -744,6 +744,8 @@ pub struct Mapper {
     dpad: DpadCtx,
     /// Whether the game is assumed zoomed by our LT press (so the release un-zooms).
     zoom_on: bool,
+    /// The same by the presses that have reached the game: some still wait in `seq`.
+    zoom_sent: bool,
     /// A wheel entry was picked this hold and nothing has executed it yet.
     wheel_chosen: bool,
     /// Times (the mapper's clock) at which a raise-posture tap is still due: a stand-up in
@@ -950,6 +952,7 @@ impl Mapper {
             wheel_mask: 0,
             dpad: DpadCtx::default(),
             zoom_on: false,
+            zoom_sent: false,
             wheel_chosen: false,
             stand_q: Default::default(),
             standing_up: None,
@@ -1294,11 +1297,12 @@ impl Mapper {
         let c = self.cfg.clone();
         let mut out = Vec::new();
         self.cancel_rose(&c, &mut out);
-        // Without the hold-to-aim mod each press of Zoom switches the sights. Presses that still
-        // wait for their turn have switched nothing yet.
+        // The script may still show the door rose that was just cancelled when the focus is back.
+        let door_done = self.door_done;
+        // Without the hold-to-aim mod each press of Zoom switches the sights. What still waits for
+        // its turn has done nothing yet, and is dropped.
         let zoom = c.layout.zoom.target;
-        let waiting = self.seq.iter().filter(|t| **t == zoom).count();
-        if !c.layout.hold_aim && self.zoom_on != (waiting % 2 == 1) {
+        if !c.layout.hold_aim && self.zoom_sent {
             self.set(zoom, false, &mut out);
             self.set(zoom, true, &mut out);
         }
@@ -1306,6 +1310,7 @@ impl Mapper {
         self.stick_dead = true;
         self.touch_dead = [true; 2];
         out.extend(self.release_all());
+        self.door_done = door_done;
         out
     }
 
@@ -1359,6 +1364,7 @@ impl Mapper {
         self.dpad = DpadCtx::default();
         self.door_dpad = None;
         self.zoom_on = false;
+        self.zoom_sent = false;
         self.wheel_chosen = false;
         self.stand_q.clear();
         self.standing_up = None;
@@ -2046,6 +2052,11 @@ impl Mapper {
         if self.seq_wait <= 0.0
             && let Some(t) = self.seq.pop_front()
         {
+            if t == l.zoom.target {
+                self.zoom_sent = !self.zoom_sent;
+            } else if t == l.reload.target {
+                self.zoom_sent = false; // as in `on_x`
+            }
             self.set(t, true, out);
             self.pulses.push((t, c.pulse_secs));
             self.seq_wait = 2.0 * c.pulse_secs;

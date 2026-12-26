@@ -109,7 +109,9 @@ What the game does, from its 1.60 DLLs (WinDrv `ViewportWndProc`, `UpdateInput`;
 What we do: everything that the pad holds goes up, a Steam Controller is closed with its gyro off,
 and on Linux its desktop devices are let go. When the focus is back, the devices are taken first (not
 while one of the pad's own keys is down), then the pad is opened. For the first 0.1 s it counts as not
-back yet, so that what is held on it is known and is no new press.
+back yet, so that what is held on it is known and is no new press. A Steam Controller that came while
+the window had no focus, or before the first frame, is taken the same way. On Linux so is one that comes
+while one of its own keys is down; on Windows that key is not known, and the pad is opened at once.
 
 Open, for the session with the pad:
 

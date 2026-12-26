@@ -562,7 +562,11 @@ pub struct Pads {
     /// Whether a pad does not let itself be opened. For tests.
     #[doc(hidden)]
     pub refuses: fn(u32) -> bool,
-    /// The window has no focus ([`Pads::rest`]).
+    /// Whether a key of a Steam Controller's own mouse and keyboard is down. Tests have another way.
+    #[doc(hidden)]
+    pub own_key_down: fn() -> bool,
+    /// The window has no focus ([`Pads::rest`]), or no frame was drawn yet. No Steam Controller is
+    /// opened meanwhile.
     resting: bool,
     /// Since when a pad cannot be had, and whether the player was told.
     trouble: Option<Instant>,
@@ -609,8 +613,8 @@ struct Known {
     /// It could not be opened the last time, and whether the player was told.
     failed: bool,
     told: bool,
-    /// It was closed because the window has no focus. It is opened when its desktop devices are
-    /// held again.
+    /// It is closed because the window has no focus. It is opened when its desktop devices are
+    /// held.
     asleep: bool,
     /// When it was opened after that.
     woke: Option<Instant>,
@@ -710,7 +714,8 @@ impl Pads {
             seen: Vec::new(),
             steam_handle,
             refuses: |_| false,
-            resting: false,
+            own_key_down: crate::lizard::lizard_key_down,
+            resting: true,
             trouble: None,
             advised: false,
             lizard: Default::default(),
@@ -724,7 +729,7 @@ impl Pads {
     /// Whether there is a pad that `pin` allows, now. One behind a wireless receiver shows up only
     /// with its first report.
     pub fn any(&mut self, pin: PadPin) -> bool {
-        self.look(pin);
+        self.look(pin, false);
         self.pads.iter().any(Known::is_had)
     }
 
@@ -747,9 +752,11 @@ impl Pads {
         pad.map(SdlPad::take_reports).unwrap_or_default()
     }
 
-    /// Goes through SDL's list: forgets who is gone, and opens who may be used.
-    fn look(&mut self, pin: PadPin) {
+    /// Goes through SDL's list: forgets who is gone, and opens who may be used. `back`: the window has
+    /// the focus again since this frame.
+    fn look(&mut self, pin: PadPin, back: bool) {
         self.pin = pin;
+        let away = back || self.resting;
         let ids = self.gamepads.gamepads().unwrap_or_default();
         self.pads
             .retain(|p| ids.contains(&p.id) && p.open.as_ref().is_none_or(|o| o.pad.connected()));
@@ -760,6 +767,11 @@ impl Pads {
             let vendor = self.gamepads.vendor_for_id(id).unwrap_or_default();
             let product = self.gamepads.product_for_id(id).unwrap_or_default();
             let kind = kind_of(vendor, product);
+            // Opening a Steam Controller switches its own mouse and keys off. When one of them is
+            // down (its click may have brought the window to the front), it is treated as one that
+            // was closed without focus: the desktop sees the key go up, then come its desktop
+            // devices.
+            let asleep = kind.is_steam_controller() && (self.own_key_down)();
             self.pads.push(Known {
                 id,
                 kind,
@@ -769,7 +781,7 @@ impl Pads {
                 used: Use::default(),
                 failed: false,
                 told: false,
-                asleep: false,
+                asleep,
                 woke: None,
             });
         }
@@ -782,10 +794,15 @@ impl Pads {
                 continue;
             }
             if pin.allows(p.kind) {
+                // Whatever the reason to look was. Its desktop devices come first here too.
+                if away && p.kind.is_steam_controller() && p.open.is_none() && !p.failed {
+                    p.asleep = true;
+                }
                 p.open(&self.gamepads, self.refuses);
             } else {
                 p.open = None;
                 p.asleep = false;
+                p.failed = false; // nobody wants it
             }
         }
         self.find_copies();
@@ -831,6 +848,8 @@ impl Pads {
     /// no such modes and stay open, but what is done with them is nothing to the game.
     pub fn rest(&mut self) {
         self.resting = true;
+        // Without focus nothing is tried, so that time says nothing about a pad.
+        self.trouble = None;
         let heard = take_events();
         for p in &mut self.pads {
             if p.kind.is_steam_controller() && p.open.is_some() {
@@ -846,7 +865,8 @@ impl Pads {
     /// looked for them now.
     fn hold(&mut self, steam: &[u32]) -> bool {
         let held = self.lizard.held();
-        let looked = self.lizard.keep(self.since.elapsed().as_secs_f64(), steam);
+        let now = self.since.elapsed().as_secs_f64();
+        let looked = self.lizard.keep_unless(now, steam, self.own_key_down);
         if self.lizard.held() != held {
             eprintln!(
                 "[pad] lizard mode held off: {} input device(s) of the pads grabbed",
@@ -861,9 +881,15 @@ impl Pads {
         let copy = |p: &&Known| p.kind == Kind::SteamVirtual;
         let excluded = |p: &Known| !copy(&p) && !self.pin.allows(p.kind);
         let drives = |p: &Known| copy(&p) && Some(p.id.raw()) == self.now;
-        // Steam's copy drives the game although the player excluded no pad, or one does not open.
+        // Steam's copy drives the game, or a pad does not open. A copy that does not tell what is
+        // behind it may be the one of a pad that the player excluded. One that tells is of a pad
+        // that is wanted, or it would not be open.
+        let unknown = |p: &Known| p.ids == Kind::SteamVirtual;
         let trouble = self.pads.iter().any(|p| p.failed && !copy(&p))
-            || (self.pads.iter().any(drives) && !self.pads.iter().any(excluded));
+            || self
+                .pads
+                .iter()
+                .any(|p| drives(p) && !(unknown(p) && self.pads.iter().any(excluded)));
         if !trouble {
             self.trouble = None;
             return None;
@@ -880,7 +906,8 @@ impl Pads {
     pub fn poll(&mut self, pin: PadPin) -> Polled {
         let before = self.now;
         let mut heard = take_events();
-        if std::mem::take(&mut self.resting) {
+        let back = std::mem::take(&mut self.resting);
+        if back {
             // What was done up to now was done without focus.
             self.pads.iter_mut().for_each(|p| p.pass_over(&heard));
             heard.clear();
@@ -889,7 +916,7 @@ impl Pads {
         let retry = self.pads.iter().any(|p| p.failed) && self.tried.elapsed() >= RETRY;
         let changed = devices_changed();
         if self.find_copies() || changed || self.pin != pin || retry || self.pads.iter().any(gone) {
-            self.look(pin);
+            self.look(pin, back);
         }
         let steam: Vec<u32> = self
             .pads

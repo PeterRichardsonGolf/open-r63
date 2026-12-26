@@ -1301,6 +1301,75 @@ mod tests {
         assert!(wrong.is_empty(), "(down, up, Zoom): {wrong:?}");
     }
 
+    /// A reload takes the sights down, but only once its press has reached the game.
+    #[test]
+    fn focus_lost_with_a_reload_waiting_leaves_the_sights_down() {
+        let layout = MapperCfg::default().layout;
+        let code = |t: Target| match t {
+            Target::Key(k) => k.codes().0,
+            other => panic!("{other:?}"),
+        };
+        let (zoom, reload) = (code(layout.zoom.target), code(layout.reload.target));
+        let lt = Btn::LTrigger.bit();
+        let (b, x) = (Btn::East.bit(), Btn::West.bit());
+        // What is down in each frame of 5 ms. A press is sent every 0.1 s or so at most.
+        let cases: [(&str, Vec<u32>); 4] = [
+            ("nothing sent yet", vec![b, 0, lt, lt | x, lt]),
+            ("only the sights sent", vec![lt, lt | x, lt]),
+            ("both sent", [vec![lt, lt | x], vec![lt; 60]].concat()),
+            ("LT let go too", vec![lt, lt | x, lt, 0]),
+        ];
+        for (name, frames) in cases {
+            let mut m = Mapper::new(MapperCfg::default());
+            let mut out = Vec::new();
+            for (i, held) in frames.iter().enumerate() {
+                let s = PadState {
+                    buttons: held & !lt,
+                    lt: if held & lt != 0 { 1.0 } else { 0.0 },
+                    now: 1.0 + 0.005 * i as f64,
+                    ..PadState::default()
+                };
+                out.extend(m.update(&s, 0.005));
+            }
+            out.extend(m.let_go());
+            let mut up = false;
+            for (vk, _) in keys(&out).into_iter().filter(|k| k.1) {
+                up = if vk == zoom { !up } else { up && vk != reload };
+            }
+            assert!(!up, "{name}: {out:?}");
+        }
+    }
+
+    /// The focus can be back before the script has closed the door rose that the loss cancelled.
+    #[test]
+    fn a_door_rose_that_the_lost_focus_cancelled_does_not_come_back() {
+        let layout = MapperCfg::default().layout;
+        let mut m = Mapper::new(MapperCfg {
+            layout: layout.with_mods("[Engine.Input]\nEquals=SmartGoRose\nF9=SmartRoseCancel\n"),
+            ..MapperCfg::default()
+        });
+        let at = |i: u32, buttons: u32, mask: u32| PadState {
+            buttons,
+            rose_mask: Some(mask),
+            now: 1.0 + 0.02 * f64::from(i),
+            ..PadState::default()
+        };
+        for i in 0..30 {
+            let mask = if i > 20 { crate::mapper::ROSE_DOOR } else { 0 };
+            m.update(&at(i, Btn::South.bit(), mask), 0.02);
+        }
+        assert!(m.rose.is_some(), "the door rose is open");
+        m.let_go();
+        for i in 30..35 {
+            m.update(&at(i, 0, crate::mapper::ROSE_DOOR), 0.02);
+            assert!(m.rose.is_none(), "{i}");
+        }
+        // The next one is a new one.
+        m.update(&at(35, 0, 0), 0.02);
+        m.update(&at(36, 0, crate::mapper::ROSE_DOOR), 0.02);
+        assert!(m.rose.is_some());
+    }
+
     #[test]
     fn a_touch_that_is_held_through_the_loss_of_focus_is_dead_until_it_is_lifted() {
         let mut cfg = MapperCfg::default();
