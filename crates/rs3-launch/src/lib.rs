@@ -2483,7 +2483,7 @@ fn run(
     // A TEST RUN has its own card in that place.
     let mut software_notice = (gpu["software"] == true && cfg.test_run.is_none()).then(|| {
         let img = devenv::overlay::notice(&d3d8::software_notice(), win_api::window::host_size(m));
-        d3d8::set_card(m, Some(&img), 16, 16);
+        d3d8::set_card(m, Some(&img), devenv::overlay::NOTICE_AT, devenv::overlay::NOTICE_AT);
         Instant::now()
     });
     let second = std::time::Duration::from_secs(1);

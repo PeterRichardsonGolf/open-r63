@@ -51,7 +51,7 @@ pub fn take_gpu_trouble() -> Option<GpuTrouble> {
     TROUBLE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// The adapter of the last renderer made.
+/// The adapter of the last renderer made; none when the last try to make one failed.
 pub fn gpu_in_use() -> Option<GpuInUse> {
     IN_USE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -130,7 +130,9 @@ fn text(cause: Cause, card: Option<&str>, os: &str) -> String {
         Cause::Lost => format!(
             "The game had to stop: your graphics card{card} stopped responding. This can happen \
              when its driver is updated, when the computer wakes from sleep, or when the card \
-             gets too hot. Start the game again. If it happens often, install the newest driver."
+             gets too hot. Start the game again. If it happens often, install the newest {}.",
+            // A Mac gets its drivers with the system.
+            if os == "macos" { "system update" } else { "driver" }
         ),
     }
 }
@@ -149,6 +151,16 @@ fn trouble(cause: Cause, card: Option<&str>, detail: String) -> GpuTrouble {
 /// The window has no surface for any backend.
 pub(super) fn no_surface(why: &wgpu::CreateSurfaceError) -> String {
     trouble(Cause::NoWindow, None, format!("window surface: {why}")).to_string()
+}
+
+/// The adapter said that it can show a picture in the window, but knows no way to do it.
+pub(super) fn no_way_to_present(adapter: &wgpu::Adapter) -> String {
+    present_trouble(&adapter.get_info()).to_string()
+}
+
+fn present_trouble(info: &wgpu::AdapterInfo) -> GpuTrouble {
+    let detail = "the GPU cannot present to this window".into();
+    trouble(Cause::NoWindow, Some(&card_and_driver(info)), detail)
 }
 
 /// What `RS3_GPU_TEST` asks for.
@@ -208,6 +220,8 @@ pub(super) fn open(
     surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<Opened, GpuTrouble> {
     let ask = asked();
+    // A report must not name the adapter of an earlier renderer when this try fails.
+    *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let mut all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
     if matches!(ask, Ask::None | Ask::Hidden) {
         all.clear();
@@ -222,7 +236,8 @@ pub(super) fn open(
     all.sort_by_key(|a| rank(a.get_info().device_type));
     let first = card_and_driver(&all[0].get_info());
     if let Some(s) = surface {
-        all.retain(|a| a.is_surface_supported(s));
+        // One can say yes and then know no picture format for it.
+        all.retain(|a| a.is_surface_supported(s) && s.get_default_config(a, 1, 1).is_some());
     }
     let mut failed: Option<(Cause, String)> = None;
     let mut detail = Vec::new();
@@ -283,20 +298,18 @@ fn nothing_found(ask: Ask) -> GpuTrouble {
         (desc.backends, desc.flags) = (backends, flags);
         let i = wgpu::Instance::new(desc);
         let all = pollster::block_on(i.enumerate_adapters(wgpu::Backends::all()));
-        all.iter()
-            .map(wgpu::Adapter::get_info)
-            .find(|i| i.device_type != DeviceType::Cpu)
+        best_card(all.iter().map(wgpu::Adapter::get_info))
     };
     let plain = wgpu::InstanceFlags::empty();
     let detail = "no GPU adapter".to_string();
-    let hidden = named(
-        wgpu::Backends::PRIMARY,
-        wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
-    );
-    if let Some(i) = hidden
-        // Found without that flag too: it is not hidden, `WGPU_BACKEND` or a test left it out.
-        && (ask == Ask::Hidden || named(wgpu::Backends::PRIMARY, plain).is_none())
-    {
+    let hidden = || {
+        named(
+            wgpu::Backends::PRIMARY,
+            wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+        )
+    };
+    let shown = || named(wgpu::Backends::PRIMARY, plain);
+    if let Some(i) = incomplete(ask, hidden, shown) {
         return trouble(
             Cause::Incomplete,
             Some(&card_and_driver(&i)),
@@ -306,6 +319,28 @@ fn nothing_found(ask: Ask) -> GpuTrouble {
     // OpenGL often works where Vulkan does not, and knows the card.
     let card = named(wgpu::Backends::GL, plain).map(|i| card_name(&i.name).to_string());
     trouble(Cause::NoDriver, card.as_deref(), detail)
+}
+
+/// The card whose driver was hidden because it is incomplete. `hidden` looks for one among all
+/// drivers, `shown` among the complete ones.
+fn incomplete(
+    ask: Ask,
+    hidden: impl FnOnce() -> Option<wgpu::AdapterInfo>,
+    shown: impl FnOnce() -> Option<wgpu::AdapterInfo>,
+) -> Option<wgpu::AdapterInfo> {
+    match ask {
+        // The test is about a computer without any driver, whatever this one has.
+        Ask::None => None,
+        Ask::Hidden => hidden(),
+        // Among the complete ones too: it is not hidden, `WGPU_BACKEND` left it out.
+        _ => hidden().filter(|_| shown().is_none()),
+    }
+}
+
+/// The card that [`open`] would try first; a software driver is none.
+fn best_card(all: impl Iterator<Item = wgpu::AdapterInfo>) -> Option<wgpu::AdapterInfo> {
+    all.filter(|i| i.device_type != DeviceType::Cpu)
+        .min_by_key(|i| rank(i.device_type))
 }
 
 /// The order in which adapters are tried: wgpu's own for high performance.
@@ -484,6 +519,57 @@ mod tests {
             in_use(&info("", ""), false).software,
             "a Cpu adapter is a software driver"
         );
+    }
+
+    fn card(name: &str, kind: DeviceType) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.into(),
+            ..wgpu::AdapterInfo::new(kind, wgpu::Backend::Vulkan)
+        }
+    }
+
+    #[test]
+    fn the_card_that_is_named_is_the_one_that_would_be_tried_first() {
+        let name = |all: &[(&str, DeviceType)]| {
+            best_card(all.iter().map(|(n, k)| card(n, *k))).map(|i| i.name)
+        };
+        let (soft, small) = (
+            ("llvmpipe", DeviceType::Cpu),
+            ("small", DeviceType::IntegratedGpu),
+        );
+        let big = ("big", DeviceType::DiscreteGpu);
+        assert_eq!(name(&[soft, small, big]).as_deref(), Some("big"));
+        assert_eq!(name(&[soft, small]).as_deref(), Some("small"));
+        assert_eq!(name(&[soft]), None);
+    }
+
+    #[test]
+    fn a_driver_is_incomplete_when_only_the_wider_search_finds_it() {
+        let one = || Some(card("Card", DeviceType::DiscreteGpu));
+        let is = |ask, hidden: bool, shown: bool| {
+            incomplete(ask, || one().filter(|_| hidden), || one().filter(|_| shown)).is_some()
+        };
+        assert!(is(Ask::Nothing, true, false));
+        assert!(!is(Ask::Nothing, true, true) && !is(Ask::Nothing, false, false));
+        assert!(is(Ask::Hidden, true, true) && is(Ask::Hidden, true, false));
+        assert!(!is(Ask::None, true, false), "no driver is asked for");
+    }
+
+    /// Without the record the run counts as a crash and not as a failed start.
+    #[test]
+    fn a_card_that_cannot_present_is_a_failed_start() {
+        let t = present_trouble(&card("Radeon X", DeviceType::DiscreteGpu));
+        assert!(t.text.starts_with("The game cannot start: ") && t.text.contains("Radeon X"));
+        assert_eq!(take_gpu_trouble(), Some(t));
+    }
+
+    #[test]
+    fn a_mac_is_not_told_to_install_a_driver() {
+        for cause in ALL {
+            let t = text(cause, None, "macos");
+            assert!(t.contains("newest system update") && !t.contains("newest driver"), "{t}");
+        }
+        assert!(text(Cause::Lost, None, "windows").contains("newest driver"));
     }
 
     #[test]
