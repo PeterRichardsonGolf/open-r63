@@ -120,9 +120,8 @@ impl Player {
             roots: vec![steam],
             stop: Arc::default(),
         };
-        let mut state = State::new(Facts::quick(&data));
-        state.input = from;
-        Self {
+        let state = State::new(Facts::default());
+        let mut new = Self {
             config: root.join("config"),
             _dir: dir,
             root,
@@ -134,7 +133,10 @@ impl Player {
             during: None,
             outside: Vec::new(),
             system: None,
-        }
+        };
+        new.state = State::new(Facts::quick_in(new.data(), new.env()));
+        new.state.input = from;
+        new
     }
 
     fn add_mod(&self, name: &str, body: &str) {
@@ -159,7 +161,7 @@ impl Player {
 
     /// Starts the launcher.
     fn start(&mut self) {
-        self.state = State::new(Facts::quick(self.data()));
+        self.state = State::new(Facts::quick_in(self.data(), self.env()));
         self.state.input = self.from;
         let begun = self.state.begin();
         self.do_all(begun);
@@ -189,7 +191,7 @@ impl Player {
                         .map(|(data, _)| data);
                     if let Ok(data) = &used {
                         self.worker.data.clone_from(data);
-                        self.state.set_facts(Facts::load(data));
+                        self.state.set_facts(Facts::load_in(data, self.env()));
                     }
                     todo.extend(self.state.setup_did(turn, Did::Data(used)));
                 }
@@ -199,6 +201,7 @@ impl Player {
                         worker.stop = Arc::new(AtomicBool::new(false));
                         self.worker.stop = worker.stop.clone();
                     }
+                    let env = self.env();
                     let (state, during) = (&mut self.state, &mut self.during);
                     worker.work(job, |mut did| {
                         if let (Did::Checked { look: Ok(l), .. }, Some(free)) =
@@ -210,7 +213,7 @@ impl Player {
                             *free = self.free.or(*free);
                         }
                         if matches!(did, Did::Copied(_) | Did::CheckedAgain(_)) {
-                            state.set_facts(Facts::load(&worker.data));
+                            state.set_facts(Facts::load_in(&worker.data, &env));
                         }
                         todo.extend(state.setup_did(turn, did.clone()));
                         if let Some(f) = during {
@@ -385,7 +388,7 @@ fn the_game_folder_that_setup_knows_is_found_once() {
         p.add_mod("Zombies", "zombies");
         p.act(Act::Activate);
         assert_eq!(p.state.screen, Screen::Home);
-        p.state.set_facts(Facts::load(p.data()));
+        p.state.set_facts(Facts::load_in(p.data(), p.env()));
         assert!(p.state.facts().folder_changed);
         p.act(Act::Refresh);
         assert_eq!(p.stage(), Stage::Ready);
@@ -1034,7 +1037,7 @@ fn a_refresh_that_has_no_room_is_not_offered() {
         p.add_mod("Zombies", "zombies, and a great many more of them");
         p.add_mod("Ops", "o");
         p.free = Some(60);
-        p.state.set_facts(Facts::load(p.data()));
+        p.state.set_facts(Facts::load_in(p.data(), p.env()));
         p.act(Act::Down);
         p.act(Act::Refresh);
         assert_eq!(p.stage(), Stage::Ready);
@@ -1072,7 +1075,7 @@ fn a_refresh_that_is_stopped_changes_nothing() {
         p.add_mod("Zombies", "zombies, version 2");
         let mods = p.data().join("mods");
         let before = tree(&mods);
-        p.state.set_facts(Facts::load(p.data()));
+        p.state.set_facts(Facts::load_in(p.data(), p.env()));
         p.act(Act::Down);
         p.act(Act::Refresh);
         let from = p.from;
@@ -1115,7 +1118,7 @@ fn a_second_run_asks_before_it_refreshes_and_leaves_removed_profiles_out() {
         std::fs::remove_file(p.data().join("mod-profiles/merc.json")).unwrap();
         p.add_mod("Zombies", "zombies, version 2");
         p.add_mod("Ops", "ops");
-        p.state.set_facts(Facts::load(p.data()));
+        p.state.set_facts(Facts::load_in(p.data(), p.env()));
         assert!(p.state.facts().folder_changed);
         // Vanilla waits for Verify; on a mod profile Y is Setup.
         p.act(Act::Down);
@@ -1201,7 +1204,7 @@ fn a_community_edition_folder_is_offered() {
         let again = p.state.act(Act::Activate, p.from);
         p.do_all(again);
         p.add_mod("New", "new");
-        p.state.set_facts(Facts::load(p.data()));
+        p.state.set_facts(Facts::load_in(p.data(), p.env()));
         p.act(Act::Refresh);
         assert_eq!(p.stage(), Stage::Ready);
         p.act(Act::Activate);

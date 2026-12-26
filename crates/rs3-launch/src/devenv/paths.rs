@@ -108,8 +108,12 @@ pub struct NotChosen {
 
 /// Whether [`choose_data_dir`] can be used.
 pub fn can_choose_data_dir() -> bool {
-    let env = |k: &str| std::env::var_os(k);
-    !is_set_by_hand(env) && choice_file(env).is_some()
+    can_choose_data_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`can_choose_data_dir`] of an environment.
+pub fn can_choose_data_dir_from(env: impl Fn(&str) -> Option<OsString>) -> bool {
+    !is_set_by_hand(&env) && choice_file(env).is_some()
 }
 
 /// How the player goes on with a copy of the data folder in another place, when no launcher can be

@@ -1,11 +1,12 @@
 //! What Home shows, read from the player's data folder. Nothing is changed here.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rs3_launch::builtin_layers::{is_built_in, own_build};
-use rs3_launch::devenv::{can_choose_data_dir, local_date};
+use rs3_launch::devenv::{can_choose_data_dir_from, local_date};
 use rs3_launch::launcher::profiles::Removed;
 use rs3_launch::launcher::{LastRun, last_played, log, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
@@ -221,13 +222,18 @@ impl Facts {
 
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
+        Self::quick_in(data, |k| std::env::var_os(k))
+    }
+
+    /// [`Self::quick`] in an environment.
+    pub fn quick_in(data: &Path, env: impl Fn(&str) -> Option<OsString>) -> Self {
         let names = ModProfile::list(data);
         // The list has Vanilla always, also without a file of it.
         let no_mods = names.iter().all(|n| n == VANILLA);
         let save = child_ci(&ModProfile::vanilla().overlay_dir(data), "Save");
         let facts = Self {
             data: data.to_path_buf(),
-            can_move_data: no_mods && can_choose_data_dir(),
+            can_move_data: no_mods && can_choose_data_dir_from(env),
             has_files: save.is_some() || data.join("settings.toml").is_file(),
             settings: settings_edit::read(data),
             speed: Speed::read(data),
@@ -258,7 +264,12 @@ impl Facts {
 
     /// All of it. This reads the whole game folder's file list, so not for the window's thread.
     pub fn load(data: &Path) -> Self {
-        let mut f = Self::quick(data);
+        Self::load_in(data, |k| std::env::var_os(k))
+    }
+
+    /// [`Self::load`] in an environment.
+    pub fn load_in(data: &Path, env: impl Fn(&str) -> Option<OsString>) -> Self {
+        let mut f = Self::quick_in(data, env);
         let Some(state) = SetupState::load(data) else {
             return f;
         };
