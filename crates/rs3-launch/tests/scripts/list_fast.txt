@@ -1,9 +1,9 @@
-# Play bug 4 (12-03): Fast in the command list. At the start the crosshair is on the floor: F7 opens the floor list,
+# Play bug 4 (12-03): Fast in the command list. At the start the crosshair is on the floor: ' opens the floor list,
 # Shift arms Fast (FAST in the header; the player's own Run untouched), 1 fires Team Move To with Run
 # held; V probes Run just after the order and again 4 s later (let go: Fast never sticks).
 10 map Bank plan Banking House/Mission/BNK_MISSION.pln
-1500 key 0x76 down   # F7: the floor list
-1503 key 0x76 up
+1500 key 0xDE down   # ': the floor list
+1503 key 0xDE up
 1520 key 0x10 down   # Shift: Fast
 1523 key 0x10 up
 1540 key 0x31 down   # 1: Team Move To

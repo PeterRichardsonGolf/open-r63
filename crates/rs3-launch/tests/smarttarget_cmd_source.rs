@@ -95,7 +95,7 @@ fn the_comply_key_is_read_from_dynamic_ops_settings() {
 }
 
 /// The cascade's numbering: the scripts that drive the cascade no
-/// longer press the old list's paths after F7 (6 then 1 for Breach & Clear, 7 then 1 for Stack & Check).
+/// longer press the old list's paths after the menu's key (6 then 1 for Breach & Clear, 7 then 1 for Stack & Check).
 #[test]
 fn no_list_script_keeps_an_old_path() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts");
@@ -110,7 +110,7 @@ fn no_list_script_keeps_an_old_path() {
         "stack_check_trap.txt",
     ] {
         let text = fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        // The keys pressed, in order: F7 (0x76) and the digits (0x30-0x39).
+        // The keys pressed, in order: the menu's (' 0xDE, or F7 0x76, its old one) and the digits (0x30-0x39).
         let keys: Vec<&str> = text
             .lines()
             .filter_map(|l| l.split('#').next())
@@ -120,12 +120,12 @@ fn no_list_script_keeps_an_old_path() {
             })
             .collect();
         for (i, k) in keys.iter().enumerate() {
-            if !k.eq_ignore_ascii_case("0x76") {
+            if !["0x76", "0xDE"].iter().any(|menu| k.eq_ignore_ascii_case(menu)) {
                 continue;
             }
             let next: Vec<&str> = keys[i + 1..].iter().take(2).copied().collect();
-            assert!(next != ["0x36", "0x31"], "{name}: the old 6 then 1 (Breach & Clear) after F7");
-            assert!(next != ["0x37", "0x31"], "{name}: the old 7 then 1 (Stack & Check) after F7");
+            assert!(next != ["0x36", "0x31"], "{name}: the old 6 then 1 (Breach & Clear) after the menu's key");
+            assert!(next != ["0x37", "0x31"], "{name}: the old 7 then 1 (Stack & Check) after the menu's key");
         }
     }
 }

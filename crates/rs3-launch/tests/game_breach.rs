@@ -766,7 +766,8 @@ fn ect_list_escape_never_opens_the_pause_menu() {
 // Play bug 4 (12-03): the command list's Fast toggle.
 // ---------------------------------------------------------------------------------------------
 
-const FAST_BINDS: &[(&str, &str)] = &[("F7", "SmartTeamRose"), ("V", "CmdBreachProbe_EX")];
+// The menu's key of today. F7, its old one, opens an editor of the 2.6 pack.
+const FAST_BINDS: &[(&str, &str)] = &[("SingleQuote", "SmartTeamRose"), ("V", "CmdBreachProbe_EX")];
 
 fn check_fast(r: &common::Run, what: &str, ect: bool) {
     let cmd = r.lines("[Cmd] list");
@@ -834,7 +835,7 @@ fn ect_bug4_the_list_fires_a_fast_order_with_shift() {
 
 const DOOR_BINDS: &[(&str, &str)] = &[
     ("G", "CmdBreachSetupToward_EX"),
-    ("F7", "SmartTeamRose"),
+    ("SingleQuote", "SmartTeamRose"),
     ("NumPad0", "CmdBreachOpenWide_EX"),
     ("NumPad5", "CmdBreachCloseOrder_EX"),
     ("E", "CmdBreachCloseDoor_EX"),
