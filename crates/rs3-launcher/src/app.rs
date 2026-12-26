@@ -1252,13 +1252,22 @@ mod tests {
         };
         let die = |n: u32| {
             for _ in 0..n {
-                let key = Build::here("this build");
+                let key = speed::game();
                 drop(Marker::write(data, &key).unwrap());
                 native_marker::check(data, &key);
             }
             l.do_it(Effect::ReadSettings);
             assert_eq!(speed().deaths.counted, n);
         };
+        // The crashes of another build are not this one's: an update brings the fast mode back.
+        let old = Build::here("0.0.1 before");
+        for _ in 0..2 {
+            drop(Marker::write(data, &old).unwrap());
+            native_marker::check(data, &old);
+        }
+        l.do_it(Effect::ReadSettings);
+        assert_eq!(speed().deaths, Deaths::default());
+        assert_eq!(native_marker::check(data, &speed::game()), Verdict::Go);
         let last = LastRun::path(data);
         for (text, want) in [
             (
@@ -1292,7 +1301,7 @@ mod tests {
         assert_eq!(speed().deaths.counted, 2);
         save("exec", Some("auto"));
         assert_eq!(speed().deaths, Deaths::default());
-        let key = Build::here("this build");
+        let key = speed::game();
         assert_eq!(native_marker::check(data, &key), Verdict::Go);
         // Its default is Automatic too.
         die(2);

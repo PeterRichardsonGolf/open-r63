@@ -295,7 +295,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     } else {
         rs3_launch::devenv::data_dir()
     });
-    cfg.build = format!("{} {}", env!("CARGO_PKG_VERSION"), env!("RS3_GIT"));
+    cfg.build = rs3_launch::build_text!().into();
     cfg.max_frames = o.frames;
     if let Some(r) = replay {
         cfg.replay_dt = r.dt;

@@ -60,13 +60,15 @@ pub fn is_death(reason: &str) -> bool {
 /// From this many deaths on the translator stays.
 const STAYS: u32 = 2;
 
-/// What the files say, for who only shows it: nothing is counted or changed.
+/// What the files say about one program and Windows. The game goes by it, and the launcher shows it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Deaths {
     /// The ones that a later run has counted.
     pub counted: u32,
     /// The ones that the next run will find.
     pub new: u32,
+    /// The files are damaged or cannot be read. That stands for one death: something was written there.
+    pub unsure: bool,
 }
 
 impl Deaths {
@@ -76,28 +78,33 @@ impl Deaths {
 
     /// The next runs use the translator until the player chooses again (or something is updated).
     pub fn stay(self) -> bool {
-        self.counted.saturating_add(self.new) >= STAYS
+        self.sum() >= STAYS
+    }
+
+    fn sum(self) -> u32 {
+        self.counted.saturating_add(self.new).saturating_add(self.unsure.into())
+    }
+
+    /// What the next run may do.
+    pub fn verdict(self) -> Verdict {
+        if self.stay() {
+            Verdict::StayWithTranslator { deaths: self.sum() }
+        } else if self.new > 0 || self.unsure {
+            Verdict::LastRunDied
+        } else {
+            Verdict::Go
+        }
     }
 }
 
-/// The deaths that [`forget`] would forget. They can be the ones of another program or Windows, which
-/// only a run knows.
-pub fn deaths(data: &Path) -> Deaths {
-    let file = data.join(DEATHS);
+/// The deaths as the next run of `key` will find them; nothing is counted or changed.
+pub fn deaths(data: &Path, key: &Key) -> Deaths {
     // The lock makes a file, and most players have nothing here.
-    if !file.exists() && markers(data).is_empty() {
+    if data.join(DEATHS).symlink_metadata().is_err() && markers(data).is_empty() {
         return Deaths::default();
     }
-    let Ok(_lock) = lock(data) else { return Deaths::default() };
-    let (counted, known) = match std::fs::read(&file).map(|b| serde_json::from_slice::<Record>(&b)) {
-        Ok(Ok(r)) => (r.deaths, r.counted),
-        // As in `check`.
-        Ok(Err(_)) => (1, BTreeSet::new()),
-        Err(_) => (0, BTreeSet::new()),
-    };
-    let is_new = |p: &PathBuf| !known.contains(&name(p)) && dead(p).is_ok_and(|d| d.is_some());
-    let new = markers(data).iter().filter(|p| is_new(p)).count();
-    Deaths { counted, new: new.try_into().unwrap_or(u32::MAX) }
+    let seen = lock(data).and_then(|_lock| look(data, key));
+    seen.map_or(Deaths { unsure: true, ..Deaths::default() }, |s| s.deaths)
 }
 
 /// The deaths so far.
@@ -161,42 +168,58 @@ pub fn check(data: &Path, key: &Key) -> Verdict {
 
 fn checked(data: &Path, key: &Key) -> io::Result<Verdict> {
     let _lock = lock(data)?;
-    let file = data.join(DEATHS);
-    // A damaged file stands for one death: something was written there.
-    let (mut deaths, mut counted, mut new) = match std::fs::read(&file) {
+    let Seen { deaths, counted, gone } = look(data, key)?;
+    if deaths.new > 0 || deaths.unsure {
+        // The count first: when it cannot be kept the marker stays, and says so again.
+        let record = Record { key: key.clone(), deaths: deaths.sum(), counted };
+        write_whole(&data.join(DEATHS), &serde_json::to_vec(&record)?)?;
+    }
+    for path in gone {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(deaths.verdict())
+}
+
+/// What [`look`] found.
+struct Seen {
+    deaths: Deaths,
+    /// The markers that are counted, with the new ones.
+    counted: BTreeSet<String>,
+    /// The markers of dead runs, of this program or another.
+    gone: Vec<PathBuf>,
+}
+
+/// Reads the files, for who holds the lock. Only the deaths of `key` count.
+fn look(data: &Path, key: &Key) -> io::Result<Seen> {
+    let mut deaths = Deaths::default();
+    let mut counted = match std::fs::read(data.join(DEATHS)) {
         Ok(b) => match serde_json::from_slice::<Record>(&b) {
-            Ok(d) => (if d.key == *key { d.deaths } else { 0 }, d.counted, false),
-            Err(_) => (1, BTreeSet::new(), true),
+            Ok(d) => {
+                deaths.counted = if d.key == *key { d.deaths } else { 0 };
+                d.counted
+            }
+            Err(_) => {
+                deaths.unsure = true;
+                BTreeSet::new()
+            }
         },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, BTreeSet::new(), false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(e),
     };
     let there = markers(data);
     let names: BTreeSet<String> = there.iter().map(|p| name(p)).collect();
     counted.retain(|n| names.contains(n));
     let mut gone = Vec::new();
-    for path in &there {
-        let Some(text) = dead(path)? else { continue };
-        gone.push(path);
+    for path in there {
+        let Some(text) = dead(&path)? else { continue };
         // Cut short: the run died as it wrote it.
         let ours = serde_json::from_slice::<Key>(&text).map_or(true, |k| k == *key);
-        if ours && counted.insert(name(path)) {
-            new = true;
-            deaths = deaths.saturating_add(1);
+        if ours && counted.insert(name(&path)) {
+            deaths.new = deaths.new.saturating_add(1);
         }
+        gone.push(path);
     }
-    if new {
-        // The count first: when it cannot be kept the marker stays, and says so again.
-        write_whole(&file, &serde_json::to_vec(&Record { key: key.clone(), deaths, counted })?)?;
-    }
-    for path in gone {
-        let _ = std::fs::remove_file(path);
-    }
-    Ok(match (deaths, new) {
-        (STAYS.., _) => Verdict::StayWithTranslator { deaths },
-        (_, true) => Verdict::LastRunDied,
-        _ => Verdict::Go,
-    })
+    Ok(Seen { deaths, counted, gone })
 }
 
 /// The player chose again: the deaths so far do not count.
@@ -311,11 +334,11 @@ mod tests {
     fn the_deaths_are_shown_as_the_next_run_will_find_them() {
         let d = tempfile::tempdir().unwrap();
         let (d, k) = (d.path(), key("a"));
-        let now = || (deaths(d).counted, deaths(d).new, deaths(d).stay());
-        assert!(!deaths(d).any());
+        let now = || (deaths(d, &k).counted, deaths(d, &k).new, deaths(d, &k).stay());
+        assert!(!deaths(d, &k).any());
         assert_eq!(std::fs::read_dir(d).unwrap().count(), 0, "looking makes no file");
         let running = Marker::write(d, &k).unwrap();
-        assert!(!deaths(d).any(), "a game that still runs");
+        assert!(!deaths(d, &k).any(), "a game that still runs");
         running.finish();
         die(d, &k);
         for _ in 0..2 {
@@ -328,9 +351,72 @@ mod tests {
         assert_eq!(check(d, &k), Verdict::StayWithTranslator { deaths: 2 });
         assert_eq!(now(), (2, 0, true));
         forget(d);
-        assert!(!deaths(d).any());
+        assert!(!deaths(d, &k).any());
         std::fs::write(d.join(DEATHS), b"{\"prog").unwrap();
-        assert_eq!(now(), (1, 0, false), "a damaged file is one, as for the next run");
+        let damaged = Deaths { unsure: true, ..Deaths::default() };
+        assert_eq!(deaths(d, &k), damaged, "a damaged file is one, as for the next run");
+        assert!(!damaged.stay());
+    }
+
+    /// An update, of the program or of Windows, starts with a clean count, here as in the game. What
+    /// is shown is always what the next run does.
+    #[test]
+    fn what_is_shown_is_what_the_next_run_does() {
+        let (a, b) = (key("a"), key("b"));
+        let newer = Key { windows: "10.0.2".into(), ..a.clone() };
+        type Before<'a> = &'a dyn Fn(&Path);
+        let twice = |d: &Path| {
+            for _ in 0..2 {
+                die(d, &a);
+                check(d, &a);
+            }
+        };
+        let cases: [(&str, Before<'_>, Verdict, Verdict); 7] = [
+            ("nothing", &|_| {}, Verdict::Go, Verdict::Go),
+            ("one new", &|d| die(d, &a), Verdict::LastRunDied, Verdict::Go),
+            ("two counted", &twice, Verdict::StayWithTranslator { deaths: 2 }, Verdict::Go),
+            (
+                "two counted, then the new program dies",
+                &|d| {
+                    twice(d);
+                    die(d, &b);
+                },
+                Verdict::StayWithTranslator { deaths: 2 },
+                Verdict::LastRunDied,
+            ),
+            (
+                "a damaged count",
+                &|d| std::fs::write(d.join(DEATHS), b"{\"prog").unwrap(),
+                Verdict::LastRunDied,
+                Verdict::LastRunDied,
+            ),
+            (
+                "a damaged count and a new one",
+                &|d| {
+                    std::fs::write(d.join(DEATHS), b"").unwrap();
+                    die(d, &a);
+                },
+                Verdict::StayWithTranslator { deaths: 2 },
+                Verdict::LastRunDied,
+            ),
+            (
+                "a count that cannot be read",
+                &|d| std::fs::create_dir(d.join(DEATHS)).unwrap(),
+                Verdict::LastRunDied,
+                Verdict::LastRunDied,
+            ),
+        ];
+        for (what, before, same, other) in cases {
+            for (k, want) in [(&a, same), (&b, other), (&newer, other)] {
+                // The program that died last is `b`, not this one.
+                let want = if what.contains("new program") && *k == newer { Verdict::Go } else { want };
+                let d = tempfile::tempdir().unwrap();
+                before(d.path());
+                let shown = deaths(d.path(), k);
+                assert_eq!(shown.verdict(), want, "{what}, {k:?}: {shown:?}");
+                assert_eq!(check(d.path(), k), want, "{what}, {k:?}");
+            }
+        }
     }
 
     #[test]

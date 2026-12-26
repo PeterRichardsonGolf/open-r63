@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use rs3_launch::backend::{self, Choice};
-use rs3_launch::devenv::native_marker::{self, Deaths};
+use rs3_launch::devenv::native_marker::{self, Deaths, Key};
 use rs3_launch::launcher::LastRun;
 
 /// The setting's key in `settings.toml`.
@@ -20,11 +20,13 @@ pub(crate) const APPLIES: &str = "It applies the next time a profile starts.";
 pub struct Speed {
     /// Automatic is the fast mode on this system.
     pub auto_is_fast: bool,
+    /// This kind of computer has no fast mode at all.
+    pub no_fast: bool,
     /// What `RS3_EXEC` asks for: it wins over the setting. The game gets the launcher's variables.
     pub forced: Option<Choice>,
     /// `None`: nothing is known about a last run.
     pub last: Option<Last>,
-    /// The runs in the fast mode that ended without a word.
+    /// The runs of this build in the fast mode that ended without a word.
     pub deaths: Deaths,
 }
 
@@ -45,6 +47,15 @@ enum Next {
     Careful,
 }
 
+/// What the game that belongs to this launcher counts its crashes for: the two are built and
+/// updated together.
+pub(crate) fn game() -> Key {
+    Key::here(rs3_launch::build_text!())
+}
+
+/// The fast mode needs a processor that runs the game's 32-bit code, and is written for two systems.
+const HAS_FAST: bool = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+
 impl Speed {
     /// From a few small files, and nothing is changed. What cannot be read is not known.
     pub fn read(data: &Path) -> Self {
@@ -59,9 +70,10 @@ impl Speed {
         });
         Self {
             auto_is_fast: backend::DEFAULT_CHOICE != Choice::Jit,
+            no_fast: !HAS_FAST,
             forced: backend::asked(std::env::var("RS3_EXEC").ok().as_deref()),
             last,
-            deaths: native_marker::deaths(data),
+            deaths: native_marker::deaths(data, &game()),
         }
     }
 
@@ -113,6 +125,11 @@ impl Speed {
                  game's code directly. Safe uses the safe mode: a translator runs it, which is \
                  slower. Try Safe when the game crashes."
             }
+            None if self.no_fast => {
+                "Both choices use the safe mode on this computer: a translator runs the game's code. \
+                 The fast mode, where the processor runs it directly, needs Linux or Windows on an \
+                 x86-64 processor."
+            }
             None => {
                 "On Windows both choices use the safe mode for now: a translator runs the game's \
                  code, which is slower. The fast mode is still being tested. When it is ready, \
@@ -139,6 +156,8 @@ impl Speed {
             // Such a run could not write how it ran.
             None if self.deaths.new > 0 => "Fast mode. It ended without a report.".into(),
             None => "Not known".into(),
+            // Its report could not be written.
+            Some(l) if l.fast && self.deaths.new > 0 => "Fast mode. It ended without a report.".into(),
             Some(l) if l.fast => "Fast mode".into(),
             Some(_) if self.gave_way() => {
                 "Safe mode, because the fast mode had ended without a report.".into()
@@ -147,6 +166,7 @@ impl Speed {
                 format!("Safe mode, because the fast mode could not start: {why}.")
             }
             Some(_) if self.auto_is_fast => "Safe mode, as it was chosen.".into(),
+            Some(_) if self.no_fast => "Safe mode, as always on this computer.".into(),
             Some(_) => "Safe mode, as always on Windows for now.".into(),
         }
     }
@@ -160,7 +180,7 @@ impl Speed {
                 "Safe mode, because the fast mode ended more than once without a report. Pick \
                  Automatic again, or update Open-R63, to try the fast mode.",
             )
-        } else if self.deaths.new > 0 {
+        } else if self.deaths.new > 0 || self.deaths.unsure {
             Some("Safe mode, this one time. Pick Automatic again to try the fast mode at once.")
         } else {
             self.gave_way().then_some("It tries the fast mode again.")

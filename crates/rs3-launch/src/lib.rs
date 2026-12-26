@@ -57,6 +57,16 @@ pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};
 pub use script::Script;
 
+/// The program's version and commit, as crash bundles and the count of native crashes know a build.
+/// The game and the launcher both use it, and the launcher shows what the game will do: so both must
+/// have the same version, and get `RS3_GIT` from the same build script code.
+#[macro_export]
+macro_rules! build_text {
+    () => {
+        concat!(env!("CARGO_PKG_VERSION"), " ", env!("RS3_GIT"))
+    };
+}
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
