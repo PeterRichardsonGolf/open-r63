@@ -552,7 +552,8 @@ pub struct Pads {
     /// Whether a key of a Steam Controller's own mouse and keyboard is down. Tests have another way.
     #[doc(hidden)]
     pub own_key_down: fn() -> bool,
-    /// The window has no focus ([`Pads::rest`]).
+    /// The window has no focus ([`Pads::rest`]), or no frame was drawn yet. No Steam Controller is
+    /// opened meanwhile.
     resting: bool,
     /// Since when a pad cannot be had, and whether the player was told.
     trouble: Option<Instant>,
@@ -599,8 +600,8 @@ struct Known {
     /// It could not be opened the last time, and whether the player was told.
     failed: bool,
     told: bool,
-    /// It was closed because the window has no focus. It is opened when its desktop devices are
-    /// held again.
+    /// It is closed because the window has no focus. It is opened when its desktop devices are
+    /// held.
     asleep: bool,
     /// When it was opened after that.
     woke: Option<Instant>,
@@ -701,7 +702,7 @@ impl Pads {
             steam_handle,
             refuses: |_| false,
             own_key_down: crate::lizard::lizard_key_down,
-            resting: false,
+            resting: true,
             trouble: None,
             advised: false,
             lizard: Default::default(),
@@ -742,6 +743,7 @@ impl Pads {
     /// the focus again since this frame.
     fn look(&mut self, pin: PadPin, back: bool) {
         self.pin = pin;
+        let away = back || self.resting;
         let ids = self.gamepads.gamepads().unwrap_or_default();
         self.pads
             .retain(|p| ids.contains(&p.id) && p.open.as_ref().is_none_or(|o| o.pad.connected()));
@@ -752,11 +754,11 @@ impl Pads {
             let vendor = self.gamepads.vendor_for_id(id).unwrap_or_default();
             let product = self.gamepads.product_for_id(id).unwrap_or_default();
             let kind = kind_of(vendor, product);
-            // Opening a Steam Controller switches its own mouse and keys off. When it came without
-            // focus, or one of them is down (its click may have brought the window to the front),
-            // it is treated as one that was closed for that time: its desktop devices come first,
-            // and the desktop sees the key go up.
-            let asleep = kind.is_steam_controller() && (back || (self.own_key_down)());
+            // Opening a Steam Controller switches its own mouse and keys off. When one of them is
+            // down (its click may have brought the window to the front), it is treated as one that
+            // was closed without focus: the desktop sees the key go up, then come its desktop
+            // devices.
+            let asleep = kind.is_steam_controller() && (self.own_key_down)();
             self.pads.push(Known {
                 id,
                 kind,
@@ -779,6 +781,10 @@ impl Pads {
                 continue;
             }
             if pin.allows(p.kind) {
+                // Whatever the reason to look was. Its desktop devices come first here too.
+                if away && p.kind.is_steam_controller() && p.open.is_none() && !p.failed {
+                    p.asleep = true;
+                }
                 p.open(&self.gamepads, self.refuses);
             } else {
                 p.open = None;
@@ -846,7 +852,8 @@ impl Pads {
     /// looked for them now.
     fn hold(&mut self, steam: &[u32]) -> bool {
         let held = self.lizard.held();
-        let looked = self.lizard.keep(self.since.elapsed().as_secs_f64(), steam);
+        let now = self.since.elapsed().as_secs_f64();
+        let looked = self.lizard.keep_unless(now, steam, self.own_key_down);
         if self.lizard.held() != held {
             eprintln!(
                 "[pad] lizard mode held off: {} input device(s) of the pads grabbed",
