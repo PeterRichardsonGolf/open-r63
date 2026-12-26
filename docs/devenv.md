@@ -28,7 +28,8 @@ the launcher and `rs3` say so and end: neither makes a new one in its place.
 | `profiles/` | `rs3 play --cpu-profile` output. |
 | `test-runs/results/<list id>.jsonl` | TEST RUN verdicts, one JSON line each (see TEST RUN). |
 
-The first windowed run copies `Save/` and `ScreenShots/` from the old in-repo `.run/overlay`.
+The first windowed run copies `Save/` and `ScreenShots/` from the old in-repo `.run/overlay`, with
+what links in them lead to. When it cannot, the game does not start, so that the next run tries again.
 Headless runs (diagnostics) use `.run/overlay` and `.run/data`, so they never touch the
 player's saves or prune the player's sessions. `--overlay` and `RS3_OVERLAY_DIR` still override.
 
