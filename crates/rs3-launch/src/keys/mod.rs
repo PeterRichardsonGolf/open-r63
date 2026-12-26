@@ -3,7 +3,10 @@
 
 pub mod choices;
 pub mod functions;
+pub mod ini;
 pub mod names;
+pub mod note;
+pub mod plan;
 pub mod readers;
 
 pub use functions::{Function, Needs, Page, Section};

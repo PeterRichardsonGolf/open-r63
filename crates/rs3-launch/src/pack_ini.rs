@@ -7,9 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::keys::ini::{decoded, encoded};
 use crate::modprofile::ModProfile;
 use crate::profile_ini::with_ini_value;
-use crate::setup::check::ini_text;
 use crate::setup::copy::{Meter, child_ci, write_whole};
 
 const OPTIONS: &str = "Engine.R6GameOptions";
@@ -101,25 +101,6 @@ fn with_own_settings(pack: &str, own: Option<&str>) -> Option<String> {
         line.to_string()
     };
     Some(out.split_inclusive('\n').map(blank).collect())
-}
-
-/// The text of a `user.ini`, and whether it is UTF-16: the game writes that when a name has letters
-/// that its code page lacks. Any other file is read byte for byte.
-fn decoded(bytes: &[u8]) -> (String, bool) {
-    if bytes.starts_with(&[0xff, 0xfe]) {
-        (ini_text(bytes), true)
-    } else {
-        (bytes.iter().copied().map(char::from).collect(), false)
-    }
-}
-
-/// The bytes of the file, as [`decoded`] found it.
-fn encoded(text: &str, utf16: bool) -> Vec<u8> {
-    if utf16 {
-        [0xfe_ff].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
-    } else {
-        text.chars().map(|c| c as u8).collect() // each of them was a byte
-    }
 }
 
 /// `text` without the lines that have other letters than ASCII ones.
