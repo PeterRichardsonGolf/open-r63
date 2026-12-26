@@ -92,6 +92,8 @@ function Start-Run([string]$Scene, [string]$Arm, [string]$Trace) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not $p.WaitForExit(10000)) {
         $why = Get-Refusal -Ours $p.Id
+        # Our own run ended while the check measured, and its last frames count for nobody: ask about the others.
+        if ($why -and $p.HasExited -and $why -match "process $($p.Id), which cannot be found") { $why = Get-Refusal }
         if (-not $why -and $clock.Elapsed.TotalSeconds -gt $LimitSec) { $why = 'TIME LIMIT' }
         if (-not $why) { continue }
         try { $p.Kill() } catch { }
