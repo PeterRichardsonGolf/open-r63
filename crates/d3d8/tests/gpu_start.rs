@@ -14,6 +14,14 @@ fn child() {
     let Ok(how) = std::env::var(CHILD) else {
         return;
     };
+    if how == "again" {
+        assert!(WgpuRenderer::new_offscreen(16, 16).is_ok() && gpu_in_use().is_some());
+        // SAFETY: the only test that runs in this process, and nothing else reads variables now.
+        unsafe { std::env::set_var("RS3_GPU_TEST", "refuse") };
+        assert!(WgpuRenderer::new_offscreen(16, 16).is_err());
+        println!("<<{:?}>>", gpu_in_use());
+        return;
+    }
     match WgpuRenderer::new_offscreen(16, 16) {
         Err(e) => {
             let t = take_gpu_trouble().expect("the trouble is kept");
@@ -142,6 +150,15 @@ fn a_card_that_lacks_something_is_named() {
         said.contains("max_texture_dimension_2d"),
         "the reason is there for a report: {said}"
     );
+}
+
+/// The crash report names the adapter in use: not the one of an earlier renderer.
+#[test]
+fn a_failed_start_leaves_no_card_in_use() {
+    if no_gpu_here() {
+        return;
+    }
+    assert_eq!(run("again", &[]), "None");
 }
 
 #[test]

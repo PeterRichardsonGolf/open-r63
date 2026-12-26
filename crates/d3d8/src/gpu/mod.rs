@@ -1361,7 +1361,7 @@ impl WgpuRenderer {
         self.gamma = gamma;
         let mut config = surface
             .get_default_config(&self.adapter, w, h)
-            .ok_or("the GPU cannot present to this window")?;
+            .ok_or_else(|| start::no_way_to_present(&self.adapter))?;
         let caps = surface.get_capabilities(&self.adapter);
         if let Some(f) = caps.formats.iter().find(|f| !f.is_srgb()) {
             config.format = *f;
