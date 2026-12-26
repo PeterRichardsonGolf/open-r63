@@ -9,6 +9,7 @@
 //!
 //! `rs3 play --replay <session>` puts them back. See `docs/devenv.md` (Replay).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,10 @@ pub struct Manifest {
     /// The recorded host window, for the game's size.
     pub window: Option<(u32, u32)>,
     pub build: String,
+    /// The keys of the window's functions, by their names (`None`: no key). Not there: a recording from
+    /// before they could be chosen, which also has the keys of our functions from an older rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_keys: Option<BTreeMap<String, Option<String>>>,
 }
 
 pub const MANIFEST: &str = "replay.json";
@@ -51,6 +56,7 @@ impl Manifest {
             args: args.to_vec(),
             window,
             build: build.to_owned(),
+            window_keys: None,
         }
     }
 }
@@ -103,6 +109,21 @@ fn copy_tree(root: &Path, dir: &Path, dest: &Path, total: &mut u64) -> io::Resul
             }
             fs::copy(&path, &to)?;
             *total += len;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the overlay's `user.ini` and its note into the snapshot at `dest`, over what is there: a start gives
+/// our functions their keys after the snapshot.
+pub fn snapshot_keys(overlay: &Path, dest: &Path) -> io::Result<()> {
+    let ini = crate::keys::start::user_ini(overlay);
+    for from in [ini.with_file_name(crate::keys::NOTE), ini] {
+        let rel = from.strip_prefix(overlay).expect("a file in the overlay");
+        if from.is_file() {
+            let to = dest.join(rel);
+            fs::create_dir_all(to.parent().expect("a file in a folder"))?;
+            fs::copy(&from, &to)?;
         }
     }
     Ok(())
@@ -229,6 +250,7 @@ fn legacy_manifest(dir: &Path) -> Option<Manifest> {
             .unwrap_or_default(),
         window,
         build: String::new(),
+        window_keys: None,
     })
 }
 

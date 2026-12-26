@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::keys::choices::OwnKeys;
+use crate::keys::{self, choices::OwnKeys};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModProfile {
@@ -201,15 +201,14 @@ impl ModProfile {
             vanilla_overlay
         } else {
             let own = data.join("overlays").join(&self.name);
-            let rel = Path::new("Save").join("Profiles").join("user.ini");
-            let (src, dst) = (vanilla_overlay.join(&rel), own.join(&rel));
-            if src.is_file() && !dst.exists() {
-                let io = |e: std::io::Error| format!("seeding {}: {e}", dst.display());
-                std::fs::create_dir_all(dst.parent().unwrap()).map_err(io)?;
+            let ini = keys::start::user_ini(&own);
+            let io = |e: std::io::Error| format!("seeding {}: {e}", ini.display());
+            if ini.symlink_metadata().is_err()
+                && let Some(binds) = keys::start::from_vanilla(&vanilla_overlay).map_err(io)?
+            {
+                std::fs::create_dir_all(ini.parent().unwrap()).map_err(io)?;
                 // Whole or not at all: the next start takes a file that is there for the player's.
-                std::fs::read(&src)
-                    .and_then(|binds| crate::setup::copy::write_new_whole(&dst, &binds))
-                    .map_err(io)?;
+                crate::setup::copy::write_new_whole(&ini, &binds).map_err(io)?;
             }
             own
         };

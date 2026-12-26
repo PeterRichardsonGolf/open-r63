@@ -8,8 +8,10 @@ pub mod names;
 pub mod note;
 pub mod plan;
 pub mod readers;
+pub mod start;
 
 pub use functions::{Function, Needs, Page, Section};
+pub use start::Keys;
 
 /// The note of a start beside each `user.ini`: what stood under our lines, and what the player changed in
 /// the game.

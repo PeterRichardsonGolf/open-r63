@@ -1,0 +1,323 @@
+//! What a start does with the keys, on made-up folders: which `user.ini` a profile begins with, what is
+//! written in which order, and which keys come out for each kind of run.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rs3_launch::keys::choices::{Change, OwnKeys, Scope, Want, save};
+use rs3_launch::keys::functions::{FUNCTIONS, Function};
+use rs3_launch::keys::ini::{binds, decoded, encoded};
+use rs3_launch::keys::plan::Has;
+use rs3_launch::keys::start::{Outcome, Parts, Place, apply};
+use rs3_launch::keys::{Keys, NOTE};
+use rs3_launch::modprofile::ModProfile;
+use rs3_pad::{Input, Key};
+
+const ALL: Parts = Parts { squad_orders: Has::Yes, ect_fixes: true };
+const VANILLA: Parts = Parts { squad_orders: Has::No, ect_fixes: false };
+
+struct Folders {
+    dir: tempfile::TempDir,
+}
+
+fn ini(lines: &str) -> String {
+    format!("[Engine.Input]\r\n{}\r\n[Other]\r\nR=x\r\n", lines.replace(' ', "\r\n"))
+}
+
+impl Folders {
+    fn new() -> Self {
+        let f = Self { dir: tempfile::tempdir().unwrap() };
+        f.put("game", ini("R=ToggleTeamHold K=GoCodeAlpha 0="));
+        let layer = f.path("data/mods/pack");
+        fs::create_dir_all(&layer).unwrap();
+        let p = ModProfile { name: "pack".into(), layers: vec!["pack".into()], ..ModProfile::vanilla() };
+        p.save(&f.path("data")).unwrap();
+        f
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn file(&self, root: &str) -> PathBuf {
+        self.path(root).join("Save/Profiles/user.ini")
+    }
+
+    fn put(&self, root: &str, text: impl AsRef<[u8]>) {
+        let file = self.file(root);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn save(&self, scope: Scope, action: &str, key: &str, over: &[&str]) {
+        let function: &'static Function = FUNCTIONS.iter().find(|f| f.action == action).unwrap();
+        let over = over.iter().map(|o| o.to_string()).collect();
+        let want = Some(Want::Key { key: Input::from_ini_name(key).unwrap(), over });
+        save(&self.path("data"), &[Change { scope, function, want }]).unwrap();
+    }
+
+    /// A start of the profile with the player's keys, as `rs3 play --profile` does it.
+    fn start(&self, name: &str, parts: Parts) -> Outcome {
+        let data = self.path("data");
+        let (keys, message) = Keys::read(&data, name);
+        assert_eq!(message, None);
+        self.start_with(name, parts, &keys)
+    }
+
+    fn start_with(&self, name: &str, parts: Parts, keys: &Keys) -> Outcome {
+        let data = self.path("data");
+        let r = ModProfile::load(&data, name).unwrap().resolve(&data).unwrap();
+        let place = Place { game: &self.path("game"), layers: &r.layers, overlay: &r.overlay, vanilla: None };
+        apply(&place, keys, parts)
+    }
+
+    /// What `key` does in the profile's file.
+    fn on(&self, root: &str, key: &str) -> String {
+        let text = decoded(&fs::read(self.file(root)).unwrap()).0;
+        binds(&text).get(&key.into()).map_or(String::new(), ToString::to_string)
+    }
+}
+
+/// Every file under `dir` and what is in it.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() {
+            out.extend(tree(&e.path()));
+        } else {
+            out.insert(e.path(), fs::read(e.path()).unwrap());
+        }
+    }
+    out
+}
+
+const PACK: &str = "data/overlays/pack";
+
+#[test]
+fn a_new_profile_starts_from_vanillas_file_without_vanillas_own_keys() {
+    let f = Folders::new();
+    f.save(Scope::Profile("vanilla".into()), "RegroupOnMe", "K", &["GoCodeAlpha"]);
+    f.start("vanilla", VANILLA);
+    assert_eq!(f.on("data/overlay", "K"), "RegroupOnMe");
+    let done = f.start("pack", ALL);
+    assert_eq!(done.errors, Vec::<String>::new());
+    assert_eq!((f.on(PACK, "K"), f.on(PACK, "0")), ("GoCodeAlpha".into(), "RegroupOnMe".into()));
+    assert_eq!(f.on(PACK, "SingleQuote"), "SmartTeamRose", "a key without a line gets one");
+}
+
+#[test]
+fn a_new_profile_without_vanillas_file_starts_from_the_packs_else_the_games() {
+    let f = Folders::new();
+    f.start("pack", ALL);
+    assert_eq!(f.on(PACK, "K"), "GoCodeAlpha", "the game's");
+    let f = Folders::new();
+    f.put("data/mods/pack", ini("NumPad0=fov K=Talk F4=DrawingTool"));
+    f.start("pack", ALL);
+    assert_eq!((f.on(PACK, "K"), f.on(PACK, "NumPad0")), ("Talk".into(), "fov".into()));
+    assert_eq!(f.on(PACK, "GreyPlus"), "SmartGearRose");
+}
+
+#[test]
+fn the_game_folder_is_never_written_and_other_lines_stay() {
+    let f = Folders::new();
+    let game = tree(&f.path("game"));
+    f.save(Scope::All, "RegroupOnMe", "R", &["ToggleTeamHold"]);
+    f.start("vanilla", VANILLA);
+    assert_eq!(tree(&f.path("game")), game);
+    let text = fs::read_to_string(f.file("data/overlay")).unwrap();
+    assert_eq!(text, ini("R=RegroupOnMe K=GoCodeAlpha 0="));
+}
+
+#[test]
+fn an_older_profile_keeps_its_menus_and_point_aiming_leaves_f11() {
+    let f = Folders::new();
+    f.put(PACK, ini("F7=SmartTeamRose F8=SmartGunRose F11=SmartPointAim F6=SmartGoRose"));
+    f.start("pack", ALL);
+    let on = |k| f.on(PACK, k);
+    assert_eq!([on("F7"), on("F8"), on("F11"), on("GreySlash")], ["SmartTeamRose", "SmartGunRose", "", "SmartPointAim"]);
+}
+
+#[test]
+fn squad_orders_off_gives_the_keys_back_and_on_takes_them_again() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    let on = fs::read(f.file(PACK)).unwrap();
+    assert_eq!(f.on(PACK, "R"), "SmartGunRose");
+    f.start("pack", VANILLA);
+    assert_eq!((f.on(PACK, "R"), f.on(PACK, "F6")), ("ToggleTeamHold".into(), String::new()));
+    f.start("pack", ALL);
+    assert_eq!(fs::read(f.file(PACK)).unwrap(), on);
+}
+
+#[test]
+fn a_second_start_writes_nothing() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    let start_twice = || {
+        f.start("pack", ALL);
+        let files = tree(&f.path(PACK));
+        // Not even the same bytes: a folder that cannot be written is no trouble.
+        let time = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
+        let times: Vec<_> = files.keys().map(|p| time(p)).collect();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert_eq!(f.start("pack", ALL).errors, Vec::<String>::new());
+        assert_eq!(tree(&f.path(PACK)), files);
+        assert_eq!(files.keys().map(|p| time(p)).collect::<Vec<_>>(), times);
+    };
+    start_twice();
+    // The standard key, chosen: only the note changes.
+    let ini = fs::read(f.file(PACK)).unwrap();
+    f.save(Scope::All, "SmartGoRose", "F6", &[]);
+    start_twice();
+    assert_eq!(fs::read(f.file(PACK)).unwrap(), ini);
+}
+
+/// Cut off after each write, made by hand from the files before and after.
+#[test]
+fn a_start_that_was_cut_off_is_finished_by_the_next() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    let (ini_path, note_path) = (f.file(PACK), f.file(PACK).with_file_name(NOTE));
+    let before = (fs::read(&ini_path).unwrap(), fs::read(&note_path).unwrap());
+    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
+    // The place of the new `user.ini` is taken: the start stops after the note.
+    let part = ini_path.with_file_name(".user.ini.writing");
+    fs::create_dir(&part).unwrap();
+    let done = f.start("pack", ALL);
+    assert_eq!(done.errors.len(), 1);
+    assert!(done.message().is_some() && done.rows.is_empty());
+    assert_eq!(fs::read(&ini_path).unwrap(), before.0, "the old keys");
+    let half = fs::read(&note_path).unwrap();
+    assert_ne!(half, before.1);
+    fs::remove_dir(&part).unwrap();
+    f.start("pack", ALL);
+    let after = tree(&f.path(PACK));
+    assert_eq!((f.on(PACK, "R"), f.on(PACK, "K")), ("ToggleTeamHold".into(), "SmartGunRose".into()));
+    // Cut off before the last write of the note.
+    fs::write(&note_path, half).unwrap();
+    f.start("pack", ALL);
+    assert_eq!(tree(&f.path(PACK)), after);
+    // And without a cut it is the same.
+    fs::write(&ini_path, before.0).unwrap();
+    fs::write(&note_path, before.1).unwrap();
+    f.start("pack", ALL);
+    assert_eq!(tree(&f.path(PACK)), after);
+}
+
+#[test]
+fn each_kind_of_run_has_its_keys() {
+    let f = Folders::new();
+    f.save(Scope::All, "RegroupOnMe", "J", &[]);
+    f.save(Scope::All, "fullscreen", "F9", &[]);
+    f.save(Scope::All, "panel", "F11", &[]);
+    let (player, _) = Keys::read(&f.path("data"), "vanilla");
+    let window = |k: &Keys| k.of_window().into_iter().map(|(_, k)| k).collect::<Vec<_>>();
+    let standard = [Some(Key::F11), Some(Key::F12), Some(Key::F10)];
+    assert_eq!(window(&player), [Some(Key::F9), Some(Key::F12), Some(Key::F11)]);
+    assert_eq!(window(&Keys::Standard), standard);
+    assert_eq!(window(&Keys::AsIs), standard);
+
+    f.put("data/overlay", ini("J= 0="));
+    f.start_with("vanilla", VANILLA, &Keys::AsIs);
+    assert_eq!(fs::read_to_string(f.file("data/overlay")).unwrap(), ini("J= 0="));
+    f.start_with("vanilla", VANILLA, &Keys::Standard);
+    assert_eq!(f.on("data/overlay", "0"), "RegroupOnMe");
+    f.start_with("vanilla", VANILLA, &player);
+    assert_eq!((f.on("data/overlay", "0"), f.on("data/overlay", "J")), (String::new(), "RegroupOnMe".into()));
+    let before = tree(f.dir.path());
+    f.start_with("vanilla", VANILLA, &Keys::AsIs);
+    assert_eq!(tree(f.dir.path()), before);
+}
+
+#[test]
+fn a_window_key_that_two_functions_have_goes_to_the_one_the_player_gave_it() {
+    let f = Folders::new();
+    f.save(Scope::All, "panel", "F11", &[]);
+    let (keys, _) = Keys::read(&f.path("data"), "vanilla");
+    let got: Vec<_> = keys.of_window().into_iter().map(|(f, k)| (f.action, k)).collect();
+    assert_eq!(got, [("fullscreen", None), ("screenshot", Some(Key::F12)), ("panel", Some(Key::F11))]);
+}
+
+#[test]
+fn keys_that_cannot_be_read_leave_the_profile_as_it_is() {
+    let f = Folders::new();
+    f.put(PACK, ini("R=SmartGunRose"));
+    fs::write(f.path("data/keys.json"), r#"{"version": 9}"#).unwrap();
+    let (keys, message) = Keys::read(&f.path("data"), "pack");
+    assert_eq!(keys, Keys::AsIs);
+    assert!(message.is_some());
+    // A profile's own keys that make no sense, too.
+    fs::remove_file(f.path("data/keys.json")).unwrap();
+    let mut p = ModProfile::load(&f.path("data"), "pack").unwrap();
+    p.keys = serde_json::from_str::<OwnKeys>("[]").unwrap();
+    p.save(&f.path("data")).unwrap();
+    assert_eq!(Keys::read(&f.path("data"), "pack").0, Keys::AsIs);
+    assert!(matches!(Keys::read(&f.path("data"), "vanilla").0, Keys::Player { .. }));
+}
+
+#[test]
+fn a_note_of_a_newer_version_is_left_alone_and_a_broken_one_is_not() {
+    let f = Folders::new();
+    f.put(PACK, ini("R=ToggleTeamHold F6="));
+    let note = f.file(PACK).with_file_name(NOTE);
+    fs::write(&note, r#"{"version": 2}"#).unwrap();
+    let before = tree(&f.path(PACK));
+    let done = f.start("pack", ALL);
+    assert!(done.untouched && done.errors.len() == 1 && done.message().is_some());
+    assert_eq!(tree(&f.path(PACK)), before);
+    fs::write(&note, "{").unwrap();
+    assert_eq!(f.start("pack", ALL).errors, Vec::<String>::new());
+    assert_eq!(f.on(PACK, "F6"), "SmartGoRose");
+}
+
+#[test]
+fn a_note_without_its_file_says_nothing() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    fs::remove_file(f.file(PACK)).unwrap();
+    f.start("pack", ALL);
+    assert_eq!(f.on(PACK, "R"), "SmartGunRose");
+}
+
+#[test]
+fn a_utf_16_file_stays_one() {
+    let f = Folders::new();
+    let text = ini("R=ToggleTeamHold F6=").replace("R=x", "Name=\u{39b}\u{3ad}\u{3c9}");
+    f.put(PACK, encoded(&text, true));
+    f.start("pack", ALL);
+    let (now, utf16) = decoded(&fs::read(f.file(PACK)).unwrap());
+    assert!(utf16 && now.contains("Name=\u{39b}\u{3ad}\u{3c9}\r\n"));
+    assert_eq!(f.on(PACK, "F6"), "SmartGoRose");
+}
+
+#[test]
+fn the_telemetry_says_where_each_key_came_from() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "K", &[]);
+    f.save(Scope::All, "panel", "F9", &[]);
+    let (keys, _) = Keys::read(&f.path("data"), "pack");
+    let done = f.start("pack", ALL);
+    let v = done.json(&keys);
+    assert_eq!(v["mode"], "player");
+    assert_eq!(v["input"]["SmartGoRose"], serde_json::json!({ "key": "F6", "from": "standard" }));
+    let gun = serde_json::json!({
+        "key": "GreyStar", "from": "standard", "wanted": { "key": "K", "from": "all", "by": "GoCodeAlpha" }
+    });
+    assert_eq!(v["input"]["SmartGunRose"], gun);
+    assert_eq!(v["window"], serde_json::json!({ "fullscreen": "F11", "screenshot": "F12", "panel": "F9" }));
+    assert!(done.lines().contains(&"weapon menu: GreyStar (standard); K has GoCodeAlpha".to_string()), "{:?}", done.lines());
+    assert!(done.message().is_none());
+}
+
+#[test]
+fn a_run_with_no_user_ini_anywhere_writes_none() {
+    let f = Folders::new();
+    fs::remove_file(f.file("game")).unwrap();
+    let done = f.start("vanilla", VANILLA);
+    assert!(done.untouched && done.errors.is_empty());
+    assert!(!f.file("data/overlay").exists());
+}

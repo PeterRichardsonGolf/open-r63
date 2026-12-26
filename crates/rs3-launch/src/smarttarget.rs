@@ -52,6 +52,12 @@ pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
 
+/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer.
+pub fn in_pack(game: &Path, layers: &[PathBuf]) -> bool {
+    let package = |d: &Path| crate::ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some_and(|p| p.is_file());
+    layers.iter().any(|l| package(l)) || package(game)
+}
+
 /// Dynamic Ops' Compliance key in our overlay (ruling 4, 2026-12-03): V, so H stays All Teams
 /// Hold. The mod sends it (SmartTargetCA.COMPLY_KEY); nothing binds it in the profile.
 pub const COMPLY_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::V;

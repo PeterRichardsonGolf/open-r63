@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::builtin_layers::read_file;
+use crate::keys::ini::{decoded, encoded};
+use crate::keys::start::user_ini;
 
 /// Binds `action` to `key` in the `[Engine.Input]` section, unless the action is already bound
 /// to some key or the key is already taken: the player's own choices win. Returns the new text,
@@ -79,21 +81,28 @@ pub fn move_binding(text: &str, from: &str, to: &str, action: &str) -> Option<St
     Some(lines.concat())
 }
 
-/// [`move_binding`] on the overlay's profile. True when it moved.
-pub fn seed_move_binding(game: &Path, layers: &[PathBuf], overlay: &Path, from: &str, to: &str, action: &str) -> std::io::Result<bool> {
-    let out = overlay.join("Save").join("Profiles").join("user.ini");
-    let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = read_file(&source) else {
-        return Ok(false);
+/// Changes the overlay's profile with `change`, which gives the new text. Without a profile there it starts
+/// from the top layer's, else the game's. True when it wrote.
+fn seed(game: &Path, layers: &[PathBuf], overlay: &Path, change: impl Fn(&str) -> Option<String>) -> std::io::Result<bool> {
+    let out = user_ini(overlay);
+    let source = if out.exists() {
+        Some(out.clone())
+    } else {
+        crate::ini_seed::seed_source(game, layers, &["Save", "Profiles", "user.ini"]).map(|(p, _)| p)
     };
-    let Some(new) = move_binding(&String::from_utf8_lossy(&bytes), from, to, action) else {
-        return Ok(false);
-    };
+    let Some(bytes) = source.and_then(|p| read_file(&p).ok()) else { return Ok(false) };
+    let (text, utf16) = decoded(&bytes);
+    let Some(new) = change(&text) else { return Ok(false) };
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(out, new)?;
+    crate::setup::copy::write_whole(&out, &encoded(&new, utf16))?;
     Ok(true)
+}
+
+/// [`move_binding`] on the overlay's profile. True when it moved.
+pub fn seed_move_binding(game: &Path, layers: &[PathBuf], overlay: &Path, from: &str, to: &str, action: &str) -> std::io::Result<bool> {
+    seed(game, layers, overlay, |text| move_binding(text, from, to, action))
 }
 
 /// Gives `key` in `[Engine.Input]` its game action `to` back where it still holds `from`, an action of
@@ -122,14 +131,15 @@ fn give_back(text: &str, key: &str, from: &str, to: &str) -> Option<String> {
 
 /// [`give_back`] on the overlay's profile, when there is one. True when it changed.
 pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
-    let file = overlay.join("Save").join("Profiles").join("user.ini");
+    let file = user_ini(overlay);
     let bytes = match read_file(&file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    let Some(new) = give_back(&String::from_utf8_lossy(&bytes), key, from, to) else { return Ok(false) };
-    std::fs::write(file, new)?;
+    let (text, utf16) = decoded(&bytes);
+    let Some(new) = give_back(&text, key, from, to) else { return Ok(false) };
+    crate::setup::copy::write_whole(&file, &encoded(&new, utf16))?;
     Ok(true)
 }
 
@@ -190,29 +200,8 @@ pub fn with_ini_value(text: &str, section: &str, key: &str, value: &str) -> Stri
     lines.concat()
 }
 
-/// The file a profile edit starts from: the overlay's own, else the top layer's, else the game's.
-fn profile_source(game: &Path, layers: &[PathBuf], _overlay: &Path, out: &Path) -> PathBuf {
-    if out.exists() {
-        return out.to_path_buf();
-    }
-    crate::ini_seed::seed_source(game, layers, &["Save", "Profiles", "user.ini"])
-        .map_or_else(|| game.join("Save").join("Profiles").join("user.ini"), |(p, _)| p)
-}
-
-/// Adds the Regroup binding to the overlay's `Save/Profiles/user.ini`. On a first run the file
-/// does not exist yet and is started from the game's own copy (read only).
+/// Binds `key` to `action` in the overlay's profile, as [`bind_if_free_or`] says.
 pub fn seed_bindings(
-    game: &Path,
-    layers: &[PathBuf],
-    overlay: &Path,
-    key: &str,
-    action: &str,
-) -> std::io::Result<()> {
-    seed_bindings_over(game, layers, overlay, key, action, &[])
-}
-
-/// [`seed_bindings`] that also takes a key bound to one of `replaceable`.
-pub fn seed_bindings_over(
     game: &Path,
     layers: &[PathBuf],
     overlay: &Path,
@@ -220,20 +209,7 @@ pub fn seed_bindings_over(
     action: &str,
     replaceable: &[&str],
 ) -> std::io::Result<()> {
-    let rel = Path::new("Save").join("Profiles").join("user.ini");
-    let out = overlay.join(&rel);
-    let source = profile_source(game, layers, overlay, &out);
-    let Ok(bytes) = read_file(&source) else {
-        return Ok(());
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    if let Some(new) = bind_if_free_or(&text, key, action, replaceable) {
-        if let Some(dir) = out.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(out, new)?;
-    }
-    Ok(())
+    seed(game, layers, overlay, |text| bind_if_free_or(text, key, action, replaceable)).map(drop)
 }
 
 #[cfg(test)]
@@ -283,12 +259,12 @@ mod tests {
         let prof = game.join("Save").join("Profiles");
         std::fs::create_dir_all(&prof).unwrap();
         std::fs::write(prof.join("user.ini"), INI).unwrap();
-        seed_bindings(&game, &[], &overlay, "0", "RegroupOnMe").unwrap();
+        seed_bindings(&game, &[], &overlay, "0", "RegroupOnMe", &[]).unwrap();
         let got = std::fs::read_to_string(overlay.join("Save/Profiles/user.ini")).unwrap();
         assert!(got.contains("0=RegroupOnMe"));
         assert_eq!(std::fs::read_to_string(prof.join("user.ini")).unwrap(), INI);
         // A second start edits nothing.
-        seed_bindings(&game, &[], &overlay, "0", "RegroupOnMe").unwrap();
+        seed_bindings(&game, &[], &overlay, "0", "RegroupOnMe", &[]).unwrap();
         assert_eq!(
             std::fs::read_to_string(overlay.join("Save/Profiles/user.ini")).unwrap(),
             got

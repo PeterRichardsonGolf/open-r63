@@ -122,6 +122,8 @@ pub struct PlayConfig {
     /// The data folder the profile came from, whose `features/` can hold the list. None:
     /// [`PlayConfig::data_dir`].
     pub features_from: Option<PathBuf>,
+    /// Whose keys our functions and the window have.
+    pub keys: keys::Keys,
     pub backend: Backend,
     pub renderer: RendererKind,
     /// Stop after this many frames (None: until the game exits).
@@ -264,6 +266,7 @@ impl PlayConfig {
             original_hud: false,
             features: None,
             features_from: None,
+            keys: keys::Keys::Standard,
             backend: Backend::Winit,
             renderer: RendererKind::Null,
             max_frames: None,
@@ -519,7 +522,7 @@ fn ini_in(layer: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// Turns the smart-target layer on (see [`smarttarget`]): points `InGameSingleRoot` at its root
 /// window in the overlay's copy of the active mod's menu defines file (`m_szMenuDefinesFile` of
-/// its `.mod`, default `R6ClassDefines`), and binds the go-code rose's key. Does nothing when no
+/// its `.mod`, default `R6ClassDefines`). Does nothing when no
 /// layer is a smart-target layer. An entry another mod already owns is left alone, with a
 /// warning.
 fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
@@ -618,112 +621,59 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             }
         }
     }
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::GO_ROSE_ALIAS).ini_name(),
-        smarttarget::GO_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The team and gun menus: each on its key, or on its old one when the player uses the new one. A
-    // profile that already has the menu on any key is left as it is: an old default of ours there
-    // reads the same as the player's own choice.
+    Ok(())
+}
+
+/// Gives our functions their keys in the overlay's `user.ini` (see [`keys`]), and then fills in the keys that
+/// only the program itself uses. What cannot be written is reported, and the start goes on.
+fn seed_keys(cfg: &PlayConfig) -> keys::start::Outcome {
+    let place =
+        keys::start::Place { game: &cfg.game_dir, layers: &cfg.layers, overlay: &cfg.overlay_dir, vanilla: None };
+    let parts = keys::start::Parts::of(&cfg.game_dir, &cfg.layers);
+    let mut done = keys::start::apply(&place, &cfg.keys, parts);
+    if !done.untouched
+        && let Err(e) = seed_internal_keys(cfg)
     {
-        use rs3_pad::Key;
-        for (both, alias) in [
-            ([keys::functions::standard(smarttarget::TEAM_ROSE_ALIAS), Key::F7], smarttarget::TEAM_ROSE_ALIAS),
-            ([keys::functions::standard(smarttarget::GUN_ROSE_ALIAS), Key::F8], smarttarget::GUN_ROSE_ALIAS),
-        ] {
-            for key in both {
-                profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), alias)
-                    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-            }
-        }
+        done.errors.push(format!("{}: {e}", keys::start::user_ini(&cfg.overlay_dir).display()));
     }
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::COMMAND_ALIAS).ini_name(),
-        smarttarget::COMMAND_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The aim sample an LB tap sends before its command (the Community Edition's F4 is a
-    // multiplayer drawing tool: free for this).
-    profile_ini::seed_bindings_over(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::AIM_KEY.ini_name(),
-        smarttarget::AIM_ALIAS,
-        &[smarttarget::AIM_KEY_STOCK],
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::GEAR_ROSE_ALIAS).ini_name(),
-        smarttarget::GEAR_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::ROSE_CANCEL_ALIAS).ini_name(),
-        smarttarget::ROSE_CANCEL_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::POINT_AIM_ALIAS).ini_name(),
-        smarttarget::POINT_AIM_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::PAD_HINT_KEY.ini_name(),
-        smarttarget::PAD_HINT_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        keys::functions::standard(smarttarget::ROE_ALIAS).ini_name(),
-        smarttarget::ROE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // ECT's radio silence has no key in the pack's profile (inventory E2): ours binds it.
-    if ectfix::enabled(&cfg.layers) {
-        profile_ini::seed_bindings(
+    done.lines().iter().for_each(|l| eprintln!("[keys] {l}"));
+    done
+}
+
+/// The keys that no player presses: they carry what the pad does to the mods. Only on keys that do nothing.
+fn seed_internal_keys(cfg: &PlayConfig) -> std::io::Result<()> {
+    use rs3_pad::layout::{AIM_KEY, OUTER_ACTIONS, OUTER_KEYS, PAD_HINT_KEY};
+    let bind = |key: rs3_pad::Key, action: &str, over: &[&str]| {
+        profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), action, over)
+    };
+    let aim = AIM_KEY.ini_name();
+    if smarttarget::enabled(&cfg.layers) {
+        // The aim sample an LB tap sends before its command (the Community Edition's F4 is a
+        // multiplayer drawing tool: free for this).
+        bind(AIM_KEY, smarttarget::AIM_ALIAS, &[smarttarget::AIM_KEY_STOCK])?;
+        bind(PAD_HINT_KEY, smarttarget::PAD_HINT_ALIAS, &[])?;
+        // Dynamic Ops' Compliance takes V: Pre-Recorded Messages, multiplayer only, moves
+        // to I when V still holds it and I is free; anything else is the player's and stays.
+        if profile_ini::seed_move_binding(
             &cfg.game_dir,
             &cfg.layers,
             &cfg.overlay_dir,
-            keys::functions::standard(smarttarget::RADIO_SILENCE_ACTION).ini_name(),
-            smarttarget::RADIO_SILENCE_ACTION,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+            smarttarget::COMPLY_KEY.ini_name(),
+            smarttarget::PRE_REC_KEY.ini_name(),
+            smarttarget::PRE_REC_ACTION,
+        )? {
+            eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
+        }
+    } else if !smarttarget::in_pack(&cfg.game_dir, &cfg.layers)
+        && profile_ini::seed_give_back(&cfg.overlay_dir, aim, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)?
+    {
+        eprintln!("launch: smart-target layer is off: {aim} is {} again", smarttarget::AIM_KEY_STOCK);
     }
-    // Dynamic Ops' Compliance takes V: Pre-Recorded Messages, multiplayer only, moves
-    // to I when V still holds it and I is free; anything else is the player's and stays.
-    let moved = profile_ini::seed_move_binding(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        smarttarget::COMPLY_KEY.ini_name(),
-        smarttarget::PRE_REC_KEY.ini_name(),
-        smarttarget::PRE_REC_ACTION,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    if moved {
-        eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
+    // The squad commands need keys for the pad: spare ones.
+    if cfg.pad != PadMode::Off && squad_commands(cfg) {
+        for (&key, action) in OUTER_KEYS.iter().zip(OUTER_ACTIONS) {
+            bind(key, action, &[])?;
+        }
     }
     Ok(())
 }
@@ -793,25 +743,12 @@ fn menu_defines_name(mod_text: &str) -> String {
         .unwrap_or_else(|| "R6ClassDefines".into())
 }
 
-/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer.
-fn pack_has_smart_target(cfg: &PlayConfig) -> bool {
-    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some_and(|p| p.is_file());
-    cfg.layers.iter().any(package) || package(&cfg.game_dir)
-}
-
 /// The smart-target layer is off: an earlier start with it left its entries in the overlay's copies
 /// of the `.mod` and the menu defines file, and those name classes that are no longer on the path
 /// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only. A pack that has
 /// the package itself keeps what its own files name.
 fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
-    let theirs = pack_has_smart_target(cfg);
-    let aim_key = rs3_pad::layout::AIM_KEY.ini_name();
-    if !theirs
-        && profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?
-    {
-        eprintln!("launch: smart-target layer is off: {aim_key} is {} again", smarttarget::AIM_KEY_STOCK);
-    }
+    let theirs = smarttarget::in_pack(&cfg.game_dir, &cfg.layers);
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
         .with_hidden_game(cfg.hidden_game_paths.clone());
@@ -987,13 +924,11 @@ fn mod_file_keyword(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
 /// works. The differences from the defaults are logged.
 fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     use rs3_pad::layout::{Layout, input_section};
-    let rel = Path::new("Save").join("Profiles").join("user.ini");
     let text = std::iter::once(&cfg.overlay_dir)
         .chain(cfg.layers.iter().rev())
         .chain(std::iter::once(&cfg.game_dir))
-        .map(|d| d.join(&rel))
-        .find_map(|p| read_file(&p).ok())
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .find_map(|d| read_file(&keys::start::user_ini(d)).ok())
+        .map(|b| keys::ini::decoded(&b).0)
         .unwrap_or_default();
     let default = Layout::default_rs3();
     let mut layout = default.resolve(&input_section(&text));
@@ -1019,7 +954,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
-    if !(smarttarget::enabled(&cfg.layers) || pack_has_smart_target(cfg)) {
+    if !(smarttarget::enabled(&cfg.layers) || smarttarget::in_pack(&cfg.game_dir, &cfg.layers)) {
         // The profile keeps the mod's keys for the next start with it, but nothing listens to them
         // now, so the pad's holds stay the game's own.
         layout.clear_smart_target();
@@ -2242,29 +2177,12 @@ fn run(
         }
         None => None,
     };
-    // The pad's Regroup button needs a key bound to RegroupOnMe; the default profile has none.
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::REGROUP_KEY.ini_name(),
-        "RegroupOnMe",
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The squad commands need keys for the pad: bind spare ones in the overlay's profile (a key the
-    // player uses, or an action already bound, is left alone).
-    if cfg.pad != PadMode::Off && squad_commands(cfg) {
-        use rs3_pad::layout::{OUTER_ACTIONS, OUTER_KEYS};
-        for (key, action) in OUTER_KEYS.iter().zip(OUTER_ACTIONS) {
-            profile_ini::seed_bindings(
-                &cfg.game_dir,
-                &cfg.layers,
-                &cfg.overlay_dir,
-                key.ini_name(),
-                action,
-            )
-                .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-        }
+    let keys_done = seed_keys(cfg);
+    let keys_json = keys_done.json(&cfg.keys);
+    if let Some(s) = session {
+        s.event("keys", keys_json.clone());
+        // The keys of this start, over the copy from before: a replay changes none.
+        let _ = devenv::replay::snapshot_keys(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
     }
     // SDL starts here, before the game, the renderer and the sound, and stays until the end.
     let pads = pad::Reader::start(cfg.pad, cfg.pad_device);
@@ -2494,7 +2412,7 @@ fn run(
     }
     // A TEST RUN has its own card in that place.
     let software = (gpu["software"] == true).then(d3d8::software_notice);
-    let texts: Vec<String> = software.into_iter().chain(cfg.notice.clone()).collect();
+    let texts: Vec<String> = software.into_iter().chain(cfg.notice.clone()).chain(keys_done.message()).collect();
     let mut notice = (!texts.is_empty() && cfg.test_run.is_none()).then(|| {
         let img = devenv::overlay::notice(&texts.join(" "), win_api::window::host_size(m));
         d3d8::set_card(m, Some(&img), devenv::overlay::NOTICE_AT, devenv::overlay::NOTICE_AT);
@@ -2549,6 +2467,7 @@ fn run(
         if let Some(s) = session {
             let manifest = devenv::replay::Manifest {
                 original_hud: cfg.original_hud,
+                window_keys: Some(keys::start::window_names(&cfg.keys.of_window())),
                 ..devenv::replay::Manifest::new(
                     &cfg.layers,
                     cfg.start_mod.as_deref(),
@@ -3734,6 +3653,7 @@ fn run(
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
+                live["keys"] = keys_json.clone();
                 s.write_atomic("live.json", live.to_string().as_bytes());
                 input.flush();
                 dt_log.flush();
@@ -4675,7 +4595,7 @@ mod start_mod_tests {
         fs::write(fix.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nI=\r\nNumPad8=\r\nV=PreRecMessages\r\n").unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![fix.clone(), st];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         let out = fs::read_to_string(overlay.join("Save/Profiles/user.ini")).unwrap();
         assert!(out.contains("NumPad8=ToggleRadioSilence\r\n"), "{out}");
         assert!(out.contains("I=PreRecMessages\r\n") && out.contains("V=\r\n"), "{out}");
@@ -4689,12 +4609,12 @@ mod start_mod_tests {
         layer_of_ours(&st2, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut c2 = PlayConfig::new(&g2, &o2);
         c2.layers = vec![st2];
-        seed_smart_target(&c2).unwrap();
+        seed_keys(&c2);
         assert!(fs::read_to_string(o2.join("Save/Profiles/user.ini")).unwrap().contains("NumPad8=\r\n"));
     }
 
-    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_smart_target`] leaves in
-    /// a profile with `input` as its `[Engine.Input]`, and the ones the pad then sends.
+    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_keys`] leaves in
+    /// a profile with `input` as its `[Engine.Input]` (of its lines only), and the ones the pad then sends.
     fn menu_keys(tag: &str, input: &str) -> (String, [Option<rs3_pad::layout::Target>; 2]) {
         let (game, overlay) = dirs(tag);
         let st = game.parent().unwrap().join("st");
@@ -4702,12 +4622,14 @@ mod start_mod_tests {
         layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
         let file = overlay.join("Save/Profiles/user.ini");
-        fs::write(&file, format!("[Engine.Input]\r\n{input}")).unwrap();
+        let old = format!("[Engine.Input]\r\n{input}");
+        fs::write(&file, &old).unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![st];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         let text = fs::read_to_string(file).unwrap();
         let l = rs3_pad::layout::Layout::default_rs3().with_mods(&text);
+        let text = text.split_inclusive('\n').filter(|l| old.contains(l.split('=').next().unwrap())).collect();
         (text, [l.team_rose, l.gun_rose].map(|b| b.map(|b| b.target)))
     }
 
@@ -4734,12 +4656,12 @@ mod start_mod_tests {
         assert_eq!(pad, [key("F7"), key("F8")]);
     }
 
-    /// The player's own bindings on the new keys stay, and the menus still get a key.
+    /// The player's own bindings on the new keys stay. The menu then has no key: the pack reads the old one.
     #[test]
-    fn a_taken_menu_key_falls_back_to_the_old_one() {
+    fn a_taken_menu_key_leaves_the_menu_without_one() {
         let (text, pad) = menu_keys("menu-taken", "F7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=\r\n");
-        assert_eq!(text, "[Engine.Input]\r\nF7=SmartTeamRose\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
-        assert_eq!(pad, [key("F7"), key("GreyStar")]);
+        assert_eq!(text, "[Engine.Input]\r\nF7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
+        assert_eq!(pad, [None, key("GreyStar")]);
     }
 
     /// Pre-Recorded Messages moves off V only when V still holds it and I is free; the player's own
@@ -4820,21 +4742,109 @@ mod start_mod_tests {
         layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         let user = overlay.join("Save/Profiles/user.ini");
-        seed_smart_target(&cfg).unwrap();
-        assert!(!user.exists(), "off from the start writes nothing");
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"), "off from the start");
         cfg.layers = vec![layer];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"));
         let on = std::mem::take(&mut cfg.layers);
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"));
         cfg.layers = on;
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "on again");
         cfg.layers.clear();
         fs::write(&user, "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n").unwrap();
-        seed_smart_target(&cfg).unwrap();
-        assert_eq!(fs::read_to_string(&user).unwrap(), "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n", "the player's");
+        seed_keys(&cfg);
+        let text = fs::read_to_string(&user).unwrap();
+        assert!(text.starts_with("[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n"), "the player's: {text}");
+    }
+
+    /// A name with other letters makes the game write the file as UTF-16; its keys count all the same.
+    #[test]
+    fn a_utf_16_profile_gets_the_internal_keys_and_the_pad_its_layout() {
+        let (game, overlay) = dirs("keys-utf16");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let user = overlay.join("Save/Profiles/user.ini");
+        let old = "[Engine.Input]\r\nF4=DrawingTool\r\nNumPad3=\r\nI=\r\nT=Reload\r\nV=PreRecMessages\r\n\
+                   [Engine.R6GameOptions]\r\nCharacterName=\u{39b}\u{3ad}\u{3c9}\r\n";
+        fs::write(&user, keys::ini::encoded(old, true)).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.pad = PadMode::On;
+        assert_eq!(seed_keys(&cfg).errors, Vec::<String>::new());
+        let (text, utf16) = keys::ini::decoded(&fs::read(&user).unwrap());
+        assert!(utf16);
+        for line in ["F4=SmartAim", "NumPad3=SmartPadHint", "I=PreRecMessages", "V=", "T=Reload", "SingleQuote=SmartTeamRose"] {
+            assert!(text.lines().any(|l| l == line), "{line}: {text}");
+        }
+        assert!(text.ends_with("CharacterName=\u{39b}\u{3ad}\u{3c9}\r\n"));
+        let l = pad_layout(&cfg);
+        assert_eq!(l.reload.target, rs3_pad::layout::Target::Key(rs3_pad::Key::T));
+        assert!(l.gun_rose.is_some());
+    }
+
+    /// Nothing is written, and the pad's order keys come after ours.
+    #[test]
+    fn keys_as_they_are_and_the_pads_order_keys() {
+        let (game, overlay) = dirs("keys-as-is");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let user = overlay.join("Save/Profiles/user.ini");
+        let old = "[Engine.Input]\r\nM=\r\nO=\r\nF4=DrawingTool\r\n";
+        fs::write(&user, old).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.pad = PadMode::On;
+        cfg.keys = keys::Keys::AsIs;
+        seed_keys(&cfg);
+        assert_eq!(fs::read_to_string(&user).unwrap(), old);
+        assert_eq!(fs::read_dir(user.parent().unwrap()).unwrap().count(), 1, "no note");
+        // The weapon menu on O: the pad's order that has O elsewhere goes without.
+        let gun = keys::choices::Word {
+            want: keys::choices::Want::Key { key: rs3_pad::Input::Key(rs3_pad::Key::O), over: vec![] },
+            n: 2,
+        };
+        let own = [("SmartGunRose", gun)].into();
+        cfg.keys = keys::Keys::Player { own, all: Default::default(), window: Default::default() };
+        seed_keys(&cfg);
+        let text = fs::read_to_string(&user).unwrap();
+        assert!(text.contains("O=SmartGunRose\r\n") && !text.contains("M=\r\n"), "{text}");
+        let first = fs::read(&user).unwrap();
+        seed_keys(&cfg);
+        assert_eq!(fs::read(&user).unwrap(), first, "a second start changes nothing");
+    }
+
+    /// The keys are set after the copy of the overlay, so they are copied once more.
+    #[test]
+    fn a_recording_has_the_keys_that_the_session_had() {
+        let (game, overlay) = dirs("keys-recording");
+        fs::create_dir_all(game.join("Save/Profiles")).unwrap();
+        fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nR=\r\n0=\r\n").unwrap();
+        let snap = game.parent().unwrap().join("snap");
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        for key in [rs3_pad::Key::Num0, rs3_pad::Key::R] {
+            devenv::replay::snapshot_overlay(&overlay, &snap).unwrap();
+            let word = keys::choices::Word {
+                want: keys::choices::Want::Key { key: rs3_pad::Input::Key(key), over: vec![] },
+                n: 2,
+            };
+            let own = [("RegroupOnMe", word)].into();
+            cfg.keys = keys::Keys::Player { own, all: Default::default(), window: Default::default() };
+            seed_keys(&cfg);
+            devenv::replay::snapshot_keys(&overlay, &snap).unwrap();
+            for f in ["user.ini", keys::NOTE] {
+                let of = |root: &Path| fs::read(root.join("Save/Profiles").join(f)).unwrap();
+                assert_eq!(of(&snap), of(&overlay));
+            }
+            let text = fs::read_to_string(snap.join("Save/Profiles/user.ini")).unwrap();
+            assert!(text.contains(&format!("{}=RegroupOnMe\r\n", key.ini_name())), "{text}");
+        }
     }
 
     /// Without the mod its keys in the profile do nothing, so the pad must not send them.

@@ -1,9 +1,11 @@
 //! `rs3 play`: Raven Shield translated, in a window (or headless for tests and diagnostics).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rs3_launch::devenv::OldSaves;
+use rs3_launch::keys::Keys;
 use rs3_launch::launcher::profiles::finish_interrupted;
 use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
@@ -127,13 +129,14 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         None => None,
     };
     let mut notice = None;
+    let by_hand = std::env::var_os("RS3_OVERLAY_DIR");
+    let own_folder = !o.headless && o.overlay.is_none() && (o.profile.is_some() || by_hand.is_none());
     let (overlay, layers, start_mod) = if let Some(r) = &replay {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
         let data = rs3_launch::devenv::data_dir();
-        let by_hand = std::env::var_os("RS3_OVERLAY_DIR");
         // Diagnostic runs never touch the player's saves.
-        if !o.headless && o.overlay.is_none() && (o.profile.is_some() || by_hand.is_none()) {
+        if own_folder {
             // What cannot start moves nothing: nobody would see which files stayed.
             if let Some(name) = o.profile.as_deref() {
                 ModProfile::load(&data, name)?;
@@ -180,6 +183,12 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     if let Some(r) = &replay {
         cfg.original_hud = r.original_hud;
     }
+    let as_is = std::env::var("RS3_KEYS").is_ok_and(|v| v.eq_ignore_ascii_case("standard"));
+    let name = o.profile.as_deref().unwrap_or("vanilla");
+    let recorded = replay.as_ref().map(|r| r.window_keys.is_some());
+    let (keys, message) = whose_keys(recorded, as_is, own_folder, &rs3_launch::devenv::data_dir(), name);
+    cfg.keys = keys;
+    cfg.notice = cfg.notice.into_iter().chain(message).reduce(|a, b| format!("{a} {b}"));
     if cfg.original_hud {
         eprintln!("launch: original HUD: {} comes from the game folder", rs3_launch::original_hud::FILE);
     }
@@ -428,6 +437,26 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
                 out.threads.join("\n  ")
             ))
         }
+    }
+}
+
+/// Whose keys a run plays with, and what to tell the player when they cannot be read. A replay (`recorded`:
+/// whether the recording has the keys that were set) changes none, or has the standard ones. `as_is` is
+/// `RS3_KEYS=standard`, for a player who cannot play with the keys that were chosen. Only a run in the
+/// profile's own folder has the player's.
+fn whose_keys(
+    recorded: Option<bool>,
+    as_is: bool,
+    own_folder: bool,
+    data: &std::path::Path,
+    profile: &str,
+) -> (Keys, Option<String>) {
+    match recorded {
+        Some(true) => (Keys::AsIs, None),
+        Some(false) => (Keys::Standard, None),
+        None if as_is => (Keys::AsIs, None),
+        None if own_folder => Keys::read(data, profile),
+        None => (Keys::Standard, None),
     }
 }
 
@@ -798,6 +827,8 @@ struct Replay {
     layers: Vec<PathBuf>,
     start_mod: Option<String>,
     original_hud: bool,
+    /// The window's keys that the session had; an older recording has none.
+    window_keys: Option<BTreeMap<String, Option<String>>>,
     dt: Vec<Option<f32>>,
     wall: Option<u64>,
     seed: Option<u32>,
@@ -852,6 +883,7 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
         layers,
         start_mod: rec.manifest.start_mod.clone(),
         original_hud: rec.manifest.original_hud,
+        window_keys: rec.manifest.window_keys.clone(),
         frames: (last + 1).max(rec.dt.len() as u64),
         dt: rec.dt,
         wall: rec.wall,
@@ -922,6 +954,22 @@ mod tests {
         assert_eq!(e, "--aim-assist 4 (0 to 3)");
         let e = apply_pad_flags(&mut s, None, Some("xbox"), None, None).unwrap_err();
         assert_eq!(e, "unknown --pad-device \"xbox\" (auto, steam or gamepad)");
+    }
+
+    #[test]
+    fn a_run_has_the_players_keys_only_in_the_profiles_own_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let of = |recorded, as_is, own| whose_keys(recorded, as_is, own, d.path(), "vanilla");
+        assert!(matches!(of(None, false, true), (Keys::Player { .. }, None)));
+        assert_eq!(of(None, false, false), (Keys::Standard, None));
+        assert_eq!(of(None, true, true), (Keys::AsIs, None));
+        // A recording has them in its own folder, or is older.
+        assert_eq!(of(Some(true), false, true), (Keys::AsIs, None));
+        assert_eq!(of(Some(false), false, true), (Keys::Standard, None));
+        std::fs::write(d.path().join("keys.json"), "{").unwrap();
+        let (keys, message) = of(None, false, true);
+        assert_eq!(keys, Keys::AsIs);
+        assert!(message.unwrap().contains("cannot be read"));
     }
 
     #[test]
