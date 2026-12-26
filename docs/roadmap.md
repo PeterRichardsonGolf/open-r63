@@ -62,14 +62,14 @@ function by function). The asset and map viewers were dropped.
 | Audio on the device clock | done | `crates/dsound/src/engine.rs`; winmm `waveOut` through the mixer |
 | Dev environment | done | `rs3-launch/src/devenv/`; crash bundles name the script stack, objects and heap blocks in registers; replay from launch (`replay.json`, seed, dt); object census; F12 `draws.jsonl` |
 | Translator v2 / perf | built; **par not met** | MMX/SSE lowering, x87 lazy, host skinning, Core math HLE, flat chaining, `RS3_SSE_FAST` (default on), inline MMX mixer ops, short REP strings, fast registers (default on), JIT seed. Exact register recovery at faults failed |
-| Steam Controller | done (SC only) | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1 |
-| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI, first-run flow, Windows hardware, macOS not done |
+| Controllers | done for the Steam Controller; other pads built | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1. Xbox-style and DualSense pads play through SDL3 with the same layout; tested with virtual pads, not with every real one |
+| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI and macOS not done. Windows: on one PC the test programs pass and the game starts and loads a map without a window, through the translator and directly; no whole mission with a window and sound yet |
 | R6 multiplayer (original 1.60 protocol) | not started | `win-api/src/winsock.rs` named traps; `WSASocketA/W` fail offline |
 | R7 distribution | started | Steam finder and build check in `rs3 setup`; release workflow (`.github/workflows/release.yml`), not run yet; `tools/check-glibc.sh`. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
 | R7+ function-by-function rewrite | begun | On the host, exact under `RS3_HLE_CHECK`: skinning, Core math, triangle sort, `FConvexVolume` Box/SphereCheck, D3DDrv block copy and array constructor, the octree walk (slower, see Priorities). Collision leaves and the ray-box leaf alone lost (parked / reverted) |
 
 ## Design decisions
-- Par with the original and EnhancedRS3 parity come first, then other gamepads.
+- Par with the original and EnhancedRS3 parity come first, then what only some gamepads have.
 - ECT keeps its full-auto-only SMGs and LMGs; a client default-fire-mode setting covers weapons with more than one mode (open).
 - Stuck squad AI is fixed in the engine or AI, not with a pad binding.
 - VoiceMod stays in the pack's main mod profile; `bReticleGlassMask=False` in the overlay stays.
@@ -119,7 +119,7 @@ Grouped by area, not by priority.
 | Widescreen hip reticle, HUD weapon-name fit, planning lag, alt-tab GPF | done | `reticle.rs`, `hudfit.rs` |
 | Centred optics (`CenterOptics`) | done | not checked in play; overlays stay 16:9-stretched (EnhancedRS3's 4:3 confinement is separate) |
 | Eotech 2018 sight | done (parity) | Ring oval fixed; at stock FOV it lines up as in retail; low glass at 106 FOV matches the original under Proton |
-| Native execution on x86-64 | steps 0-3 done; default on Linux x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it; the JIT stays for Windows and macOS |
+| Native execution on x86-64 | steps 0-3 done; default on Linux x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it. On Windows it is opt-in (`RS3_EXEC=auto`) and still being tested; the JIT stays the default there, and for macOS |
 | Exterior sweep order | idea | A Search variant for Terrorist Hunt: an AI-led team sweeps the map's outdoor areas, the most tedious part of big maps, while the player clears inside. Builds on the Search order (ECT-driven, no waypoints). Open: how the game marks outdoor space (zone or navigation-point flags in 1.60), the order of the sweep, what the team does when done (M) |
 | Rainbow count cost | not started | Measurement only (no nerf): bench series, Embassy observe, 1 team (4 operators) vs 3 teams (12), 10 pairs. Needs a 1-team copy of the observe plan. Prior evidence: AI scripts ~0.2 ms; per-pawn cost is shadows (projectors), skinning, line checks; terrorists and fights dominate (S) |
 | Map menu QoL | not started | The mission and map lists are long and flat (the CE pack plus custom maps: 170+ maps). Categories (campaign, pack, custom, Iron Wrath, Athena Sword, shoot house `[SH]`, Thunt-only), search by name, and filters (game mode, planning works, size), plus hiding maps without moving files. Pad and mouse and keyboard both. Script-side or launcher-side is open (M) |
@@ -220,8 +220,8 @@ Grouped by area, not by priority.
 | Controller menu mode | phase 1 done | phase 2 focus model (Training/Campaign buttons) open (M) |
 | Team colour on the host wheel | open | (S) |
 | Controller prompts in help text | not started | (M) |
-| DualSense | probe and guest reader only | not in the player build; hidraw parser needed for gyro, touchpad, mute (M-L) |
-| Xbox, Steam Deck | not started | (M-L) |
+| Xbox-style pads and DualSense | built, through SDL3 | One pad plays at a time (`pad_device`); chords for what sits on the Steam Controller's grips; gyro aiming where SDL3 reads the gyro. Open: a test with real pads of each kind; the DualSense's touchpad and mute button (M) |
+| Steam Deck's own controls | not tried | (M) |
 | WM_CHAR | done (US layout) | no Caps/NumLock |
 
 ### AI commander (idea), opt-in, later
@@ -237,7 +237,7 @@ End goal: multiplayer-quality matches with bots, ECT-level squad AI on each side
 - Sockets over `std::net` (L); R6GameService and the 2020 patched-DLL decision, server list, join
   by IP (L-XL); dedicated server (L); interop with the original and community servers (M).
 - Steam library finder, 1.60 build 412 check (by facts, no hashes), first-run flow (M-L).
-- Windows hardware run and package (M); Steam Deck (M-L); macOS and ARM64 (XL).
+- Windows: a whole mission with a window and sound on a real PC, and the package (M); Steam Deck (M-L); macOS and ARM64 (XL).
 - Licence: done (GPL-3.0-or-later). CI with clippy: written, first run on GitHub pending (S).
 
 ### Tests, docs, housekeeping

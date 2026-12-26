@@ -1,6 +1,6 @@
 # Open-R63
 
-Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. Windows and macOS are planned.
+Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. The Windows version is early, and macOS is planned.
 
 It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
@@ -14,7 +14,7 @@ It runs the game's own code and files from your install, and replaces everything
 | **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
 | **Linux** (x86-64 PC) | Tested |
 | **Steam Deck** | Should run, not tested yet. Its built-in controls were not tried either |
-| **Windows** | Builds, not tested on a real PC yet |
+| **Windows** | Early. On one PC our test programs pass and the game starts and loads a map without a window. Nobody has played a whole mission there yet, with a window and sound |
 | **macOS** | Planned. [We need people with a Mac](#help-wanted) |
 | **Steam Controller** | Supported, with gyro aiming |
 | **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
@@ -109,7 +109,7 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 
 | | Original 1.60 | Open-R63 |
 |---|---|---|
-| **Runs on** | Windows | Linux natively; Windows and macOS planned |
+| **Runs on** | Windows | Linux natively; Windows early, macOS planned |
 | **Controller** | Basic joystick input, off by default | Steam Controller and Xbox-style pads, with a layout of our own, menu control and gyro aiming |
 | **Widescreen** | Stretched 4:3 HUD | HUD in its original proportions on any screen shape, with a size setting |
 | **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering, shadows up to 1024 pixels |
@@ -157,7 +157,7 @@ Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](do
 
 ## Help wanted
 
-- **Testers.** Windows, Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
+- **Testers.** Nobody has played a whole mission on Windows yet, and Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
 - **Mac owners and developers.** We have no Mac to build or test on. Even "it fails here, with this error" is useful. For a port, the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
 - **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
 - **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.
