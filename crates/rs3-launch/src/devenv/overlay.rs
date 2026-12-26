@@ -22,10 +22,15 @@ pub fn render(lines: &[String], scale: u32) -> Image {
     Image { w, h, rgba }
 }
 
-/// A few sentences for the player, in lines that fit the host window.
+/// Where [`notice`] is shown in the window, in from the corner. It leaves as much free on the other side.
+pub const NOTICE_AT: u32 = 16;
+
+/// A few sentences for the player, in lines that fit the host window at [`NOTICE_AT`].
 pub fn notice(text: &str, host: (u32, u32)) -> Image {
-    let lines = crate::testrun::card::wrap(text, 60);
-    render(&lines, scale_for(&lines, host))
+    let room = (host.0.saturating_sub(2 * NOTICE_AT), host.1.saturating_sub(2 * NOTICE_AT));
+    let cols = (room.0 / 8).saturating_sub(2).clamp(20, 60);
+    let lines = crate::testrun::card::wrap(text, cols as usize);
+    render(&lines, scale_for(&lines, room))
 }
 
 /// Draws `text` in the 8x8 font scaled by `scale` with its top-left corner at pixel (`x`, `y`) of an
@@ -125,10 +130,10 @@ pub fn lines(
 mod tests {
     use super::*;
 
-    /// At the picture's corner (16, 16) it ends inside the smallest window we open.
+    /// At its place it ends inside the smallest window we open.
     #[test]
     fn the_notice_of_a_software_driver_fits_the_window() {
-        for host in [(640, 480), (1920, 1080)] {
+        for host in [(320, 240), (640, 480), (1000, 900), (1920, 1080)] {
             let img = notice(&d3d8::software_notice(), host);
             assert!(img.w + 32 <= host.0 && img.h + 32 <= host.1, "{}x{} in {host:?}", img.w, img.h);
         }
