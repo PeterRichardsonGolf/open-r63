@@ -99,8 +99,9 @@ impl Deaths {
 
 /// The deaths as the next run of `key` will find them; nothing is counted or changed.
 pub fn deaths(data: &Path, key: &Key) -> Deaths {
-    // The lock makes a file, and most players have nothing here.
-    if data.join(DEATHS).symlink_metadata().is_err() && markers(data).is_empty() {
+    // The lock makes a file, and most players have nothing here. Only a clear no counts as nothing.
+    let no_count = data.join(DEATHS).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    if no_count && markers(data).is_ok_and(|m| m.is_empty()) {
         return Deaths::default();
     }
     let seen = lock(data).and_then(|_lock| look(data, key));
@@ -123,13 +124,17 @@ const DEATHS: &str = "native-deaths.json";
 const START: &str = "native-run-";
 const END: &str = ".mark";
 
-/// The marker files in `data`.
-fn markers(data: &Path) -> Vec<PathBuf> {
-    let Ok(dir) = std::fs::read_dir(data) else { return Vec::new() };
+/// The marker files in `data`; none where there is no such folder.
+fn markers(data: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = match std::fs::read_dir(data) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        dir => dir?,
+    };
     let is_one = |p: &PathBuf| {
         p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(START) && n.ends_with(END))
     };
-    dir.flatten().map(|e| e.path()).filter(is_one).collect()
+    let files = dir.map(|e| Ok(e?.path())).collect::<io::Result<Vec<_>>>()?;
+    Ok(files.into_iter().filter(is_one).collect())
 }
 
 fn name(marker: &Path) -> String {
@@ -206,7 +211,7 @@ fn look(data: &Path, key: &Key) -> io::Result<Seen> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(e),
     };
-    let there = markers(data);
+    let there = markers(data)?;
     let names: BTreeSet<String> = there.iter().map(|p| name(p)).collect();
     counted.retain(|n| names.contains(n));
     let mut gone = Vec::new();
@@ -226,7 +231,7 @@ fn look(data: &Path, key: &Key) -> io::Result<Seen> {
 pub fn forget(data: &Path) {
     let Ok(_lock) = lock(data) else { return };
     let _ = std::fs::remove_file(data.join(DEATHS));
-    for path in markers(data) {
+    for path in markers(data).unwrap_or_default() {
         if dead(&path).is_ok_and(|d| d.is_some()) {
             let _ = std::fs::remove_file(path);
         }
@@ -433,7 +438,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         die(d.path(), &key("old"));
         assert_eq!(check(d.path(), &key("new")), Verdict::Go);
-        assert!(markers(d.path()).is_empty());
+        assert!(markers(d.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -442,9 +447,9 @@ mod tests {
         let running = Marker::write(d.path(), &key("a")).unwrap();
         assert_eq!(check(d.path(), &key("a")), Verdict::Go);
         forget(d.path());
-        assert_eq!(markers(d.path()).len(), 1);
+        assert_eq!(markers(d.path()).unwrap().len(), 1);
         running.finish();
-        assert!(markers(d.path()).is_empty());
+        assert!(markers(d.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -474,12 +479,12 @@ mod tests {
         std::fs::create_dir(&block).unwrap();
         for _ in 0..2 {
             assert_eq!(check(d.path(), &k), Verdict::LastRunDied);
-            assert_eq!(markers(d.path()).len(), 1);
+            assert_eq!(markers(d.path()).unwrap().len(), 1);
             assert!(!d.path().join(DEATHS).exists());
         }
         std::fs::remove_dir(&block).unwrap();
         assert_eq!(check(d.path(), &k), Verdict::LastRunDied, "now it is counted");
-        assert!(markers(d.path()).is_empty());
+        assert!(markers(d.path()).unwrap().is_empty());
         assert_eq!(check(d.path(), &k), Verdict::Go);
     }
 
@@ -487,7 +492,7 @@ mod tests {
     fn a_marker_that_stays_counts_once() {
         let (d, k) = (tempfile::tempdir().unwrap(), key("a"));
         die(d.path(), &k);
-        let marker = markers(d.path()).remove(0);
+        let marker = markers(d.path()).unwrap().remove(0);
         let text = std::fs::read(&marker).unwrap();
         assert_eq!(check(d.path(), &k), Verdict::LastRunDied);
         assert!(!marker.exists());
@@ -497,6 +502,38 @@ mod tests {
         assert!(!marker.exists(), "tried again");
         die(d.path(), &k);
         assert_eq!(check(d.path(), &k), Verdict::StayWithTranslator { deaths: 2 });
+    }
+
+    /// What cannot be told is shown as what the next run makes of it.
+    #[test]
+    fn a_data_folder_that_cannot_be_read_is_not_shown_as_a_clean_one() {
+        let d = tempfile::tempdir().unwrap();
+        let k = key("a");
+        let file = d.path().join("a file");
+        std::fs::write(&file, "").unwrap();
+        assert!(deaths(&file, &k).unsure);
+        assert_eq!(deaths(&file, &k).verdict(), check(&file, &k));
+        assert!(!deaths(&d.path().join("not there"), &k).any());
+        assert!(!d.path().join("not there").exists(), "looking makes no folder");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let data = d.path().join("data");
+            std::fs::create_dir(&data).unwrap();
+            die(&data, &k);
+            // It can be written, but nobody can say what is in it; then not even that.
+            for mode in [0o300, 0o000] {
+                std::fs::set_permissions(&data, std::fs::Permissions::from_mode(mode)).unwrap();
+                let readable = std::fs::read_dir(&data).is_ok(); // by root
+                let (shown, next) = (deaths(&data, &k), check(&data, &k));
+                std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+                if !readable {
+                    assert!(shown.unsure, "{mode:o}: {shown:?}");
+                    assert_eq!(next, Verdict::LastRunDied, "{mode:o}");
+                }
+            }
+            assert_eq!(deaths(&data, &k).new, 1, "it still counts once");
+        }
     }
 
     #[test]
@@ -513,7 +550,7 @@ mod tests {
         });
         assert_eq!(one, 1);
         assert_eq!(check(d.path(), &k), Verdict::Go);
-        assert!(markers(d.path()).is_empty());
+        assert!(markers(d.path()).unwrap().is_empty());
     }
 
     #[test]
