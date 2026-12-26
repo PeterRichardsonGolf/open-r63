@@ -215,7 +215,7 @@ fn a_wish_to_close_ends_a_movie_as_a_key_does() {
     call(&mut m, "dinput8.dll", "DirectInput8Create", &[0x40_0000, 0x0800, 0, out, 0]);
     let di = m.mem().read_u32(out).unwrap();
     // GUID_SysKeyboard
-    let id = [0x61, 0x2B, 0x1D, 0x6F, 0xA0, 0xD5, 0xCF, 0x11, 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0];
+    let id: Vec<u8> = [0x6F1D_2B61u32, 0x11CF_D5A0, 0x4544_C7BF, 0x5453].iter().flat_map(|w| w.to_le_bytes()).collect();
     let id = scratch(&mut m, &id);
     call(&mut m, "com:IDirectInput8", "CreateDevice", &[di, id, out, 0]);
     let keyboard = m.mem().read_u32(out).unwrap();
