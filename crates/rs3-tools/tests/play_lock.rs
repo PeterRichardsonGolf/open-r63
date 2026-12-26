@@ -236,6 +236,23 @@ fn old_saves_are_moved_before_any_profile_plays() {
     }
 }
 
+/// The names of the files that stay are said once, so not by a start that ends before there is a window.
+#[test]
+fn a_start_without_a_game_or_a_profile_moves_no_old_saves() {
+    for args in [&["--profile", "none"][..], &["--game", "gone"]] {
+        let d = tempfile::tempdir().unwrap();
+        let (data, game) = (d.path(), d.path().join("game"));
+        std::fs::create_dir(&game).unwrap();
+        remember(data, &game, true);
+        std::fs::create_dir_all(data.join(".run/overlay/Save")).unwrap();
+        std::fs::write(data.join(".run/overlay/Save/a.pln"), "old").unwrap();
+        play_with(data, args);
+        assert!(!data.join("overlay").exists(), "{args:?}");
+        play_with(data, &[]);
+        assert!(data.join("overlay/Save/a.pln").is_file(), "{args:?}");
+    }
+}
+
 /// An overlay that was made in between keeps its own files, and the message comes once.
 #[test]
 fn old_saves_that_cannot_be_moved_beside_newer_ones_are_named_once() {

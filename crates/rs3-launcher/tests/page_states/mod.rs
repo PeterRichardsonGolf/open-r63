@@ -22,7 +22,7 @@ use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
-pub const MODS: [&str; 45] = [
+pub const MODS: [&str; 46] = [
     "mods",
     "mods-pack",
     "mods-pack-remove",
@@ -66,6 +66,7 @@ pub const MODS: [&str; 45] = [
     "import-stopping",
     "import-done",
     "import-done-renamed",
+    "import-done-left-out",
     "import-stopped",
     "import-full",
 ];
@@ -661,7 +662,7 @@ fn mods_state(name: &str, from: Input) -> Desk {
             d.act(Act::Back);
             d.answer("STOP");
         }
-        "import-done" | "import-done-renamed" => {
+        "import-done" | "import-done-renamed" | "import-done-left-out" => {
             copying(&mut d);
             let renamed = ["smart-target", "ect-fix"].map(|from| Renamed {
                 from: from.into(),
@@ -673,10 +674,16 @@ fn mods_state(name: &str, from: Input) -> Desk {
                     .into(),
                 kept_profiles: vec!["SupplyDrop".into()],
                 bytes_copied: 1315 * MB,
-                renamed: if name == "import-done" {
-                    Vec::new()
-                } else {
+                renamed: if name == "import-done-renamed" {
                     renamed.into()
+                } else {
+                    Vec::new()
+                },
+                left_out: if name == "import-done-left-out" {
+                    let links = (0..7).map(|i| format!("Plan/my link {i}")).collect();
+                    vec![("Zombies (pack)".into(), links)]
+                } else {
+                    Vec::new()
                 },
                 ..ImportReport::default()
             })));

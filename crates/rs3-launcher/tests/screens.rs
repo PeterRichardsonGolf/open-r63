@@ -1328,6 +1328,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
                 "mods-only-copy",
                 "mods-own-build",
                 "setup-done-renamed",
+                "setup-done-old-saves",
                 "setup-short-space",
                 "setup-refresh-only",
             ];
