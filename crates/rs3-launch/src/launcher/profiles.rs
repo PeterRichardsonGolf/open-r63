@@ -535,7 +535,7 @@ fn layer_taken(mods: &Path, name: &str) -> bool {
 }
 
 /// The profile, with every layer name checked to stay inside `mods/`.
-fn open_profile(data: &Path, name: &str) -> Result<ModProfile, String> {
+pub(crate) fn open_profile(data: &Path, name: &str) -> Result<ModProfile, String> {
     let p = ModProfile::load(data, name)?;
     check_names(&p)?;
     Ok(p)
@@ -3123,6 +3123,36 @@ mod tests {
         let r = import(&f, &|_| Newer::Replace).unwrap();
         assert_eq!(r.profiles, ["Zombies"], "it was replaced");
         assert!(on("Zombies") && !on("merc"));
+    }
+
+    // ---- the player's keys
+
+    /// The keys of a profile go where it goes, and its other choice stays with them.
+    #[test]
+    fn a_profiles_own_keys_stay_whatever_happens_to_it() {
+        use crate::keys::choices::{Change, Scope, Want, save};
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let roe = crate::keys::functions::of_action("SmartRoe").unwrap();
+        let change = Change {
+            scope: Scope::Profile("zombies".into()),
+            function: roe,
+            want: Some(Want::NoKey),
+        };
+        save(&f.data, &[change]).unwrap();
+        let has = |name: &str| !ModProfile::load(&f.data, name).unwrap().keys.is_empty();
+        assert!(has("zombies") && !has("merc"));
+        rename(&f.data, "zombies", "Undead").unwrap();
+        assert!(has("Undead"));
+        remove(&f.data, "Undead", false, SystemTime::now()).unwrap();
+        restore(&f.data, &removed(&f.data)[0]).unwrap();
+        assert!(has("Undead"));
+        repair(&f.data, "Undead").unwrap();
+        assert!(has("Undead"));
+        rename(&f.data, "Undead", "Zombies").unwrap();
+        newer_zombies(&f);
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert!(has("Zombies"), "another version of the mod took its place");
     }
 
     // ---- rename

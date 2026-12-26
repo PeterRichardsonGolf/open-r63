@@ -731,6 +731,7 @@ pub(crate) fn plan_checked(
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
@@ -778,6 +779,7 @@ pub(crate) fn plan_checked(
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         });
     }
     let saves = save_in(pack).into_iter().collect();
@@ -2047,6 +2049,7 @@ mod tests {
             made_by_setup: true,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");

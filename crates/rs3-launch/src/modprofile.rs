@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::keys::choices::OwnKeys;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModProfile {
     pub name: String,
@@ -30,6 +32,9 @@ pub struct ModProfile {
     /// choice; off in every new profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original_hud: bool,
+    /// The player's own keys for this profile (see [`crate::keys::choices`]).
+    #[serde(default, skip_serializing_if = "OwnKeys::is_empty")]
+    pub keys: OwnKeys,
 }
 
 pub struct Resolved {
@@ -69,6 +74,7 @@ impl ModProfile {
             self.title.clone_from(&old.title);
         }
         self.original_hud = old.original_hud;
+        self.keys.clone_from(&old.keys);
     }
 
     pub fn vanilla() -> Self {
@@ -81,6 +87,7 @@ impl ModProfile {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         }
     }
 
@@ -273,6 +280,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -309,6 +317,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_the_keys_loads_and_is_written_without_them() {
+        let d = tmp("keys");
+        let mut p = prof("pack", &[]);
+        p.save(&d).unwrap();
+        let file = d.join("mod-profiles/pack.json");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("keys"), "{text}");
+        let old = ModProfile::load(&d, "pack").unwrap();
+        assert!(old.keys.is_empty());
+        old.save(&d).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        let keys = r#"{"input":{"SmartRoe":{"key":"K","n":3}}}"#;
+        p.keys = serde_json::from_str(keys).unwrap();
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+    }
+
+    #[test]
     fn a_missing_layer_is_an_error() {
         let d = tmp("missing");
         let p = ModProfile {
@@ -320,6 +346,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -341,6 +368,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -362,6 +390,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         }
     }
 

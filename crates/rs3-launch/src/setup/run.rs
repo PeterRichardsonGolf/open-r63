@@ -1146,6 +1146,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
         made_by_setup: true,
         title: None,
         original_hud: false,
+        keys: Default::default(),
     };
     let mut plan = if folder.has_changed_stock() {
         let mut plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
@@ -2371,6 +2372,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         mine.save(&f.data).unwrap();
         write(&f.data, "mods/mine/a.txt", b"mine");
@@ -2805,6 +2807,7 @@ mod tests {
             made_by_setup: true,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         };
         made.save(&f.data).unwrap();
         let r = run(&f, &mut yes);

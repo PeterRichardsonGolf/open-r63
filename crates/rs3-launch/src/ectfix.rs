@@ -390,6 +390,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         }
         .save(&d)
         .unwrap();
@@ -415,6 +416,7 @@ mod tests {
             made_by_setup: false,
             title: None,
             original_hud: false,
+            keys: Default::default(),
         }
         .save(&d)
         .unwrap();
