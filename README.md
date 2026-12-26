@@ -84,7 +84,7 @@ target/release/rs3 mods list
 target/release/rs3 play --profile <name>
 ```
 
-[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
+[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, the original HUD in a mod profile, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
 
 **How the game's code runs.** The game's own program code is 32-bit. Open-R63 can run it directly on your processor (fast), or through a translator (slower, and it works in more places). On Linux it runs directly where it can. The launcher has a setting for it: **Settings**, **Gameplay**, **Game speed mode**, where Automatic is the usual way and Safe always uses the translator. It also shows how the last run ran, and why. Safe is this line in `settings.toml`:
 
@@ -116,7 +116,7 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 | **Field of view** | Fixed | Adjustable, with zoom and scopes kept in proportion |
 | **Squad orders** | One order rose | Order lists, team pages and roses, group select, Fast and Search orders |
 | **Doors** | Open, breach, grenade | More entries, plus shotgun breaching on latch and hinges |
-| **Mods** | Files go into the game folder | Each mod has its own profile; the game folder is never changed |
+| **Mods** | Files go into the game folder | Each mod has its own profile, with its own HUD pictures or the original ones; the game folder is never changed |
 
 ### Controller
 - **Steam Controller** today, through SDL3. Other gamepads, including Xbox, DualSense and the Steam Deck's own controls, are not supported yet.
