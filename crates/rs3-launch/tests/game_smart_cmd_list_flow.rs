@@ -99,7 +99,8 @@ fn a_greyed_line_shows_its_reason_and_fires_nothing() {
     let Some(r) = flow() else { return };
     let j = scene(r, 5).join("\n");
     assert!(j.contains("list grey line=5.2 reason=No breach charge carried"), "{j}");
-    assert!(!j.contains("list fire") && !j.contains("order="), "a greyed line fired:\n{j}");
+    // As in `f7_again_closes_the_list`: the team may still walk for the order of an earlier scene.
+    assert!(!j.contains("list fire") && !j.contains("[Cmd] order "), "a greyed line fired:\n{j}");
 }
 
 /// Review Focus 1: a digit's repeat before its release never fires into the submenu it opened; after the
