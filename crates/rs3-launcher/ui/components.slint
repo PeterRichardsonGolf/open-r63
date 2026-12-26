@@ -5,7 +5,9 @@ export enum Area { list, add, preview, play, quit, dialog, field, clear, key, ta
     /// The panels of a page, while their text is read.
     text,
     /// A choice in the open list of a setting, and all that is beside that list.
-    choice, aside }
+    choice, aside,
+    /// One of the switches in a panel.
+    switch }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }

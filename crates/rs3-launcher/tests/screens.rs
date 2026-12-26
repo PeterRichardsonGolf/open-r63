@@ -679,8 +679,8 @@ fn every_state_is_drawn_at_every_size() {
         let mut same = Vec::new();
         for name in pages() {
             // What is told apart by a line further down the one column.
-            let below = ["mods-only-copy", "mods-own-build"].contains(&name)
-                || name.starts_with("settings-speed-");
+            let lines = ["mods-only-copy", "mods-own-build", "mods-hud-changed"];
+            let below = lines.contains(&name) || name.starts_with("settings-speed-");
             if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
                 continue;
             }
@@ -1325,6 +1325,8 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
         let mut look = |what: String, p: &Rgba| {
             // What is longer than its panel here scrolls, and fades out at the panel's edge.
             let longer = [
+                "mods-only-copy",
+                "mods-own-build",
                 "setup-done-renamed",
                 "setup-short-space",
                 "setup-refresh-only",

@@ -2,7 +2,7 @@
 // heading, texts, a table and buttons.
 
 import {
-    Area, ButtonFlow, CapsItem, Fades, FocusFrame, HelpBox, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tabs, Tag,
+    Area, ButtonFlow, CapsItem, Fades, FocusFrame, HelpBox, Hit, Icon, Logic, NameLine, NameParts, Pair, Panel, PathText, Tabs, Tag, TickBox,
 } from "components.slint";
 import { Focus } from "home.slint";
 import { Caps, Ends, Line, Para, Theme } from "theme.slint";
@@ -20,6 +20,15 @@ export struct SheetRow {
     /// It steps back.
     quiet: bool,
     strong: bool,
+}
+
+/// Something that is turned on and off, and what that does.
+export struct SwitchRow {
+    label: string,
+    note: string,
+    on: bool,
+    /// It cannot be pressed.
+    off: bool,
 }
 
 /// A panel's content, from the top. What is empty is left out.
@@ -52,6 +61,7 @@ export struct SheetView {
     stacked: bool,
     caption: string,
     notes: string,
+    switches: [SwitchRow],
     buttons: [string],
     off: [bool],
     primary: int,
@@ -166,6 +176,68 @@ component SheetTable inherits VerticalLayout {
     }
 }
 
+component Switch inherits Rectangle {
+    in property <SwitchRow> entry;
+    in property <int> index;
+    in property <bool> focused;
+    callback reveal(top: length, high: length);
+    function show() {
+        if (root.focused) {
+            root.reveal(self.absolute-position.y, self.height);
+        }
+    }
+    init => { root.show(); }
+    changed focused => { root.show(); }
+    // What is above it grew or shrank.
+    changed y => { root.show(); }
+    height: words.preferred-height + Theme.px(4);
+    Rectangle {
+        accessible-role: AccessibleRole.checkbox;
+        accessible-label: root.entry.label;
+        accessible-description: root.entry.note;
+        accessible-checkable: true;
+        accessible-checked: root.entry.on;
+        accessible-enabled: !root.entry.off;
+        accessible-action-default => { Logic.click(Area.switch, root.index); }
+    }
+    FocusFrame {
+        x: -Theme.px(8);
+        y: -Theme.px(4);
+        width: parent.width + 2 * Theme.px(8);
+        height: parent.height + Theme.px(4);
+        // The panel can end right under it.
+        outset: 0;
+        focused: root.focused;
+    }
+    hit := Hit {
+        enabled: !root.entry.off;
+        clicked => { Logic.click(Area.switch, root.index); }
+    }
+    TickBox {
+        x: 0;
+        y: Theme.px(4);
+        opacity: root.entry.off ? 0.5 : 1;
+        on: root.entry.on;
+    }
+    words := VerticalLayout {
+        x: Theme.px(30);
+        width: root.width - self.x;
+        height: self.preferred-height;
+        Para {
+            text: root.entry.label;
+            size: 18;
+            pitch: 23;
+            color: root.entry.off ? #96A0B0 : root.focused || hit.has-hover ? Theme.cyan : Theme.white;
+        }
+        Para {
+            text: root.entry.note;
+            size: 16;
+            pitch: 20;
+            color: root.entry.off ? Theme.muted : Theme.label;
+        }
+    }
+}
+
 export component Sheet inherits Panel {
     in property <SheetView> view;
     in property <Focus> focus-on;
@@ -233,6 +305,8 @@ export component Sheet inherits Panel {
             y: root.pad - Theme.px(4);
             width: root.width - 2 * root.pad;
             height: self.preferred-height;
+            /// The caption of the switches is over them.
+            property <bool> over: root.view.stacked || Theme.stacked;
             if root.view.heading != "": Para {
                 text: root.view.heading;
                 size: root.view.heading-size;
@@ -327,8 +401,8 @@ export component Sheet inherits Panel {
                 }
             }
             if root.view.pairs.length > 0 && !root.view.stacked: VerticalLayout {
-                padding-top: Theme.px(12);
-                spacing: Theme.px(7);
+                padding-top: Theme.px(8);
+                spacing: Theme.px(5);
                 for pair in root.view.pairs: HorizontalLayout {
                     VerticalLayout {
                         width: Theme.px(144);
@@ -368,6 +442,33 @@ export component Sheet inherits Panel {
                     text: root.view.notes;
                     size: 19;
                     pitch: 26;
+                }
+            }
+            // As one more of the pairs: the caption beside it, or over it in the one column.
+            if root.view.switches.length > 0: VerticalLayout {
+                padding-top: words.over ? Theme.px(10) : Theme.px(5);
+                padding-left: words.over ? 0px : Theme.px(144);
+                HorizontalLayout {
+                    height: words.over ? Theme.px(27) : 0px;
+                    alignment: start;
+                    Rectangle {
+                        width: 0px;
+                        Caps {
+                            x: words.over ? 0px : -Theme.px(144);
+                            y: 0;
+                            height: Theme.px(23);
+                            width: self.preferred-width;
+                            text: @tr("LOOK");
+                            size: 16;
+                            colour: Theme.muted;
+                        }
+                    }
+                }
+                for entry[i] in root.view.switches: Switch {
+                    entry: entry;
+                    index: i;
+                    focused: root.focus-on.shown && root.focus-on.area == Area.switch && root.focus-on.index == i;
+                    reveal(t, h) => { root.show(t, h); }
                 }
             }
         }

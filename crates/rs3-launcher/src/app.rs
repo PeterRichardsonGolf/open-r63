@@ -910,6 +910,7 @@ fn mods_failure(job: &mods::Job) -> Option<mods::Did> {
         Job::Remove { .. } => Did::Removed(Err(fault())),
         Job::Restore(_) => Did::Restored(Err(fault())),
         Job::DeleteNow(_) => Did::Deleted(Err(fault())),
+        Job::OriginalHud { .. } => Did::HudSet(Err(fault())),
         Job::Look(_) => Did::Looked(Err(fault())),
         Job::Space => Did::Space(None),
         Job::Import { .. } => Did::Imported(Err(SetupError {
