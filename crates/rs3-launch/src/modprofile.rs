@@ -26,6 +26,10 @@ pub struct ModProfile {
     /// `name`. None: the one that [`crate::names`] has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The game's own HUD pictures in place of the mod's (see [`crate::original_hud`]). The player's
+    /// choice; off in every new profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original_hud: bool,
 }
 
 pub struct Resolved {
@@ -58,12 +62,13 @@ impl ModProfile {
         crate::names::shown(&self.name, self.title.as_deref())
     }
 
-    /// For one that takes the place of `old`: it is called what the player knows that one by. Only
-    /// a profile that never had a title gets the mod's own.
-    pub(crate) fn keep_title_of(&mut self, old: &Self) {
+    /// For one that takes the place of `old`: what the player chose for that one stays. It is called
+    /// what the player knows it by; only a profile that never had a title gets the mod's own.
+    pub(crate) fn keep_choices_of(&mut self, old: &Self) {
         if old.title.is_some() || self.name != old.name {
             self.title.clone_from(&old.title);
         }
+        self.original_hud = old.original_hud;
     }
 
     pub fn vanilla() -> Self {
@@ -75,6 +80,7 @@ impl ModProfile {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
     }
 
@@ -264,6 +270,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -284,6 +291,22 @@ mod tests {
     }
 
     #[test]
+    fn the_original_hud_is_off_unless_the_profile_says_so() {
+        let d = tmp("hud");
+        let mut p = prof("pack", &[]);
+        p.save(&d).unwrap();
+        let file = d.join("mod-profiles/pack.json");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("original_hud"), "{text}");
+        assert!(!ModProfile::load(&d, "pack").unwrap().original_hud);
+        p.original_hud = true;
+        p.save(&d).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("\"original_hud\": true"));
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+        assert!(!ModProfile::vanilla().original_hud);
+    }
+
+    #[test]
     fn a_missing_layer_is_an_error() {
         let d = tmp("missing");
         let p = ModProfile {
@@ -294,6 +317,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -314,6 +338,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -334,6 +359,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
     }
 

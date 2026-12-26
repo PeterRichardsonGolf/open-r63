@@ -72,13 +72,16 @@ fn deltas_round_trip_exactly_and_a_bad_line_is_a_gap() {
 #[test]
 fn a_recording_loads_its_layers_by_name_and_names_the_missing() {
     let s = tmp("rec-s");
-    let m = Manifest::new(
-        &[PathBuf::from("/data/mods/ce-base"), PathBuf::from("/data/mods/supplydrop")],
-        Some("SupplyDrop"),
-        &["-x".to_owned()],
-        Some((1920, 1080)),
-        "0.1 abc",
-    );
+    let m = Manifest {
+        original_hud: true,
+        ..Manifest::new(
+            &[PathBuf::from("/data/mods/ce-base"), PathBuf::from("/data/mods/supplydrop")],
+            Some("SupplyDrop"),
+            &["-x".to_owned()],
+            Some((1920, 1080)),
+            "0.1 abc",
+        )
+    };
     assert_eq!(m.layers, ["ce-base", "supplydrop"]);
     put(&s.join("replay.json"), &serde_json::to_string(&m).unwrap());
     put(&s.join("input.txt"), "0 focus 1\n");
@@ -117,6 +120,7 @@ fn a_session_from_before_replay_recording_is_rebuilt_from_its_start_event() {
     assert!(rec.legacy);
     assert_eq!(rec.manifest.layers, ["ce-base", "smart-target"]);
     assert_eq!(rec.manifest.start_mod.as_deref(), Some("SupplyDrop"));
+    assert!(!rec.manifest.original_hud, "its profile had no such choice");
     assert_eq!(rec.manifest.args, ["-x"]);
     assert_eq!(rec.manifest.window, Some((1920, 1080)));
     assert!(rec.wall.is_none());

@@ -23,6 +23,9 @@ pub struct Manifest {
     /// session's `start` event; a replay finds the same names under its own layers folder).
     pub layers: Vec<String>,
     pub start_mod: Option<String>,
+    /// The profile's choice of the original HUD.
+    #[serde(default)]
+    pub original_hud: bool,
     pub args: Vec<String>,
     /// The recorded host window, for the game's size.
     pub window: Option<(u32, u32)>,
@@ -44,6 +47,7 @@ impl Manifest {
                 .filter_map(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect(),
             start_mod: start_mod.map(str::to_owned),
+            original_hud: false,
             args: args.to_vec(),
             window,
             build: build.to_owned(),
@@ -218,6 +222,7 @@ fn legacy_manifest(dir: &Path) -> Option<Manifest> {
         version: 0,
         layers,
         start_mod: start["start_mod"].as_str().map(str::to_owned),
+        original_hud: start["original_hud"].as_bool().unwrap_or(false),
         args: start["args"]
             .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())

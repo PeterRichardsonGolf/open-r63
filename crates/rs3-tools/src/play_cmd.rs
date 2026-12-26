@@ -169,6 +169,12 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     if let Some(name) = o.profile.as_deref() {
         add_profile_extras(&mut cfg, &rs3_launch::devenv::data_dir(), name);
     }
+    if let Some(r) = &replay {
+        cfg.original_hud = r.original_hud;
+    }
+    if cfg.original_hud {
+        eprintln!("launch: original HUD: {} comes from the game folder", rs3_launch::original_hud::FILE);
+    }
     // `--window WxH` also sizes a headless run's in-memory window (diagnostics at 1080p).
     let headless_size = o
         .window
@@ -417,11 +423,12 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
 }
 
-/// The profile's hidden gadget descriptions (the gear menus do not offer them) and its feature
-/// list, a file next to it if the player has one.
+/// The profile's hidden gadget descriptions (the gear menus do not offer them), whether it plays
+/// with the original HUD, and its feature list, a file next to it if the player has one.
 fn add_profile_extras(cfg: &mut PlayConfig, data: &std::path::Path, name: &str) {
     if let Ok(p) = ModProfile::load(data, name) {
         cfg.hidden_gadgets = p.hidden_gadgets;
+        cfg.original_hud = p.original_hud;
         cfg.features = p.features;
         cfg.features_from = Some(data.to_path_buf());
     }
@@ -762,6 +769,7 @@ struct Replay {
     overlay: PathBuf,
     layers: Vec<PathBuf>,
     start_mod: Option<String>,
+    original_hud: bool,
     dt: Vec<Option<f32>>,
     wall: Option<u64>,
     seed: Option<u32>,
@@ -815,6 +823,7 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
         overlay,
         layers,
         start_mod: rec.manifest.start_mod.clone(),
+        original_hud: rec.manifest.original_hud,
         frames: (last + 1).max(rec.dt.len() as u64),
         dt: rec.dt,
         wall: rec.wall,
@@ -1022,6 +1031,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
         .save(d.path())
         .unwrap();
@@ -1148,6 +1158,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
         .save(d.path())
         .unwrap();
@@ -1241,6 +1252,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
         .save(d.path())
         .unwrap();
@@ -1306,11 +1318,12 @@ mod tests {
     }
 
     #[test]
-    fn a_profiles_hidden_gadgets_and_feature_list_reach_the_run() {
+    fn a_profiles_own_choices_reach_the_run() {
         let d = tempfile::tempdir().unwrap();
         ModProfile {
             name: "sd".into(),
             hidden_gadgets: vec!["LegacyDescHolo".into()],
+            original_hud: true,
             features: Some("ce-2.6".into()),
             ..ModProfile::vanilla()
         }
@@ -1319,8 +1332,10 @@ mod tests {
         let mut cfg = PlayConfig::new("game", "overlay");
         add_profile_extras(&mut cfg, d.path(), "nope");
         assert!(cfg.hidden_gadgets.is_empty() && cfg.features.is_none() && cfg.features_from.is_none());
+        assert!(!cfg.original_hud);
         add_profile_extras(&mut cfg, d.path(), "sd");
         assert_eq!(cfg.hidden_gadgets, ["LegacyDescHolo"]);
+        assert!(cfg.original_hud);
         assert_eq!(cfg.features.as_deref(), Some("ce-2.6"));
         assert_eq!(cfg.features_from.as_deref(), Some(d.path()));
     }

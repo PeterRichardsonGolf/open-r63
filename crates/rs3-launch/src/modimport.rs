@@ -727,6 +727,7 @@ pub(crate) fn plan_checked(
             features,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
@@ -773,6 +774,7 @@ pub(crate) fn plan_checked(
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         });
     }
     let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
@@ -2036,6 +2038,7 @@ mod tests {
             features: None,
             made_by_setup: true,
             title: None,
+            original_hud: false,
         };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");
