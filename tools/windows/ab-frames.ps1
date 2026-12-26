@@ -29,19 +29,25 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $check = Join-Path $PSScriptRoot 'run-native-tests.ps1'
-$own = Split-Path -Parent (Resolve-Path $Program)
 
-# Why nothing of ours may run now, or nothing. While our own run lasts (-Running), its load on the
-# graphics card is expected, but only when no other copy of the program runs.
-function Get-Refusal([switch]$Running) {
-    $said = & powershell -NoProfile -ExecutionPolicy Bypass -File $check -CheckOnly
-    if ($LASTEXITCODE -eq 0) { return }
-    if ($Running -and "$said" -match 'REFUSED: rs3 uses the graphics card') {
-        $others = Get-Process rs3, open-r63 -ErrorAction SilentlyContinue |
-            Where-Object { -not $_.Path -or -not $_.Path.StartsWith("$own\", 'OrdinalIgnoreCase') }
-        if (-not $others) { return }
-    }
-    return "$said"
+# The whole path: the program runs in another folder (-Out). It has no '\' at its end, which would
+# take the quote after it into the argument; a drive gets a '.' after its own.
+function Get-WholePath([string]$Path) {
+    $whole = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $whole = [IO.Path]::GetFullPath($whole).TrimEnd('\', '/')
+    if ($whole -match '^[A-Za-z]:$') { return "$whole\." }
+    return $whole
+}
+
+# Why nothing of ours may run now, or nothing. While our own run lasts it is $Ours: its load on the
+# graphics card is expected, that of any other process is not. Another Open-R63 is somebody's game.
+function Get-Refusal([int]$Ours = 0) {
+    $others = @(Get-Process rs3, open-r63 -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $Ours })
+    if ($others) { return "REFUSED: $($others[0].ProcessName) ($($others[0].Id)) runs, and it is not ours" }
+    $said = & powershell -NoProfile -ExecutionPolicy Bypass -File $check -CheckOnly -AllowPid $Ours
+    if ($LASTEXITCODE -eq 0 -and "$said" -match 'CLEAR') { return }
+    if ("$said") { return "$said" }
+    return 'REFUSED: cannot tell whether a game runs: the check said nothing'
 }
 
 # The steps of a scene. The mission is in play well before frame 600; frame-ab.py leaves out what
@@ -60,22 +66,32 @@ function Get-Steps([string]$Scene) {
 function Start-Run([string]$Scene, [string]$Arm, [string]$Trace) {
     $why = Get-Refusal
     if ($why) { Write-Output "STOPPED before $Scene $Arm`: $why"; exit 2 }
-    $env:RS3_DATA_DIR = $Data
-    $env:RS3_EXEC = $Arm
-    $env:RS3_EXEC_REQUIRE = '1'
-    $env:RS3_SEED = "$Seed"
-    $env:RS3_SKIP_MOVIES = '1'
-    $env:RS3_FRAME_TRACE = $Trace
     $script = Join-Path $Out "$Scene.txt"
     Get-Steps $Scene | Set-Content -Encoding ascii $script
     $list = "play --headless --no-audio --window 1920x1080 --game `"$Game`" --script `"$script`""
     if ($Scene -ne 'penthouse') { $list += ' --profile overhaul' }
-    $p = Start-Process -FilePath $Program -ArgumentList $list -WorkingDirectory $Out -NoNewWindow -PassThru `
-        -RedirectStandardOutput "$Trace.out.txt" -RedirectStandardError "$Trace.err.txt"
-    $null = $p.Handle   # else the exit code is lost
+    $set = @{
+        RS3_DATA_DIR = $Data; RS3_EXEC = $Arm; RS3_EXEC_REQUIRE = '1'; RS3_SEED = "$Seed"
+        RS3_SKIP_MOVIES = '1'; RS3_FRAME_TRACE = $Trace
+    }
+    # A program gets the variables of this process, which can be the caller's own window: they are
+    # as they were once it has started.
+    $before = @{}
+    foreach ($name in $set.Keys) {
+        $was = [Environment]::GetEnvironmentVariable($name)
+        $before[$name] = if ($null -eq $was) { [NullString]::Value } else { $was }   # not an empty one
+    }
+    try {
+        foreach ($name in $set.Keys) { [Environment]::SetEnvironmentVariable($name, $set[$name]) }
+        $p = Start-Process -FilePath $Program -ArgumentList $list -WorkingDirectory $Out -NoNewWindow -PassThru `
+            -RedirectStandardOutput "$Trace.out.txt" -RedirectStandardError "$Trace.err.txt"
+    } finally {
+        foreach ($name in $set.Keys) { [Environment]::SetEnvironmentVariable($name, $before[$name]) }
+    }
+    $null = $p.Handle   # else the exit code is lost; it also keeps the number from another process
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not $p.WaitForExit(10000)) {
-        $why = Get-Refusal -Running
+        $why = Get-Refusal -Ours $p.Id
         if (-not $why -and $clock.Elapsed.TotalSeconds -gt $LimitSec) { $why = 'TIME LIMIT' }
         if (-not $why) { continue }
         try { $p.Kill() } catch { }
@@ -85,9 +101,17 @@ function Start-Run([string]$Scene, [string]$Arm, [string]$Trace) {
         exit 2
     }
     if ($p.ExitCode -ne 0) { Write-Output "FAILED: $Scene $Arm, exit code $($p.ExitCode), see $Trace.err.txt"; exit 1 }
+    # The game goes on without its trace file when it cannot write it.
+    if (-not (Test-Path -LiteralPath $Trace) -or (Get-Item -LiteralPath $Trace).Length -eq 0) {
+        Write-Output "FAILED: $Scene $Arm wrote no frame times in $Trace"; exit 1
+    }
     Write-Output ('{0} {1} {2}: {3:n0} s' -f $Scene, (Split-Path -Leaf $Trace), $Arm, $clock.Elapsed.TotalSeconds)
 }
 
+$Program = (Resolve-Path -LiteralPath $Program).ProviderPath
+$Game = Get-WholePath $Game
+$Data = Get-WholePath $Data
+$Out = Get-WholePath $Out
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($scene in $Scenes -split ',') {
     $null = Get-Steps $scene
