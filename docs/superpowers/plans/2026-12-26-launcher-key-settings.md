@@ -79,27 +79,33 @@ Order: 1, 2, 3, 4, 5, 6 in a row. 7 and 8 need only 2 and 3. 9 to 13 in a row, a
 **Files:** new `keys/plan.rs`, `keys/ini.rs`.
 
 - `ini.rs`: read and change lines of `[Engine.Input]`; `decoded` and `encoded` from `pack_ini.rs:108` move here.
-- `without_us(binds, note) -> (binds, in_game, lost_leave)` and `plan(binds, note, own, all, has, window) -> Planned { binds, note, rows }`, with a reason for each row. No file access.
+- `without_us(binds, note) -> (binds, in_game, lost_leave)` and `plan(binds, note, own, all, layers, window) -> Planned { binds, note, rows }`, with a reason for each row. No file access.
 - One test for each example in the spec, section 9, and each line of "What follows from it".
-- **Property test**, over random first binds (an action on two keys too), and random rows of: the player binds an action or one of our functions in the game; "Reset to default"; a choice for one profile, a swap, a choice for all, "no key", "as for all profiles"; functions that come and go; a window key; starts. After each start:
+- **Property test**, over random histories. The first binds may have one action on two keys, a pack's own bind of Radio silence with and without our layer, or a menu from an older version. The steps: the player binds an action or one of our functions in the game, also onto a key of another of ours; "Reset to default"; a choice for one profile, a swap, a choice for all, "no key", "as for all profiles"; functions that come and go; starts, some cut off after the note or after `user.ini`. Nothing changes in the game after a save in the launcher until the next start. The state is both files, the note with its old state too. After each start:
   1. every bind of the player or the pack is in the result, or in the note under a line of ours;
   2. a second start changes neither file;
   3. with no function of ours, the result is exactly the binds without us;
-  4. a choice for one profile with its leave gets its key, whatever happened before, and so does the other half of a swap;
-  5. no key holds two of ours, and none of ours is on a window key.
+  4. the newest word for a profile gets its key, from the launcher (both halves of a swap) or from the game, also a save made between a change in the game and the next start;
+  5. an older word for that profile never comes back;
+  6. each function of ours has one key at most, and none is on a window key;
+  7. a pack's own Radio silence key stays until the player changes it;
+  8. after a cut, the next start ends exactly as one without a cut.
+- The eight cases that broke earlier rules, by hand: Team Hold on R and H; the pack's Radio silence without our layer; team menu T, moved to G in the game, then K in the launcher; weapon menu R, moved to T in the game, then T given to Reload; the team menu put on R over the weapon menu; a start that changes only the note; a menu that comes back with squad orders while its key was given away; Keypad + chosen in the game before the first note.
 - Text tests: CRLF and LF, UTF-16, one-byte letters, no `[Engine.Input]`; all other lines stay.
 
-**Done when** all of it passes, the property test with 100,000 rows. (A throwaway model of these rules has passed that already. It showed that the newest choice must win inside one kind of wish, and that an empty key must always bring the old use back.)
+**Done when** all of it passes, the property test with 100,000 rows. A model of these rules has passed the same checks with 100,000 histories; without any one of the rules for the first six cases it fails.
 
 ### Task 5: the start uses it
 
 **Files:** `crates/rs3-tools/src/play_cmd.rs`, `crates/rs3-launch/src/lib.rs:600-720, 804, 989-997, 2235-2275`, `modprofile.rs:191-210`, `profile_ini.rs`, `devenv` telemetry.
 
-- `PlayConfig` gets `keys: Keys`, one of `Standard` (headless, `--overlay`), `Player { own, all, window }` (every run in a profile's own folder, also `rs3 testrun` and vanilla without `--profile`) and `AsRecorded` (every replay, old ones too). `play_cmd.rs` sets it; vanilla's own come from `keys.json`.
+- `PlayConfig` gets `keys: Keys`, one of `Standard` (headless, `--overlay`), `Player { own, all, window }` (every run in a profile's own folder, also `rs3 testrun` and vanilla without `--profile`) and `AsIs`, which plans and writes nothing of the ten functions (a replay, and `RS3_KEYS=standard`). A recording without `window_keys` is an old one and gets `Standard`. `play_cmd.rs` sets it; vanilla's own come from `keys.json`.
 - One call before the game's code runs takes the place of the single seeds for the ten functions. The internal keys and the pad's order keys are filled in after it.
 - `first_file(profile)`: the order in the spec; vanilla's file goes through `without_us`. `resolve_with` uses it.
 - `profile_ini`'s three writers and `pad_layout` use `keys::ini`.
-- Note first, with the old state and the fingerprint of the old file, then `user.ini`. Test a cut at each point: the next start ends the same.
+- The order of the writes as in the spec. Test a cut at each point: the next start ends the same. Test that a second start writes neither file, also after a start that changed only the note.
+- After the last write to `user.ini` (the internal keys and the pad's order keys too), copy it and its note into the session's `start-overlay`. Test: a first start, and one after a change in the launcher, replay with the `user.ini` that the session had.
+- `RS3_KEYS=standard` in `play_cmd.rs`: `AsIs`. Test: `user.ini`, note and choices are the same bytes after the start.
 - A failed write: the start goes on, log line and message on the picture.
 - Tests: `game_smart_keys_kept.rs` is brought up to date; new `tests/keys_start.rs` with made-up folders: new profile from vanilla with keys of its own, from a pack, from the game; an old profile with F7 and F8; point aiming from F11; F4 still takes `DrawingTool`; V to I still happens; squad orders off and on; a UTF-16 file gets its internal keys and the pad its layout; each of the three kinds of `Keys`.
 
@@ -122,7 +128,7 @@ Order: 1, 2, 3, 4, 5, 6 in a row. 7 and 8 need only 2 and 3. 9 to 13 in a row, a
 
 - `WindowKeys { fullscreen, screenshot, panel }`, each a key with its number and scan code, or none, given when the window is made. The standard is F11, F12, F10. The order in which the window, the test-run card and the game get a key does not change: only keys that type nothing and that the card does not use are allowed.
 - Tests: with other keys, each does its work, once for a press, not on repeats, not after the focus came back with the key held; F10, F11 and F12 then reach the game; Alt+Enter always works; no key means no function; the screenshot key reaches the game and the other two do not; Shift with the panel key is the counter; the panel on Insert does not open with keypad 0 and Num Lock off; a key that types, or that the card uses, is refused and falls back to none.
-- `replay.json` gets `window_keys`, with F11, F12 and F10 when it is missing; a replay uses it. `input.txt` keeps its form. Tests: an old recording with Shift and F10 plays as before; one made with the panel on F9 and F10 free gives the game its F10.
+- `replay.json` gets `window_keys`, with F11, F12 and F10 when it is missing; a replay uses it. `RS3_KEYS=standard` gives the window its standard keys whatever `keys.json` says; test it with a key for full screen that is not F11. `input.txt` keeps its form. Tests: an old recording with Shift and F10 plays as before; one made with the panel on F9 and F10 free gives the game its F10.
 - The info panel names the real keys, and leaves out what has none.
 - `rs3-launch` gives the launcher `input_of(winit event) -> Option<Input>`: keyboard, mouse buttons and wheel. The launcher needs no new dependency.
 
@@ -154,7 +160,7 @@ Order: 1, 2, 3, 4, 5, 6 in a row. 7 and 8 need only 2 and 3. 9 to 13 in a row, a
 - **First, a trial of an hour:** a hook on the window's own events (`WinitWindowAccessor::on_winit_window_event`) that sees Keypad 0 and 0 as two keys, sees mouse button 4, and can keep Tab and Ctrl+Q from the page. Try it on Wayland, X11 and Windows. If it cannot keep a key back, the page ignores all key input while it waits, and a test covers that.
 - The hook maps with `input_of` from task 7 and gives the page a `Pressed(Input)`: key, mouse button or wheel.
 - While it waits, `State::act` gives the page every action first, before tabs and quit (`state.rs:621-636`); only Back does something.
-- Tests on the state: start by key, click and pad; the starting key must come up first; repeats do not count; Esc, B, a left click and lost focus end it with nothing changed; each refused key keeps waiting with its message; the key it has writes nothing; the same key when the row says "in use" goes on to the dialog; a free key saves once; LB, RB, Ctrl+Q and Ctrl+1 while waiting do nothing.
+- Tests on the state: start by key, click and pad; the starting key must come up first; repeats do not count; Esc, B, a left click and lost focus end it with nothing changed; each refused key keeps waiting with its message; the key it has writes nothing; the same key when the row says "in use", or when NOT IN names a profile, goes on to the dialog; a free key saves once; LB, RB, Ctrl+Q and Ctrl+1 while waiting do nothing.
 
 **Done when** a free key can be given with mouse, keyboard and pad.
 
@@ -185,7 +191,7 @@ Order: 1, 2, 3, 4, 5, 6 in a row. 7 and 8 need only 2 and 3. 9 to 13 in a row, a
 **Files:** `src/keys_page.rs`, `settings_page.rs` (help of Display mode).
 
 - Three rows from the same parts. Its own refusals and its own sentence for a key the game uses. No "Keys for".
-- Tests: a key of a function of ours is refused, also when only one profile has it there, and the other way round; a key that types is refused; F10 freed names the pack's panel; the Display mode help follows the key; no key for full screen still names Alt+Enter.
+- Tests: a key of a function of ours is refused, also when only one profile has it there, and the other way round; a key that types is refused; F10 freed names the pack's panel; the Display mode help follows the key; the screenshot key has its own sentence, because the game sees it too; no key for full screen still names Alt+Enter.
 
 **Done when** all three keys can be changed, cleared and restored.
 

@@ -149,7 +149,7 @@ Enter, a click or A on a row starts the wait.
 
 Esc is never offered: it cancels. The left mouse button is never offered: it picks in the menus.
 
-**Pressed the key it really has:** the wait ends, nothing is written. If the row says "is in use", the same key counts as a new choice. **Pressed a free key:** saved, message "Saved: weapon menu R." **Pressed a key in use:** section 5.
+**Pressed the key it really has:** the wait ends, nothing is written. If the row says "is in use", or NOT IN names a profile, the same key counts as a new choice. *Example:* All profiles, gear menu, Keypad 0 again: the dialog asks about `fov` in Community Edition. **Pressed a free key:** saved, message "Saved: weapon menu R." **Pressed a key in use:** section 5.
 
 **No key:** Del, or Y on the pad. It needs no question. Message "Saved: weapon menu has no key."
 
@@ -202,7 +202,7 @@ In the style of Menus & orders: same rows, key boxes, wait, dialogs and strip. T
 - Del works here too. Without a key for full screen, Alt+Enter still works. Alt+Enter cannot be changed.
 - **Keys that can be used here:** F1 to F12 without F4, Insert, Home, End, Page Up, Page Down, Pause, Scroll Lock. They type nothing and the test-run card does not use them, so the window can go on taking its keys first. *Example:* N is refused, or a note in a test run could not have an n. Message for all others, mouse buttons too: "Pick a key that types nothing, such as F8 or Scroll Lock."
 - A key counts by its place, not only by its number. *Example:* the panel on Insert does not open with keypad 0 when Num Lock is off.
-- **The game does not get a window key.** So the dialog for a key the game uses says: "The game then no longer sees R. Its own key setting stays as it is." Nothing is removed from any `user.ini`.
+- **The game does not get a window key.** So the dialog for a key the game uses says: "The game then no longer sees R. Its own key setting stays as it is." Nothing is removed from any `user.ini`. For the screenshot key it says: "The game sees R too: each press takes a picture and does Team Hold."
 - **The screenshot key also reaches the game**, as F12 does today: the game writes its own picture when it has `Shot` on that key.
 - **A key set free goes to the game again.** When F10 is freed the help says: "F10 goes to the game again. In Community Edition it opens the pack's performance panel." F12 keeps the game's own `Shot`.
 - Strip: RESTORE STANDARD KEYS, for these three.
@@ -237,12 +237,12 @@ Sentence for F7: "In Community Edition, F7 opens the weapon tuning panel too. Th
 
 - `"key": null` is "no key". `{ "n": 9 }` without a key is "as for all profiles": that is what Restore writes for one profile. What is not there is the standard.
 - `over` is the player's yes: the uses that may lose this key. It holds only what the dialog named.
-- `n` goes up with every save, also when the same key is chosen again: one more than the highest number in the player's files and notes. It says which word is the newest. That is why pressing R again always works.
+- `n` goes up with every save, also when the same key is chosen again: two more than the highest number in the player's files and notes. It says which word is the newest; the gap leaves room for a change in the game. That is why pressing R again always works.
 - **Locks:** every save holds the game lock, waits for the launcher's own tidying, and reads the file again before it writes, as for every other change of a profile (`launcher/profiles.rs:162`). *Example:* with the game running, a save says "The game is running, or its files are being changed. Try again when that is done." and the row keeps its key.
 - Written whole or not at all. A file that cannot be read, or has a newer version, is never written: the page says "Your keys cannot be read" with OPEN FOLDER, and the game starts with the keys the profile has.
 - An unknown action or key name is kept and skipped, with a line in the log.
 
-**`user.ini.rs3-keys`** beside each `user.ini`: the note. For each line of ours what stood there before, and what the player changed in the game. It is written by the start only, never by the launcher.
+**`user.ini.rs3-keys`** beside each `user.ini`: the note. For each line of ours: what stood there before, and the other keys that had the same use then. Also what the player changed in the game, and the highest `n` this start knew. It is written by the start only, never by the launcher.
 
 ## 9. How a key reaches the game
 
@@ -253,15 +253,16 @@ Before the game's code runs, one function works out the binds. It takes the plac
 
 ### Step 1: the binds without us
 
-Every line of ours goes out, and what stood there before comes back. Then the player's changes in the game count, because they are newer:
+Every line of ours goes out. What stood there before comes back, unless the player has given that use a new key since. *Example:* Team Hold was under R and the player gave it H: R stays empty. But if Team Hold was on R and H from the start, it comes back on R.
 
-- **A key where our line was now holds something else:** that stays. The choice that stood there has lost its leave until the player chooses again. *Example:* the weapon menu was on R over Team Hold, and the player puts Team Hold back on R in the game's Options. Team Hold keeps R.
-- **One of our functions is on a key where we did not put it:** that is the player's own key for this profile, unless the launcher has a newer one. *Example:* the player moves the team menu to T in the Options.
-- **What was under our line has a new key by now:** it does not come back a second time. *Example:* Team Hold was under R and the player gave it H. When R is free again, R stays empty.
+Then the player's changes in the game count. Such a change is newer than every choice the last start knew, and older than every choice saved since.
+
+- **Something else is on a key of ours:** it stays, and the choice that stood there has lost its leave until the player chooses again. *Example:* the player puts Team Hold back on R in the game's Options. Team Hold keeps R.
+- **One of our functions is where we did not put it:** that is this profile's own key now, with leave for what is there. It is never taken for a use of the game, also when it came onto the key of another function of ours. *Example:* the weapon menu is on R over Team Hold, and the player puts the team menu on R. The team menu has R, Team Hold stays noted under it, and the weapon menu takes its next wish.
 
 ### Step 2: each function takes the first of its wishes that is free
 
-Wishes, in this order: this profile's own key (from the launcher or from the game, the newer one first); the key for all profiles; the standard key; for the gear menu, Keypad +. "No key" ends the list.
+Wishes, in this order: this profile's own key, from the launcher or from the game, only the newest; the key for all profiles; the standard key; for the gear menu, Keypad +. "No key" ends the list.
 
 A key is free when nothing is on it without us, or only what the choice may stand on (`over`), and it is no key of the window. All functions try their first kind of wish, then all their second, and so on. Within a kind the newer `n` goes first, then the order of the table. *Example:* two functions with the same key written into `keys.json` by hand: the newer gets it, the other goes to its standard key.
 
@@ -273,19 +274,19 @@ A function whose wishes are all taken has no key, and the row says who has it. N
 - Every bind of the player or the pack is in the file, or in the note under a line of ours. Take our function away and it is back.
 - A key chosen for one profile in the launcher, with a yes in the dialog, is always given. So every state can be left again.
 - "Reset to default" in the game: our functions come back on keys that are empty. *Example:* the weapon menu goes to Keypad *, because R is Team Hold's again. An old bind under our line may come back too when its key is left empty: never lost is worth more than an exact reset.
-- **A function this profile no longer has** has no wishes, so its line goes out and the old use is back. *Example:* squad orders off: R is Team Hold's again. One exception: a Radio silence bind that we did not write is the pack's own and stays.
+- **A function this profile no longer has** has no wishes, so its line goes out and the old use is back. *Example:* squad orders off: R is Team Hold's again. Radio silence is the pack's own function, so a profile also has it when we once found a key for it that we did not write. *Example:* a pack with K for Radio silence keeps K, with our layer and without it.
 
 ### The files
 
 - **A profile's first start** uses the first of these that is there: its own file (Setup and a mod import put the pack's file there), vanilla's, the top layer's, the game's. That is today's order (`modprofile.rs:191-210`, `profile_ini.rs:194`). New: vanilla's file is copied as it is without us, so vanilla's own keys stay vanilla's. *Example:* Regroup on K over a go code, in vanilla only: a new profile gets the go code on K, and Regroup on its key for all profiles. Launcher and start ask the same function.
-- **No note yet** (an older version, or a copied file): each function of ours counts as put there by the player, unless it is on its standard key or on a key of the window. So menus on F7 and F8 stay (question 2), and Point aiming leaves F11.
+- **No note yet** (an older version, or a copied file): each function of ours counts as put there by the player, unless it is on its first standard key or on a key of the window. So menus on F7 and F8 stay (question 2), and Point aiming leaves F11.
 - **Encoding:** every reader and writer of `user.ini`, also those for the internal keys and for the pad, uses one pair of functions that knows both forms (`pack_ini.rs:108-124`). *Example:* a player name with Greek letters makes the game write UTF-16; the pad then still finds Reload.
 - Only lines of `[Engine.Input]` change. Planning keys, `Aliases[..]`, all other lines, their order and the line endings stay.
-- **Cut off in the middle:** the note is written first. It holds the old state too, and a fingerprint of the file it belongs to. If `user.ini` is still that file, the old state counts.
+- **Cut off in the middle:** when `user.ini` has to change, the note is written first, with the old state and a fingerprint of the old file; then `user.ini`; then the note without the old state. If `user.ini` is still the old file, the old state counts. When only the note changes, it is written once. *Example:* a second start writes nothing.
 - If a write fails, the start goes on with the old keys and says so in the log and on the game's picture.
 - **The internal keys** are filled in afterwards, only on empty keys, as today.
 - **Whose keys:** a run in a profile's own folder uses the player's keys, also a test run. A run in another folder (headless, `--overlay`) uses the standard keys. *Example:* an automatic test does not change because the player moved a menu.
-- **A replay** changes no key: it runs with the recorded `user.ini`. The recording gets one new optional field, the window's keys; without it they are F11, F12 and F10. *Example:* a session played with the panel on F9 replays with the panel on F9. The recorded input keeps its form.
+- **A replay** changes no key. When all keys are set, the start copies `user.ini` into the recording once more, over the copy from before (`lib.rs:2185`). *Example:* the weapon menu was moved to R just before the session; the replay has it on R. A recording from before this change plays with the standard keys. The recording also gets one new optional field, the window's keys; without it they are F11, F12 and F10. *Example:* a session played with the panel on F9 replays with the panel on F9. The recorded input keeps its form.
 - `RS3_KEYS=standard` starts with the standard window keys and leaves `user.ini` as it is, for a player who locked themselves out.
 
 The outcome goes in the log and in `live.json` (`keys`). The launcher runs the same function without writing, for every profile, when Settings opens and after each change.
