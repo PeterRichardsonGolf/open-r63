@@ -125,6 +125,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         Some(dir) => Some(prepare_replay(&mut o, &dir)?),
         None => None,
     };
+    let mut notice = None;
     let (overlay, layers, start_mod) = if let Some(r) = &replay {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
@@ -132,8 +133,8 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         let by_hand = std::env::var_os("RS3_OVERLAY_DIR");
         // Diagnostic runs never touch the player's saves.
         if !o.headless && o.overlay.is_none() && (o.profile.is_some() || by_hand.is_none()) {
-            let kept = move_old_saves(std::path::Path::new(".run/overlay"), &data, &game.game_dir)?;
-            kept.iter().for_each(|text| eprintln!("{text}"));
+            notice = move_old_saves(std::path::Path::new(".run/overlay"), &data, &game.game_dir)?;
+            notice.iter().for_each(|text| eprintln!("{text}"));
         }
         resolve_overlay(
             o.profile.as_deref(),
@@ -166,6 +167,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
+    cfg.notice = notice;
     if let Some(name) = o.profile.as_deref() {
         add_profile_extras(&mut cfg, &rs3_launch::devenv::data_dir(), name);
     }
@@ -1019,6 +1021,25 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e, "--profile and --overlay are exclusive");
+    }
+
+    /// Also with long names, and with the one about a software driver before it.
+    #[test]
+    fn the_notice_about_old_saves_fits_a_small_window() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, data) = (d.path().join("old"), d.path().join("data"));
+        for i in 0..9 {
+            for at in [&old, &data.join("overlay")] {
+                let plan = at.join(format!("Save/Plan/Mission_Name_Long/my plan with a long name {i}.pln"));
+                std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+                std::fs::write(plan, at.to_string_lossy().as_bytes()).unwrap();
+            }
+        }
+        let text = move_old_saves(&old, &data, &d.path().join("game")).unwrap().unwrap();
+        assert!(text.contains(" and 4 more"), "{text}");
+        let text = format!("{}{text}", "word ".repeat(50));
+        let img = rs3_launch::devenv::overlay::notice(&text, (800, 600));
+        assert!(img.w <= 800 - 32 && img.h <= 600 - 32, "{} {}", img.w, img.h);
     }
 
     #[test]

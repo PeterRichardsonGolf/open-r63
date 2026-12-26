@@ -102,6 +102,8 @@ pub enum RendererKind {
 pub struct PlayConfig {
     pub game_dir: PathBuf,
     pub overlay_dir: PathBuf,
+    /// Shown to the player on the game's picture for a short time after the start.
+    pub notice: Option<String>,
     /// Read-only mod layers between the game and the overlay; later ones win.
     pub layers: Vec<PathBuf>,
     /// The profile's mod keyword (`m_szKeyword`). The game starts in it through OpenRVS's
@@ -254,6 +256,7 @@ impl PlayConfig {
         Self {
             game_dir: game_dir.as_ref().to_path_buf(),
             overlay_dir: overlay_dir.as_ref().to_path_buf(),
+            notice: None,
             layers: Vec::new(),
             start_mod: None,
             hidden_gadgets: Vec::new(),
@@ -1277,6 +1280,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
                 "audio": cfg.audio,
                 "args": cfg.args,
                 "layers": cfg.layers,
+                "notice": cfg.notice,
                 "start_mod": cfg.start_mod,
                 "original_hud": cfg.original_hud,
                 "settings": cfg.settings.to_json(),
@@ -1458,8 +1462,8 @@ fn gpu_json(cfg: &PlayConfig) -> serde_json::Value {
     })
 }
 
-/// How long the notice about a software driver stays on the game's picture.
-const SOFTWARE_NOTICE: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a notice for the player stays on the game's picture.
+const NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Runs a step of the feature log after the run. A panic in it must not escape `play`, which
 /// still has the crash bundle to write.
@@ -2488,8 +2492,10 @@ fn run(
         s.event("gpu", gpu.clone());
     }
     // A TEST RUN has its own card in that place.
-    let mut software_notice = (gpu["software"] == true && cfg.test_run.is_none()).then(|| {
-        let img = devenv::overlay::notice(&d3d8::software_notice(), win_api::window::host_size(m));
+    let software = (gpu["software"] == true).then(d3d8::software_notice);
+    let texts: Vec<String> = software.into_iter().chain(cfg.notice.clone()).collect();
+    let mut notice = (!texts.is_empty() && cfg.test_run.is_none()).then(|| {
+        let img = devenv::overlay::notice(&texts.join(" "), win_api::window::host_size(m));
         d3d8::set_card(m, Some(&img), devenv::overlay::NOTICE_AT, devenv::overlay::NOTICE_AT);
         Instant::now()
     });
@@ -3893,8 +3899,8 @@ fn run(
             let scale = devenv::overlay::scale_for(&lines, win_api::window::host_size(m));
             d3d8::set_overlay(m, Some(&devenv::overlay::render(&lines, scale)));
         }
-        if software_notice.is_some_and(|t| t.elapsed() >= SOFTWARE_NOTICE) {
-            software_notice = None;
+        if notice.is_some_and(|t| t.elapsed() >= NOTICE_TIME) {
+            notice = None;
             d3d8::set_card(m, None, 0, 0);
         }
         if win_api::window::take_counter_toggle(m) && !fps_counter.toggle() {
