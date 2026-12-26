@@ -13,11 +13,11 @@ It runs the game's own code and files from your install, and replaces everything
 | **Single player and Terrorist Hunt** | Playable |
 | **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
 | **Linux** (x86-64 PC) | Tested |
-| **Steam Deck** | Should run, not tested yet. Its built-in controls are not supported yet |
+| **Steam Deck** | Should run, not tested yet. Its built-in controls were not tried either |
 | **Windows** | Builds, not tested on a real PC yet |
 | **macOS** | Planned. [We need people with a Mac](#help-wanted) |
 | **Steam Controller** | Supported, with gyro aiming |
-| **Xbox and DualSense controllers** | Planned |
+| **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **Online play** | Not there yet. The first step is the original networking with OpenRVS servers |
 
 The full campaign loop (new campaign, save, reload) has no automated test yet.
@@ -55,7 +55,7 @@ There is no download yet: today you build Open-R63 from source (next section). W
 - Rust 1.96 or newer (the project builds and tests with 1.100).
 - A Vulkan driver.
 - `pkg-config` and the ALSA development files (for sound).
-- Optional, for the Steam Controller: the system SDL3 library and its development files.
+- Optional, for controllers: the system SDL3 library and its development files.
 
 **Build:**
 
@@ -96,7 +96,7 @@ On Windows the translator is what runs, whatever the launcher or `settings.toml`
 
 Windows security software may object to a downloaded Open-R63: the program is not signed, and in direct mode it switches between 64-bit and 32-bit code, which few programs do. Please do not turn your security software off for it, and leave a file that it has locked away where it is. Check that you downloaded the file we published: each release has a file `SHA256SUMS` with the checksums of its downloads, and `Get-FileHash <the .zip file>` in PowerShell shows yours. If they match, [open an issue](https://github.com/PeterRichardsonGolf/open-r63/issues) that names the security software, what it said and the release. If they do not match, delete the download and tell us.
 
-**Steam Controller** (optional, needs SDL3):
+**Controllers** (optional, needs SDL3):
 
 ```sh
 cargo build --release -p rs3-tools -p rs3-launcher --features steam-controller
@@ -110,7 +110,7 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 | | Original 1.60 | Open-R63 |
 |---|---|---|
 | **Runs on** | Windows | Linux natively; Windows and macOS planned |
-| **Controller** | Basic joystick input, off by default | Steam Controller, with its own layout, menu control and gyro aiming |
+| **Controller** | Basic joystick input, off by default | Steam Controller and Xbox-style pads, with a layout of our own, menu control and gyro aiming |
 | **Widescreen** | Stretched 4:3 HUD | HUD in its original proportions on any screen shape, with a size setting |
 | **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering, shadows up to 1024 pixels |
 | **Field of view** | Fixed | Adjustable, with zoom and scopes kept in proportion |
@@ -119,7 +119,9 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 | **Mods** | Files go into the game folder | Each mod has its own profile, with its own HUD pictures or the original ones; the game folder is never changed |
 
 ### Controller
-- **Steam Controller** today, through SDL3. Other gamepads, including Xbox, DualSense and the Steam Deck's own controls, are not supported yet.
+- **Steam Controller, and any pad that SDL3 knows as a gamepad**, such as Xbox and DualSense pads. We have not tried every pad, nor the Steam Deck's own controls. Trackpads work on the Steam Controller only, and gyro aiming on pads whose gyro SDL3 can read.
+- **One pad plays at a time:** press a button on another one and it takes over. The setting `pad_device` (`auto`, `steam` or `gamepad`) says which ones count.
+- **Pads without grips** have three chords for what sits on the Steam Controller's grips: hold B and move the right stick for the fluid posture, Y while LT is pulled for the sight's second function, and View with D-pad left or right to switch between teammates.
 - The layout covers moving, aiming, leaning, posture, reloading, gear and team orders.
 - **Order and gear roses** opened by holding a button, with quick taps for the orders you use most.
 - **Gyro aiming**, optional, for example only while zoomed.
