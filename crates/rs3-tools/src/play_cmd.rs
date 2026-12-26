@@ -754,7 +754,8 @@ fn reseed_profile_ini(
         let smart_target = rs3_launch::smarttarget::enabled(&layers);
         (layers, smart_target)
     } else {
-        builtin_layers::preview_layers(p, data, squad_orders, around)?
+        let with = builtin_layers::preview_layers(p, data, squad_orders, around)?;
+        (with.layers, with.smart_target)
     };
     reseed_ini_report(game, &layers, overlay, smart_target, apply)
 }

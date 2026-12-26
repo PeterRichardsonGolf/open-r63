@@ -9,6 +9,7 @@ pub mod note;
 pub mod plan;
 pub mod readers;
 pub mod start;
+pub mod view;
 
 pub use functions::{Function, Needs, Page, Section};
 pub use start::Keys;

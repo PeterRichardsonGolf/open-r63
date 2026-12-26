@@ -735,16 +735,27 @@ fn listed_layers(p: &ModProfile, data: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// [`play_layers_in`] for a preview, which writes nothing: a layer of ours that a start would write is in
-/// the list although its folder may not be there yet (then on top, wherever the profile lists it). Also whether SmartTarget plays.
+/// the list although its folder may not be there yet (then on top, wherever the profile lists it).
 pub fn preview_layers(
     p: &ModProfile,
     data: &Path,
     squad_orders: bool,
     around: Around,
-) -> Result<(Vec<PathBuf>, bool), String> {
+) -> Result<Previewed, String> {
     let layers = orders(p, listed_layers(p, data)?, data, squad_orders, around, true)?;
-    let smart = SMART_TARGET.is_among(&layers, true);
-    Ok((layers, smart))
+    let smart_target = SMART_TARGET.is_among(&layers, true);
+    let ect_fix = ECT_FIX.is_among(&layers, true);
+    Ok(Previewed { layers, smart_target, ect_fix })
+}
+
+/// What a profile would play with ([`preview_layers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Previewed {
+    pub layers: Vec<PathBuf>,
+    /// SmartTarget plays, also when its folder is not written yet.
+    pub smart_target: bool,
+    /// The same for ECTFix.
+    pub ect_fix: bool,
 }
 
 /// Whether the `.mod` the profile starts (keyword `kw`) names the Elite Counter-Terror squad AI that
@@ -1634,26 +1645,26 @@ mod tests {
     fn a_preview_names_the_layers_of_a_start_and_writes_nothing() {
         let d = data();
         let p = profile("sd", "SupplyDrop", &["ect", "smart-target"]);
-        let (seen, smart) = preview_layers(&p, d.path(), true, around(d.path())).unwrap();
+        let seen = preview_layers(&p, d.path(), true, around(d.path())).unwrap();
         assert!(!SMART_TARGET.dir(d.path()).exists() && !ECT_FIX.dir(d.path()).exists());
         let mods = d.path().join("mods");
         assert_eq!(
-            seen,
+            seen.layers,
             ["ect", "smart-target", "ect-fix"].map(|l| mods.join(l))
         );
-        assert!(smart);
-        let (off, smart) = preview_layers(&p, d.path(), false, around(d.path())).unwrap();
-        assert!(off == [mods.join("ect")] && !smart);
+        assert!(seen.smart_target && seen.ect_fix);
+        let off = preview_layers(&p, d.path(), false, around(d.path())).unwrap();
+        assert!(off.layers == [mods.join("ect")] && !off.smart_target && !off.ect_fix);
         assert_eq!(
             preview_layers(&ModProfile::vanilla(), d.path(), true, around(d.path())).unwrap(),
-            (vec![], false)
+            Previewed { layers: vec![], smart_target: false, ect_fix: false }
         );
         // After a start the preview is the same.
         play_layers(&p, d.path(), true).unwrap();
         assert!(
             preview_layers(&p, d.path(), true, around(d.path()))
                 .unwrap()
-                .1
+                .smart_target
         );
     }
 
@@ -1687,8 +1698,8 @@ mod tests {
                 let layers = played(p, d.path(), true);
                 assert!(!layers.iter().any(|l| l == b.layer), "{layers:?}");
                 assert_eq!(layers.len(), 2, "{layers:?}");
-                let (seen, _) = preview_layers(p, d.path(), true, around(d.path())).unwrap();
-                assert!(!seen.contains(&dir), "{seen:?}");
+                let seen = preview_layers(p, d.path(), true, around(d.path())).unwrap();
+                assert!(!seen.layers.contains(&dir), "{seen:?}");
             }
         }
     }
