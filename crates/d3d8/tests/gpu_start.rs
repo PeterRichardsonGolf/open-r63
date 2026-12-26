@@ -16,9 +16,8 @@ fn child() {
     };
     if how == "again" {
         assert!(WgpuRenderer::new_offscreen(16, 16).is_ok() && gpu_in_use().is_some());
-        // SAFETY: the only test that runs in this process, and nothing else reads variables now.
-        unsafe { std::env::set_var("RS3_GPU_TEST", "refuse") };
-        assert!(WgpuRenderer::new_offscreen(16, 16).is_err());
+        // Without a variable: threads of the driver may still read the environment.
+        assert!(WgpuRenderer::new_offscreen_on(16, 16, "none").is_err());
         println!("<<{:?}>>", gpu_in_use());
         return;
     }
