@@ -42,14 +42,34 @@ pub fn game_file(game: &Path, stock: &StockList) -> GameFile {
     if !game.is_dir() {
         return GameFile::NoFolder;
     }
-    let found = find(game);
-    let rel = found.as_deref().and_then(|p| p.strip_prefix(game).ok());
-    match rel {
-        Some(rel) if proven_stock_or_player(game, &rel.to_string_lossy(), stock) => {
-            GameFile::Original
-        }
-        _ => GameFile::Changed,
+    let all = spellings(game).unwrap_or_default();
+    let is_original = |rel: &String| proven_stock_or_player(game, rel, stock);
+    if !all.is_empty() && all.iter().all(is_original) {
+        GameFile::Original
+    } else {
+        GameFile::Changed
     }
+}
+
+/// [`FILE`] in every spelling that is below `game`. Linux can have several beside each other, such as
+/// a mod's `Textures/` and Steam's `textures/`, and which one the game opens goes by how it spells the
+/// name.
+fn spellings(game: &Path) -> std::io::Result<Vec<String>> {
+    let (dir, file) = FILE.split_once('/').unwrap_or_default();
+    let named = |at: &Path, want: &str| -> std::io::Result<Vec<String>> {
+        let names = std::fs::read_dir(at)?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned()));
+        let names: Vec<String> = names.collect::<std::io::Result<_>>()?;
+        Ok(names.into_iter().filter(|n| n.eq_ignore_ascii_case(want)).collect())
+    };
+    let mut out = Vec::new();
+    for dir in named(game, dir)? {
+        let at = game.join(&dir);
+        if at.is_dir() {
+            let files = named(&at, file)?.into_iter().filter(|f| at.join(f).is_file());
+            out.extend(files.map(|f| format!("{dir}/{f}")));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -106,6 +126,24 @@ mod tests {
         put(d.path(), "without/textures/Other.utx", &hud);
         assert_eq!(look("without"), GameFile::Changed);
         assert_eq!(look("not-there"), GameFile::NoFolder);
+    }
+
+    /// A mod that was copied into the folder, then Steam's Verify. The game asks for `Textures/`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_file_in_another_spelling_beside_the_original_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let (hud, other) = (package(7, 28, 412, 900), package(8, 28, 412, 900));
+        put(d.path(), "stock/textures/R6HUD.utx", &hud);
+        let stock = StockList::parse(&StockList::generate(&d.path().join("stock")).unwrap()).unwrap();
+        for (i, second) in ["Textures/R6HUD.utx", "textures/r6hud.utx", "TEXTURES/R6Hud.UTX"].iter().enumerate() {
+            for (bytes, want) in [(&hud, GameFile::Original), (&other, GameFile::Changed)] {
+                let game = d.path().join(format!("{i}-{want:?}"));
+                put(&game, FILE, &hud);
+                put(&game, second, bytes);
+                assert_eq!(game_file(&game, &stock), want, "{second}");
+            }
+        }
     }
 
     /// The list that is built in has it, as a package with an id.
