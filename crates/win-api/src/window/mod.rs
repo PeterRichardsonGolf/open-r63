@@ -727,6 +727,11 @@ impl WindowSys {
         }
     }
 
+    /// The player closed the window, and the game has not taken the message yet.
+    pub(crate) fn wants_close(&self) -> bool {
+        self.queue.iter().any(|q| q.msg == WM_CLOSE && Some(q.hwnd) == self.main)
+    }
+
     fn mouse_keys(&self) -> u32 {
         let mut mk = 0;
         if self.input.buttons[0] {
@@ -846,7 +851,7 @@ impl WindowSys {
                 let lparam = if min { 0 } else { (h << 16) | (w & 0xFFFF) };
                 self.post(0x05, u32::from(min), lparam); // SIZE_MINIMIZED / SIZE_RESTORED
             }
-            HostEvent::Close => self.post(0x10, 0, 0),
+            HostEvent::Close => self.post(WM_CLOSE, 0, 0),
         }
     }
 }
@@ -922,6 +927,7 @@ pub fn take_raw_motion(m: &mut Machine) -> f64 {
     crate::state_mut(m).window.backend.take_raw_motion()
 }
 
+const WM_CLOSE: u32 = 0x10;
 const VK_F12: u8 = 0x7B;
 const VK_F10: u8 = 0x79;
 
