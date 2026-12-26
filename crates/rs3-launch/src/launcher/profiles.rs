@@ -2563,6 +2563,7 @@ fn import_with(
         meter.expect(l.files.len(), l.bytes());
     }
     let mut saves_copied = CopyReport::default();
+    let mut left_out = Vec::new();
     let mut bytes_copied = 0;
     let mut copied: Vec<&String> = Vec::new();
     let result = (|| {
@@ -2607,7 +2608,10 @@ fn import_with(
             bytes_copied += l.bytes();
         }
         for (p, _) in replacing {
-            replace(data, &p, &all_layers, meter)?;
+            let left = replace(data, &p, &all_layers, meter)?;
+            if !left.is_empty() {
+                left_out.push((p.name.clone(), left));
+            }
             made.push(p.name);
         }
         Ok(())
@@ -2632,6 +2636,7 @@ fn import_with(
         bytes_copied,
         saves: saves_copied,
         renamed: plan.renamed,
+        left_out,
     })
 }
 
@@ -2683,14 +2688,16 @@ fn make_with_saves(
 
 /// Puts `new` in the place of the profile of its name, which goes to the removed ones; `new`
 /// gets copies of its plans and key binds. On an error, or a stop before the old one goes, the old
-/// profile is there as it was.
+/// profile is there as it was. Returns the links in the old plans and key binds (paths in `Save/`), which
+/// `new` did not get.
 fn replace(
     data: &Path,
     new: &ModProfile,
     new_layers: &[String],
     meter: &mut Meter<'_>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let overlay = new.overlay_dir(data);
+    let mut left_out = Vec::new();
     let io = |e: std::io::Error| format!("{}: {e}", overlay.display());
     let mut staged = None;
     if let Some(overlays) = overlay.parent().filter(|_| exists(&overlay)) {
@@ -2698,7 +2705,11 @@ fn replace(
             .inspect_err(|e| meter.write_failed(e))
             .map_err(io)?;
         for part in ["Plan", "Profiles"] {
-            copy_save_folder(data, &overlay, to.path(), part, &mut || meter.tell())?;
+            let left = copy_save_folder(data, &overlay, to.path(), part, &mut || meter.tell())?;
+            left_out.extend(left.into_iter().map(|name| match Path::new(&name).is_absolute() {
+                true => name,
+                false => format!("{part}/{name}"),
+            }));
         }
         // While a program has the folder of the saves for itself, the old saves could leave it but
         // not come back.
@@ -2725,7 +2736,8 @@ fn replace(
     made.or_else(|e| {
         restore_locked(data, &entry)?;
         Err(e)
-    })
+    })?;
+    Ok(left_out)
 }
 
 #[cfg(test)]
@@ -5028,6 +5040,21 @@ mod tests {
             fs::read(f.data.join(ZOMBIES_U)).unwrap(),
             package(2, 5, 412, 300)
         );
+    }
+
+    #[test]
+    fn a_replacing_import_names_the_links_that_the_new_profile_did_not_get() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        put(&f.data, "overlays/zombies/Save/Plan/a.pln", "plan");
+        put(&f.data, "far/b.pln", "far");
+        link_dir(&f.data.join("far"), &f.data.join("overlays/zombies/Save/Plan/link"));
+        newer_zombies(&f);
+        let r = import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(r.left_out, [("zombies".to_string(), vec!["Plan/link".to_string()])]);
+        let new = f.data.join("overlays/zombies/Save/Plan");
+        assert!(new.join("a.pln").is_file() && new.join("link").symlink_metadata().is_err());
+        assert_eq!(read(f.data.join("far/b.pln")), "far");
     }
 
     #[test]

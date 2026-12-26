@@ -43,6 +43,9 @@ pub struct ImportReport {
     pub saves: CopyReport,
     /// See [`ImportPlan::renamed`].
     pub renamed: Vec<Renamed>,
+    /// Each profile that was replaced, with the links in its plans and key binds. The new one has none
+    /// of what they lead to; they are in the removed profile.
+    pub left_out: Vec<(String, Vec<String>)>,
 }
 
 /// A mod of a pack of which no profile was made.
@@ -1038,6 +1041,7 @@ pub(crate) fn import_metered(
         bytes_copied,
         saves,
         renamed: plan.renamed,
+        left_out: Vec::new(),
     })
 }
 

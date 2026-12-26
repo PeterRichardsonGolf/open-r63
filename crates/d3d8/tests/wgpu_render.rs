@@ -295,6 +295,8 @@ fn generate_wgsl_is_deterministic_and_cached() {
 
 #[test]
 fn no_adapter_is_a_clean_error() {
+    // It looks for what the machine has, which must not go on beside another test's device either.
+    let _lock = GPU_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let err = WgpuRenderer::new_offscreen_on(64, 64, "none")
         .err()
         .expect("an error");

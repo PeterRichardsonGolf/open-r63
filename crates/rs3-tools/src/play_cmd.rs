@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rs3_launch::devenv::OldSaves;
 use rs3_launch::launcher::profiles::finish_interrupted;
 use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
@@ -133,6 +134,11 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         let by_hand = std::env::var_os("RS3_OVERLAY_DIR");
         // Diagnostic runs never touch the player's saves.
         if !o.headless && o.overlay.is_none() && (o.profile.is_some() || by_hand.is_none()) {
+            // What cannot start moves nothing: nobody would see which files stayed.
+            if let Some(name) = o.profile.as_deref() {
+                ModProfile::load(&data, name)?;
+            }
+            game_is_there(&game.game_dir)?;
             notice = move_old_saves(std::path::Path::new(".run/overlay"), &data, &game.game_dir)?;
             notice.iter().for_each(|text| eprintln!("{text}"));
         }
@@ -160,8 +166,8 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
-    if !o.headless && !game.game_dir.is_dir() {
-        return Err(format!("The game folder `{}` is gone.", game.game_dir.display()));
+    if !o.headless {
+        game_is_there(&game.game_dir)?;
     }
     let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
     cfg.hidden_game_paths = game.hidden_game_paths;
@@ -442,6 +448,13 @@ fn squad_orders(data: &std::path::Path) -> bool {
     rs3_launch::settings::load(data, |k| std::env::var(k).ok()).settings.squad_orders
 }
 
+fn game_is_there(game: &std::path::Path) -> Result<(), String> {
+    match game.is_dir() {
+        true => Ok(()),
+        false => Err(format!("The game folder `{}` is gone.", game.display())),
+    }
+}
+
 /// The saves of the old in-repo folder `old` move into the plain game's overlay before any profile
 /// makes one or takes its key binds from there, unless that leads into the game folder, which a start
 /// of the plain game refuses. When they cannot be moved the game must not start. Returns what to tell
@@ -460,28 +473,11 @@ fn move_old_saves(old: &std::path::Path, data: &std::path::Path, game: &std::pat
     if !done.moved.is_empty() {
         eprintln!("moved saves from {} to {}", old.display(), overlay.display());
     }
-    if done.kept.is_empty() {
-        return Ok(None);
+    if done.kept.len() > OldSaves::NAMED {
+        done.kept.iter().for_each(|p| eprintln!("not moved: {}", p.display()));
     }
-    let old = std::path::absolute(old).unwrap_or_else(|_| old.to_path_buf());
-    let named: Vec<_> = done.kept.iter().take(NAMED).map(|p| p.display().to_string()).collect();
-    let more = match done.kept.len() - named.len() {
-        0 => String::new(),
-        n => {
-            done.kept.iter().for_each(|p| eprintln!("not moved: {}", p.display()));
-            format!(" and {n} more")
-        }
-    };
-    Ok(Some(format!(
-        "Some of your old files were not moved, because Open-R63 has files of yours by the same names already, \
-         and uses those: {}{more}. The old ones are still in {}",
-        named.join(", "),
-        old.display()
-    )))
+    Ok(done.notice(old))
 }
-
-/// So many files are named in a message.
-const NAMED: usize = 5;
 
 fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
@@ -642,6 +638,10 @@ pub fn mods_import(
         );
     }
     replaced(&names, &r.profiles);
+    for (name, links) in &r.left_out {
+        println!("Links are not copied, so the new {} lacks these, and the old one has them:", names.shown(name));
+        links.iter().for_each(|link| println!("  {link}"));
+    }
     for name in others.borrow().iter().filter(|_| !replace) {
         let name = names.shown(name);
         println!(

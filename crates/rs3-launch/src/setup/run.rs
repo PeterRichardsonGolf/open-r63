@@ -17,6 +17,7 @@ use crate::devenv::how_to_use_a_copy;
 use crate::launcher::profiles::{
     Newer, Refresh, SourceRecord, begin, import_watched, is_half_refreshed, remove_layer, same_name,
 };
+use crate::devenv::{OldSaves, migrate_legacy_while};
 use crate::modimport::{
     GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer,
     copy_save, ext_skipped, import_metered, layer_dir, pack_guard, plan_checked, plan_import_with,
@@ -60,6 +61,8 @@ pub struct SetupReport {
     pub on_kept_layers: Vec<(String, Vec<String>)>,
     /// The saves of the old `.run/overlay` were moved into vanilla's overlay first.
     pub legacy_moved: bool,
+    /// What to tell the player about files that stayed there.
+    pub old_saves: Option<String>,
     /// Stock files still changed after the player said Steam's Verify ran.
     pub verify_left: Vec<String>,
     /// Profiles made from a pack folder while vanilla is not ready: they run on top of a game
@@ -478,7 +481,8 @@ pub(crate) fn run_setup_in(
     run_metered(game, data, stock, legacy, Part::All, answer, &mut Meter::new(&mut always), &mut Vec::new())
 }
 
-/// [`run_setup`], copying with `meter`. `made` gets the profiles it makes, also when it fails.
+/// [`run_setup`], copying with `meter`. `made` gets the profiles it makes, also when it fails. An error
+/// after the old saves were moved says too which of them stayed: the next run does not look again.
 #[allow(clippy::too_many_arguments)]
 fn run_metered(
     game: &Path,
@@ -489,6 +493,26 @@ fn run_metered(
     answer: &mut dyn FnMut(&Ask) -> bool,
     meter: &mut Meter<'_>,
     made: &mut Vec<String>,
+) -> Result<SetupReport, String> {
+    let mut old = OldSaves::default();
+    run_noting(game, data, stock, legacy, part, answer, meter, made, &mut old).map_err(|e| match old.notice(legacy) {
+        Some(notice) => format!("{}. {notice}", e.trim_end_matches('.')),
+        None => e,
+    })
+}
+
+/// [`run_metered`]. `old` gets what the move of the old saves did.
+#[allow(clippy::too_many_arguments)]
+fn run_noting(
+    game: &Path,
+    data: &Path,
+    stock: &StockList,
+    legacy: &Path,
+    part: Part<'_>,
+    answer: &mut dyn FnMut(&Ask) -> bool,
+    meter: &mut Meter<'_>,
+    made: &mut Vec<String>,
+    old: &mut OldSaves,
 ) -> Result<SetupReport, String> {
     check_game(game, stock).map_err(|e| check_error_text(&e))?;
     let mut folder = classify(game, stock)?;
@@ -524,6 +548,11 @@ fn run_metered(
     // Before anything is written.
     guard_data(data, &game_c, &packs)?;
     let _lock = begin(data)?;
+    // Before any profile is made: a new one gets the player's own settings from vanilla's.
+    let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
+    *old = migrate_legacy_while(legacy, &vanilla_overlay, &mut || meter.tell())
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
     // Again now that nothing else changes it: taking the lock may have finished a rename.
     let mut state = load();
     let is_new = SetupState::load(data).is_none();
@@ -612,7 +641,7 @@ fn run_metered(
 
     // The player's saves and key binds, before Steam's Verify could put back the stock ones, and
     // before any profile is resolved (resolving seeds a new mod profile's user.ini from vanilla's
-    // only when it has none). The old in-repo overlay's saves first, then the game folder's
+    // only when it has none). The old in-repo overlay's are there already, and the game folder's
     // fill the gaps in vanilla's; files already in an overlay win. A mod profile gets the saves
     // and binds of the folder its mods came from (a pack's, then the game folder's), not
     // vanilla's: those binds went with those mods.
@@ -621,11 +650,12 @@ fn run_metered(
     // After a refresh the profiles are the new ones already, so it is no stopped run any more.
     meter.to_the_end = !done.refreshed.is_empty();
     let mut copies = std::mem::take(&mut done.copies);
-    let saves = copy_saves(data, legacy, game_save.as_deref(), &state.save_sources, &mut copies, meter);
+    copies.skipped_existing.extend(old.kept.iter().map(|p| vanilla_overlay.join(p)));
+    let saves = copy_saves(data, game_save.as_deref(), &state.save_sources, &mut copies, meter);
     if let Some(e) = trouble {
         return Err(e);
     }
-    let legacy_moved = saves?;
+    saves?;
 
     // Vanilla: the added files are hidden; a changed stock file needs Steam's Verify. Mods in the
     // folder may also have changed files in ways the stock list cannot prove, so they ask too,
@@ -665,7 +695,8 @@ fn run_metered(
         layer_bytes: done.bytes,
         pack_errors,
         on_kept_layers: done.on_kept_layers,
-        legacy_moved,
+        legacy_moved: !old.moved.is_empty(),
+        old_saves: old.notice(legacy),
         verify_left,
         pack_profiles_unverified,
         left_out: done.left_out,
@@ -748,22 +779,16 @@ fn own_layer(p: &ModProfile) -> Option<String> {
     p.layers.last().map(|l| l.to_ascii_lowercase())
 }
 
-/// Copies the player's saves and key binds: those of the old overlay `legacy` and of the game
-/// folder into vanilla's overlay, and each folder of `sources` into its profile's. Returns whether
-/// `legacy` was moved.
+/// Copies the player's saves and key binds: those of the game folder into vanilla's overlay, and each
+/// folder of `sources` into its profile's.
 fn copy_saves(
     data: &Path,
-    legacy: &Path,
     game_save: Option<&Path>,
     sources: &std::collections::BTreeMap<String, Vec<PathBuf>>,
     copies: &mut CopyReport,
     meter: &mut Meter<'_>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
-    let old = crate::devenv::migrate_legacy_while(legacy, &vanilla_overlay, &mut || meter.tell())
-        .inspect_err(|e| meter.write_failed(e))
-        .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
-    copies.skipped_existing.extend(old.kept.iter().map(|p| vanilla_overlay.join(p)));
     let mut copy = |from: &Path, overlay: &Path, meter: &mut Meter<'_>| -> Result<(), String> {
         let mut r = copy_save(from, overlay, data, meter)?;
         // This run knows it already.
@@ -786,7 +811,7 @@ fn copy_saves(
         }
         crate::pack_ini::keep_own_settings(data, &p, saves, meter)?;
     }
-    Ok(!old.moved.is_empty())
+    Ok(())
 }
 
 /// The pack folder is not offered again. Mods can still import it.
@@ -1012,7 +1037,7 @@ pub(crate) fn missing_from(from: &Path, to: &Path) -> Amount {
 fn missing_in(from: &Path, to: &Path, around: &mut Vec<PathBuf>) -> Amount {
     let mut out = Amount::default();
     let real = canonical_lenient(from);
-    if around.iter().any(|dir| dir.starts_with(&real)) {
+    if canonical_lenient(to).starts_with(&real) || around.iter().any(|dir| dir.starts_with(&real)) {
         return out;
     }
     around.push(real);
@@ -3145,6 +3170,41 @@ mod tests {
         assert_eq!(read(o.join("Profiles/user.ini")), "new binds");
         assert_eq!(read(o.join("Plan/Old/Mission/Old.pln")), "old plan");
         assert_eq!(r.copies.skipped_existing, [o.join("Profiles/user.ini")], "it is named");
+        assert!(r.old_saves.is_some_and(|t| crate::test_fs::names(&t, &f.legacy)));
+    }
+
+    /// The pack's `user.ini` is its author's.
+    #[test]
+    fn a_new_pack_profile_gets_the_settings_of_the_old_repo_overlay() {
+        let f = fixture();
+        write(&f.legacy, "Save/Profiles/user.ini", b"[Engine.R6GameOptions]\nCharacterName=Ding\n");
+        let pack = make_pack(&f.lib, "CE");
+        write(&pack, "Save/Profiles/user.ini", b"[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\n");
+        run(&f, &mut yes);
+        let ini = read(f.data.join("overlays/zombies/Save/Profiles/user.ini"));
+        assert!(ini.contains("CharacterName=Ding") && ini.contains("R=Reload"), "{ini}");
+    }
+
+    /// The move is done once, so the next run would not name them.
+    #[test]
+    fn a_setup_that_fails_after_the_move_names_the_old_files_that_stayed() {
+        let f = fixture();
+        write(&f.data, "overlay/Save/Profiles/user.ini", b"new binds");
+        write(&f.legacy, "Save/Profiles/user.ini", b"old repo binds");
+        let mut e = String::new();
+        crate::test_fs::unreadable(&f.game.join("Save/Plan/Peaks/Mission/Mine.pln"), || {
+            e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err();
+        });
+        assert!(e.contains("Mine.pln") && e.contains("user.ini") && crate::test_fs::names(&e, &f.legacy), "{e}");
+    }
+
+    #[test]
+    fn a_link_to_a_folder_around_the_new_saves_is_not_counted() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "data/mods/big.utx", b"big");
+        write(d.path(), "Save/a.pln", b"a");
+        crate::test_fs::link_dir(&d.path().join("data"), &d.path().join("Save/link"));
+        assert_eq!(missing_from(&d.path().join("Save"), &d.path().join("data/overlay/Save")).files, 1);
     }
 
     /// The saves of the game folder and of a pack, also when the whole folder is a link.
