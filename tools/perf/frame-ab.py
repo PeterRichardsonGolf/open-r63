@@ -12,6 +12,7 @@ a stopped series is repeated whole.
 
 import argparse
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -32,11 +33,13 @@ def read(path, first, last):
     for n, line in enumerate(path.read_text().splitlines(), 1):
         try:
             f = json.loads(line)
-            frame, ms = f["frame"], float(f["ms"])
+            frame, ms = f["frame"], f["ms"]
+            if type(frame) is not int or type(ms) not in (int, float) or not math.isfinite(ms):
+                raise ValueError(f"frame {frame!r}, ms {ms!r}")
         except (ValueError, KeyError, TypeError) as e:
             raise SystemExit(f"{path.name}:{n}: not a frame line ({e})")
         if first <= frame and (last is None or frame <= last):
-            out.append(ms)
+            out.append(float(ms))
     if not out:
         raise SystemExit(f"{path.name}: no frames in the part asked for")
     return out

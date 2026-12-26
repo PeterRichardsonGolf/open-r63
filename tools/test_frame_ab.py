@@ -55,6 +55,22 @@ class FrameAb(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "1-jit.jsonl:2"):
             ab.load(self.dir, 600, None)
 
+    def test_a_value_that_is_no_number_of_a_frame_is_refused(self):
+        for line in (
+            '{"frame": "900", "ms": 1.5}',
+            '{"frame": null, "ms": 1.5}',
+            '{"frame": true, "ms": 1.5}',
+            '{"frame": 900.5, "ms": 1.5}',
+            '{"frame": 900, "ms": "NaN"}',
+            '{"frame": 900, "ms": NaN}',
+            '{"frame": 900, "ms": Infinity}',
+            '{"frame": 900, "ms": "1.5"}',
+            '{"frame": 900, "ms": true}',
+        ):
+            (self.dir / "1-jit.jsonl").write_text('{"frame": 899, "ms": 1.0}\n' + line)
+            with self.subTest(line), self.assertRaisesRegex(SystemExit, "1-jit.jsonl:2: not a frame line"):
+                ab.load(self.dir, 600, None)
+
 
 if __name__ == "__main__":
     unittest.main()

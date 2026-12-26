@@ -135,17 +135,11 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
             (&game.game_dir, &game.hidden_game_paths),
             squad_orders(&rs3_launch::devenv::data_dir()),
             o.headless.then(|| std::path::Path::new(".run")),
-            || {
-                std::env::var_os("RS3_OVERLAY_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        if o.headless {
-                            // Diagnostic runs never touch the player's saves.
-                            PathBuf::from(".run/overlay")
-                        } else {
-                            default_overlay(&game.game_dir)
-                        }
-                    })
+            || match std::env::var_os("RS3_OVERLAY_DIR") {
+                Some(dir) => Ok(dir.into()),
+                // Diagnostic runs never touch the player's saves.
+                None if o.headless => Ok(".run/overlay".into()),
+                None => default_overlay(&game.game_dir),
             },
         )?
     };
@@ -304,7 +298,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     } else {
         rs3_launch::devenv::data_dir()
     });
-    cfg.build = format!("{} {}", env!("CARGO_PKG_VERSION"), env!("RS3_GIT"));
+    cfg.build = rs3_launch::build_text!().into();
     cfg.max_frames = o.frames;
     if let Some(r) = replay {
         cfg.replay_dt = r.dt;
@@ -434,18 +428,21 @@ fn squad_orders(data: &std::path::Path) -> bool {
 }
 
 /// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there, unless
-/// it leads into the game folder, which the caller refuses.
-fn default_overlay(game: &std::path::Path) -> PathBuf {
+/// it leads into the game folder, which the caller refuses. When they cannot be moved the game must not
+/// start: it would make a new overlay, and the saves would never be moved.
+fn default_overlay(game: &std::path::Path) -> Result<PathBuf, String> {
     let overlay = rs3_launch::devenv::data_dir().join("overlay");
     if guard_overlay(&overlay, game).is_err() {
-        return overlay;
+        return Ok(overlay);
     }
-    match rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay) {
-        Ok(true) => eprintln!("moved saves from .run/overlay to {}", overlay.display()),
-        Ok(false) => {}
-        Err(e) => eprintln!("[rs3] moving saves from .run/overlay: {e}"),
+    let moved = rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay);
+    let moved = moved.map_err(|e| {
+        format!("The game did not start, because your saves in .run/overlay could not be moved. They are still there. {e}")
+    })?;
+    if moved {
+        eprintln!("moved saves from .run/overlay to {}", overlay.display());
     }
-    overlay
+    Ok(overlay)
 }
 
 fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), String> {
@@ -469,7 +466,7 @@ fn resolve_overlay(
     game: (&std::path::Path, &std::collections::HashSet<String>),
     squad_orders: bool,
     headless_run_dir: Option<&std::path::Path>,
-    fallback: impl FnOnce() -> PathBuf,
+    fallback: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<(PathBuf, Vec<PathBuf>, Option<String>), String> {
     match (profile, overlay) {
         (Some(_), Some(_)) => Err("--profile and --overlay are exclusive".into()),
@@ -481,7 +478,7 @@ fn resolve_overlay(
             // Diagnostic runs keep the profile's layers but never the player's overlay.
             let overlay = match headless_run_dir {
                 None => p.overlay_dir(data),
-                Some(_) if name == "vanilla" => fallback(),
+                Some(_) if name == "vanilla" => fallback()?,
                 Some(run) => run.join("overlays").join(name),
             };
             guard_overlay(&overlay, game.0)?;
@@ -495,7 +492,7 @@ fn resolve_overlay(
             let r = p.resolve_with(data, layers)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
-        (None, o) => Ok((o.unwrap_or_else(fallback), Vec::new(), None)),
+        (None, o) => Ok((o.map_or_else(fallback, Ok)?, Vec::new(), None)),
     }
 }
 
@@ -953,7 +950,7 @@ mod tests {
                 (&game, no_game().1),
                 true,
                 run,
-                || "dflt".into(),
+                || Ok("dflt".into()),
             );
             assert!(
                 e.as_ref().is_err_and(|e| e.contains("never writes there")),
@@ -980,7 +977,7 @@ mod tests {
             no_game(),
             false,
             None,
-            || "dflt".into(),
+            || Ok("dflt".into()),
         )
         .unwrap_err();
         assert_eq!(e, "--profile and --overlay are exclusive");
@@ -990,7 +987,7 @@ mod tests {
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
         let (o, l, m) = resolve_overlay(None, None, d.path(), no_game(), false, None, || {
-            "dflt".into()
+            Ok("dflt".into())
         })
         .unwrap();
         assert_eq!(o, PathBuf::from("dflt"));
@@ -1003,7 +1000,7 @@ mod tests {
             no_game(),
             false,
             None,
-            || "dflt".into(),
+            || Ok("dflt".into()),
         )
         .unwrap();
         assert_eq!(o, PathBuf::from("mine"));
@@ -1032,7 +1029,7 @@ mod tests {
             no_game(),
             false,
             None,
-            || "dflt".into(),
+            || Ok("dflt".into()),
         )
         .unwrap();
         assert_eq!(o, d.path().join("overlays/sd"));
@@ -1045,7 +1042,7 @@ mod tests {
             no_game(),
             false,
             None,
-            || "dflt".into(),
+            || Ok("dflt".into()),
         )
         .unwrap();
         assert_eq!(o, d.path().join("overlay"));
@@ -1062,7 +1059,7 @@ mod tests {
         let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
         p.save(&data).unwrap();
         let hidden = Default::default();
-        let e = resolve_overlay(Some("sd"), None, &data, (&game, &hidden), true, None, || "dflt".into());
+        let e = resolve_overlay(Some("sd"), None, &data, (&game, &hidden), true, None, || Ok("dflt".into()));
         assert!(!data.join("mods/smart-target").exists(), "written to the game folder");
         assert!(e.unwrap_err().contains("inside the game folder"));
     }
@@ -1252,7 +1249,7 @@ mod tests {
             no_game(),
             false,
             Some(run),
-            || ".run/overlay".into(),
+            || Ok(".run/overlay".into()),
         )
         .unwrap();
         assert_eq!(o, run.join("overlays/sd"));
@@ -1269,7 +1266,7 @@ mod tests {
             no_game(),
             false,
             Some(run),
-            || ".run/overlay".into(),
+            || Ok(".run/overlay".into()),
         )
         .unwrap();
         assert_eq!(o, PathBuf::from(".run/overlay"));
@@ -1286,7 +1283,7 @@ mod tests {
         for run in [None, Some(std::path::Path::new(".run"))] {
             let layers = |on| {
                 resolve_overlay(Some("sd"), None, d.path(), no_game(), on, run, || {
-                    "dflt".into()
+                    Ok("dflt".into())
                 })
                 .unwrap()
                 .1
@@ -1335,7 +1332,7 @@ mod tests {
             no_game(),
             false,
             None,
-            || "dflt".into(),
+            || Ok("dflt".into()),
         )
         .unwrap_err();
         assert!(e.contains("nope"), "{e}");

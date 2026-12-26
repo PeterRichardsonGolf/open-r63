@@ -184,7 +184,7 @@ pub fn native_context_section(
 }
 
 /// The `== native run ==` section (native execution on Windows): the system's build, how often the guest's
-/// FS base had to be set again, and where each library lies (`name base size`). A library's name
+/// FS base had to be set again, and where each library lies (`base size name`). A library's name
 /// goes without its folder: a folder can hold the player's name, and people send these files on.
 pub fn native_run_section(system: &str, fs_repairs: u64, modules: &[(&str, u32, u32)]) -> String {
     let mut r = format!("\n== native run ==\nsystem {system}, FS repairs {fs_repairs}\nlibraries:\n");

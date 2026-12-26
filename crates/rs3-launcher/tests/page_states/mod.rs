@@ -694,7 +694,7 @@ fn speed_state(name: &str) -> Speed {
         Some(Last { fast, why })
     };
     let twice = "direct mode ended 2 times without a report on this computer";
-    let deaths = Deaths { counted: 2, new: 0 };
+    let deaths = Deaths { counted: 2, ..Deaths::default() };
     match name {
         "settings-speed-refused" => Speed {
             // The longest one that the game writes, about.

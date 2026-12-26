@@ -904,6 +904,10 @@ fn copy_layer_with<'a>(
     // A record without its layer may be there. None is better than that one beside the new layer,
     // should this stop here.
     let dest = mods_dir.join(&layer.name);
+    // But the record of a layer that is there after all is that layer's.
+    if dest.symlink_metadata().is_ok() {
+        return Err(io(&dest, std::io::ErrorKind::AlreadyExists.into()));
+    }
     let record_file = SourceRecord::path(mods_dir, &layer.name);
     let old_record = std::fs::read(&record_file).ok();
     let _ = std::fs::remove_file(&record_file);

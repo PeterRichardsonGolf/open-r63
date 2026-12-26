@@ -42,7 +42,7 @@ fn the_start_overlay_keeps_saves_and_inis_and_leaves_logs_and_shots() {
             if e.path().is_dir() {
                 stack.push(e.path());
             } else {
-                got.push(e.path().strip_prefix(&d).unwrap().to_string_lossy().into_owned());
+                got.push(e.path().strip_prefix(&d).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"));
             }
         }
     }

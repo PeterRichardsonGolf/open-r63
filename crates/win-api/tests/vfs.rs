@@ -20,7 +20,7 @@ fn vfs_case_and_separators() {
         r"C:\RS3\Maps\..\System\Core.u",
         r"C:\RS3\System\\Core.u",
     ] {
-        assert_eq!(vfs.resolve_read(p), Some(want.clone()), "{p}");
+        assert_eq!(vfs.resolve_read(p).map(common::on_disk), Some(common::on_disk(want.clone())), "{p}");
     }
     assert_eq!(vfs.resolve_read(r"C:\RS3\System\Nope.u"), None);
     assert_eq!(vfs.resolve_read(r"D:\RS3\System\Core.u"), None);
@@ -43,16 +43,16 @@ fn relative_to_cwd() {
     let mut vfs = Vfs::new(&d.game, &d.overlay);
     assert_eq!(vfs.cwd(), r"C:\RS3\System");
     vfs.set_cwd(r"..\maps").unwrap();
-    assert_eq!(vfs.cwd(), r"C:\RS3\Maps", "cwd takes the on-disk case");
+    assert_eq!(common::spelled(&vfs.cwd()), common::spelled(r"C:\RS3\Maps"), "cwd takes the on-disk case");
     assert_eq!(
-        vfs.resolve_read("M01.RSM"),
-        Some(d.game.join("Maps/m01.rsm"))
+        vfs.resolve_read("M01.RSM").map(common::on_disk),
+        Some(common::on_disk(d.game.join("Maps/m01.rsm")))
     );
     assert_eq!(
         vfs.set_cwd(r"C:\RS3\Missing"),
         Err(Win32Error::PATH_NOT_FOUND)
     );
-    assert_eq!(vfs.cwd(), r"C:\RS3\Maps");
+    assert_eq!(common::spelled(&vfs.cwd()), common::spelled(r"C:\RS3\Maps"));
 }
 
 #[test]
@@ -67,8 +67,8 @@ fn writes_never_touch_game_dir() {
     assert_eq!(std::fs::read(&ini).unwrap(), b"[Engine]\n", "copy-on-write");
     std::fs::write(&ini, b"changed").unwrap();
     assert_eq!(
-        vfs.resolve_read(r"\RS3\System\RavenShield.ini"),
-        Some(ini.clone())
+        vfs.resolve_read(r"\RS3\System\RavenShield.ini").map(common::on_disk),
+        Some(common::on_disk(ini.clone()))
     );
 
     // New file in an existing game dir.
@@ -124,12 +124,12 @@ fn a_directory_spelled_differently_in_two_trees_is_one_directory() {
     put(&l, "textures/t2.utx", "2");
     let vfs = Vfs::with_layers(&d.game, std::slice::from_ref(&l), &d.overlay);
     assert_eq!(
-        vfs.resolve_read(r"C:\RS3\TEXTURES\T1.UTX"),
-        Some(d.game.join("Textures/t1.utx"))
+        vfs.resolve_read(r"C:\RS3\TEXTURES\T1.UTX").map(common::on_disk),
+        Some(common::on_disk(d.game.join("Textures/t1.utx")))
     );
     assert_eq!(
-        vfs.resolve_read(r"C:\RS3\TEXTURES\T2.UTX"),
-        Some(l.join("textures/t2.utx"))
+        vfs.resolve_read(r"C:\RS3\TEXTURES\T2.UTX").map(common::on_disk),
+        Some(common::on_disk(l.join("textures/t2.utx")))
     );
     let mut names: Vec<String> = vfs
         .read_dir(r"C:\RS3\Textures")

@@ -202,6 +202,40 @@ fn close_becomes_wm_close_then_destroy() {
     assert_eq!(u32c(&mut m, "IsWindow", &[hwnd]), 0, "destroyed");
 }
 
+/// The game's movies end at any key and look at nothing else, so a window that is to be closed looks
+/// like a key that no keyboard has, until the message is taken.
+#[test]
+fn a_wish_to_close_ends_a_movie_as_a_key_does() {
+    let (_d, mut m, class) = setup();
+    create(&mut m, class);
+    let call = |m: &mut Machine, dll: &str, name: &str, args: &[u32]| {
+        assert_eq!(stdcall(m, dll, name, args).unwrap(), 0, "{name}");
+    };
+    let out = scratch(&mut m, &[0u8; 4]);
+    call(&mut m, "dinput8.dll", "DirectInput8Create", &[0x40_0000, 0x0800, 0, out, 0]);
+    let di = m.mem().read_u32(out).unwrap();
+    // GUID_SysKeyboard
+    let id: Vec<u8> = [0x6F1D_2B61u32, 0x11CF_D5A0, 0x4544_C7BF, 0x5453].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let id = scratch(&mut m, &id);
+    call(&mut m, "com:IDirectInput8", "CreateDevice", &[di, id, out, 0]);
+    let keyboard = m.mem().read_u32(out).unwrap();
+    call(&mut m, "com:IDirectInputDevice8", "Acquire", &[keyboard]);
+    let keys = scratch(&mut m, &[0u8; 256]);
+    // The numbers of the keys that are down.
+    let down = |m: &mut Machine| -> Vec<u32> {
+        call(m, "com:IDirectInputDevice8", "GetDeviceState", &[keyboard, 256, keys]);
+        (0..256).filter(|i| m.mem().read_u8(keys + i).unwrap() & 0x80 != 0).collect()
+    };
+    while peek(&mut m).is_some() {}
+    assert_eq!(down(&mut m), []);
+    win_api::window::push_event(&mut m, HostEvent::Close);
+    for _ in 0..3 {
+        assert_eq!(down(&mut m), [0], "each movie looks for itself");
+    }
+    assert_eq!(peek(&mut m).expect("the message is still there").1, WM_CLOSE);
+    assert_eq!(down(&mut m), []);
+}
+
 #[test]
 fn wndproc_exception_stays_inside_dispatch() {
     let (_d, mut m, class) = setup();

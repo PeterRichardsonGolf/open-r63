@@ -2,9 +2,10 @@
 Runs our native test programs on a Windows PC that other people use.
 
   run-native-tests.ps1 -Folder <our folder> [-Only name,...] [-TimeoutSec 60]
-  run-native-tests.ps1 -CheckOnly
+  run-native-tests.ps1 -CheckOnly [-AllowPid <process>]
 
--CheckOnly runs no program: it says whether one may run now.
+-CheckOnly runs no program: it says whether one may run now. With -AllowPid the rs3 of that number may
+use the graphics card: the caller started it and wants to know about all others.
 
 It runs every test program (*.exe) in -Folder; -Only picks programs by the start of their name. One
 line is printed for each test. Nothing runs while a game may be running: that is checked before
@@ -18,7 +19,8 @@ param(
     [string]$Folder,
     [string[]]$Only = @(),
     [int]$TimeoutSec = 60,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [int]$AllowPid = 0
 )
 $ErrorActionPreference = 'Stop'
 $Only = @($Only -split ',' | Where-Object { $_ })   # powershell -File hands a list over as one text
@@ -62,6 +64,8 @@ function Get-GameReason {
         foreach ($id in $load.Keys) {
             if ($load[$id] -lt 5) { continue }
             $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+            # Only this one process: every other one is looked at, whatever its name.
+            if ($CheckOnly -and $AllowPid -gt 0 -and $id -eq $AllowPid -and $p.ProcessName -eq 'rs3') { continue }
             if (-not $p) { return "process $id, which cannot be found, uses the graphics card ($([int]$load[$id])%)" }
             if ($DrawsTheDesktop -notcontains $p.ProcessName) {
                 return "$($p.ProcessName) uses the graphics card ($([int]$load[$id])%)"

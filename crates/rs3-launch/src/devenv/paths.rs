@@ -167,10 +167,19 @@ pub fn data_dir_from(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
 const KEPT: [&str; 2] = ["Save", "ScreenShots"];
 
 /// First run with a new player folder: copies the saves (and screenshots) of the old
-/// in-repo overlay across. Only when `overlay` doesn't exist yet and `legacy/Save` does;
-/// `legacy` is left as it was. Returns whether it copied.
+/// in-repo overlay across, with all that links in them lead to. Only when `overlay` doesn't exist
+/// yet and `legacy/Save` does; `legacy` is left as it was. Returns whether it copied. After an error
+/// there is no `overlay`, so that the next call is another try: the caller makes none either.
 pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
-    if overlay.exists() || !legacy.join("Save").is_dir() {
+    if overlay.exists() {
+        return Ok(false);
+    }
+    // A link that leads nowhere is not the same as no saves.
+    let folders = KEPT.iter().map(|name| legacy.join(name));
+    if let Some(dead) = std::iter::once(legacy.into()).chain(folders).find_map(|at: PathBuf| dead_link(&at)) {
+        return Err(dead);
+    }
+    if !legacy.join("Save").is_dir() {
         return Ok(false);
     }
     // Under another name until all of it is there: an overlay is only filled while there is none.
@@ -183,26 +192,62 @@ pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
         }
     }
     let part = Staging::make(parent, &name)?;
+    let new = part.path().canonicalize()?;
     for name in KEPT.iter().filter(|name| legacy.join(name).is_dir()) {
-        copy_tree(&legacy.join(name), &part.path().join(name))?;
+        copy_tree(&legacy.join(name), &part.path().join(name), &new, &mut Vec::new())?;
     }
     part.publish(overlay)?;
     Ok(true)
 }
 
-/// Links to folders are left out.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Copies what links lead to, files and folders: nothing is left out without a word. A link that
+/// leads nowhere is an error (the player's files may be behind it, on a drive that is not
+/// connected), and so is one that never ends. `new`: the real name of the folder that is being
+/// filled. `around`: the real names of the folders that `from` was reached through.
+fn copy_tree(from: &Path, to: &Path, new: &Path, around: &mut Vec<PathBuf>) -> io::Result<()> {
+    let real = from.canonicalize()?;
+    if new.starts_with(&real) || around.iter().any(|dir| dir.starts_with(&real)) {
+        return Err(io::Error::other(if from.is_symlink() {
+            format!(
+                "{} is a link to {}, and a copy of that would never end, because it leads back to \
+                 where it began. Delete the link (not what it leads to) and try again.",
+                from.display(),
+                real.display()
+            )
+        } else {
+            format!("the new folder {} lies inside the old one, {}", new.display(), real.display())
+        }));
+    }
+    around.push(real);
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
-        let dest = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_tree(&e.path(), &dest)?;
-        } else if !e.path().is_dir() {
-            std::fs::copy(e.path(), dest)?;
+        let (at, dest) = (e.path(), to.join(e.file_name()));
+        if at.is_dir() {
+            copy_tree(&at, &dest, new, around)?;
+        } else {
+            std::fs::copy(&at, dest).map_err(|err| dead_link(&at).unwrap_or(err))?;
         }
     }
+    around.pop();
     Ok(())
+}
+
+/// What to say when `at` is a link that leads nowhere, or where nobody can look.
+fn dead_link(at: &Path) -> Option<io::Error> {
+    let to = std::fs::read_link(at).ok()?;
+    let e = std::fs::metadata(at).err()?;
+    let (at, to) = (at.display(), to.display());
+    let text = if e.kind() == io::ErrorKind::NotFound {
+        format!(
+            "{at} is a link to {to}, which is not there. If that is on a drive that is not connected, \
+             connect it and try again. If you do not need what the link led to, delete the link and \
+             try again."
+        )
+    } else {
+        format!("{at} is a link to {to}, which cannot be opened: {e}")
+    };
+    Some(io::Error::new(e.kind(), text))
 }
 
 #[cfg(test)]
@@ -261,8 +306,10 @@ mod tests {
             std::fs::create_dir_all(legacy.join("Save/Plan")).unwrap();
             std::fs::write(legacy.join(format!("Save/Plan/{name}.pln")), name).unwrap();
         }
-        // A link to a folder is not followed, and does not stop the rest.
-        crate::test_fs::link_dir(d.path(), &legacy.join("Save/link"));
+        // What a link to a folder leads to is the player's too.
+        std::fs::create_dir_all(d.path().join("elsewhere/deep")).unwrap();
+        std::fs::write(d.path().join("elsewhere/deep/far.pln"), "far").unwrap();
+        crate::test_fs::link_dir(&d.path().join("elsewhere"), &legacy.join("Save/link"));
         for name in ["a", "b", "c"] {
             // What a run that was cut short left.
             let mut left = Staging::make(&d.path().join("data"), ".overlay.moving").unwrap();
@@ -275,8 +322,113 @@ mod tests {
         }
         assert!(migrate_legacy(&legacy, &overlay).unwrap());
         assert_eq!(std::fs::read_dir(overlay.join("Save/Plan")).unwrap().count(), 3);
-        assert!(overlay.join("Save/link").symlink_metadata().is_err());
+        // A folder of its own, that does not need the other place any more.
+        assert!(overlay.join("Save/link").symlink_metadata().unwrap().is_dir());
+        assert_eq!(std::fs::read_to_string(overlay.join("Save/link/deep/far.pln")).unwrap(), "far");
+        assert!(d.path().join("elsewhere/deep/far.pln").is_file());
         assert_eq!(std::fs::read_dir(d.path().join("data")).unwrap().count(), 1);
+    }
+
+    /// It may lead to a drive that is not connected, so it is not passed over: neither one among the
+    /// saves nor one in the place of a whole folder.
+    #[test]
+    fn a_dead_link_stops_the_migration_and_is_named() {
+        for (at, connect) in [
+            ("Save/link", true),
+            ("Save/link", false),
+            ("ScreenShots", true),
+            ("ScreenShots", false),
+            ("Save", true),
+            ("", true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+            let (to, link) = (d.path().join("other drive"), legacy.join(at));
+            let link = if at.is_empty() { legacy.clone() } else { link };
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            if at.contains('S') && at != "Save" {
+                std::fs::create_dir_all(legacy.join("Save")).unwrap();
+                std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
+            }
+            std::fs::create_dir(&to).unwrap();
+            crate::test_fs::link_dir(&to, &link);
+            std::fs::remove_dir(&to).unwrap();
+            let said = migrate_legacy(&legacy, &overlay).expect_err(at).to_string();
+            assert!(crate::test_fs::names(&said, &link) && said.contains("other drive"), "{said}");
+            assert!(said.contains("delete the link"), "{said}");
+            assert!(!overlay.exists() && link.symlink_metadata().is_ok());
+            // Either way that it names works.
+            if connect {
+                let far = if at.is_empty() { "Save/far.pln" } else { "far.pln" };
+                std::fs::create_dir_all(to.join(far).parent().unwrap()).unwrap();
+                std::fs::write(to.join(far), "far").unwrap();
+                assert!(migrate_legacy(&legacy, &overlay).unwrap());
+                assert_eq!(std::fs::read_to_string(overlay.join(at).join(far)).unwrap(), "far", "{at}");
+            } else {
+                crate::test_fs::unlink_dir(&link);
+                assert!(migrate_legacy(&legacy, &overlay).unwrap());
+                assert!(!overlay.join(at).exists());
+            }
+            if legacy.join("Save/a.pln").exists() {
+                assert_eq!(std::fs::read_to_string(overlay.join("Save/a.pln")).unwrap(), "a");
+            }
+        }
+    }
+
+    /// Links that lead back to where they are, or to a folder around the new one, have no end.
+    #[test]
+    fn a_link_that_leads_round_in_a_circle_stops_the_migration_and_is_named() {
+        // The folder it leads to, and whether it closes the circle by itself.
+        for to in ["legacy/Save/Plan", "legacy/Save", "legacy", "", "data", "round"] {
+            let d = tempfile::tempdir().unwrap();
+            let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+            for dir in ["legacy/Save/Plan", "data", "round"] {
+                std::fs::create_dir_all(d.path().join(dir)).unwrap();
+            }
+            std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
+            // The way back out of a folder that is no circle by itself.
+            crate::test_fs::link_dir(&legacy.join("Save"), &d.path().join("round/back"));
+            let link = legacy.join("Save/Plan/link");
+            crate::test_fs::link_dir(&d.path().join(to), &link);
+            let said = migrate_legacy(&legacy, &overlay).expect_err(to).to_string();
+            let named = if to == "round" { link.join("back") } else { link.clone() };
+            assert!(crate::test_fs::names(&said, &named), "{to}: {said}");
+            assert!(said.contains("Delete the link"), "{to}: {said}");
+            assert!(!overlay.exists());
+            assert_eq!(std::fs::read_dir(d.path().join("data")).unwrap().count(), 0, "{to}");
+            crate::test_fs::unlink_dir(&link);
+            assert!(migrate_legacy(&legacy, &overlay).unwrap());
+            assert_eq!(std::fs::read_to_string(overlay.join("Save/a.pln")).unwrap(), "a");
+        }
+    }
+
+    /// Two links to one folder are no circle.
+    #[test]
+    fn a_folder_that_two_links_lead_to_is_copied_for_each() {
+        let d = tempfile::tempdir().unwrap();
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        std::fs::create_dir_all(legacy.join("Save/Plan")).unwrap();
+        std::fs::write(legacy.join("Save/Plan/a.pln"), "a").unwrap();
+        for link in ["Save/one", "Save/two"] {
+            crate::test_fs::link_dir(&legacy.join("Save/Plan"), &legacy.join(link));
+        }
+        assert!(migrate_legacy(&legacy, &overlay).unwrap());
+        for dir in ["Plan", "one", "two"] {
+            let copy = overlay.join("Save").join(dir).join("a.pln");
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), "a", "{dir}");
+        }
+    }
+
+    /// Nobody is told to delete a folder of saves.
+    #[test]
+    fn a_new_folder_inside_the_saves_is_refused_without_a_word_of_deleting() {
+        let d = tempfile::tempdir().unwrap();
+        let legacy = d.path().join("legacy");
+        std::fs::create_dir_all(legacy.join("Save")).unwrap();
+        std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
+        let said = migrate_legacy(&legacy, &legacy.join("Save/data/overlay")).unwrap_err().to_string();
+        assert!(said.contains("lies inside") && !said.to_lowercase().contains("delete"), "{said}");
+        assert!(legacy.join("Save/a.pln").is_file());
     }
 
     #[test]

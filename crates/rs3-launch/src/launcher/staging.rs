@@ -74,6 +74,22 @@ impl Staging {
         self.keep = true;
     }
 
+    /// Whether folders beside this one can be renamed now: it gets another name of ours and its own
+    /// back.
+    pub(crate) fn try_rename(&mut self) -> io::Result<()> {
+        let own = self.dir.clone();
+        let name = own.file_name().unwrap_or_default().to_string_lossy();
+        let to = numbered(&name)
+            .map(|n| own.with_file_name(n))
+            .find(|p| p.symlink_metadata().is_err())
+            .expect("the numbers do not run out");
+        std::fs::rename(&own, &to)?;
+        self.dir.clone_from(&to);
+        std::fs::rename(&to, &own)?;
+        self.dir = own;
+        Ok(())
+    }
+
     /// Gives the finished folder its real name, never in the place of something. On an error the
     /// folder is deleted.
     pub(crate) fn publish(mut self, to: &Path) -> io::Result<()> {
@@ -186,6 +202,20 @@ mod tests {
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2);
         assert!(delete(&d.path().join(".x")).is_err());
         assert!(d.path().join(".x/theirs").is_dir());
+    }
+
+    #[test]
+    fn a_folder_that_was_renamed_to_try_it_is_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Staging::make(d.path(), ".x").unwrap();
+        fs::write(s.path().join("a.u"), "a").unwrap();
+        fs::write(d.path().join(".x 2"), "a file").unwrap();
+        s.try_rename().unwrap();
+        assert_eq!(s.path(), d.path().join(".x"));
+        assert!(s.path().join("a.u").exists());
+        assert_eq!(left_in(d.path()), [s.path()]);
+        drop(s);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]

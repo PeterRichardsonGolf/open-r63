@@ -379,7 +379,7 @@ impl GuestMemory {
         // SAFETY: checked mapped; the reservation covers addr + len, and the vector has room
         // for len bytes, all of which the copy initialises before set_len.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.base.add(addr as usize), v.as_mut_ptr(), len);
+            std::ptr::copy_nonoverlapping(self.base.wrapping_add(addr as usize), v.as_mut_ptr(), len);
             v.set_len(len);
         }
         Ok(v)
@@ -392,7 +392,7 @@ impl GuestMemory {
         let mut v: Vec<u16> = Vec::with_capacity(n);
         // SAFETY: as read_vec; the copy fills all 2n bytes of the vector's first n elements.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.base.add(addr as usize), v.as_mut_ptr().cast::<u8>(), len);
+            std::ptr::copy_nonoverlapping(self.base.wrapping_add(addr as usize), v.as_mut_ptr().cast::<u8>(), len);
             v.set_len(n);
         }
         if cfg!(target_endian = "big") {

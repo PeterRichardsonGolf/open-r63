@@ -1479,6 +1479,22 @@ fn game_speed_mode_says_what_each_choice_does_here() {
     assert!(windows.starts_with(same), "{windows}");
 }
 
+/// A computer that is neither, as a Mac or one with an ARM processor.
+#[test]
+fn game_speed_mode_does_not_speak_of_windows_elsewhere() {
+    let known = Speed {
+        no_fast: true,
+        last: ran(false, None),
+        ..Speed::default()
+    };
+    let v = settings(&speed(known, "", Input::Pad)).about;
+    let start = "Both choices use the safe mode on this computer: a translator runs the game's code.";
+    assert!(v.text.starts_with(start), "{}", v.text);
+    let last = pair(&v.pairs, "LAST RUN");
+    assert_eq!(last, "Safe mode, as always on this computer.");
+    assert_eq!(pair(&v.pairs, "NEXT START"), "");
+}
+
 #[test]
 fn game_speed_mode_says_how_the_last_run_ran_and_why() {
     let no_room = Some("the low 4 GiB of the address space is already in use");
@@ -1551,7 +1567,7 @@ fn crashed(counted: u32, new: u32, why: Option<&str>) -> Speed {
     Speed {
         auto_is_fast: true,
         last: why.and_then(|w| ran(false, Some(w))),
-        deaths: Deaths { counted, new },
+        deaths: Deaths { counted, new, unsure: false },
         ..Speed::default()
     }
 }
@@ -1567,6 +1583,28 @@ fn after_a_crash_game_speed_mode_says_what_the_next_start_does() {
         (crashed(1, 0, Some(ONE_DEATH)), because, again),
         (crashed(1, 1, None), ended, STAYS),
         (crashed(2, 0, Some(TWO_DEATHS)), because, STAYS),
+        // Its report could not be written, but how it ran could.
+        (
+            Speed {
+                last: ran(true, None),
+                ..crashed(0, 1, None)
+            },
+            ended,
+            once,
+        ),
+        // The count is damaged: the next run is careful, whatever the last one was.
+        (
+            Speed {
+                last: ran(true, None),
+                deaths: Deaths {
+                    unsure: true,
+                    ..Deaths::default()
+                },
+                ..crashed(0, 0, None)
+            },
+            "Fast mode",
+            once,
+        ),
         // Chosen again: the last run stays what it was.
         (crashed(0, 0, Some(TWO_DEATHS)), because, again),
     ] {

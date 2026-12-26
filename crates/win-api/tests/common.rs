@@ -45,6 +45,18 @@ pub fn dirs() -> Dirs {
     }
 }
 
+/// A guest path as a test may compare it. Windows ignores case itself: a name that is there in
+/// any spelling is taken as it was asked for, so there only the letters count.
+pub fn spelled(guest: &str) -> String {
+    if cfg!(windows) { guest.to_ascii_lowercase() } else { guest.to_owned() }
+}
+
+/// [`spelled`] for a host path, after a look that the file is there.
+pub fn on_disk(host: PathBuf) -> PathBuf {
+    assert!(host.exists(), "{} is not there", host.display());
+    if cfg!(windows) { host.to_string_lossy().to_ascii_lowercase().into() } else { host }
+}
+
 pub fn machine(d: &Dirs) -> Machine {
     let mut m = Machine::new(GuestMemory::new().unwrap()).unwrap();
     win_api::install(&mut m, ProcessConfig::new(&d.game, &d.overlay));

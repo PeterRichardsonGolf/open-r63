@@ -16,7 +16,7 @@ the launcher and `rs3` say so and end: neither makes a new one in its place.
 |---|---|
 | `overlay/` | The game's writable view: `Save/` (plans, profiles), `ScreenShots/`, `system/` (ini files, `RavenShield.log`). |
 | `sessions/<yyyymmdd-hhmmss>-<pid>/` | One per run (UTC time). The newest 20 are kept. |
-| `current` | A link to the newest session. |
+| `current` | A link to the newest session. On Windows the text file `current.txt` with that folder's path instead. |
 | `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, `smart-target` and `ect-fix`, rename, remove, restore, repair) take it too, so they are refused while the game runs or another one is under way. |
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
 | `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`), but never our own two script mods, which every mod profile plays with. Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
@@ -28,7 +28,8 @@ the launcher and `rs3` say so and end: neither makes a new one in its place.
 | `profiles/` | `rs3 play --cpu-profile` output. |
 | `test-runs/results/<list id>.jsonl` | TEST RUN verdicts, one JSON line each (see TEST RUN). |
 
-The first windowed run copies `Save/` and `ScreenShots/` from the old in-repo `.run/overlay`.
+The first windowed run copies `Save/` and `ScreenShots/` from the old in-repo `.run/overlay`, with
+what links in them lead to. When it cannot, the game does not start, so that the next run tries again.
 Headless runs (diagnostics) use `.run/overlay` and `.run/data`, so they never touch the
 player's saves or prune the player's sessions. `--overlay` and `RS3_OVERLAY_DIR` still override.
 

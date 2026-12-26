@@ -166,3 +166,36 @@ fn a_headless_run_takes_no_lock_and_writes_no_last_run() {
     );
     assert!(!d.path().join("last-run.json").exists());
 }
+
+/// The next start is only another try while there is no new overlay.
+#[cfg(unix)]
+#[test]
+fn saves_that_cannot_be_moved_stop_the_start_and_the_next_one_tries_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (data, game) = (d.path(), d.path().join("game"));
+    std::fs::create_dir(&game).unwrap();
+    remember(data, &game, true);
+    let old = data.join(".run/overlay/Save");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("a.pln"), "a").unwrap();
+    let link = old.join("Plan");
+    std::os::unix::fs::symlink(data.join("not connected"), &link).unwrap();
+    let play = || {
+        let mut c = Command::cargo_bin("rs3").unwrap();
+        c.env("RS3_DATA_DIR", data)
+            .env("RS3_RUN_ID", "this-run")
+            .env_remove("RS3_OVERLAY_DIR")
+            .current_dir(data)
+            .args(["play", "--pad", "off"])
+            .timeout(std::time::Duration::from_secs(120));
+        c
+    };
+    for _ in 0..2 {
+        fails_to_start(play(), data, ".run/overlay/Save/Plan is a link to ");
+        assert!(!data.join("overlay").exists(), "or the next start takes it for done");
+    }
+    std::fs::remove_file(&link).unwrap();
+    // There is no game in the folder, so the start fails still, but the saves are there.
+    play().assert().failure();
+    assert_eq!(std::fs::read_to_string(data.join("overlay/Save/a.pln")).unwrap(), "a");
+}
