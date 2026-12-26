@@ -190,7 +190,8 @@ pub fn migrate_legacy(legacy: &Path, overlay: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Links to folders are left out.
+/// Links to folders are left out. A link that leads nowhere is an error: the player's files may be
+/// behind it, on a drive that is not connected.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -199,10 +200,26 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         if e.file_type()?.is_dir() {
             copy_tree(&e.path(), &dest)?;
         } else if !e.path().is_dir() {
-            std::fs::copy(e.path(), dest)?;
+            std::fs::copy(e.path(), dest).map_err(|err| dead_link(&e.path()).unwrap_or(err))?;
         }
     }
     Ok(())
+}
+
+/// What to say when `at` is a link that leads nowhere.
+fn dead_link(at: &Path) -> Option<io::Error> {
+    let to = std::fs::read_link(at).ok()?;
+    let e = std::fs::metadata(at).err().filter(|e| e.kind() == io::ErrorKind::NotFound)?;
+    Some(io::Error::new(
+        e.kind(),
+        format!(
+            "{} is a link to {}, which is not there. If that is on a drive that is not connected, \
+             connect it and try again. If you do not need what the link led to, delete the link and \
+             try again.",
+            at.display(),
+            to.display()
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -277,6 +294,27 @@ mod tests {
         assert_eq!(std::fs::read_dir(overlay.join("Save/Plan")).unwrap().count(), 3);
         assert!(overlay.join("Save/link").symlink_metadata().is_err());
         assert_eq!(std::fs::read_dir(d.path().join("data")).unwrap().count(), 1);
+    }
+
+    /// It may lead to a drive that is not connected, so it is not passed over.
+    #[test]
+    fn a_dead_link_stops_the_migration_and_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let (legacy, overlay) = (d.path().join("legacy"), d.path().join("data/overlay"));
+        std::fs::create_dir_all(legacy.join("Save")).unwrap();
+        std::fs::write(legacy.join("Save/a.pln"), "a").unwrap();
+        let (to, link) = (d.path().join("other drive"), legacy.join("Save/link"));
+        std::fs::create_dir(&to).unwrap();
+        crate::test_fs::link_dir(&to, &link);
+        std::fs::remove_dir(&to).unwrap();
+        let said = migrate_legacy(&legacy, &overlay).unwrap_err().to_string();
+        assert!(crate::test_fs::names(&said, &link) && said.contains("other drive"), "{said}");
+        assert!(said.contains("delete the link"), "{said}");
+        assert!(!overlay.exists() && link.symlink_metadata().is_ok());
+        // Either way that it names works.
+        std::fs::create_dir(&to).unwrap();
+        assert!(migrate_legacy(&legacy, &overlay).unwrap());
+        assert_eq!(std::fs::read_to_string(overlay.join("Save/a.pln")).unwrap(), "a");
     }
 
     #[test]

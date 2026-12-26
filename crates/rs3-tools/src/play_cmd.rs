@@ -432,7 +432,7 @@ fn default_overlay(game: &std::path::Path) -> PathBuf {
     match rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay) {
         Ok(true) => eprintln!("moved saves from .run/overlay to {}", overlay.display()),
         Ok(false) => {}
-        Err(e) => eprintln!("[rs3] moving saves from .run/overlay: {e}"),
+        Err(e) => eprintln!("[rs3] the saves in .run/overlay were not moved and stay there: {e}"),
     }
     overlay
 }
