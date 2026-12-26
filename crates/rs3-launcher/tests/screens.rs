@@ -1307,6 +1307,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             // What is longer than its panel here scrolls, and fades out at the panel's edge.
             let longer = [
                 "setup-done-renamed",
+                "setup-done-old-saves",
                 "setup-short-space",
                 "setup-refresh-only",
             ];

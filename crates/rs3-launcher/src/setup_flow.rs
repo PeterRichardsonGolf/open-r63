@@ -2674,6 +2674,9 @@ impl Flow {
         if !renamed.is_empty() {
             all.insert(2, ("ANOTHER NAME", renamed.join("\n")));
         }
+        if let Some(text) = &self.report.old_saves {
+            all.insert(1, ("OLD SAVES", text.clone()));
+        }
         v.pairs = pairs(all);
         v.help =
             "Profiles opens next, on Vanilla. Everything above is also listed under Mods.".into();
