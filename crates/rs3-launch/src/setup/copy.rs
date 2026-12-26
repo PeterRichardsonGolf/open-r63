@@ -250,10 +250,31 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
             }
             f.write_all(bytes).and_then(|()| f.sync_all())
         })
-        .and_then(|()| std::fs::rename(&part, path))
+        .and_then(|()| patiently(cfg!(windows), || std::fs::rename(&part, path)))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
         })
+}
+
+/// How often [`patiently`] tries again, and how long it waits before each time: half a second in all.
+const AGAIN: u32 = 10;
+const WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// `rename`, tried again for a short time while access is denied, if `again`. On Windows a file that
+/// another program has open cannot be replaced, and a virus scanner opens a file that was written a
+/// moment ago.
+fn patiently(again: bool, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    // Another program has it open: "sharing violation", which is no `PermissionDenied`.
+    let busy = |e: &io::Error| {
+        e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32))
+    };
+    for _ in 0..if again { AGAIN } else { 0 } {
+        match rename() {
+            Err(e) if busy(&e) => std::thread::sleep(WAIT),
+            done => return done,
+        }
+    }
+    rename()
 }
 
 /// Writes a new file whole, and never over one that is there: whoever finds the file finds all of
@@ -606,6 +627,49 @@ mod tests {
                 assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{block:?} at {at:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_rename_that_is_denied_is_tried_again_for_a_short_time() {
+        let tries = |again, denied, kind: io::ErrorKind| {
+            let mut n = 0;
+            let done = patiently(again, || {
+                n += 1;
+                if n <= denied { Err(kind.into()) } else { Ok(()) }
+            });
+            (n, done.is_ok())
+        };
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(tries(true, 0, denied), (1, true));
+        assert_eq!(tries(true, 3, denied), (4, true));
+        assert_eq!(tries(true, 1000, denied), (AGAIN + 1, false), "it ends");
+        assert_eq!(tries(true, 1000, io::ErrorKind::NotFound), (1, false), "another error");
+        assert_eq!(tries(false, 3, denied), (1, false), "not on this system");
+    }
+
+    /// As a virus scanner does with a file that was written a moment before.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_has_open_for_a_moment_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("p.json");
+        fs::write(&file, "old").unwrap();
+        let blocked = crate::test_fs::Block::Open(1).set(&file).unwrap();
+        assert!(fs::rename(&file, d.path().join("x")).is_err(), "it is in the way");
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(WAIT * 3);
+                drop(blocked);
+            });
+            write_whole(&file, b"new").unwrap();
+        });
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        // One that stays open: an error, and the old file is whole.
+        let blocked = crate::test_fs::Block::Open(1).set(&file).unwrap();
+        assert!(write_whole(&file, b"newer").is_err());
+        drop(blocked);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[cfg(target_os = "linux")]
