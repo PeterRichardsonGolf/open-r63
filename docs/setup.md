@@ -4,7 +4,7 @@ The short version is in the [README](../README.md#build-and-run). This page has 
 
 ## The launcher
 
-`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, and the check for a new release, are only in the launcher.
+`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, its Original HUD switch, and the check for a new release, are only in the launcher.
 
 While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod.
 
@@ -44,6 +44,15 @@ rs3 play --profile overhaul
 ```
 
 If you skipped `rs3 setup`, add `--game "/path/to/Rainbow Six 3 Gold"` to `import` and `play`.
+
+### The original HUD
+
+Some packs bring their own HUD pictures. On the launcher's Mods page each mod profile has the switch **Original HUD**, at LOOK: the profile then uses the game's own `textures/R6HUD.utx`, read from your game folder. It is off until you turn it on, and counts from the next start.
+
+- Only that file changes. HUD fonts, crosshairs and menus stay as the mod has them, and a mod with new HUD code may look odd with the old pictures.
+- The choice is one line in the profile's file, `"original_hud": true` in `mod-profiles/<name>.json` in the player folder. It stays when you rename the profile, remove and restore it, or import a newer pack with REPLACE.
+- A `textures/R6HUD.utx` of your own in the profile's `overlays/<name>` folder still wins.
+- The switch is grey when the mod brings no HUD pictures, and when the file in your game folder is not the one that Steam ships: Steam's "Verify integrity of game files" brings that back. If it is on, you can still turn it off.
 
 ## Our own script mods
 

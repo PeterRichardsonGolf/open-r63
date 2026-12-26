@@ -43,6 +43,9 @@ impl Worker {
                 tell(Did::Removed(profiles::remove(data, &name, keep_plans, now)));
             }
             Job::Restore(r) => tell(Did::Restored(profiles::restore(data, &r))),
+            Job::OriginalHud { name, on } => {
+                tell(Did::HudSet(profiles::set_original_hud(data, &name, on)));
+            }
             Job::DeleteNow(r) => tell(Did::Deleted(profiles::delete_now(data, &r))),
             Job::Look(pack) => tell(Did::Looked(self.look(&pack))),
             Job::Space => tell(Did::Space(free_space(data))),
@@ -214,6 +217,17 @@ mod tests {
         };
         assert!(matches!(done(&w, job), Did::Renamed(Ok(n)) if n == to));
         assert!(ModProfile::list(&data).contains(&to));
+        let job = Job::OriginalHud {
+            name: to.clone(),
+            on: true,
+        };
+        assert!(matches!(done(&w, job), Did::HudSet(Ok(()))));
+        assert!(ModProfile::load(&data, &to).unwrap().original_hud);
+        let job = Job::OriginalHud {
+            name: "gone".into(),
+            on: true,
+        };
+        assert!(matches!(done(&w, job), Did::HudSet(Err(_))));
         let job = Job::Remove {
             name: to.clone(),
             keep_plans: true,

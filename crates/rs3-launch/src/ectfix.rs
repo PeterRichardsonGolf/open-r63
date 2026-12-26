@@ -389,6 +389,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
         .save(&d)
         .unwrap();
@@ -413,6 +414,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         }
         .save(&d)
         .unwrap();

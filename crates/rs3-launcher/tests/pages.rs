@@ -5,6 +5,7 @@ use rs3_launch::backend::Choice;
 use rs3_launch::devenv::native_marker::Deaths;
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
 use rs3_launch::modimport::{ImportReport, NotMade};
+use rs3_launch::original_hud::GameFile;
 use rs3_launch::setup::run::SetupError;
 use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
@@ -114,6 +115,7 @@ fn nothing_is_said_of_saves_before_they_are_read() {
     assert!(v.rows.iter().all(|r| r.tag.is_empty()));
     assert_eq!(v.detail.rows.row_count(), 0);
     assert_eq!(v.detail.text, "Reading the profile...");
+    assert_eq!(v.detail.switches.row_count(), 0);
     // A removal now would not ask about the plans.
     assert_eq!(v.detail.off.iter().collect::<Vec<_>>(), [false, true, true]);
     d.page(Screen::Settings);
@@ -200,7 +202,7 @@ fn the_ways_through_the_mods_page() {
     use Act::{Activate, Back, Down, Left, NextArea, PrevArea, Right, Up};
     let button = |i| (Area::Preview, i);
     for from in [Input::Pad, Input::Keys] {
-        let ways: [(&[Act], (Area, usize)); 14] = [
+        let ways: [(&[Act], (Area, usize)); 24] = [
             (&[], (Area::List, 0)),
             (&[Up], (Area::List, 0)),
             (&[Down], (Area::List, 1)),
@@ -213,8 +215,19 @@ fn the_ways_through_the_mods_page() {
             (&[Down, Right, Right, Left, Left], (Area::List, 1)),
             (&[Down, Right, Back], (Area::List, 1)),
             (&[NextArea], (Area::Add, 0)),
-            (&[NextArea, NextArea, NextArea], (Area::Quit, 0)),
+            (&[NextArea, NextArea], (Area::Switch, 0)),
+            (&[NextArea; 4], (Area::Quit, 0)),
             (&[PrevArea, PrevArea], button(0)),
+            (&[PrevArea, PrevArea, PrevArea], (Area::Switch, 0)),
+            (&[Right, Right, Up], (Area::Switch, 0)),
+            (&[Right, Up, Up], (Area::Switch, 0)),
+            (&[Right, Up, Down], button(0)),
+            (&[Right, Up, Right], button(0)),
+            (&[Right, Up, Left], (Area::List, 0)),
+            (&[Down, Down, Down, Right, Up, Back], (Area::List, 3)),
+            // This one's mod has no HUD of its own.
+            (&[Down, Right, Up], button(0)),
+            (&[Down, NextArea, NextArea], button(0)),
         ];
         for (way, want) in ways {
             let mut d = on_page(Screen::Mods, from);
@@ -239,6 +252,10 @@ fn the_hints_of_the_mods_page() {
         (
             "mods-button",
             &["Select", "Rename", "Move", "Pages", "Back to list"],
+        ),
+        (
+            "mods-hud",
+            &["Turn on/off", "Rename", "Move", "Pages", "Back to list"],
         ),
         ("mods-remove", &["Select", "Keep plans on/off", "Cancel"]),
         ("mods-removed", &["Select", "Move", "Pages", "Back to list"]),
@@ -1168,6 +1185,188 @@ fn setup_waits_for_an_import() {
 }
 
 /// In the one-column layout the text between the list and the buttons is read on the way.
+/// The switch of the original HUD: whether it is on, whether it can be pressed, and its text.
+fn hud(d: &Desk) -> (bool, bool, String) {
+    let rows: Vec<_> = mods(d).detail.switches.iter().collect();
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!(row.label, "Original HUD");
+    (row.on, !row.off, row.note.to_string())
+}
+
+const HUD_NOTE: &str = "The game's own HUD pictures in place of the mod's.";
+const HUD_ABOUT: &str = "The game's own HUD pictures in place of the mod's. They come from your \
+                         game folder. Takes effect at the next start.";
+
+fn hud_job(name: &str, on: bool) -> Job {
+    Job::OriginalHud {
+        name: name.into(),
+        on,
+    }
+}
+
+#[test]
+fn the_original_hud_is_turned_on_and_off_with_every_input() {
+    for from in [Input::Pad, Input::Keys, Input::Mouse] {
+        let mut d = on_page(Screen::Mods, from);
+        assert_eq!(hud(&d), (false, true, HUD_NOTE.into()));
+        for on in [true, false] {
+            if from == Input::Mouse {
+                d.click(Area::Switch, 0);
+            } else {
+                d.page(Screen::Home);
+                d.page(Screen::Mods);
+                d.acts(&[Act::Right, Act::Up, Act::Activate]);
+            }
+            assert_eq!(d.jobs(), [hud_job("Community Edition", on)]);
+            assert_eq!(d.focus(), (Area::Switch, 0));
+            // Until it is saved a second press does nothing, and the game waits.
+            d.act(Act::Activate);
+            d.click(Area::Switch, 0);
+            assert_eq!(d.jobs(), []);
+            assert_eq!(hud(&d).0, !on);
+            assert_eq!(mods(&d).help, "Saving...");
+            d.did(Did::HudSet(Ok(())));
+            assert_eq!(hud(&d), (on, true, HUD_NOTE.into()));
+            assert_eq!(d.focus(), (Area::Switch, 0), "it stays there");
+            let word = if on { "on" } else { "off" };
+            let said = format!("Original HUD is {word} for Community Edition from its next start.");
+            assert_eq!(mods(&d).help, said);
+        }
+        d.click(Area::List, 3);
+        assert!(!hud(&d).0, "each profile has its own");
+    }
+}
+
+/// All of its text is in the help box while it has the focus, and in the row where there is none.
+#[test]
+fn what_the_original_hud_is_can_be_read_everywhere() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    assert_ne!(mods(&d).help, HUD_ABOUT);
+    d.acts(&[Act::Right, Act::Up]);
+    assert_eq!((&*mods(&d).help, &*hud(&d).2), (HUD_ABOUT, HUD_NOTE));
+    d.state.set_stacked(true);
+    assert_eq!(hud(&d).2, HUD_ABOUT);
+}
+
+#[test]
+fn a_choice_of_hud_that_is_not_saved_says_why_and_stays_as_it_was() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.acts(&[Act::Right, Act::Up, Act::Activate]);
+    d.did(Did::HudSet(Err("The game is running.".into())));
+    let v = d.state.dialog_view();
+    assert_eq!((&*v.title, &*v.text), ("NOT SAVED", "The game is running."));
+    d.act(Act::Activate);
+    assert!(!hud(&d).0);
+    assert_eq!(d.focus(), (Area::Switch, 0));
+}
+
+#[test]
+fn the_original_hud_is_grey_with_the_reason_where_it_makes_no_difference() {
+    const CHANGED: &str = "Your game folder has a changed HUD file. Verify the game in Steam.";
+    let none = page_state("mods-hud-none", Input::Pad);
+    let same = "This mod already uses the original HUD.";
+    assert_eq!(hud(&none), (false, false, same.into()));
+    let changed = page_state("mods-hud-changed", Input::Pad);
+    assert_eq!(hud(&changed), (false, false, CHANGED.into()));
+    for mut d in [none, changed] {
+        d.asks();
+        d.click(Area::Switch, 0);
+        d.acts(&[Act::Right, Act::Up, Act::Activate]);
+        assert!(
+            !d.jobs()
+                .iter()
+                .any(|j| matches!(j, Job::OriginalHud { .. }))
+        );
+    }
+    let mut f = facts();
+    f.game_hud = GameFile::NoFolder;
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    let gone = "Your game folder is not there.";
+    assert_eq!(hud(&d), (false, false, gone.into()));
+    // What is on can be turned off all the same.
+    let mut d = page_state("mods-hud-changed-on", Input::Pad);
+    assert_eq!(hud(&d), (true, true, CHANGED.into()));
+    d.asks();
+    d.act(Act::Activate);
+    assert_eq!(d.jobs(), [hud_job("Community Edition", false)]);
+}
+
+/// Neither Vanilla, which is not in the list, nor a removed profile or an import has the switch.
+#[test]
+fn only_a_mod_profile_has_the_switch() {
+    let states = ["mods-removed", "mods-empty", "import-preview"];
+    for name in states.into_iter().chain(["mods-reading"]) {
+        let mut d = page_state(name, Input::Pad);
+        assert_eq!(mods(&d).detail.switches.row_count(), 0, "{name}");
+        d.asks();
+        d.click(Area::Switch, 0);
+        assert_eq!(d.asks(), [], "{name}");
+    }
+}
+
+#[test]
+fn the_switch_waits_for_other_work() {
+    let mut d = on_page(Screen::Mods, Input::Mouse);
+    d.state.set_tidying(true);
+    assert_eq!(hud(&d), (false, false, HUD_NOTE.into()));
+    d.click(Area::Switch, 0);
+    assert_eq!(d.asks(), []);
+}
+
+/// Beside the list it reads a text that is longer than the panel, then Down is the way on.
+#[test]
+fn the_switch_beside_the_list_reads_the_text() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    let lie = |at: f32| Lie {
+        at,
+        beyond: 300.0,
+        seen: 358.0,
+        ..Lie::default()
+    };
+    d.acts(&[Act::Right, Act::Up]);
+    for (at, act, reads) in [
+        (300.0, Act::Up, true),
+        (0.0, Act::Up, false),
+        (0.0, Act::Down, true),
+    ] {
+        d.state.set_lie(lie(at));
+        d.act(act);
+        assert_eq!(d.focus(), (Area::Switch, 0), "{at} {act:?}");
+        let asked = d.asks();
+        let read = matches!(asked[..], [Effect::ScrollPage(_)]);
+        assert_eq!(read, reads, "{at} {act:?} {asked:?}");
+    }
+    d.state.set_lie(lie(300.0));
+    d.act(Act::Down);
+    assert_eq!(d.focus(), (Area::Preview, 0));
+}
+
+/// In the one column it stands between the text and the buttons.
+#[test]
+fn the_switch_is_on_the_way_through_the_one_column() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.state.set_stacked(true);
+    d.acts(&[Act::Down; 5]);
+    let switch = (Area::Switch, 0);
+    let button = |i| (Area::Preview, i);
+    for (act, want) in [
+        (Act::Down, switch),
+        (Act::Down, button(0)),
+        (Act::Down, button(1)),
+        (Act::Down, button(2)),
+        (Act::Down, (Area::Quit, 0)),
+        (Act::Up, button(2)),
+        (Act::Up, button(1)),
+        (Act::Up, button(0)),
+        (Act::Up, switch),
+        (Act::Up, (Area::Add, 0)),
+    ] {
+        d.act(act);
+        assert_eq!(d.focus(), want, "{act:?}");
+    }
+}
+
 #[test]
 fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
     let mut d = on_page(Screen::Mods, Input::Pad);
@@ -1192,7 +1391,7 @@ fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
         buttons: 850.0,
     });
     d.act(Act::Down);
-    assert_eq!((d.asks(), d.focus()), (vec![], (Area::Preview, 0)));
+    assert_eq!((d.asks(), d.focus()), (vec![], (Area::Switch, 0)));
 }
 
 /// There the buttons stand one below the other.

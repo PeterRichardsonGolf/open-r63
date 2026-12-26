@@ -21,6 +21,7 @@ pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
 pub mod names;
+pub mod original_hud;
 mod pad;
 mod parity;
 mod pack_ini;
@@ -109,6 +110,9 @@ pub struct PlayConfig {
     /// Weapon attachment descriptions the gear menus must not offer (class names, see
     /// [`gadget_hide`]): the profile's `hidden_gadgets`; `RS3_HIDE_GADGETS` replaces them.
     pub hidden_gadgets: Vec<String>,
+    /// The game folder's HUD pictures come ahead of a layer's (see [`original_hud`]): the profile's
+    /// `original_hud`.
+    pub original_hud: bool,
     /// The feature list the session records the use of (see `devenv::features`): the profile's
     /// `features`. `RS3_FEATURES=0` turns it off, and it needs [`PlayConfig::data_dir`].
     pub features: Option<String>,
@@ -253,6 +257,7 @@ impl PlayConfig {
             layers: Vec::new(),
             start_mod: None,
             hidden_gadgets: Vec::new(),
+            original_hud: false,
             features: None,
             features_from: None,
             backend: Backend::Winit,
@@ -1273,6 +1278,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
                 "args": cfg.args,
                 "layers": cfg.layers,
                 "start_mod": cfg.start_mod,
+                "original_hud": cfg.original_hud,
                 "settings": cfg.settings.to_json(),
                 "jit_chain": m.chain_mode(),
                 "exec": format!("{:?}", m.exec_mode()),
@@ -2275,6 +2281,7 @@ fn run(
     pc.skip_movies = cfg.skip_movies;
     pc.skip_startup_movies = cfg.skip_startup_movies;
     pc.hidden_game_paths = cfg.hidden_game_paths.clone();
+    pc.game_first = cfg.original_hud.then(|| original_hud::FILE.to_string()).into_iter().collect();
     // The game's log is scanned from its first line: the tap sees every `*.log` write.
     devenv::logtap::install();
     let _tap = LogTapGuard;
@@ -2533,13 +2540,16 @@ fn run(
         input.push("# Recorded input: rs3 play --script <this file> replays it.");
         input.push(&format!("# window {w}x{h}"));
         if let Some(s) = session {
-            let manifest = devenv::replay::Manifest::new(
-                &cfg.layers,
-                cfg.start_mod.as_deref(),
-                &cfg.args,
-                Some((w, h)),
-                &cfg.build,
-            );
+            let manifest = devenv::replay::Manifest {
+                original_hud: cfg.original_hud,
+                ..devenv::replay::Manifest::new(
+                    &cfg.layers,
+                    cfg.start_mod.as_deref(),
+                    &cfg.args,
+                    Some((w, h)),
+                    &cfg.build,
+                )
+            };
             if let Ok(json) = serde_json::to_string_pretty(&manifest) {
                 s.write_atomic(devenv::replay::MANIFEST, json.as_bytes());
             }

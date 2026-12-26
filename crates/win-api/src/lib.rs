@@ -85,6 +85,9 @@ pub struct ProcessConfig {
     /// `/`-separated and relative to the game root, e.g. `system/d3d8.dll`. A layer's or the
     /// overlay's copy of the same path still shows. Empty by default.
     pub hidden_game_paths: std::collections::HashSet<String>,
+    /// Files that come from the game folder also when a layer has them (see
+    /// [`Vfs::with_game_first`]).
+    pub game_first: std::collections::HashSet<String>,
 }
 
 impl ProcessConfig {
@@ -101,6 +104,7 @@ impl ProcessConfig {
             skip_movies: false,
             skip_startup_movies: false,
             hidden_game_paths: Default::default(),
+            game_first: Default::default(),
         }
     }
 }
@@ -274,7 +278,8 @@ type Entry = (&'static str, &'static str, x86_jit::HostFn);
 /// function under its DLL.
 pub fn install(m: &mut Machine, cfg: ProcessConfig) {
     let vfs = Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
-        .with_hidden_game(cfg.hidden_game_paths.clone());
+        .with_hidden_game(cfg.hidden_game_paths.clone())
+        .with_game_first(cfg.game_first.clone());
     let env = cfg.env.clone();
     m.set_ext(WinState {
         cfg,

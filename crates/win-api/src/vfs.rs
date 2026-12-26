@@ -8,6 +8,7 @@
 //!
 //! Some game paths can be hidden (see [`Vfs::with_hidden_game`]): the game tree then behaves as
 //! if it lacked them, while a layer's or the overlay's copy of the same path still resolves.
+//! For others the game's own file can win over the layers (see [`Vfs::with_game_first`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,6 +65,8 @@ pub struct Vfs {
     /// Game paths the game tree does not show (lowercase, `/`-separated, relative to the
     /// game root); a hidden directory hides everything under it.
     hidden: std::sync::Arc<HashSet<String>>,
+    /// Files (as in `hidden`) that come from the game tree when it has them, whatever a layer has.
+    game_first: std::sync::Arc<HashSet<String>>,
     /// The game tree's symbolic links (lowercase components below the game root) and the game
     /// root's real path, gathered only when something is hidden: a lookup through a link is
     /// also checked at the path the link reaches, so a link cannot show a hidden file by another
@@ -103,6 +106,7 @@ impl Vfs {
             layers: layers.to_vec(),
             overlay: overlay_dir.as_ref().to_path_buf(),
             hidden: Default::default(),
+            game_first: Default::default(),
             game_links: Default::default(),
             cwd: Vec::new(),
             generation: Default::default(),
@@ -119,12 +123,7 @@ impl Vfs {
     /// leave it out unless a layer or the overlay has it. A hidden directory hides everything
     /// under it. Keys are normalised first (lowercase, `\` to `/`, no leading or trailing `/`).
     pub fn with_hidden_game(mut self, hidden: HashSet<String>) -> Self {
-        let hidden = hidden
-            .into_iter()
-            .map(|k| k.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
-            .filter(|k| !k.is_empty())
-            .collect();
-        self.hidden = std::sync::Arc::new(hidden);
+        self.hidden = std::sync::Arc::new(keys(hidden));
         self.game_links = std::sync::Arc::new(if self.hidden.is_empty() {
             Default::default()
         } else {
@@ -134,6 +133,22 @@ impl Vfs {
             .canonical(&["System".to_owned()])
             .unwrap_or_else(|| vec!["System".to_owned()]);
         self
+    }
+
+    /// For the files in `first` the game tree comes before the layers. The overlay's copy still wins,
+    /// and a layer's is found when the game has none or hides it. The paths are spelled as for
+    /// [`Vfs::with_hidden_game`].
+    pub fn with_game_first(mut self, first: HashSet<String>) -> Self {
+        self.game_first = std::sync::Arc::new(keys(first));
+        self
+    }
+
+    /// Whether the game's own file at `comps` wins over the layers', and is there.
+    fn is_game_first(&self, comps: &[String]) -> bool {
+        // Nearly every lookup of nearly every run ends here.
+        !self.game_first.is_empty()
+            && self.game_first.contains(&comps.join("/").to_ascii_lowercase())
+            && self.resolve_tree(&self.game, Origin::Game, comps).is_some()
     }
 
     /// Whether the game tree hides `rel` (`/`-separated, relative to the game root, any case),
@@ -424,6 +439,13 @@ impl Vfs {
                         }
                     }
                 }
+                if matches!(origin, Origin::Layer(_)) && !self.game_first.is_empty() {
+                    let mut child = comps.clone();
+                    child.push(name.clone());
+                    if self.is_game_first(&child) {
+                        continue;
+                    }
+                }
                 let path = e.path();
                 entries
                     .entry(name.to_uppercase())
@@ -580,7 +602,11 @@ impl Vfs {
                 key.push_str(&c.to_ascii_lowercase());
                 hidden = self.hidden.contains(&key) || self.link_hides(&out);
             }
+            let game_first = self.is_game_first(&out);
             let name = self.trees().find_map(|(base, origin)| {
+                if game_first && matches!(origin, Origin::Layer(_)) {
+                    return None;
+                }
                 if origin == Origin::Game && hidden {
                     return None;
                 }
@@ -593,9 +619,17 @@ impl Vfs {
 
     /// The host path and tree of the first tree that has `comps` (any spelling).
     fn join_existing(&self, comps: &[String]) -> Option<(PathBuf, Origin)> {
+        let game_first = self.is_game_first(comps);
         self.trees()
+            .filter(|(_, origin)| !(game_first && matches!(origin, Origin::Layer(_))))
             .find_map(|(base, origin)| self.resolve_tree(base, origin, comps).map(|p| (p, origin)))
     }
+}
+
+/// Paths as keys: lowercase, `/`-separated, without one at either end.
+fn keys(paths: HashSet<String>) -> HashSet<String> {
+    let key = |p: String| p.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+    paths.into_iter().map(key).filter(|k| !k.is_empty()).collect()
 }
 
 /// The symbolic links (and Windows junctions) under `root`, as lowercase components below it.
@@ -932,5 +966,72 @@ mod hidden_tests {
         std::os::unix::fs::symlink(layer.join("System/d3d8.dll"), game.join("System/out.dll")).unwrap();
         let vfs = Vfs::new(&game, &overlay).with_hidden_game(hide(&["system/d3d8.dll"]));
         assert!(!vfs.hides_game("system/out.dll"));
+    }
+
+    const HUD: &str = r"C:\RS3\Textures\R6HUD.utx";
+
+    /// The game and a layer both have the file, in folders that are spelled in different ways.
+    fn two_huds(tag: &str) -> (PathBuf, PathBuf, PathBuf, Clean) {
+        let t = trees(tag);
+        for (root, dir, name) in [(&t.0, "textures", "R6HUD.utx"), (&t.1, "Textures", "r6hud.UTX")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(name), dir).unwrap();
+            std::fs::write(root.join(dir).join("Other.utx"), dir).unwrap();
+        }
+        t
+    }
+
+    fn hud_first(game: &Path, layer: &Path, overlay: &Path) -> Vfs {
+        Vfs::with_layers(game, &[layer.to_path_buf()], overlay).with_game_first(hide(&["textures/R6HUD.utx"]))
+    }
+
+    #[test]
+    fn the_games_own_file_wins_over_the_layers_for_the_named_path_only() {
+        let (game, layer, overlay, _clean) = two_huds("first");
+        let read = |vfs: &Vfs, p: &str| {
+            let (at, from) = vfs.resolve_read_origin(p).unwrap();
+            (std::fs::read_to_string(at).unwrap(), from)
+        };
+        let plain = Vfs::with_layers(&game, std::slice::from_ref(&layer), &overlay);
+        assert_eq!(read(&plain, HUD), ("Textures".into(), Origin::Layer(0)));
+        let vfs = hud_first(&game, &layer, &overlay);
+        for p in [HUD, r"C:\RS3\TEXTURES\r6hud.UTX", r"..\textures\R6Hud.utx", "C:/rs3/Textures/R6HUD.UTX"] {
+            assert_eq!(read(&vfs, p), ("textures".into(), Origin::Game), "{p}");
+        }
+        assert_eq!(read(&vfs, r"..\Textures\Other.utx"), ("Textures".into(), Origin::Layer(0)));
+        // A listing gives the same files, each once.
+        let list = vfs.read_dir(r"C:\RS3\Textures").unwrap();
+        let text = |e: &DirEntry| (e.name.to_lowercase(), std::fs::read_to_string(&e.host_path).unwrap());
+        let list: Vec<_> = list.iter().map(text).collect();
+        assert_eq!(list, [("other.utx".into(), "Textures".into()), ("r6hud.utx".into(), "textures".into())]);
+        assert!(vfs.canonical_path(HUD).unwrap().ends_with("R6HUD.utx"));
+    }
+
+    #[test]
+    fn the_players_own_file_wins_over_the_games() {
+        let (game, layer, overlay, _clean) = two_huds("own");
+        let vfs = hud_first(&game, &layer, &overlay);
+        // What the game opens for writing starts as what it read.
+        let copy = vfs.resolve_write(HUD).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "textures");
+        std::fs::write(&copy, "own").unwrap();
+        let (at, from) = vfs.resolve_read_origin(HUD).unwrap();
+        assert_eq!((std::fs::read_to_string(at).unwrap().as_str(), from), ("own", Origin::Overlay));
+        let list = vfs.read_dir(r"C:\RS3\Textures").unwrap();
+        let hud = list.iter().find(|e| e.name.eq_ignore_ascii_case("R6HUD.utx")).unwrap();
+        assert_eq!(std::fs::read_to_string(&hud.host_path).unwrap(), "own");
+    }
+
+    #[test]
+    fn the_layers_file_is_there_when_the_game_has_none() {
+        let (game, layer, overlay, _clean) = two_huds("none");
+        let origin = |vfs: &Vfs| vfs.resolve_read_origin(HUD).map(|(_, o)| o);
+        let hidden = hud_first(&game, &layer, &overlay).with_hidden_game(hide(&["textures/r6hud.utx"]));
+        assert_eq!(origin(&hidden), Some(Origin::Layer(0)));
+        assert_eq!(hidden.read_dir(r"C:\RS3\Textures").unwrap().len(), 2);
+        std::fs::remove_file(game.join("textures/R6HUD.utx")).unwrap();
+        let vfs = hud_first(&game, &layer, &overlay);
+        assert_eq!(origin(&vfs), Some(Origin::Layer(0)));
+        assert_eq!(vfs.read_dir(r"C:\RS3\Textures").unwrap().len(), 2);
     }
 }

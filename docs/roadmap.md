@@ -141,6 +141,7 @@ Grouped by area, not by priority.
 | In-mission HUD at 640x480 proportions, sharp text, clean tile edges (EnhancedRS3 port) | done | `hudwide/`, `widescreen_hud` |
 | Stock rose round and at its 640x480 proportion; optics, device masks and NV cone confined to 4:3 | done | `game_hud_wide_rose`, `game_hud_wide_optics` |
 | HUD size (`hud_scale`) and the ultrawide area (`hud_max_aspect`) | done | `game_hud_wide_size` |
+| Original HUD: a switch per mod profile, the game folder's `textures/R6HUD.utx` in place of the mod's | done | the launcher's Mods page; `original_hud.rs` |
 | Automatic FOV for the aspect ratio | spec next | - |
 | Menus, cutscenes and the console window at the game's resolution | not started (display modes: every common resolution is listed and the desktop mode is always found) | L |
 

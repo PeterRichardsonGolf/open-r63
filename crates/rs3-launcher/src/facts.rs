@@ -10,6 +10,7 @@ use rs3_launch::launcher::profiles::Removed;
 use rs3_launch::launcher::{LastRun, last_played, log, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::names;
+use rs3_launch::original_hud::{self, GameFile};
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::{child_ci, free_space};
 use rs3_launch::setup::run::{Amount, stock_changed_since};
@@ -48,6 +49,9 @@ pub struct Profile {
     pub only_copy: bool,
     /// The folder with its saves; the player's data folder when it has none yet.
     pub folder: PathBuf,
+    /// Its mod brings HUD pictures, and whether the player has the game's own instead.
+    pub own_hud: bool,
+    pub original_hud: bool,
 }
 
 /// Mod files that are laid over the game.
@@ -128,6 +132,8 @@ pub struct Facts {
     pub has_files: bool,
     pub game_dir: PathBuf,
     pub game_missing: bool,
+    /// The game folder's own HUD pictures.
+    pub game_hud: GameFile,
     /// Vanilla first.
     pub profiles: Vec<Profile>,
     pub last_profile: Option<String>,
@@ -170,6 +176,7 @@ impl Default for Facts {
             has_files: false,
             game_dir: PathBuf::new(),
             game_missing: false,
+            game_hud: GameFile::default(),
             profiles: Vec::new(),
             last_profile: None,
             vanilla_ready: false,
@@ -273,10 +280,11 @@ impl Facts {
         f.own_build = own_build(data);
         f.used = profiles::amount_in(data).bytes;
         f.free = free_space(data);
+        let stock = StockList::load_builtin();
+        f.game_hud = original_hud::game_file(&state.game_dir, &stock);
         if f.game_missing {
             return f;
         }
-        let stock = StockList::load_builtin();
         if let Ok(now) = scan_folder(&state.game_dir) {
             f.folder_changed = now != state.scan;
             let old: BTreeSet<String> = state.scan.keys().map(|k| k.to_lowercase()).collect();
@@ -416,6 +424,8 @@ fn profile(data: &Path, name: &str) -> Profile {
         } else {
             data.to_path_buf()
         },
+        own_hud: original_hud::mod_has_own(data, &p),
+        original_hud: p.original_hud,
     }
 }
 
@@ -515,6 +525,22 @@ mod tests {
         assert_eq!(f.unused, (0, 0));
         put(d.path(), "mods/merc2/System/Merc2.u", "four");
         assert_eq!(Facts::load(d.path()).unused, (1, 4));
+    }
+
+    #[test]
+    fn a_profiles_hud_pictures_and_the_games() {
+        let d = data();
+        let f = Facts::load(d.path());
+        assert_eq!(f.game_hud, GameFile::Changed, "it has none");
+        assert!(!f.profiles[1].own_hud && !f.profiles[1].original_hud);
+        put(d.path(), "mods/ce-base/Textures/r6hud.utx", "");
+        profiles::set_original_hud(d.path(), "zombies", true).unwrap();
+        let f = Facts::load(d.path());
+        let hud = f.profiles.iter().map(|p| (p.own_hud, p.original_hud));
+        let hud: Vec<_> = hud.collect();
+        assert_eq!(hud, [(false, false), (true, true)]);
+        std::fs::remove_dir_all(d.path().join("game")).unwrap();
+        assert_eq!(Facts::load(d.path()).game_hud, GameFile::NoFolder);
     }
 
     #[test]

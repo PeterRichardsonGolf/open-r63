@@ -1106,6 +1106,7 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
         features: None,
         made_by_setup: true,
         title: None,
+        original_hud: false,
     };
     let mut plan = if folder.has_changed_stock() {
         let mut plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
@@ -1204,7 +1205,7 @@ fn install_plan(
                 if old.features.is_some() {
                     p.features = old.features.clone();
                 }
-                p.keep_title_of(old);
+                p.keep_choices_of(old);
                 p.name = on_disk.clone();
                 written.push(p);
             }
@@ -2330,6 +2331,7 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
         };
         mine.save(&f.data).unwrap();
         write(&f.data, "mods/mine/a.txt", b"mine");
@@ -2636,6 +2638,7 @@ mod tests {
         p.layers.push("ect-fix".into());
         p.hidden_gadgets = vec!["LegacyDescHolo".into()];
         p.features = Some("ce-2.6".into());
+        p.original_hud = true;
         p.save(&f.data).unwrap();
         write(&f.data, "mods/ect-fix/System/Fix.u", b"fix");
         add_mod(&f.game, "Zombies", "version 2");
@@ -2645,6 +2648,7 @@ mod tests {
         assert_eq!(p.layers, ["steam-ce-base", "steam-zombies", "ect-fix"]);
         assert_eq!(p.hidden_gadgets, ["LegacyDescHolo"]);
         assert_eq!(p.features.as_deref(), Some("ce-2.6"));
+        assert!(p.original_hud);
         assert_eq!(read(f.data.join("mods/ect-fix/System/Fix.u")), "fix");
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "version 2");
     }
@@ -2761,6 +2765,7 @@ mod tests {
             features: None,
             made_by_setup: true,
             title: None,
+            original_hud: false,
         };
         made.save(&f.data).unwrap();
         let r = run(&f, &mut yes);

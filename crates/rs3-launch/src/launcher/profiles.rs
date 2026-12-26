@@ -570,6 +570,20 @@ fn change_save_sources(data: &Path, change: impl FnOnce(&mut BTreeMap<String, Ve
     let _ = SetupState::update(data, |s| change(&mut s.save_sources));
 }
 
+/// Turns the original HUD of a mod profile on or off, for its next start.
+pub fn set_original_hud(data: &Path, name: &str, on: bool) -> Result<(), String> {
+    let _lock = begin(data)?;
+    if is_vanilla(name) {
+        return Err("Vanilla always has the original HUD.".into());
+    }
+    let mut p = open_profile(data, name)?;
+    if p.original_hud == on {
+        return Ok(());
+    }
+    p.original_hud = on;
+    p.save(data).map_err(|e| format!("{name}: {e}"))
+}
+
 // ---- Rename
 
 /// A rename under way.
@@ -2493,7 +2507,7 @@ fn import_with(
                             not_made.push(NotMade { name, title, why });
                             continue;
                         }
-                        p.keep_title_of(&old);
+                        p.keep_choices_of(&old);
                         p.name = old.name;
                         true
                     }
@@ -3047,6 +3061,57 @@ mod tests {
     }
 
     const ZOMBIES_U: &str = "mods/zombies/Mods/Zombies/System/Zombies.u";
+
+    // ---- the original HUD
+
+    /// One file is written, and turned off again it is the file it was.
+    #[test]
+    fn the_original_hud_is_turned_on_and_off_in_the_profile_file_alone() {
+        let d = two_profiles();
+        let data = d.path();
+        let file = Path::new("mod-profiles/zombies.json");
+        let before = tree(data);
+        set_original_hud(data, "zombies", true).unwrap();
+        assert!(ModProfile::load(data, "zombies").unwrap().original_hud);
+        assert!(!ModProfile::load(data, "merc").unwrap().original_hud);
+        let mut now = tree(data);
+        assert_ne!(now.get(file), before.get(file));
+        now.insert(file.into(), before[file].clone());
+        assert_eq!(unlike(&now, &before), Vec::<String>::new());
+        set_original_hud(data, "zombies", false).unwrap();
+        assert_eq!(unlike(&tree(data), &before), Vec::<String>::new());
+        assert!(set_original_hud(data, "vanilla", true).is_err());
+        assert!(set_original_hud(data, "nobody", true).is_err());
+        assert_eq!(unlike(&tree(data), &before), Vec::<String>::new());
+    }
+
+    /// Through a rename, a removal and a restore, and when a pack's newer files take its place.
+    /// The pack's profile beside it is a new one.
+    #[test]
+    fn the_original_hud_stays_chosen_whatever_happens_to_the_profile() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let on = |name: &str| ModProfile::load(&f.data, name).unwrap().original_hud;
+        assert!(!on("zombies") && !on("merc"), "off in new profiles");
+        set_original_hud(&f.data, "zombies", true).unwrap();
+        rename(&f.data, "zombies", "Undead").unwrap();
+        assert!(on("Undead"));
+        remove(&f.data, "Undead", false, SystemTime::now()).unwrap();
+        restore(&f.data, &removed(&f.data)[0]).unwrap();
+        assert!(on("Undead"));
+        import(&f, &not_asked).unwrap();
+        assert!(on("Undead"), "the same files");
+        // Another version of the mod belongs to the profile of its name.
+        rename(&f.data, "Undead", "Zombies").unwrap();
+        newer_zombies(&f);
+        let r = import(&f, &|_| Newer::KeepBoth).unwrap();
+        assert_eq!(r.profiles, ["Zombies (pack)"]);
+        assert!(on("Zombies") && !on("Zombies (pack)"));
+        remove(&f.data, "Zombies (pack)", false, SystemTime::now()).unwrap();
+        let r = import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(r.profiles, ["Zombies"], "it was replaced");
+        assert!(on("Zombies") && !on("merc"));
+    }
 
     // ---- rename
 

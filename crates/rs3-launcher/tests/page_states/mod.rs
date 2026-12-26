@@ -11,6 +11,7 @@ use rs3_launch::devenv::native_marker::Deaths;
 use rs3_launch::launcher::profiles::{self, ModHave, PackLook, PackMod, Removed};
 use rs3_launch::modimport::{ImportReport, Renamed};
 use rs3_launch::modprofile::ModProfile;
+use rs3_launch::original_hud::GameFile;
 use rs3_launch::setup::releases::{LastCheck, Look, Release};
 use rs3_launch::setup::run::{Amount, SetupError};
 use rs3_launcher::facts::{Facts, Layer, Profile, Source, VANILLA};
@@ -21,7 +22,7 @@ use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
 use rs3_launcher::ui::Area;
 
-pub const MODS: [&str; 40] = [
+pub const MODS: [&str; 45] = [
     "mods",
     "mods-pack",
     "mods-pack-remove",
@@ -34,6 +35,11 @@ pub const MODS: [&str; 40] = [
     "mods-made-again",
     "mods-only-copy",
     "mods-own-build",
+    "mods-hud",
+    "mods-hud-on",
+    "mods-hud-none",
+    "mods-hud-changed",
+    "mods-hud-changed-on",
     "mods-empty",
     "mods-rename",
     "mods-rename-taken",
@@ -216,6 +222,8 @@ pub fn facts() -> Facts {
         source: "your Steam folder".into(),
         plans,
         key_binds: true,
+        // The pictures are in the pack's base.
+        own_hud: layers.iter().any(|l| l.title == "Community Edition base"),
         layers,
         saves: Amount {
             files: 41,
@@ -509,6 +517,11 @@ fn mods_state(name: &str, from: Input) -> Desk {
         "mods-reading" => f = unread(f),
         "mods-unused" => f.unused = (3, 9_800 * MB),
         "mods-own-build" => f.own_build = true,
+        "mods-hud-changed" => f.game_hud = GameFile::Changed,
+        "mods-hud-changed-on" => {
+            f.game_hud = GameFile::Changed;
+            f.profiles[1].original_hud = true;
+        }
         "mods-empty" => f.profiles.truncate(1),
         "mods-removed" | "mods-delete-now" => {
             f.removed = removed(&["Merc2", "Athena Sword"]);
@@ -529,7 +542,13 @@ fn mods_state(name: &str, from: Input) -> Desk {
     };
     match name {
         "mods" | "mods-reading" | "mods-unused" | "mods-mouse" | "mods-only-copy"
-        | "mods-own-build" | "mods-empty" => {}
+        | "mods-own-build" | "mods-empty" | "mods-hud-changed" => {}
+        "mods-hud" | "mods-hud-changed-on" => d.acts(&[Act::Right, Act::Up]),
+        "mods-hud-on" => {
+            d.acts(&[Act::Right, Act::Up, Act::Activate]);
+            d.did(Did::HudSet(Ok(())));
+        }
+        "mods-hud-none" => d.click(Area::List, 1),
         "mods-pack" | "mods-pack-remove" => {
             d.click(Area::List, 5);
             if name == "mods-pack-remove" {
