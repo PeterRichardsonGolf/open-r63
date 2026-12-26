@@ -4,6 +4,7 @@
 //! game's `DefUser.ini`); a test checks the key really is bound to that action by default.
 
 use crate::keys::Key;
+pub use crate::keys::{MOUSE_NAMES, WHEEL_NAMES};
 
 /// A digital input on the pad. Triggers are analog; the mapper thresholds them into
 /// `LTrigger` and `RTrigger`.
@@ -93,24 +94,18 @@ impl Btn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Key(Key),
-    /// 0 left, 1 right, 2 middle.
+    /// 0 left, 1 right, 2 middle, 3 and 4 the side buttons.
     Mouse(u8),
     /// The mouse wheel: up (true) or down. Held, it turns one notch at a time.
     Wheel(bool),
 }
-
-/// The wheel's `[Engine.Input]` names, down then up (indexed by [`Target::Wheel`]'s flag).
-pub const WHEEL_NAMES: [&str; 2] = ["MouseWheelDown", "MouseWheelUp"];
-
-/// Mouse buttons by their `[Engine.Input]` names, indexed like [`Target::Mouse`].
-pub const MOUSE_NAMES: [&str; 3] = ["LeftMouse", "RightMouse", "MiddleMouse"];
 
 impl Target {
     /// The name in the game's `[Engine.Input]` section.
     pub fn name(self) -> &'static str {
         match self {
             Target::Key(k) => k.ini_name(),
-            Target::Mouse(n) => MOUSE_NAMES[usize::from(n).min(2)],
+            Target::Mouse(n) => MOUSE_NAMES[usize::from(n)],
             Target::Wheel(up) => WHEEL_NAMES[usize::from(up)],
         }
     }
@@ -245,6 +240,8 @@ pub struct Layout {
 
 /// The key the launcher binds to `RegroupOnMe` in the overlay's `user.ini`.
 pub const REGROUP_KEY: Key = Key::Num0;
+/// The game's own fall-in order, which its default profile binds to no key.
+pub const REGROUP_ACTION: &str = "RegroupOnMe";
 
 /// The key the launcher binds to `SmartGoRose` (the smart-target mod's go-code rose): key down
 /// opens it, key up fires the highlighted entry.
@@ -499,7 +496,7 @@ impl Layout {
                 key(Key::R, "ToggleTeamHold"),
                 // Fall in. The default profile leaves its key unbound; the launcher writes the
                 // binding into the overlay's `user.ini`.
-                key(REGROUP_KEY, "RegroupOnMe"),
+                key(REGROUP_KEY, REGROUP_ACTION),
                 key(Key::PageUp, "NextTeam"),
             ],
             posture: [key(Key::X, "LowerPosture"), key(Key::C, "RaisePosture")],
@@ -806,6 +803,21 @@ mod tests {
         // Modern Handling's own WeaponCantKey (`/`, which matches no key) is no longer used.
         let l = Layout::default_rs3().with_mods("[Engine.Input]\nSlash=WeaponCantKey\n");
         assert!(l.cant.is_none());
+    }
+
+    #[test]
+    fn the_pad_finds_its_button_on_every_key_and_mouse_button() {
+        use crate::keys::Input;
+        for i in Input::all() {
+            let l = Layout::default_rs3().with_mods(&format!("[Engine.Input]\n{}=SmartPointAim\n", i.ini_name()));
+            let want = match i {
+                Input::Key(k) => Target::Key(k),
+                Input::Mouse(b) => Target::Mouse(b),
+                Input::Wheel(up) => Target::Wheel(up),
+            };
+            assert_eq!(l.cant.map(|b| b.target), Some(want), "{i:?}");
+            assert_eq!(want.name(), i.ini_name());
+        }
     }
 
     #[test]

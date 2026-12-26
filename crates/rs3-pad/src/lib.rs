@@ -9,6 +9,7 @@ pub mod chords;
 pub mod detect;
 pub mod dpad;
 pub mod ds5;
+pub mod gestures;
 pub mod gyro;
 pub mod keys;
 pub mod layout;
@@ -29,7 +30,7 @@ pub mod sdl;
 #[doc(hidden)]
 pub mod virtual_pad;
 
-pub use keys::Key;
+pub use keys::{Input, Key};
 pub use mapper::{Mapper, PadState};
 
 /// One input event for the game, in the same terms as the window layer's host events.
@@ -40,7 +41,7 @@ pub enum Out {
         scan: u16,
         down: bool,
     },
-    /// 0 left, 1 right, 2 middle.
+    /// 0 left, 1 right, 2 middle, 3 and 4 the side buttons.
     MouseButton {
         button: u8,
         down: bool,

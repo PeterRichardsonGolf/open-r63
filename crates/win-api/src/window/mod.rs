@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub use fresh::FreshKeys;
 pub use headless::HeadlessBackend;
-pub use winit_backend::WinitBackend;
+pub use winit_backend::{WinitBackend, sendable_keys};
 
 use x86_jit::Machine;
 

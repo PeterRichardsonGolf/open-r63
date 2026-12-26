@@ -19,6 +19,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use super::{Covers, HostEvent, Picture, WindowBackend};
 
 mod keys;
+pub use keys::sendable as sendable_keys;
 
 struct App {
     window: Option<Window>,
