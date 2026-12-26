@@ -112,7 +112,7 @@ impl LizardGrab {
 }
 
 /// Whether a key or a mouse button of a pad's lizard keyboard and mouse is down.
-fn lizard_key_down() -> bool {
+pub(crate) fn lizard_key_down() -> bool {
     #[cfg(target_os = "linux")]
     for node in pad_event_nodes(Path::new("/sys"), Path::new("/dev/input")) {
         use std::os::fd::AsRawFd;

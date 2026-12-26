@@ -62,7 +62,7 @@ mod tests {
     use rs3_pad::{Out, PadState};
 
     type Test = fn(&mut Pads);
-    pub const ALL: [(&str, Test); 13] = [
+    pub const ALL: [(&str, Test); 16] = [
         ("one_pad_at_a_time", one_pad_at_a_time),
         ("the_pin_and_steams_copy", the_pin_and_steams_copy),
         (
@@ -101,6 +101,18 @@ mod tests {
         (
             "what_was_pressed_without_focus_is_nothing",
             what_was_pressed_without_focus_is_nothing,
+        ),
+        (
+            "a_steam_controller_that_comes_without_focus_is_taken_as_one_that_was_there",
+            a_steam_controller_that_comes_without_focus_is_taken_as_one_that_was_there,
+        ),
+        (
+            "a_copy_beside_an_excluded_pad_gives_advice_when_it_tells",
+            a_copy_beside_an_excluded_pad_gives_advice_when_it_tells,
+        ),
+        (
+            "time_without_focus_gives_no_advice",
+            time_without_focus_gives_no_advice,
         ),
         (
             "a_pad_that_cannot_be_had_gives_one_advice",
@@ -226,6 +238,90 @@ mod tests {
         clear(pads, &[first, second]);
     }
 
+    fn a_steam_controller_that_comes_without_focus_is_taken_as_one_that_was_there(pads: &mut Pads) {
+        // A is held: that brought the window to the front.
+        for (rests, down) in [(true, false), (false, true)] {
+            if rests {
+                pads.rest();
+            }
+            let was = pads.own_key_down;
+            if down {
+                pads.own_key_down = || true;
+            }
+            let steam = VirtualPad::plug(STEAM);
+            let looks = pads.lizard.looks;
+            assert!(matches!(pads.poll(AUTO), Polled::None), "not in this frame");
+            assert!(pads.lizard.looks > looks, "its devices come first");
+            assert!(steam.is_open());
+            steam.press(0, true);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(matches!(pads.poll(AUTO), Polled::None));
+            let s = changed(pads.poll(AUTO)).expect("its first state");
+            assert_eq!((s.edges.len(), s.buttons), (0, Btn::South.bit()));
+            assert_eq!((kind(pads), pads.taken_with()), (Some(Kind::Wired), 0));
+            pads.own_key_down = was;
+            clear(pads, &[steam]);
+        }
+    }
+
+    /// Whether there is advice in the next 3.5 s; it takes 3.
+    fn advises(pads: &mut Pads, pin: PadPin) -> bool {
+        pads.advised = false;
+        let mut heard = false;
+        for _ in 0..35 {
+            pads.poll(pin);
+            heard |= pads.take_advice().is_some();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        pads.advised = false;
+        heard
+    }
+
+    fn a_copy_beside_an_excluded_pad_gives_advice_when_it_tells(pads: &mut Pads) {
+        let real = pads.steam_handle;
+        pads.steam_handle = |id| u64::from(id == MARKED.load(Ordering::Relaxed));
+        let xbox = VirtualPad::plug(XBOX);
+        // Steam's copy with the ids of the Steam Controller that it hides.
+        let copy = VirtualPad::plug(STEAM);
+        MARKED.store(copy.id(), Ordering::Relaxed);
+        pads.poll(PadPin::Steam);
+        pads.poll(PadPin::Steam);
+        assert_eq!(kind(pads), Some(Kind::SteamVirtual));
+        assert!(advises(pads, PadPin::Steam));
+        pads.steam_handle = real;
+        copy.unplug();
+        // One that does not tell may be the copy of the pad that was excluded.
+        xbox.unplug();
+        let (steam, copy) = (VirtualPad::plug(STEAM), VirtualPad::plug(COPY));
+        assert!(!advises(pads, PadPin::Gamepad));
+        assert_eq!(kind(pads), Some(Kind::SteamVirtual));
+        clear(pads, &[steam, copy]);
+        // A pad that does not open is no trouble any more once it is excluded.
+        let was = pads.refuses;
+        pads.refuses = |id| id == REFUSES.load(Ordering::Relaxed);
+        let (xbox, steam) = (VirtualPad::plug(XBOX), VirtualPad::plug(STEAM));
+        REFUSES.store(steam.id(), Ordering::Relaxed);
+        pads.poll(AUTO);
+        assert!(!advises(pads, PadPin::Gamepad));
+        pads.refuses = was;
+        clear(pads, &[xbox, steam]);
+    }
+
+    fn time_without_focus_gives_no_advice(pads: &mut Pads) {
+        pads.advised = false;
+        let copy = VirtualPad::plug(COPY);
+        pads.poll(AUTO);
+        assert_eq!(pads.take_advice(), None, "not at once");
+        for _ in 0..35 {
+            pads.rest();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        pads.poll(AUTO);
+        assert_eq!(pads.take_advice(), None, "it may be back in a moment");
+        assert!(advises(pads, AUTO), "it is not");
+        clear(pads, &[copy]);
+    }
+
     /// The pads that do not let themselves be opened.
     static REFUSES: AtomicU32 = AtomicU32::new(0);
 
@@ -255,6 +351,7 @@ mod tests {
         xbox.unplug();
         let copy = VirtualPad::plug(COPY);
         assert_eq!(after(pads), Vec::<&str>::new());
+        assert!(advises(pads, AUTO), "the copy alone is a reason");
         pads.refuses = was;
         clear(pads, &[copy]);
     }
