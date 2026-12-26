@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
-use super::copy::{CopyReport, Meter, child_ci, free_space};
+use super::copy::{CopyReport, Meter, child_ci, free_space, save_in};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
 use crate::devenv::how_to_use_a_copy;
@@ -269,7 +269,7 @@ fn steam_layers(mut plan: ImportPlan) -> ImportPlan {
 }
 
 /// `p` made absolute and canonical as far as it exists, with the rest of it appended.
-fn canonical_lenient(p: &Path) -> PathBuf {
+pub(crate) fn canonical_lenient(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = if p.is_absolute() {
         p.to_path_buf()
@@ -440,7 +440,7 @@ pub fn import_pack_folder(
 /// question and returns the player's answer. `progress` hears how far the copy of the mod files
 /// is, and stops it by returning `false`: what is finished stays, the unfinished layer goes, and
 /// the next run goes on from there. The saves of the old in-repo `.run/overlay` move into
-/// vanilla's overlay first when it has none. It is refused while the game is running.
+/// vanilla's overlay first. It is refused while the game is running.
 pub fn run_setup(
     game: &Path,
     data: &Path,
@@ -530,7 +530,7 @@ fn run_metered(
     packs.retain(|p| part == Part::Pack(p) || !state.declined_packs.contains(p));
     state.made_layers.extend(own_layers_of_setup(data, &state.setup_layers));
 
-    let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
+    let game_save = save_in(game);
     let mut asker = Asker { answer, asks: Vec::new() };
     let mut done = Done {
         setup_layers: state.setup_layers.clone(),
@@ -586,7 +586,7 @@ fn run_metered(
             let go_on = || asked.borrow_mut().tell().is_ok();
             let plan = plan_pack(&pack, game, folder.is_clean(), stock, None, &go_on)?;
             // The pack's own saves and binds first, then the game folder's fill the gaps.
-            let saves = child_ci(&pack, "Save").filter(|s| s.is_dir()).into_iter().chain(game_save.clone());
+            let saves = save_in(&pack).into_iter().chain(game_save.clone());
             install_plan(plan, &keep, &mut asker, &mut done, saves.collect(), meter)
         })();
         match r {
@@ -760,9 +760,10 @@ fn copy_saves(
     meter: &mut Meter<'_>,
 ) -> Result<bool, String> {
     let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
-    let legacy_moved = crate::devenv::migrate_legacy(legacy, &vanilla_overlay)
+    let old = crate::devenv::migrate_legacy_while(legacy, &vanilla_overlay, &mut || meter.tell())
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
+    copies.skipped_existing.extend(old.kept.iter().map(|p| vanilla_overlay.join(p)));
     let mut copy = |from: &Path, overlay: &Path, meter: &mut Meter<'_>| -> Result<(), String> {
         let mut r = copy_save(from, overlay, data, meter)?;
         // This run knows it already.
@@ -785,7 +786,7 @@ fn copy_saves(
         }
         crate::pack_ini::keep_own_settings(data, &p, saves, meter)?;
     }
-    Ok(legacy_moved)
+    Ok(!old.moved.is_empty())
 }
 
 /// The pack folder is not offered again. Mods can still import it.
@@ -884,11 +885,10 @@ pub fn preview(
     let state = SetupState::load(data).unwrap_or_else(|| SetupState::new(game_c.clone()));
     let mut packs = find_pack_folders(&game_c, &library_of(&game_c));
     packs.retain(|p| !state.declined_packs.contains(p));
-    let save_of = |root: &Path| child_ci(root, "Save").filter(|s| s.is_dir());
-    let mut saves: Vec<PathBuf> = save_of(game).into_iter().collect();
+    let mut saves: Vec<PathBuf> = save_in(game).into_iter().collect();
     let plan = match part {
         Part::Pack(pack) => {
-            saves.splice(0..0, save_of(pack));
+            saves.splice(0..0, save_in(pack));
             Some(plan_pack(pack, game, folder.is_clean(), stock, None, &|| true).map_err(broken)?)
         }
         _ => folder_plan(game, stock, &folder).map_err(broken)?,
@@ -901,7 +901,7 @@ pub fn preview(
         packs,
         ..Preview::default()
     };
-    if let (Some(save), Part::All | Part::Folder) = (save_of(game), part) {
+    if let (Some(save), Part::All | Part::Folder) = (save_in(game), part) {
         out.saves += missing_from(&save, &ModProfile::vanilla().overlay_dir(data).join("Save"));
     }
     let Some(plan) = plan else {
@@ -1002,17 +1002,31 @@ pub fn preview(
     Ok(out)
 }
 
-/// The files under `from` that are not under `to`.
+/// The files under `from` that are not under `to`. It counts what links lead to, as the copy follows
+/// them, and nothing of one that has no end.
 pub(crate) fn missing_from(from: &Path, to: &Path) -> Amount {
+    missing_in(from, to, &mut Vec::new())
+}
+
+/// `around`: the real names of the folders that `from` was reached through.
+fn missing_in(from: &Path, to: &Path, around: &mut Vec<PathBuf>) -> Amount {
     let mut out = Amount::default();
+    let real = canonical_lenient(from);
+    if around.iter().any(|dir| dir.starts_with(&real)) {
+        return out;
+    }
+    around.push(real);
     for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
         let there = child_ci(to, e.file_name());
-        match e.metadata() {
-            Ok(m) if m.is_dir() => out += missing_from(&e.path(), &there.unwrap_or_else(|| to.join(e.file_name()))),
+        match std::fs::metadata(e.path()) {
+            Ok(m) if m.is_dir() => {
+                out += missing_in(&e.path(), &there.unwrap_or_else(|| to.join(e.file_name())), around);
+            }
             Ok(m) if m.is_file() && there.is_none() => out += Amount { files: 1, bytes: m.len() },
             _ => {}
         }
     }
+    around.pop();
     out
 }
 
@@ -3117,6 +3131,70 @@ mod tests {
         assert_eq!(read(o.join("Profiles/user.ini")), "old repo binds");
         assert_eq!(read(o.join("Plan/Old/Mission/Old.pln")), "old plan");
         assert_eq!(read(o.join("Plan/Peaks/Mission/Mine.pln")), "plan", "the Steam saves fill the gaps");
+    }
+
+    #[test]
+    fn the_old_repo_overlay_fills_the_gaps_of_one_that_was_played() {
+        let f = fixture();
+        write(&f.data, "overlay/Save/Profiles/user.ini", b"new binds");
+        write(&f.legacy, "Save/Profiles/user.ini", b"old repo binds");
+        write(&f.legacy, "Save/Plan/Old/Mission/Old.pln", b"old plan");
+        let r = run(&f, &mut yes);
+        assert!(r.legacy_moved);
+        let o = f.data.join("overlay/Save");
+        assert_eq!(read(o.join("Profiles/user.ini")), "new binds");
+        assert_eq!(read(o.join("Plan/Old/Mission/Old.pln")), "old plan");
+        assert_eq!(r.copies.skipped_existing, [o.join("Profiles/user.ini")], "it is named");
+    }
+
+    /// The saves of the game folder and of a pack, also when the whole folder is a link.
+    #[test]
+    fn saves_behind_a_link_are_counted_and_copied() {
+        for whole in [false, true] {
+            let f = fixture();
+            let far = f.lib.join("far");
+            write(&far, "Mission/Far.pln", b"far");
+            let link = if whole { "Save" } else { "Save/Plan/Far" };
+            let pack = make_pack(&f.lib, "CE");
+            for root in [&f.game, &pack] {
+                if whole {
+                    let _ = fs::remove_dir_all(root.join("Save"));
+                } else {
+                    fs::create_dir_all(root.join("Save/Plan")).unwrap();
+                }
+                crate::test_fs::link_dir(&far, &root.join(link));
+            }
+            let look = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+            assert_eq!(look.saves.files, if whole { 1 } else { 3 }, "{link}");
+            run(&f, &mut yes);
+            for overlay in ["overlay", "overlays/zombies"] {
+                let copy = f.data.join(overlay).join(link);
+                assert_eq!(read(copy.join("Mission/Far.pln")), "far", "{overlay}");
+                assert!(!copy.is_symlink());
+            }
+        }
+    }
+
+    /// Neither one that leads nowhere nor one that leads round in a circle is passed over.
+    #[test]
+    fn a_link_in_the_saves_that_cannot_be_copied_stops_setup_and_is_named() {
+        for (link, to) in [("Save/Plan/link", "gone"), ("Save", "gone"), ("Save/Plan/link", "Save")] {
+            let f = fixture();
+            let at = f.game.join(link);
+            if link == "Save" {
+                fs::remove_dir_all(&at).unwrap();
+            }
+            let gone = f.lib.join(to);
+            let to = if to == "gone" { fs::create_dir(&gone).unwrap(); gone.clone() } else { f.game.join(to) };
+            crate::test_fs::link_dir(&to, &at);
+            let _ = fs::remove_dir(&gone);
+            preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+            let e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err();
+            assert!(crate::test_fs::names(&e, &at), "{e}");
+            assert_eq!(e.to_lowercase().contains("delete"), link != "Save", "{e}");
+            crate::test_fs::unlink_dir(&at);
+            run(&f, &mut yes);
+        }
     }
 
     #[test]
