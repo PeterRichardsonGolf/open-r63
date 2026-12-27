@@ -1072,6 +1072,9 @@ fn write_the_pictures() {
             "settings-controller",
             "settings-mouse-page",
             "keys-amber",
+            "keys-restore-many",
+            "keys-restore-many-ticked",
+            "window-restore-many",
             "news-checking",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));

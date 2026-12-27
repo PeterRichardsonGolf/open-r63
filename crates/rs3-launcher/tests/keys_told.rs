@@ -36,6 +36,22 @@ enum Fact {
     ForAll(&'static str, String),
 }
 
+impl Fact {
+    /// The same in another profile.
+    fn at(&self, p: &str) -> Self {
+        let mut one = self.clone();
+        match &mut one {
+            Self::Moves(at, ..)
+            | Self::Loses(at, ..)
+            | Self::Shares(at, ..)
+            | Self::Back(at, ..)
+            | Self::Stays(at, ..) => *at = p.into(),
+            Self::ForAll(..) => {}
+        }
+        one
+    }
+}
+
 /// What became of one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Done {
@@ -330,6 +346,7 @@ impl Case<'_> {
                 // Of the pressed key, whose uses are named above, or of another one.
                 let (key, rest) = rest
                     .split_once(" too: each press takes a picture and does ")
+                    .or(rest.split_once(" too, for "))
                     .ok_or(s.clone())?;
                 if key != self.key {
                     let at = self.at(rest, None);
@@ -455,6 +472,17 @@ fn mixes() -> Vec<(&'static str, KeyFolders)> {
     f.choose(None, "SmartGunRose", "O over Cover_EX");
     f.choose(Some(CE), "SmartCommand", "J over ToggleTeamHold");
     out.push(("orders of the controller", f));
+    // Many profiles where the same is done: a restore on both pages names some, and how many more.
+    let f = KeyFolders::default();
+    add_more(&f);
+    for p in [PLAIN].iter().chain(&MORE) {
+        own_ini(&f, p, "R=ToggleTeamHold\r\nF6=Talk\r\nF10=Shot\r\nF12=Talk");
+    }
+    f.choose(None, "SmartGunRose", "R over ToggleTeamHold");
+    f.choose(None, "SmartGoRose", "F6 over Talk");
+    f.choose(None, "panel", "F7");
+    f.choose(None, "screenshot", "F6");
+    out.push(("many profiles", f));
     // `KEYS_TOLD_CHANCE=100-400` tries others. The number is in the name of what is wrong.
     let more = std::env::var("KEYS_TOLD_CHANCE").unwrap_or("1-12".into());
     let (first, last) = more.split_once('-').unwrap();
@@ -465,7 +493,24 @@ fn mixes() -> Vec<(&'static str, KeyFolders)> {
 }
 
 /// More profiles of one mod.
-const MORE: [&str; 4] = ["Alpha", "Bravo", "Delta", "Echo"];
+const MORE: [&str; 4] = [
+    "Alpha",
+    "Bravo",
+    "Delta with a longer name",
+    "Echo with a longer name",
+];
+
+fn add_more(f: &KeyFolders) {
+    for name in MORE {
+        let p = ModProfile {
+            name: name.into(),
+            mod_keyword: "IronWrath".into(),
+            layers: vec!["iw".into()],
+            ..ModProfile::vanilla()
+        };
+        p.save(&f.data()).unwrap();
+    }
+}
 
 /// Choices and key settings by chance, the same ones for the same number. Few keys and many wishes, so that
 /// they are in each other's way.
@@ -516,15 +561,7 @@ fn by_chance(seed: u64) -> KeyFolders {
     // In every third set there are many.
     if seed.is_multiple_of(3) {
         profiles.extend(MORE);
-        for name in MORE {
-            let p = ModProfile {
-                name: name.into(),
-                mod_keyword: "IronWrath".into(),
-                layers: vec!["iw".into()],
-                ..ModProfile::vanilla()
-            };
-            p.save(&f.data()).unwrap();
-        }
+        add_more(&f);
     }
     for p in &profiles {
         if chance(3) > 0 {
@@ -1005,6 +1042,30 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
         f,
         key: String::new(),
     };
+    // A long name is cut: it has to be the beginning of one profile's, and of no other's.
+    let mut whole = Vec::new();
+    for l in lines {
+        let Some((head, rest)) = l.split_once('\u{2026}') else {
+            whole.push(l);
+            continue;
+        };
+        let begins = |p: &str| {
+            let starts = head.rmatch_indices(" in ").map(|(i, _)| &head[i + 4..]);
+            starts
+                .into_iter()
+                .any(|n| p.starts_with(n) && p.len() > n.len())
+        };
+        let all: Vec<&str> = complete(s.view)
+            .map(|(p, _)| p)
+            .filter(|p| begins(p))
+            .collect();
+        let [one] = all[..] else {
+            return Err(format!("{l}: it can be {all:?}"));
+        };
+        let start = head.rfind(" in ").unwrap() + 4;
+        whole.push(format!("{}{one}{rest}", &head[..start]));
+    }
+    let lines = whole;
     let is_label = |head: &str, f: &Function| {
         head.strip_prefix(f.label)
             .is_some_and(|r| r.is_empty() || r.starts_with(" in "))
@@ -1088,8 +1149,19 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
             continue;
         }
         let Some((f, head, rest)) = line(l) else {
-            let (more, _) = case.claims(l, &[])?;
-            said.extend(more);
+            // `in A, B and N more`: the same is done in N others, not more and not fewer.
+            let more = l.strip_suffix(" more").and_then(|l| l.rsplit_once(" and "));
+            let more = more.and_then(|(l, n)| Some((l, n.parse::<usize>().ok()?)));
+            let (named, _) = case.claims(more.map_or(l, |m| m.0), &[])?;
+            if let (Some((_, n)), Some(one)) = (more, named.first()) {
+                let same = |d: &&Fact| one.at("") == d.at("");
+                let all: BTreeSet<Fact> = does.iter().filter(same).cloned().collect();
+                if named.len() + n != all.len() || !named.is_subset(&all) {
+                    return Err(format!("{l}: it is {all:?}"));
+                }
+                said.extend(all);
+            }
+            said.extend(named);
             continue;
         };
         if head.contains(" in ") {

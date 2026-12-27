@@ -623,7 +623,7 @@ pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
     d.state.input = d.from;
 }
 
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 27] = [
     "keys-reading",
     "keys-unreadable",
     "keys",
@@ -644,6 +644,9 @@ pub const KEYS: [&str; 24] = [
     "keys-saved",
     "keys-dialog-long",
     "keys-restore",
+    "keys-restore-many",
+    "keys-restore-many-ticked",
+    "window-restore-many",
     "keys-unreadable-dialog",
     "window",
     "window-free",
@@ -772,6 +775,41 @@ fn keys_state(name: &str, from: Input) -> Desk {
             folders.choose(Some(CE), "SmartRoe", "H");
             let mut d = keys_page(folders.view(), from);
             d.act(Act::Secondary);
+            d
+        }
+        "keys-restore-many" | "keys-restore-many-ticked" | "window-restore-many" => {
+            // Seven profiles, some with long names.
+            for (name, title) in [
+                ("iw2", "Iron Wrath with the new maps"),
+                ("iw3", "Night missions without aim help"),
+                ("iw4", "Training for new players"),
+                ("iw5", "Zombies in the old harbour"),
+            ] {
+                let mut p = ModProfile::load(&folders.data(), PLAIN).unwrap();
+                (p.name, p.title) = (name.into(), Some(title.into()));
+                p.save(&folders.data()).unwrap();
+                folders.put(
+                    &format!("data/overlays/{name}/Save/Profiles/user.ini"),
+                    "[Engine.Input]\r\nR=ToggleTeamHold\r\nNumPad4=Talk\r\nF6=Talk\r\nF10=Shot\r\n",
+                );
+                folders.choose(Some(name), "SmartTeamRose", "J over Talk");
+            }
+            folders.choose(None, "SmartGunRose", "R over ToggleTeamHold");
+            if name == "window-restore-many" {
+                folders.choose(None, "SmartGoRose", "F6 over Talk");
+                folders.choose(None, "screenshot", "F6");
+                folders.choose(None, "panel", "ScrollLock");
+            } else {
+                folders.choose(None, "SmartRoe", "none");
+            }
+            let mut d = keys_page(folders.view(), from);
+            if name == "window-restore-many" {
+                d.acts(&[Act::Back, Act::Down, Act::Right]);
+            }
+            d.act(Act::Secondary);
+            if name.ends_with("ticked") {
+                d.act(Act::Secondary);
+            }
             d
         }
         "keys-unreadable-dialog" => {

@@ -972,7 +972,7 @@ fn the_window_has_three_keys_for_all_profiles() {
         [
             "Screenshot: Scroll Lock, back to F12",
             "Info panel: no key, back to F10",
-            "The game sees F12 too: each press takes a picture and does Game Screenshot in Vanilla \
+            "The game sees F12 too, for Game Screenshot in Vanilla \
              and Iron Wrath"
         ]
     );
@@ -1643,6 +1643,19 @@ fn a_line_of_a_restore_has_one_long_name() {
     d.act(Act::Secondary);
     let line = &dialog(&d).2[1];
     assert!(line.ends_with(" and 1 more: stay without a key"), "{line}");
+    assert!(line.chars().count() <= 76, "{line}");
+
+    // A name that is too long alone is cut, not the end of the line.
+    let mut p = ModProfile::load(&f.data(), "A longer name of mine").unwrap();
+    p.title = Some("A name that somebody typed for as long as there was room".into());
+    p.save(&f.data()).unwrap();
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.act(Act::Secondary);
+    let line = &dialog(&d).2[1];
+    assert!(
+        line.contains("\u{2026} and 1 more: stay without a key"),
+        "{line}"
+    );
     assert!(line.chars().count() <= 76, "{line}");
 }
 

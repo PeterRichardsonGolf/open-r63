@@ -287,22 +287,34 @@ fn of_in((f, profiles): &(&'static Function, Vec<String>)) -> String {
     format!("of {} in {}", the(f), listed(profiles.iter().cloned()))
 }
 
-/// A line of a dialog about some profiles. It is cut at its end, where the key is: so it has two names at
-/// most, or one when they are long, and how many more there are.
+/// A line of a dialog about some profiles. It has room for two rows in the smallest window, and is cut at its
+/// end, where the key is: so it has two names at most, or one when they are long, and how many more there are.
 fn about(profiles: &[String], line: impl Fn(&str) -> String) -> String {
     const ROOM: usize = 76;
-    let with = |n: usize| {
+    // With the first names, each without its last `cut` letters.
+    let with = |n: usize, cut: usize| {
         let mut names = profiles[..n].to_vec();
+        if cut > 0 {
+            for name in &mut names {
+                let stay = name.chars().count().saturating_sub(cut + 1).max(8);
+                let short: String = name.chars().take(stay).collect();
+                *name = format!("{}\u{2026}", short.trim_end());
+            }
+        }
         if profiles.len() > n {
             names.push(format!("{} more", profiles.len() - n));
         }
         line(&crate::setup_flow::listed(&names))
     };
-    let two = with(profiles.len().min(2));
-    if profiles.len() > 1 && two.chars().count() > ROOM {
-        with(1)
-    } else {
-        two
+    let length = |s: &str| s.chars().count();
+    let two = with(profiles.len().min(2), 0);
+    if length(&two) <= ROOM || profiles.is_empty() {
+        return two;
+    }
+    let one = with(1, 0);
+    match length(&one).saturating_sub(ROOM) {
+        0 => one,
+        cut => with(1, cut),
     }
 }
 
@@ -316,6 +328,8 @@ struct Teller<'a> {
     after: &'a KeysView,
     /// It is about one profile, so none is named.
     one: bool,
+    /// It writes lines, which are cut at their end, and not sentences.
+    lines: bool,
 }
 
 impl Teller<'_> {
@@ -335,6 +349,16 @@ impl Teller<'_> {
             String::new()
         } else {
             format!(" in {}", listed(profiles.iter().cloned()))
+        }
+    }
+
+    /// The same at the end of a whole sentence or line. A line names only as many as it has room for.
+    fn with_place(&self, profiles: &[String], write: impl Fn(&str) -> String) -> String {
+        let at = self.at(profiles);
+        if self.lines && !at.is_empty() {
+            about(profiles, |who| write(&format!(" in {who}")))
+        } else {
+            write(&at)
         }
     }
 
@@ -445,14 +469,15 @@ impl Teller<'_> {
             .enumerate()
         {
             for (u, profiles) in grouped(uses.iter().filter(|u| u.key != *but)) {
-                let (name, key, at) = (use_name(u), key_name(&u.key), self.at(&profiles));
-                out.push(match kind {
+                let (name, key) = (use_name(u), key_name(&u.key));
+                out.push(self.with_place(&profiles, |at| match kind {
                     0 => format!("{name} then loses {key}{at}."),
                     1 => format!("The game then no longer sees {key} for {name}{at}."),
+                    _ if self.lines => format!("The game sees {key} too, for {name}{at}."),
                     _ => format!(
                         "The game sees {key} too: each press takes a picture and does {name}{at}."
                     ),
-                });
+                }));
             }
         }
         out
@@ -461,12 +486,10 @@ impl Teller<'_> {
     /// The uses that have their key again.
     fn back(&self, uses: &[Use]) -> Vec<String> {
         let line = |(u, profiles): (&Use, Vec<String>)| {
-            format!(
-                "{} is free for {} again{}.",
-                key_name(&u.key),
-                use_name(u),
-                self.at(&profiles)
-            )
+            let (key, name) = (key_name(&u.key), use_name(u));
+            self.with_place(&profiles, |at| {
+                format!("{key} is free for {name} again{at}.")
+            })
         };
         grouped(uses.iter()).into_iter().map(line).collect()
     }
@@ -729,6 +752,7 @@ impl KeysPage {
             view,
             after: &after,
             one,
+            lines: false,
         };
 
         let is_f = |m: &&Moved| m.function == f && m.to.as_ref() == Some(&name);
@@ -856,6 +880,7 @@ impl KeysPage {
             view,
             after: &after,
             one,
+            lines: false,
         };
         // It needs no question: others can only get keys that they wanted.
         let moves = t.moves(does.moved.iter().filter(|m| m.function != f));
@@ -963,6 +988,7 @@ impl KeysPage {
             view,
             after: &after,
             one,
+            lines: true,
         };
         let none = || "no key".to_string();
         let key = |k: &Option<Name>| k.as_ref().map_or_else(none, key_name);
