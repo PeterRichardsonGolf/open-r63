@@ -229,6 +229,11 @@ Order: 1, 2, 3, 4, 5, 6 in a row. 7 and 8 need only 2 and 3. 9 to 13 in a row, a
 
 **Done when** both lines are right with standard keys, with others, and with none.
 
+**With the scripts, when they come into this repository:**
+- `VERSION` in `builtin_layers.rs` goes up in the same commit as the new package. Without it a player who has the older layer keeps it. The test that pins it to the files' bytes gets the new value.
+- The help text of the gear menu (`crates/rs3-launch/src/keys/functions.rs`, `SmartGearRose`) also names treating the wounded. The menu then has the two guns, night vision, the two gadgets under "Equipment", "Treat" with a man's name, and "Treat Me". Proposal: "Opens the menu for what you carry: guns, gadgets and night vision. You also treat the wounded with it. Hold the key, look at an entry, let go." The pictures of the page are looked at again after that: the text is longer.
+- The help texts of Zulu's key and of the quick order do not change: the pages in the game now read the same keys as the launcher shows.
+
 ## Size
 
 15 tasks and one of its own: 7 for the engine host, 6 for the launcher, 2 for documents and checks, and S for the scripts. Tasks 4, 5, 10 and 11 are the large ones. Task 8 can ship alone.

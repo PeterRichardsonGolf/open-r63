@@ -1074,6 +1074,7 @@ fn write_the_pictures() {
             "keys-amber",
             "keys-restore-many",
             "keys-restore-many-ticked",
+            "keys-restore-many-end",
             "window-restore-many",
             "news-checking",
         ] {

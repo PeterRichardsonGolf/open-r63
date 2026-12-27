@@ -961,13 +961,22 @@ export component Dialog inherits Rectangle {
             if root.view.lines.length > 0: VerticalLayout {
                 padding-top: Theme.px(8);
                 lines := Flickable {
-                    // Eight are all to be seen. Of more, each step shows as much of the rest.
+                    // Eight are all to be seen. Of more, as many rows as eight have on average, and each step
+                    // shows as much of the rest. A line can have two rows: none is cut in half.
                     property <int> more: root.view.lines.length - 8;
-                    property <float> step: self.more > 0 ? root.view.scroll / self.more : 0;
-                    height: self.more > 0 ? self.content-height * 8 / root.view.lines.length : self.content-height;
+                    property <length> one-row: max(1px, one.preferred-height);
+                    property <int> rows: (self.content-height / self.one-row).round();
+                    property <int> shown: self.more > 0 ? (self.rows * 8 / root.view.lines.length).round() : self.rows;
+                    property <int> above: self.more > 0 ? ((self.rows - self.shown) * root.view.scroll / self.more).round() : 0;
+                    property <length> away: self.above * self.one-row;
+                    height: self.more > 0 ? self.shown * self.one-row : self.content-height;
                     content-width: self.width;
                     content-height: list.preferred-height;
-                    changed step => { self.content-y = -self.step * (self.content-height - self.height); }
+                    changed away => { self.content-y = -self.away; }
+                    one := Para {
+                        size: 16;
+                        pitch: 23;
+                    }
                     list := VerticalLayout {
                         width: lines.width;
                         for line in root.view.lines: Para {

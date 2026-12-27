@@ -623,7 +623,7 @@ pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
     d.state.input = d.from;
 }
 
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "keys-reading",
     "keys-unreadable",
     "keys",
@@ -646,6 +646,7 @@ pub const KEYS: [&str; 27] = [
     "keys-restore",
     "keys-restore-many",
     "keys-restore-many-ticked",
+    "keys-restore-many-end",
     "window-restore-many",
     "keys-unreadable-dialog",
     "window",
@@ -777,7 +778,10 @@ fn keys_state(name: &str, from: Input) -> Desk {
             d.act(Act::Secondary);
             d
         }
-        "keys-restore-many" | "keys-restore-many-ticked" | "window-restore-many" => {
+        "keys-restore-many"
+        | "keys-restore-many-ticked"
+        | "keys-restore-many-end"
+        | "window-restore-many" => {
             // Seven profiles, some with long names.
             for (name, title) in [
                 ("iw2", "Iron Wrath with the new maps"),
@@ -802,13 +806,25 @@ fn keys_state(name: &str, from: Input) -> Desk {
             } else {
                 folders.choose(None, "SmartRoe", "none");
             }
+            if name == "keys-restore-many-end" {
+                for action in ["SmartGearRose", "SmartGoRose", "SmartCommand", "SmartRoseCancel"] {
+                    folders.choose(None, action, "none");
+                }
+            }
             let mut d = keys_page(folders.view(), from);
             if name == "window-restore-many" {
                 d.acts(&[Act::Back, Act::Down, Act::Right]);
             }
             d.act(Act::Secondary);
-            if name.ends_with("ticked") {
+            if name.ends_with("ticked") || name.ends_with("end") {
                 d.act(Act::Secondary);
+            }
+            if name.ends_with("end") {
+                // More lines than are shown at once, and the last of them in view.
+                let lines = slint::Model::row_count(&d.state.dialog_view().lines);
+                assert!(lines > 8, "{lines}");
+                d.acts(&[Act::Down; 12]);
+                assert_eq!(d.state.dialog_view().scroll as usize, lines - 8);
             }
             d
         }
