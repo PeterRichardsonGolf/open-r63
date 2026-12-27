@@ -65,7 +65,7 @@ pub enum Pressed {
 }
 
 /// Changes of keys that are saved at once, and what the player was told that they do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeySave {
     pub changes: Vec<Change>,
     /// `None`: it is saved whatever it does.
@@ -140,8 +140,8 @@ pub(crate) struct KeysPage {
     scope: Scope,
     wait: Option<Wait>,
     asked: Option<Asked>,
-    /// What goes back to the standard after a yes: always, and with the box ticked.
-    restoring: (Vec<Change>, Vec<Change>),
+    /// What a yes saves, as the dialog says it: without the box ticked, and with it.
+    restoring: [KeySave; 2],
     /// What is said when the save that goes on is done.
     saving: Option<String>,
 }
@@ -153,7 +153,7 @@ impl Default for KeysPage {
             scope: Scope::All,
             wait: None,
             asked: None,
-            restoring: (Vec::new(), Vec::new()),
+            restoring: Default::default(),
             saving: None,
         }
     }
@@ -365,14 +365,14 @@ impl Teller<'_> {
 
     /// What was under a function of ours already, and stays without the key: the new choice needs leave for
     /// that too.
-    fn under(&self, keys: &[(&'static Function, Option<Input>)], does: &Difference) -> Vec<String> {
+    fn under(
+        &self,
+        scope: &Scope,
+        keys: &[(&'static Function, Option<Input>)],
+        does: &Difference,
+    ) -> Vec<String> {
         let (mut none, mut other) = (Vec::new(), Vec::new());
-        for (p, k) in self
-            .after
-            .profiles
-            .iter()
-            .filter_map(|p| Some((p, p.keys.as_ref().ok()?)))
-        {
+        for (p, k) in self.after.in_scope(scope) {
             for (f, key) in keys
                 .iter()
                 .filter_map(|(f, k)| Some((f, Name::from((*k)?))))
@@ -393,20 +393,15 @@ impl Teller<'_> {
                 {
                     continue;
                 }
-                let u = Use {
-                    profile: p.shown.clone(),
-                    key,
-                    action,
-                    pad_order: false,
-                };
+                let u = Use::new(&p.shown, &key, &action);
                 if self.has_another_key(&u) {
                     other.push(format!(
                         "{} stays without {}.",
-                        action_name(&u.action),
+                        use_name(&u),
                         key_name(&u.key)
                     ));
                 } else {
-                    none.push(action_name(&u.action));
+                    none.push(use_name(&u));
                 }
             }
         }
@@ -698,7 +693,15 @@ impl KeysPage {
         }
 
         let other = if is_window { of_window } else { for_all };
-        let old = other.and_then(|o| self.input(f).filter(|k| o.refusal(*k).is_none()));
+        // The key that it really has: the one that was chosen can be in use elsewhere.
+        let has = match known.and_then(|k| k.row(f)) {
+            Some(row) => row
+                .key
+                .as_ref()
+                .and_then(|k| Input::from_ini_name(k.as_str())),
+            None => self.input(f),
+        };
+        let old = other.and_then(|o| has.filter(|k| o.refusal(*k).is_none()));
         let mut keys = vec![(f, Some(key))];
         keys.extend(other.map(|o| (o, old)));
         let (changes, after) = view.give(&self.scope, &keys);
@@ -725,7 +728,7 @@ impl KeysPage {
                 }
             }
         }
-        let under = t.under(&keys, &does);
+        let under = t.under(scope, &keys, &does);
         let at_key = |u: &&Use| u.key == name;
         let uses: Vec<&Use> = [&does.lost, &does.hidden, &does.shared]
             .into_iter()
@@ -828,7 +831,8 @@ impl KeysPage {
         self.asked = None;
         let (changes, after) = view.give(&self.scope, &[(f, None)]);
         let does = view.difference(&after);
-        let one = self.scope != Scope::All;
+        // The keys of the window are for all profiles, whichever is chosen.
+        let one = f.section != Section::Window && self.scope != Scope::All;
         let t = Teller {
             view,
             after: &after,
@@ -871,12 +875,13 @@ impl KeysPage {
             if now.is_empty() {
                 return Some(Err(format!("{} has no keys of its own.", p.shown)));
             }
+            let (does, save) = Self::does(view, page, true, now);
             let restore = Restore {
                 text: format!("{} uses the keys for all profiles again.", p.shown),
-                does: Self::does(view, page, true, &now),
+                does,
                 own: None,
             };
-            self.restoring = (now, Vec::new());
+            self.restoring = [save, KeySave::default()];
             return Some(Ok(restore));
         }
         let chosen = |f: &&Function| match f.section {
@@ -892,19 +897,21 @@ impl KeysPage {
             function: f,
             want: None,
         };
-        let mut now: Vec<Change> = functions().filter(chosen).map(standard).collect();
-        let does = Self::does(view, page, false, &now);
+        let all: Vec<Change> = functions().filter(chosen).map(standard).collect();
+        let (does, mut save) = Self::does(view, page, false, all.clone());
+        // Choices that do nothing now can do something once the profiles have none: they go back with those.
         if does.lines.is_empty() {
-            now.clear();
+            save = KeySave::default();
         }
         let own: Vec<Change> = match page {
             Page::Orders => view.profiles.iter().flat_map(own_of).collect(),
             Page::Window => Vec::new(),
         };
-        if now.is_empty() && own.is_empty() {
+        let nothing = save.changes.is_empty();
+        if nothing && own.is_empty() {
             return Some(Err("These are the standard keys.".into()));
         }
-        let text = match (page, now.is_empty()) {
+        let text = match (page, nothing) {
             (Page::Window, _) => format!("These {n} keys go back to the standard."),
             (Page::Orders, false) => {
                 format!("These {n} keys go back to the standard for all profiles.")
@@ -915,12 +922,11 @@ impl KeysPage {
                     .into()
             }
         };
-        let with_own = (!own.is_empty()).then(|| {
-            let all: Vec<Change> = now.iter().chain(&own).cloned().collect();
-            let does = Self::does(view, page, false, &all);
-            ("Also in profiles with keys of their own".into(), does)
-        });
-        self.restoring = (now, own);
+        let with_own = (!own.is_empty())
+            .then(|| Self::does(view, page, false, all.into_iter().chain(own).collect()));
+        let (with_own, ticked) = with_own.unzip();
+        let with_own = with_own.map(|d| ("Also in profiles with keys of their own".into(), d));
+        self.restoring = [save, ticked.unwrap_or_default()];
         Some(Ok(Restore {
             text,
             does,
@@ -929,9 +935,9 @@ impl KeysPage {
     }
 
     /// What these changes do, a line for each function and each use of the game's. `one`: they are for the
-    /// chosen profile.
-    fn does(view: &KeysView, page: Page, one: bool, changes: &[Change]) -> Does {
-        let after = view.after(changes);
+    /// chosen profile. And the save that does that.
+    fn does(view: &KeysView, page: Page, one: bool, changes: Vec<Change>) -> (Does, KeySave) {
+        let after = view.after(&changes);
         let does = view.difference(&after);
         let t = Teller {
             view,
@@ -1030,34 +1036,33 @@ impl KeysPage {
                 "The game's own keys and those of the menus and orders are not changed."
             }
         };
-        Does {
+        let told = Does {
             lines,
             tail: tail.into(),
-        }
+        };
+        let save = KeySave {
+            changes,
+            told: Some(does),
+        };
+        (told, save)
     }
 
     /// The player said yes. `own`: the box is ticked. `Err`: there is nothing to do, and what is said.
     pub fn restore(&mut self, own: bool) -> Result<KeySave, String> {
-        let (mut changes, more) = std::mem::take(&mut self.restoring);
-        if own {
-            changes.extend(more);
-        }
-        let (Some(view), false) = (&self.view, changes.is_empty()) else {
+        let [without, with] = std::mem::take(&mut self.restoring);
+        let save = if own { with } else { without };
+        if save.changes.is_empty() {
             return Err("Nothing is changed.".into());
-        };
-        let told = view.difference(&view.after(&changes));
+        }
         self.asked = None;
-        self.saving = Some(match changes[0] {
+        self.saving = Some(match save.changes[0] {
             Change {
                 scope: Scope::Profile(_),
                 ..
             } if !own => "the keys for all profiles.".into(),
             _ => "the standard keys.".into(),
         });
-        Ok(KeySave {
-            changes,
-            told: Some(told),
-        })
+        Ok(save)
     }
 
     /// What is said of keys that a mod reads too, once, when they are saved.
@@ -1094,6 +1099,7 @@ impl KeysPage {
         page: Option<Page>,
     ) -> (Option<Result<String, String>>, Option<Answer>) {
         let what = self.saving.take().unwrap_or_default();
+        let scope = self.scope.clone();
         if let Some(view) = view {
             self.read(view);
         }
@@ -1103,11 +1109,21 @@ impl KeysPage {
                 (Some(Ok(what + &more)), None)
             }
             (KeysSaved::No(why), _) => (Some(Err(why)), None),
-            (KeysSaved::Changed, Some(a)) if page == Some(a.f.page) => {
-                self.start(a.f);
-                (None, Some(self.press(Pressed::Input(a.key))))
-            }
             (KeysSaved::Changed, a) => {
+                // The same key once more, if it can still be asked for here.
+                let again = a.as_ref().filter(|a| {
+                    page == Some(a.f.page)
+                        && self.scope == scope
+                        && self.unreadable().is_none()
+                        && self.shown(a.f).state != KeyState::Off
+                });
+                if let Some((f, key)) = again.map(|a| (a.f, a.key)) {
+                    self.start(f);
+                    match self.press(Pressed::Input(key)) {
+                        Answer::Over => {}
+                        answer => return (None, Some(answer)),
+                    }
+                }
                 let what = a.map_or("The keys".into(), |a| format!("The key of {}", the(a.f)));
                 let why = format!("{what}: other keys changed meanwhile. Choose again.");
                 (Some(Err(why)), None)

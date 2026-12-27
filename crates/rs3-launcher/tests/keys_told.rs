@@ -1,20 +1,22 @@
 //! What the dialogs of the keys say, against what the next start of every profile does: every function on
 //! every key, for all profiles and for each of them, and the way back to the standard keys.
 //!
-//! The dialog's text is taken apart into claims. A sentence that this test does not know fails it.
+//! The dialog's text is taken apart into claims. A sentence that this test does not know fails it. How many
+//! keys there are to compare is counted beforehand, for each set of choices, profile and page: a key that is
+//! passed over fails it too.
 
 mod page_states;
 
 use std::collections::BTreeSet;
 
-use rs3_launch::keys::choices::{Change, Want};
+use rs3_launch::keys::choices::{Change, Scope, Want};
 use rs3_launch::keys::functions::FUNCTIONS;
 use rs3_launch::keys::ini::Name;
 use rs3_launch::keys::view::{KeysView, Loaded};
 use rs3_launch::keys::{Function, Page, Section, names};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launcher::keys_page::KeysSaved;
-use rs3_launcher::state::{Act, Effect, Input};
+use rs3_launcher::state::{Act, Effect, Input, Screen};
 
 use page_states::{CE, Desk, KeyFolders, PLAIN, keys_for, keys_page};
 
@@ -30,6 +32,20 @@ enum Fact {
     Back(String, String, String),
     /// The function has the key in this profile, and keeps it.
     Stays(String, &'static str),
+    /// Where nothing is in the way: what a choice for all profiles gives.
+    ForAll(&'static str, String),
+}
+
+/// What became of one key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    Compared,
+    /// The function has it already.
+    Has,
+    /// It is not one for this function.
+    Refused,
+    /// The profile does not have the function.
+    Off,
 }
 
 const NONE: &str = "no key";
@@ -42,6 +58,7 @@ fn key_name(k: &Name) -> String {
 fn use_name(action: &str) -> String {
     match names::of(action) {
         _ if action == "Cover_EX" => "Cover".into(),
+        _ if action == "Hold_EX" => "Hold".into(),
         Some((name, _)) => name.into(),
         None => format!("`{action}`"),
     }
@@ -265,12 +282,18 @@ impl Case<'_> {
                     let all = to.contains(" for all profiles; ")
                         || to.ends_with(" for all other profiles");
                     let to = match gets {
-                        Some(_) if all => continue,
-                        Some(k) => self.without_place(k).to_string(),
-                        None if has_none && all => continue,
+                        Some(k) => {
+                            let k = k.split(" for all profiles; ").next().unwrap();
+                            let k = k.strip_suffix(" for all other profiles").unwrap_or(k);
+                            self.without_place(k).to_string()
+                        }
                         None if has_none => NONE.into(),
                         None => return Err(s),
                     };
+                    if all {
+                        out.insert(Fact::ForAll(f.action, to));
+                        continue;
+                    }
                     let at = if f.section == Section::Window {
                         vec![String::new()]
                     } else {
@@ -377,7 +400,7 @@ fn own_ini(f: &KeyFolders, profile: &str, lines: &str) {
 
 /// The standard keys, and choices of all sorts on top of them.
 fn mixes() -> Vec<(&'static str, KeyFolders)> {
-    let mut out = vec![("standard", KeyFolders::default())];
+    let mut out: Vec<(&'static str, KeyFolders)> = vec![("standard", KeyFolders::default())];
     let f = KeyFolders::default();
     f.choose(None, "SmartGunRose", "R over ToggleTeamHold,rmr");
     f.choose(Some(CE), "SmartGearRose", "NumPad0 over fov");
@@ -414,26 +437,389 @@ fn mixes() -> Vec<(&'static str, KeyFolders)> {
     f.choose(Some(PLAIN), "SmartPointAim", "Period");
     f.choose(Some(CE), "SmartGearRose", "Home");
     out.push(("a window that swapped", f));
+    // The leave of a choice that no profile follows now.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGearRose", "NumPad0 over fov");
+    f.choose(Some(CE), "SmartGearRose", "K");
+    out.push(("leave that waits", f));
+    // Chosen while the window had another key.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGoRose", "F10");
+    f.choose(None, "SmartGunRose", "SingleQuote");
+    f.choose(None, "SmartTeamRose", "SingleQuote");
+    out.push(("choices without their key", f));
+    // An order of the controller is under a function, and a profile has a use that is free in another.
+    let f = KeyFolders::default();
+    own_ini(&f, PLAIN, "O=Cover_EX\r\nR=ToggleTeamHold");
+    own_ini(&f, CE, "O=Cover_EX\r\nJ=ToggleTeamHold\r\nR=rmr");
+    f.choose(None, "SmartGunRose", "O over Cover_EX");
+    f.choose(Some(CE), "SmartCommand", "J over ToggleTeamHold");
+    out.push(("orders of the controller", f));
+    // `KEYS_TOLD_CHANCE=1-12` tries more. They still find faults, so they are not in every run yet.
+    if let Ok(more) = std::env::var("KEYS_TOLD_CHANCE") {
+        let (first, last) = more.split_once('-').unwrap();
+        for seed in first.parse().unwrap()..=last.parse().unwrap() {
+            out.push((format!("chance {seed}").leak(), by_chance(seed)));
+        }
+    }
     out
+}
+
+/// Choices and key settings by chance, the same ones for the same number. Few keys and many wishes, so that
+/// they are in each other's way.
+fn by_chance(seed: u64) -> KeyFolders {
+    const KEYS: [&str; 18] = [
+        "R",
+        "B",
+        "J",
+        "O",
+        "Home",
+        "0",
+        "SingleQuote",
+        "GreyStar",
+        "GreyPlus",
+        "GreySlash",
+        "NumPad0",
+        "NumPad4",
+        "NumPad8",
+        "F5",
+        "F6",
+        "F9",
+        "F10",
+        "F12",
+    ];
+    const WINDOW: [&str; 7] = ["F6", "F7", "F9", "F10", "F11", "F12", "ScrollLock"];
+    const USES: [&str; 11] = [
+        "ToggleTeamHold",
+        "rmr",
+        "fov",
+        "Talk",
+        "Shot",
+        "Cover_EX",
+        "Hold_EX",
+        "RegroupOnMe",
+        "SmartGunRose",
+        "SmartTeamRose",
+        "SmartRoseCancel",
+    ];
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut chance = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) as usize % n
+    };
+    let f = KeyFolders::default();
+    for p in ["vanilla", PLAIN, CE] {
+        if chance(3) > 0 {
+            let mut binds = Vec::new();
+            for k in KEYS {
+                if chance(3) == 0 {
+                    binds.push(format!("{k}={}", USES[chance(USES.len())]));
+                }
+            }
+            own_ini(&f, p, &binds.join("\r\n"));
+        }
+    }
+    let first = chance(WINDOW.len());
+    for (i, w) in FUNCTIONS
+        .iter()
+        .filter(|f| f.section == Section::Window)
+        .enumerate()
+    {
+        let key = match chance(4) {
+            0 => continue,
+            1 => "none",
+            // No two of them on one key.
+            _ => WINDOW[(first + i) % WINDOW.len()],
+        };
+        f.choose(None, w.action, key);
+    }
+    let mut orders: Vec<&Function> = FUNCTIONS
+        .iter()
+        .filter(|f| f.section == Section::Input)
+        .collect();
+    for scope in [None, Some("vanilla"), Some(PLAIN), Some(CE)] {
+        // The later choice is before the earlier one.
+        let turn = chance(orders.len());
+        orders.rotate_left(turn);
+        for o in &orders {
+            let mut key = KEYS[chance(KEYS.len())].to_string();
+            match chance(6) {
+                0 => key = "none".into(),
+                1 => key += &format!(" over {}", USES[chance(USES.len())]),
+                2 => {
+                    key += &format!(
+                        " over {},{}",
+                        USES[chance(USES.len())],
+                        USES[chance(USES.len())]
+                    )
+                }
+                3 => {}
+                _ => continue,
+            }
+            f.choose(scope, o.action, &key);
+        }
+    }
+    f
 }
 
 struct Scoped<'a> {
     view: &'a KeysView,
     desk: Desk,
     scope: Option<&'a str>,
+    page: Page,
+}
+
+impl Scoped<'_> {
+    /// The keys of the scope: of the profile, or those for all.
+    fn known<'v>(&self, v: &'v KeysView) -> &'v Loaded {
+        let one = self.scope.and_then(|s| complete(v).find(|(p, _)| *p == s));
+        one.map_or(&v.for_all, |(_, k)| k)
+    }
+
+    /// The key of a function in the scope, as the pages write it.
+    fn key(&self, v: &KeysView, f: &Function) -> String {
+        match f.section {
+            Section::Window => v.for_all(f).map(Name::from),
+            Section::Input => self.known(v).row(f).and_then(|r| r.key.clone()),
+        }
+        .map_or(NONE.into(), |k| key_name(&k))
+    }
+
+    /// The player is on this page, and on the row of `f`.
+    fn is_there(&self, f: Option<&Function>) -> Result<(), String> {
+        let state = &self.desk.state;
+        let v = state.settings_view();
+        let title = match self.page {
+            Page::Orders => "MENUS & ORDERS",
+            Page::Window => "WINDOW",
+        };
+        let row = slint::Model::row_data(&v.rows, self.desk.focus().1);
+        let label = row.map(|r| r.label.to_string()).unwrap_or_default();
+        let on_row = f.is_none_or(|f| f.label == label);
+        let open = state.dialog_view().open || state.waits_for_key();
+        if state.screen == Screen::Settings && v.title == title && on_row && !open {
+            return Ok(());
+        }
+        Err(format!(
+            "not there: {:?}, {}, on {label}, open: {open}",
+            state.screen, v.title
+        ))
+    }
+}
+
+/// What was said and what is done are the same.
+fn same(
+    said: &BTreeSet<Fact>,
+    does: &BTreeSet<Fact>,
+    for_all: &BTreeSet<Fact>,
+) -> Result<(), String> {
+    let (general, said): (BTreeSet<Fact>, BTreeSet<Fact>) = said
+        .iter()
+        .cloned()
+        .partition(|f| matches!(f, Fact::ForAll(..)));
+    let more: Vec<_> = said
+        .difference(does)
+        .chain(general.difference(for_all))
+        .collect();
+    let mut less: Vec<_> = does.difference(&said).collect();
+    // What changes for all is said, or it is what a profile does that is named.
+    less.extend(for_all.difference(&general).filter(|f| {
+        let Fact::ForAll(o, to) = f else { return true };
+        !said
+            .iter()
+            .any(|s| matches!(s, Fact::Moves(_, f, k) if f == o && k == to))
+    }));
+    if more.is_empty() && less.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "said and not done: {more:?}\ndone and not said: {less:?}"
+    ))
+}
+
+/// The functions whose key for all profiles is another one, but for the key that `f` was given.
+fn for_all(was: &KeysView, is: &KeysView, given: Option<(&Function, &str)>) -> BTreeSet<Fact> {
+    let rows = was.for_all.rows.iter().zip(&is.for_all.rows);
+    rows.filter(|(a, b)| a.key != b.key)
+        .map(|(a, b)| (a.function, b.key.as_ref().map_or(NONE.into(), key_name)))
+        .filter(|(f, to)| given != Some((f, to)))
+        .map(|(f, to)| Fact::ForAll(f.action, to))
+        .collect()
+}
+
+/// Two views give every profile the same keys.
+fn alike(a: &KeysView, b: &KeysView) -> bool {
+    type Keys = (Vec<Option<Name>>, Vec<(Name, Name)>);
+    let keys = |v: &KeysView| -> Vec<Keys> {
+        complete(v)
+            .map(|(_, k)| {
+                let binds = k.binds.iter().map(|(k, a)| (k.clone(), a.clone()));
+                (
+                    k.rows.iter().map(|r| r.key.clone()).collect(),
+                    binds.collect(),
+                )
+            })
+            .chain([(
+                v.for_all.rows.iter().map(|r| r.key.clone()).collect(),
+                Vec::new(),
+            )])
+            .collect()
+    };
+    a.window == b.window && keys(a) == keys(b)
+}
+
+/// The keys when nothing is chosen on this page any more. `own`: also not by the profiles themselves.
+fn restored(v: &KeysView, page: Page, scope: Option<&str>, own: bool) -> KeysView {
+    let functions = || FUNCTIONS.iter().filter(move |f| f.page == page);
+    let mut all = Vec::new();
+    if scope.is_none() {
+        all.extend(functions().map(|function| Change {
+            scope: Scope::All,
+            function,
+            want: None,
+        }));
+    }
+    let whose = v
+        .profiles
+        .iter()
+        .filter(|p| p.keys.is_ok() && scope.is_none_or(|s| s == p.shown));
+    for p in whose.filter(|_| page == Page::Orders && (own || scope.is_some())) {
+        all.extend(functions().map(|function| Change {
+            scope: Scope::Profile(p.name.clone()),
+            function,
+            want: Some(Want::AsForAll),
+        }));
+    }
+    v.after(&all)
+}
+
+/// Whether the player can press this key for the function at all.
+fn can_be_chosen(f: &'static Function, key: rs3_pad::Input) -> bool {
+    use rs3_pad::{Input, Key};
+    !matches!(key, Input::Key(Key::Escape) | Input::Mouse(0)) && f.refusal(key).is_none()
+}
+
+/// Nothing that the choice could do is left to do.
+fn has_it(s: &Scoped, f: &'static Function, want: Want) -> Result<Done, String> {
+    let scope = match s.scope {
+        Some(shown) => {
+            let p = s.view.profiles.iter().find(|p| p.shown == shown).unwrap();
+            Scope::Profile(p.name.clone())
+        }
+        None => Scope::All,
+    };
+    let is = s.view.after(&[Change {
+        scope,
+        function: f,
+        want: Some(want),
+    }]);
+    if alike(s.view, &is) {
+        return Ok(Done::Has);
+    }
+    let does = truth(s.view, &is, None);
+    Err(format!(
+        "nothing was saved, but it would do something: {does:?}"
+    ))
+}
+
+/// The line under the page once it is saved: the first sentence, and what else it says.
+fn message(s: &Scoped, is: &KeysView, f: &'static Function, swap: bool) -> Result<String, String> {
+    let help = s.desk.state.settings_view().help.to_string();
+    let one = |f: &Function| match s.key(is, f).as_str() {
+        NONE => format!("{} has no key", f.sentence_name),
+        k => format!("{} {k}", f.sentence_name),
+    };
+    let mine = format!("Saved: {}", one(f));
+    let rest = help
+        .strip_prefix(&mine)
+        .ok_or_else(|| format!("not {mine}: {help}"))?;
+    if let Some(rest) = rest.strip_prefix('.').filter(|_| !swap) {
+        return Ok(rest.trim().into());
+    }
+    let with = FUNCTIONS.iter().filter(|o| *o != f);
+    let rest = with
+        .filter_map(|o| rest.strip_prefix(&format!(", {}.", one(o))))
+        .next();
+    rest.map(|r| r.trim().into())
+        .ok_or(format!("the other one is not right: {help}"))
+}
+
+/// What the message says of others.
+fn claims_after(case: &Case, rest: &str) -> Result<BTreeSet<Fact>, String> {
+    let said: Vec<String> = sentences(rest)
+        .into_iter()
+        .filter(|s| !s.ends_with(" does two things"))
+        .map(|s| format!("{s}."))
+        .collect();
+    Ok(case.claims(&said.join(" "), &[])?.0)
+}
+
+/// What it says and does when `f` is to have no key.
+fn check_none(s: &mut Scoped, f: &'static Function) -> Result<Done, String> {
+    s.is_there(Some(f))?;
+    s.desk.act(Act::Delete);
+    if s.scope.is_some() && !exists(s.known(s.view), f) {
+        return if s.desk.asks().is_empty() {
+            Ok(Done::Off)
+        } else {
+            Err("it is not there".into())
+        };
+    }
+    let Some(Effect::SaveKeys(save)) = s.desk.asks().into_iter().next() else {
+        return has_it(s, f, Want::NoKey);
+    };
+    let is = s.view.after(&save.changes);
+    let next = s.desk.state.keys_saved(KeysSaved::Yes, s.view.clone());
+    s.desk.hear(next);
+    let case = Case {
+        was: s.view,
+        is: &is,
+        scope: s.scope,
+        f,
+        key: String::new(),
+    };
+    let rest = message(s, &is, f, false)?;
+    let given = Some((f, NONE));
+    let said = claims_after(&case, &rest)?;
+    same(
+        &said,
+        &truth(s.view, &is, given),
+        &for_all(s.view, &is, given),
+    )
+    .map_err(|e| format!("{rest}\n{e}"))?;
+    Ok(Done::Compared)
 }
 
 /// What `f` on `key` says and does. An error: the two are not the same.
-fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<bool, String> {
+fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<Done, String> {
+    s.is_there(Some(f))?;
+    let there = s.scope.is_none() || exists(s.known(s.view), f);
     let d = &mut s.desk;
     d.act(Act::Activate);
-    if !d.state.waits_for_key() {
-        return Ok(false);
+    if d.state.waits_for_key() != there {
+        d.act(Act::Back);
+        return Err(format!("it waits: {}", !there));
+    }
+    if !there {
+        return Ok(Done::Off);
     }
     d.press(key.ini_name());
-    if d.state.waits_for_key() {
+    let waits = d.state.waits_for_key();
+    if waits {
         d.act(Act::Back);
-        return Ok(false);
+    }
+    if !can_be_chosen(f, key) {
+        let nothing = d.asks().is_empty() && !d.state.dialog_view().open;
+        return if nothing {
+            Ok(Done::Refused)
+        } else {
+            Err("this key cannot be used".into())
+        };
+    }
+    if waits {
+        return Err("it was refused for no reason".into());
     }
     let v = d.state.dialog_view();
     let (text, first) = (v.text.to_string(), slint::Model::row_data(&v.buttons, 0));
@@ -446,10 +832,14 @@ fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<bo
         let name = Name::from(key);
         let with = |o: &Function| complete(s.view).any(|(_, k)| holder(k, &name) == Some(o));
         for o in FUNCTIONS.iter().filter(|o| text.contains(&the(o))) {
-            let here = s.view.for_all(o) == Some(key) || with(o);
+            let for_all = holder(&s.view.for_all, &name) == Some(o);
+            let here = s.view.for_all(o) == Some(key) || for_all || with(o);
             if !here {
                 return Err(format!("{} does not have it: {text}", o.action));
             }
+        }
+        if !FUNCTIONS.iter().any(|o| text.contains(&the(o))) {
+            return Err(format!("nobody has it: {text}"));
         }
         let missing = FUNCTIONS
             .iter()
@@ -472,15 +862,24 @@ fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<bo
                 }
             }
         }
-        return Ok(true);
+        return Ok(Done::Compared);
     }
+    let swap = slint::Model::iter(&v.buttons).any(|b| b == "SWAP THEM");
     if asked {
         d.act(Act::Left);
         d.act(Act::Activate);
     }
     let effects = d.asks();
     let Some(Effect::SaveKeys(save)) = effects.into_iter().next() else {
-        return Ok(false); // the key it has
+        // The key it has. With leave for everything, so that nothing is in the way of it.
+        let name = Name::from(key);
+        let used = complete(s.view).filter_map(|(_, k)| k.base.get(&name));
+        let over = used.map(|u| u.to_string()).collect();
+        return if asked {
+            Err("a yes that saves nothing".into())
+        } else {
+            has_it(s, f, Want::Key { key, over })
+        };
     };
     let changes = save.changes;
     let is = s.view.after(&changes);
@@ -494,37 +893,17 @@ fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<bo
         f,
         key: key.shown().into(),
     };
-    let mut does = truth(s.view, &is, Some((f, key.shown())));
+    let given = Some((f, key.shown()));
+    let mut does = truth(s.view, &is, given);
     does.extend(case.stays());
-    let same = |said: &BTreeSet<Fact>| {
-        if *said == does {
-            return Ok(());
-        }
-        let (more, less): (Vec<_>, Vec<_>) = (
-            said.difference(&does).collect(),
-            does.difference(said).collect(),
-        );
-        Err(format!(
-            "said and not done: {more:?}\ndone and not said: {less:?}"
-        ))
-    };
+    let same = |said| same(said, &does, &for_all(s.view, &is, given));
+    let rest = message(s, &is, f, swap)?;
     if !asked {
         // Only a use that is back needs no question, and the message says it.
-        let help = d.state.settings_view().help.to_string();
-        let said: Vec<String> = sentences(&help)
-            .into_iter()
-            .skip(1)
-            .filter(|s| !s.ends_with(" does two things"))
-            .collect();
-        let said = said
-            .iter()
-            .map(|s| format!("{s}."))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let (said, _) = case.claims(&said, &[])?;
-        same(&said).map_err(|e| format!("{help}\n{e}"))?;
+        let said = claims_after(&case, &rest)?;
+        same(&said).map_err(|e| format!("{rest}\n{e}"))?;
         return if Case::leave(&changes).is_empty() {
-            Ok(true)
+            Ok(Done::Compared)
         } else {
             Err(format!("unasked: {changes:?}"))
         };
@@ -543,17 +922,28 @@ fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<bo
     if named != leave {
         return Err(format!("{text}\nleave for {leave:?}, named {named:?}"));
     }
-    Ok(true)
+    Ok(Done::Compared)
 }
 
-/// The dialog of a restore, a line for each thing that it does.
-fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<bool, String> {
+/// The dialog of a restore, a line for each thing that it does. And it leaves nothing of the choices behind.
+fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String> {
+    s.is_there(None)?;
+    let whole = restored(s.view, page, s.scope, tick);
     let d = &mut s.desk;
     d.act(Act::Secondary);
     let v = d.state.dialog_view();
     if !v.open || (tick && v.check.is_empty()) {
-        d.act(Act::Back);
-        return Ok(false);
+        if v.open {
+            d.act(Act::Back);
+        }
+        let without = restored(s.view, page, s.scope, false);
+        let left = if v.open { &without } else { s.view };
+        return if alike(left, &whole) {
+            Ok(Done::Compared)
+        } else {
+            let does = truth(left, &whole, None);
+            Err(format!("not offered: {does:?}"))
+        };
     }
     if tick {
         d.act(Act::Secondary);
@@ -563,8 +953,8 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<bool, String>
     d.act(Act::Left);
     d.act(Act::Activate);
     let Some(Effect::SaveKeys(save)) = d.asks().into_iter().next() else {
-        return if lines.is_empty() {
-            Ok(true)
+        return if lines.is_empty() && alike(s.view, &whole) {
+            Ok(Done::Compared)
         } else {
             Err(format!("{lines:?} and nothing is done"))
         };
@@ -575,6 +965,10 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<bool, String>
     d.hear(next);
     let is = s.view.after(&save.changes);
     let does = truth(s.view, &is, None);
+    if !alike(&is, &whole) {
+        let left = truth(&is, &whole, None);
+        return Err(format!("{lines:#?}\nit leaves something undone: {left:?}"));
+    }
     let f = FUNCTIONS.iter().find(|f| f.page == page).unwrap();
     let case = Case {
         was: s.view,
@@ -583,62 +977,107 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<bool, String>
         f,
         key: String::new(),
     };
+    let is_label = |head: &str, f: &Function| {
+        head.strip_prefix(f.label)
+            .is_some_and(|r| r.is_empty() || r.starts_with(" in "))
+    };
+    let line = |l: &str| {
+        let (head, rest) = l.rsplit_once(": ")?;
+        let f = FUNCTIONS.iter().find(|f| is_label(head, f))?;
+        Some((f, head.to_string(), rest.to_string()))
+    };
+    // The profiles that a line of its own names for this function.
+    let named = |f: &Function, p: &str| {
+        lines
+            .iter()
+            .filter_map(|l| line(l))
+            .any(|(o, head, _)| o == f && head.contains(p))
+    };
     let mut said = BTreeSet::new();
-    // What a line for all profiles says of each of them.
-    let mut general = BTreeSet::new();
     for l in &lines {
-        let Some((head, rest)) = l
-            .rsplit_once(": ")
-            .filter(|(h, _)| FUNCTIONS.iter().any(|f| h.starts_with(f.label)))
-        else {
+        // Then nothing may move.
+        if l.ends_with(": the same key as now") {
+            continue;
+        }
+        let Some((f, head, rest)) = line(l) else {
             let (more, _) = case.claims(l, &[])?;
             said.extend(more);
             continue;
         };
-        if rest == "the same key as now" {
-            continue;
-        }
-        let f = FUNCTIONS
-            .iter()
-            .find(|f| head.starts_with(f.label))
-            .unwrap();
         let (from, to) = rest
             .split_once(", back to ")
             .or(rest.split_once(", then "))
             .ok_or(l.clone())?;
         let to = to.split(", ").next().unwrap();
-        for (p, k) in
-            complete(s.view).filter(|(p, k)| case.scope.is_none_or(|o| o == *p) && exists(k, f))
-        {
+        if f.section == Section::Window {
+            let was = s.view.for_all(f).map_or(NONE, |k| k.shown());
+            if was != from {
+                return Err(format!("it has {was}: {l}"));
+            }
+            said.insert(Fact::Moves(String::new(), f.action, to.into()));
+            continue;
+        }
+        let general = s.scope.is_none() && head == f.label;
+        if general {
+            // The page shows the choice, and the line says what comes of it.
+            let was = s.view.for_all(f).map_or(NONE, |k| k.shown());
+            let now = is
+                .for_all
+                .row(f)
+                .and_then(|r| r.key.as_ref())
+                .map_or(NONE.into(), key_name);
+            if was != from || now != to {
+                return Err(format!("for all it is {was}, then {now}: {l}"));
+            }
+        }
+        for (p, k) in complete(s.view).filter(|(_, k)| exists(k, f)) {
             let had = k
                 .row(f)
                 .and_then(|r| r.key.as_ref())
                 .map_or(NONE.into(), key_name);
-            if head != f.label && head.contains(p) || case.scope.is_some() {
-                if had != from {
-                    return Err(format!("{p} has {had}: {l}"));
-                }
+            let its = match s.scope {
+                Some(one) => one == p,
+                // A profile with a key of its own is not one of all, unless the box is ticked.
+                None if general => had == from && !named(f, p) && (tick || !k.chose(f)),
+                None => head.contains(p),
+            };
+            if its && had != from {
+                return Err(format!("{p} has {had}: {l}"));
+            }
+            if its {
                 said.insert(Fact::Moves(p.into(), f.action, to.into()));
-            } else if head == f.label && had == from {
-                general.insert(Fact::Moves(p.into(), f.action, to.into()));
             }
         }
-        if f.section == Section::Window {
-            said.insert(Fact::Moves(String::new(), f.action, to.into()));
-        }
     }
-    // A profile with keys of its own is not one of all.
-    said.extend(general.intersection(&does).cloned());
-    if said == does {
-        return Ok(true);
+    let moves = |section| {
+        does.iter().any(|d| match d {
+            Fact::Moves(_, a, _) => FUNCTIONS
+                .iter()
+                .any(|f| f.action == *a && f.section == section),
+            _ => false,
+        })
+    };
+    let loses = does.iter().any(|d| matches!(d, Fact::Loses(..)));
+    let tail = v.tail.as_str();
+    let untrue = tail.contains("own keys and") && loses
+        || tail.contains("the window's keys are not") && moves(Section::Window)
+        || tail.contains("menus and orders are not") && moves(Section::Input);
+    if untrue {
+        return Err(format!("{tail}\n{does:?}"));
     }
-    let (more, less): (Vec<_>, Vec<_>) = (
-        said.difference(&does).collect(),
-        does.difference(&said).collect(),
-    );
-    Err(format!(
-        "{lines:#?}\nsaid and not done: {more:?}\ndone and not said: {less:?}"
-    ))
+    // What changes for all alone is said by the general lines, which are looked at above.
+    same(&said, &does, &BTreeSet::new()).map_err(|e| format!("{lines:#?}\n{e}"))?;
+    Ok(Done::Compared)
+}
+
+/// The counts of one set of choices, profile and page.
+#[derive(Default)]
+struct Counts {
+    /// What there is to compare, counted without the launcher.
+    all: usize,
+    compared: usize,
+    has: usize,
+    wrong: usize,
 }
 
 #[test]
@@ -648,25 +1087,14 @@ fn the_dialogs_say_what_the_next_start_does() {
         .map(|(name, folders)| {
             std::thread::spawn(move || {
                 let view = folders.view();
-                let (mut n, mut wrong) = (0, Vec::new());
-                let mut count = |what: String, r: Result<bool, String>| match r {
-                    Ok(done) => n += usize::from(done),
-                    Err(e) => wrong.push(format!("{name}, {what}:\n{e}\n")),
-                };
+                let (mut table, mut wrong) = (Vec::new(), Vec::new());
                 for profile in [None, Some("vanilla"), Some(PLAIN), Some(CE)] {
-                    let shown = profile.map(|p| {
-                        view.profiles
-                            .iter()
-                            .find(|v| v.name == p)
-                            .unwrap()
-                            .shown
-                            .as_str()
-                    });
-                    let whose = shown.unwrap_or("all profiles");
                     for page in [Page::Orders, Page::Window] {
-                        if page == Page::Window && profile.is_some() {
-                            continue;
-                        }
+                        let shown = |p| {
+                            let p = view.profiles.iter().find(|v| v.name == p);
+                            p.unwrap().shown.as_str()
+                        };
+                        let whose = profile.map_or("all profiles", shown);
                         let mut desk = match profile {
                             None => keys_page(view.clone(), Input::Keys),
                             Some(p) => keys_for(view.clone(), p, Input::Keys),
@@ -678,40 +1106,72 @@ fn the_dialogs_say_what_the_next_start_does() {
                         let mut s = Scoped {
                             view: &view,
                             desk,
-                            scope: shown,
+                            // The keys of the window are for all profiles, whichever is chosen.
+                            scope: profile.map(shown).filter(|_| page == Page::Orders),
+                            page,
                         };
+                        let mut c = Counts::default();
+                        let mut count = |what: String, r: Result<Done, String>| match r {
+                            Ok(Done::Compared) => c.compared += 1,
+                            Ok(Done::Has) => c.has += 1,
+                            Ok(Done::Refused | Done::Off) => {}
+                            Err(e) => {
+                                c.wrong += 1;
+                                wrong.push(format!("{name}, {what}:\n{e}\n"));
+                            }
+                        };
+                        let mut all = 0;
                         for tick in [false, true] {
-                            count(
-                                format!("restore for {whose}, {page:?}, {tick}"),
-                                check_restore(&mut s, page, tick),
-                            );
+                            all += 1;
+                            let what = format!("restore for {whose}, {page:?}, {tick}");
+                            count(what, check_restore(&mut s, page, tick));
                         }
                         for f in FUNCTIONS.iter().filter(|f| f.page == page) {
+                            if s.scope.is_none() || exists(s.known(&view), f) {
+                                let keys = rs3_pad::Input::all();
+                                all += 1 + keys.filter(|k| can_be_chosen(f, *k)).count();
+                            }
                             for key in rs3_pad::Input::all() {
                                 let what = format!("{} on {} for {whose}", f.label, key.shown());
                                 count(what, check(&mut s, f, key));
                             }
+                            let what = format!("{} without a key for {whose}", f.label);
+                            count(what, check_none(&mut s, f));
                             s.desk.act(Act::Down);
                         }
+                        c.all = all;
+                        table.push((format!("{name}, {whose}, {page:?}"), c));
                     }
                 }
-                (n, wrong)
+                (table, wrong)
             })
         })
         .collect();
     let all: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-    let n: usize = all.iter().map(|a| a.0).sum();
-    let wrong: Vec<String> = all.into_iter().flat_map(|a| a.1).collect();
+    let mut wrong = Vec::new();
+    let (mut sum, mut passed_over) = (0, Vec::new());
+    for (table, w) in all {
+        for (what, c) in table {
+            println!(
+                "{what}: {} to compare, {} compared, {} it has already, {} wrong",
+                c.all, c.compared, c.has, c.wrong
+            );
+            sum += c.compared;
+            // One key for each function at most, and "no key".
+            if c.compared + c.has + c.wrong != c.all || c.compared == 0 || c.has > 20 {
+                passed_over.push(what);
+            }
+        }
+        wrong.extend(w);
+    }
+    println!("{sum} compared and right, {} wrong", wrong.len());
     if let Some(file) = std::env::var_os("KEYS_TOLD_WRONG") {
         std::fs::write(file, wrong.join("\n")).unwrap();
     }
     let some = wrong[..wrong.len().min(12)].join("\n");
+    assert!(wrong.is_empty(), "{} are wrong:\n{some}", wrong.len());
     assert!(
-        wrong.is_empty(),
-        "{} of {} are wrong:\n{some}",
-        wrong.len(),
-        n + wrong.len()
+        passed_over.is_empty(),
+        "keys were passed over: {passed_over:#?}"
     );
-    assert!(n > 5000, "only {n} were compared");
-    println!("{n} changes compared");
 }

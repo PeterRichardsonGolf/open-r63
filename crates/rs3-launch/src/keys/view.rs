@@ -74,6 +74,13 @@ pub struct Use {
     pub pad_order: bool,
 }
 
+impl Use {
+    pub fn new(profile: &str, key: &Name, action: &Name) -> Self {
+        let pad_order = OUTER_ACTIONS.iter().any(|a| action.as_str().eq_ignore_ascii_case(a));
+        Self { profile: profile.into(), key: key.clone(), action: action.clone(), pad_order }
+    }
+}
+
 /// A function that has another key after a change, or none any more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
@@ -368,8 +375,7 @@ impl KeysView {
             }
             let Some(profile) = profile else { continue };
             for (key, action) in was.base.iter() {
-                let pad_order = OUTER_ACTIONS.iter().any(|a| action.as_str().eq_ignore_ascii_case(a));
-                let one = Use { profile: profile.clone(), key: key.clone(), action: action.clone(), pad_order };
+                let one = Use::new(profile, key, action);
                 // Whether the use has its key, and which function of the window has it.
                 let state = |view: &Self, k: &Loaded| {
                     let window = held_by_window(view, key);

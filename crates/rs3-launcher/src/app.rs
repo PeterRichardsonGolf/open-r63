@@ -694,10 +694,16 @@ impl Launcher {
             if let Some(t) = tidying {
                 let _ = t.join();
             }
-            let how = guarded(|| save_keys(work, &data, &save))
-                .unwrap_or_else(|| KeysSaved::No(FAULT.into()));
-            let at = next_read();
-            let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
+            let begun = next_read();
+            let (how, view) = guarded(|| save_keys(work, &data, &save)).unwrap_or_else(|| {
+                let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
+                (KeysSaved::No(FAULT.into()), view)
+            });
+            // After a save it has what was saved: a read that began before that is older.
+            let at = match how {
+                KeysSaved::Yes => next_read(),
+                _ => begun,
+            };
             on_window(move |l| {
                 let view = is_newest(&l.keys_read, at).then_some(view);
                 l.input(|s| s.keys_saved(how, view));
@@ -1051,17 +1057,26 @@ fn no_keys() -> KeysView {
     KeysView::unreadable(FAULT.trim_end_matches('.').into())
 }
 
-/// Saves the keys, unless that would do something else than what the player was told.
-fn save_keys(work: Work, data: &Path, save: &KeySave) -> KeysSaved {
-    if let Some(told) = &save.told {
-        let now = (work.keys)(data);
-        if now.unreadable.is_none() && now.difference(&now.after(&save.changes)) != *told {
-            return KeysSaved::Changed;
-        }
+/// Saves the keys, unless that would do something else than what the player was told. And the keys then:
+/// all profiles are read once.
+fn save_keys(work: Work, data: &Path, save: &KeySave) -> (KeysSaved, KeysView) {
+    let read = || (work.keys)(data);
+    let now = save.told.as_ref().map(|told| (told, read()));
+    if let Some((told, now)) = &now
+        && now.unreadable.is_none()
+        && now.difference(&now.after(&save.changes)) != **told
+    {
+        return (KeysSaved::Changed, now.clone());
     }
+    let now = now.map(|(_, now)| now);
     match (work.save_keys)(data, &save.changes) {
-        Ok(()) => KeysSaved::Yes,
-        Err(why) => KeysSaved::No(why),
+        Ok(()) => {
+            // One that could not be read is read again: something was saved.
+            let now = now.filter(|v| v.unreadable.is_none());
+            let after = now.map(|v| v.after(&save.changes));
+            (KeysSaved::Yes, after.unwrap_or_else(read))
+        }
+        Err(why) => (KeysSaved::No(why), now.unwrap_or_else(read)),
     }
 }
 
@@ -1363,6 +1378,7 @@ mod tests {
         an_old_read_does_not_undo_setup(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
         a_change_waits_for_the_keys_and_an_old_read_replaces_nothing(&events, &d);
+        the_keys_are_read_once_for_a_save(d.path());
         the_window_does_not_wait_for_the_disk(&events, &d);
         automatic_again_forgets_the_crashes();
     }
@@ -1707,6 +1723,49 @@ mod tests {
             answer_of(events, what);
         }
         assert!(CHANGED_AFTER.load(Relaxed));
+    }
+
+    /// PLAY waits for it, and each read opens every profile.
+    fn the_keys_are_read_once_for_a_save(data: &Path) {
+        static READS: AtomicU64 = AtomicU64::new(0);
+        let work = Work {
+            keys: |_| {
+                READS.fetch_add(1, Relaxed);
+                KeysView::default()
+            },
+            save_keys: |_, _| Ok(()),
+            ..FAILS
+        };
+        let fails = Work {
+            save_keys: |_, _| Err("made up".into()),
+            ..work
+        };
+        let same = Some(Default::default());
+        let mut other = same.clone();
+        let one = rs3_launch::keys::view::Moved {
+            profile: None,
+            function: &rs3_launch::keys::functions::FUNCTIONS[0],
+            from: None,
+            to: None,
+        };
+        if let Some(o) = &mut other {
+            let o: &mut rs3_launch::keys::view::Difference = o;
+            o.moved.push(one);
+        }
+        for (work, told, how) in [
+            (work, same.clone(), KeysSaved::Yes),
+            (work, None, KeysSaved::Yes),
+            (work, other, KeysSaved::Changed),
+            (fails, same, KeysSaved::No("made up".into())),
+        ] {
+            let save = KeySave {
+                changes: Vec::new(),
+                told,
+            };
+            READS.store(0, Relaxed);
+            assert_eq!(save_keys(work, data, &save).0, how);
+            assert_eq!(READS.load(Relaxed), 1, "{how:?}");
+        }
     }
 
     /// Setup has a newer look at the disk than a slow read that began before it ended.

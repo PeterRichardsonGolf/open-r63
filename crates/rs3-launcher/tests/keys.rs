@@ -1390,3 +1390,165 @@ fn the_letter_of_restore_does_nothing_while_a_function_waits() {
     assert!(!d.state.letter("r"));
     assert!(d.state.waits_for_key() && !d.state.dialog_view().open);
 }
+
+/// The uses under a key are those of the profile that the change is for.
+#[test]
+fn a_choice_for_one_profile_names_nothing_of_another() {
+    let f = KeyFolders::default();
+    own_ini(&f, PLAIN, "R=ToggleTeamHold");
+    own_ini(&f, CE, "R=rmr");
+    f.choose(Some(CE), "SmartCommand", "R over rmr");
+    let mut d = keys_for(f.view(), PLAIN, Input::Keys);
+    d.asks();
+    give(&mut d, "Quick order", "R");
+    let text = dialog(&d).1;
+    assert!(text.contains("Team Hold"), "{text}");
+    assert!(!text.contains("rmr"), "{text}");
+}
+
+#[test]
+fn an_order_of_the_controller_under_a_function_has_its_name() {
+    let f = KeyFolders::default();
+    own_ini(&f, PLAIN, "O=Cover_EX");
+    f.choose(Some(PLAIN), "SmartGunRose", "O over Cover_EX");
+    let mut d = keys_for(f.view(), PLAIN, Input::Keys);
+    d.asks();
+    give(&mut d, "Team menu", "O");
+    let text = dialog(&d).1;
+    assert!(text.ends_with("Cover stays without a key."), "{text}");
+}
+
+/// The other function gets the key that this one really has, not the one that it only wants.
+#[test]
+fn a_swap_gives_the_key_that_the_function_has() {
+    // The info panel took F10 and leaves it: the go-code menu is on F6.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGoRose", "F10");
+    let (mut d, text, _) = asked(f.view(), "Go-code menu", "SingleQuote");
+    assert_eq!(
+        text,
+        "' is the key of the team menu. Swap them? The team menu then gets F6."
+    );
+    d.answer("SWAP THEM");
+    save(&mut d, &f);
+    assert_eq!(view(&d).help, "Saved: go-code menu ', team menu F6.");
+    assert_eq!(shown(&d, "Team menu").0, "F6");
+
+    // Both want one key, and the later choice has it.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGunRose", "SingleQuote");
+    f.choose(None, "SmartTeamRose", "SingleQuote");
+    let (mut d, _, _) = asked(f.view(), "Weapon menu", "SingleQuote");
+    d.answer("SWAP THEM");
+    save(&mut d, &f);
+    assert_eq!(view(&d).help, "Saved: weapon menu ', team menu Keypad *.");
+    assert_eq!(shown(&d, "Weapon menu").0, "'");
+    assert_eq!(shown(&d, "Team menu").0, "Keypad *");
+}
+
+/// A choice for all profiles that no profile follows: it goes back too, or the profile would follow it then.
+#[test]
+fn a_restore_with_the_box_leaves_no_choice_that_waits() {
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGearRose", "NumPad0 over fov");
+    f.choose(Some(CE), "SmartGearRose", "K");
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.asks();
+    d.acts(&[Act::Secondary, Act::Secondary]);
+    assert!(d.state.dialog_view().checked);
+    let lines = dialog(&d).2;
+    assert_eq!(lines, [format!("Gear menu in {PACK}: K, then Keypad +")]);
+    d.answer("RESTORE");
+    save(&mut d, &f);
+    let d = keys_for(f.view(), CE, Input::Keys);
+    assert_eq!(shown(&d, "Gear menu").0, "Keypad +");
+}
+
+/// What the player read is what is checked before the save, also when the page has newer keys by then.
+#[test]
+fn a_restore_saves_what_its_dialog_said() {
+    for tick in [false, true] {
+        let f = KeyFolders::default();
+        own_ini(&f, PLAIN, "");
+        f.choose(None, "SmartGunRose", "B");
+        f.choose(Some(CE), "SmartRoe", "H");
+        let was = f.view();
+        let mut d = keys_page(f.view(), Input::Keys);
+        d.asks();
+        d.act(Act::Secondary);
+        if tick {
+            d.act(Act::Secondary);
+        }
+        // Now the weapon menu cannot have its standard key in one of the profiles.
+        own_ini(&f, PLAIN, "GreyStar=Talk");
+        d.state.keys_read(f.view());
+        d.answer("RESTORE");
+        let all = d.asks();
+        let [Effect::SaveKeys(save)] = &all[..] else {
+            panic!("{all:?}");
+        };
+        let told = save.told.as_ref().unwrap();
+        assert_eq!(*told, was.difference(&was.after(&save.changes)));
+        let now = f.view();
+        assert_ne!(*told, now.difference(&now.after(&save.changes)));
+    }
+}
+
+/// Whatever became of the keys: a save that did not happen is told, and nothing else is saved for it.
+#[test]
+fn a_refused_save_always_says_so() {
+    let why = "Not saved. The key of the weapon menu: other keys changed meanwhile. Choose again.";
+    let gone = |f: &KeyFolders| {
+        let mut v = f.view();
+        v.profiles.retain(|p| p.name != CE);
+        v
+    };
+    let broken = |f: &KeyFolders| {
+        let mut v = f.view();
+        let p = v.profiles.iter_mut().find(|p| p.name == CE);
+        p.unwrap().keys = Err("made up".into());
+        v
+    };
+    let has_it = |f: &KeyFolders| {
+        f.choose(Some(CE), "SmartGunRose", "B");
+        f.view()
+    };
+    let unreadable = |_: &KeyFolders| KeysView::unreadable("made up".into());
+    type Now<'a> = &'a dyn Fn(&KeyFolders) -> KeysView;
+    let all: [(&str, Now); 4] = [
+        ("the profile is gone", &gone),
+        ("it is not complete", &broken),
+        ("it has the key now", &has_it),
+        ("the keys cannot be read", &unreadable),
+    ];
+    for (what, now) in all {
+        let f = KeyFolders::default();
+        let mut d = keys_for(f.view(), CE, Input::Keys);
+        give(&mut d, "Weapon menu", "B");
+        d.asks();
+        let next = d.state.keys_saved(KeysSaved::Changed, now(&f));
+        d.hear(next);
+        assert_eq!(d.asks(), [], "{what}");
+        assert!(!d.state.dialog_view().open && !d.state.waits_for_key());
+        assert!(d.state.waits_for().is_none(), "{what}");
+        let help = view(&d).help;
+        assert!(help == why, "{what}: {help}");
+    }
+}
+
+/// The keys of the window are for all profiles, whichever is chosen on the other page.
+#[test]
+fn a_window_function_without_a_key_names_the_profiles() {
+    let f = KeyFolders::default();
+    own_ini(&f, CE, "F10=Shot");
+    own_ini(&f, PLAIN, "");
+    let mut d = keys_for(f.view(), CE, Input::Keys);
+    d.asks();
+    d.acts(&[Act::Back, Act::Down, Act::Right]);
+    to(&mut d, "Info panel");
+    d.act(Act::Delete);
+    let rest = format!(" F10 is free for Game Screenshot again in {PACK}.");
+    save(&mut d, &f);
+    let help = view(&d).help;
+    assert_eq!(help, format!("Saved: info panel has no key.{rest}"));
+}
