@@ -14,6 +14,8 @@ const DSERR_INVALIDPARAM: u32 = 0x8007_0057;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DSBCAPS_PRIMARYBUFFER: u32 = 0x1;
 pub(crate) const DSBCAPS_CTRL3D: u32 = 0x10;
+/// The voice is in software for good.
+pub(crate) const DSBCAPS_LOCSOFTWARE: u32 = 0x8;
 /// The voice's place is chosen when its resources are acquired, not at creation.
 const DSBCAPS_LOCDEFER: u32 = 0x4_0000;
 const DSBPLAY_LOCHARDWARE: u32 = 0x2;
@@ -475,7 +477,8 @@ fn unlock(m: &mut Machine) -> Result<HostRet, ExecError> {
 }
 
 /// Whether buffer `id` plays. A voice that has ended, by `Stop` or at the buffer's end, gives up its
-/// place here: every reader of the place asks this first.
+/// place here: the calls that read or set the place ask this first, and [`crate::eax_sends`], which
+/// changes nothing, leaves out the place of an ended voice itself.
 fn voice_playing(m: &mut Machine, id: u32) -> bool {
     let s = st(m);
     let playing = s.engine.playing(id);
@@ -521,25 +524,27 @@ fn play(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (this, flags) = (m.arg(0)?, m.arg(3)?);
     crate::pump_now(m);
     let id = id_of(m, this)?;
-    // A playing voice stays where it is; `Play` changes its looping only.
-    let playing = voice_playing(m, id);
-    if let Some(b) = st(m).buffers.get_mut(&id) {
-        b.looping = flags & DSBPLAY_LOOPING != 0;
-        if !playing {
+    let looping = flags & DSBPLAY_LOOPING != 0;
+    // A playing voice stays where it is; `Play` changes its looping only. The engine decides if it
+    // still plays, for the audio thread may be ending it now.
+    let plays = crate::play_on(st(m), id, looping);
+    if !plays {
+        voice_playing(m, id);
+        if let Some(b) = st(m).buffers.get_mut(&id) {
             acquire(b, flags);
             b.started = true;
         }
+        // After the place, which decides if the room matters, and before the parameters go to the
+        // engine, so the sound starts with its own room's echo.
+        crate::rooms::starting(m, id);
+        crate::sync_voice(st(m), id);
     }
-    // After the place, which decides if the room matters, and before the parameters go to the
-    // engine, so the sound starts with its own room's echo.
-    crate::rooms::starting(m, id);
-    crate::sync_voice(st(m), id);
     if trace_on() {
         let (_, b) = buf(m, this)?;
         let sends = st(m).eax_listener.is_some() && b.send() > 0.0;
         eprintln!(
             "[dsound] Play id={id} looping={} at mixed_frames={} flags={:#x} place={:#x} mode3d={} room={} sends={sends} vol={} pos={:?}",
-            flags & DSBPLAY_LOOPING != 0,
+            looping,
             st(m).engine.stats().mixed_frames,
             b.flags,
             b.place,
@@ -549,7 +554,9 @@ fn play(m: &mut Machine) -> Result<HostRet, ExecError> {
             b.pos3d
         );
     }
-    st(m).engine.play(id);
+    if !plays {
+        st(m).engine.play(id);
+    }
     ret(m, DS_OK, 4)
 }
 

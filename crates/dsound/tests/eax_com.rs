@@ -364,10 +364,12 @@ fn a_voice_the_game_puts_in_software_sends_nothing() {
     assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 4, 0, 0]), 0);
     assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 4]), 0);
     assert_eq!(dsound::eax_sends(&e.m), vec![1.0], "only the first buffer sends");
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 0, "nor in the engine, which had a send for it");
     // The same buffer as a hardware voice again.
     assert_eq!(call(&mut e.m, BUF, "Stop", &[b]), 0);
     assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 2]), 0);
     assert_eq!(dsound::eax_sends(&e.m), vec![1.0, 1.0]);
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 1);
 }
 
 #[test]
@@ -461,4 +463,35 @@ fn a_voice_moved_to_hardware_by_play_starts_with_its_own_room() {
     assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 1 | 2]), 0);
     let s = dsound::eax_status(&e.m);
     assert_eq!((s.playing_same_room, s.playing_other_room, s.playing_unknown_room), (0, 1, 0));
+}
+
+#[test]
+fn an_ended_software_voice_counts_as_sending_again() {
+    // It has no place any more, whether or not the game has asked since.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    set_generic(&mut e.m, ks);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 4]), 0);
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 1);
+    dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 2);
+    assert_eq!(status(&mut e.m, b), 0);
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 2, "asking changes nothing");
+}
+
+#[test]
+fn a_buffer_created_in_software_sends_nothing() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    // DSBCAPS_LOCSOFTWARE | CTRL3D | CTRLVOLUME, not deferred.
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x98);
+    set_generic(&mut e.m, ks);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0], "only the first buffer sends");
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 0);
 }
