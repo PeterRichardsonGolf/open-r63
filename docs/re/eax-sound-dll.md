@@ -38,7 +38,8 @@ Refinery (the listener and the voices against the actors' `Location`), layouts f
   for the voices of other pawns at other heights.
 - The listener is at the player pawn's `Location` (its middle, not the eyes). `PlayerController.Location`
   does not follow it.
-- The DLL sets a voice's position **before** `Play` (every 3D start seen), always in `DS3DMODE_NORMAL`. So
+- The DLL sets a voice's position **before** `Play` (every 3D start seen), in `DS3DMODE_NORMAL` (a sound with
+  no place in the world is in `DS3DMODE_DISABLE`, see the last section). So
   the room can be looked up in `Play` and the sound starts with the right echo.
 - **The zone at a point** is `UModel::PointRegion` (RVA 0x16dc70): from node 0, in front of the plane or on
   it (`dot - W >= 0`) take child 1, else child 0; where there is no child (-1) the node's zone byte for that
@@ -68,3 +69,24 @@ Refinery (the listener and the voices against the actors' `Location`), layouts f
 - The game moves a playing sound in steps, up to tens of units at once, not smoothly every frame.
 - The map's three big halls are one sound zone each: 3 (with the raised part at its east end, model zone 42),
   9, and 14 (its two storeys are two model zones). Rooms joined to them by doors and windows are other ones.
+
+## Which voices get an EAX `Room` (2026-12-26)
+
+The "mission complete" announcer had an echo in our build. Read from the DLL's code (0x10019db0,
+0x100166a0, 0x10016b80) and checked in headless runs of Embassy with EAX on and `RS3_TRACE_DSOUND=1`.
+
+- Before each `Play` the DLL acquires the voice's resources. For a sound with a place in the world it lets
+  DirectSound choose, and it sets `DS3DMODE_NORMAL`. For a sound without one it asks for a **software**
+  voice and sets `DS3DMODE_DISABLE`. Both kinds use the same buffers (0x480b0: 3D and deferred).
+- It then reads the buffer's status. Only with EAX on, a 3D sound and a voice **in hardware** does it set
+  `Room`: 0 for a sound marked for reverb, else -10000 (dry).
+- Our `GetStatus` never reported a hardware voice, so the DLL never set `Room`, and every voice kept EAX's
+  default of 0: all of them echoed. Now a deferred buffer reports its place, and the DLL sets `Room` itself.
+- A voice's place lasts as long as the voice, as in DirectSound: `Stop` or the end of the buffer frees it, a
+  playing voice keeps it, and one that is only acquired keeps it until `Play`. The DLL acquires before every
+  `Play`, so the game as we know it would not notice.
+- The announcer is such a software voice (`place=0x10 mode3d=2` in the trace; it is missing from the same run
+  without the mission's end). The DLL sets no `Room` on it. An EAX card processed only its own hardware
+  voices, so it was dry there. Our mixer now sends nothing from a software voice.
+- By its source, DSOAL routes a software voice into the reverb as well, so a player of the original game with
+  DSOAL would probably hear the announcer echo. Neither case was listened to on the original.

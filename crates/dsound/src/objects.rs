@@ -14,6 +14,12 @@ const DSERR_INVALIDPARAM: u32 = 0x8007_0057;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DSBCAPS_PRIMARYBUFFER: u32 = 0x1;
 pub(crate) const DSBCAPS_CTRL3D: u32 = 0x10;
+/// The voice's place is chosen when its resources are acquired, not at creation.
+const DSBCAPS_LOCDEFER: u32 = 0x4_0000;
+const DSBPLAY_LOCHARDWARE: u32 = 0x2;
+const DSBPLAY_LOCSOFTWARE: u32 = 0x4;
+const DSBSTATUS_LOCHARDWARE: u32 = 0x8;
+pub(crate) const DSBSTATUS_LOCSOFTWARE: u32 = 0x10;
 const DSBLOCK_FROMWRITECURSOR: u32 = 0x1;
 const DSBLOCK_ENTIREBUFFER: u32 = 0x2;
 const DSBPLAY_LOOPING: u32 = 0x1;
@@ -154,6 +160,8 @@ fn create_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
         min_dist: 1.0,
         max_dist: 1.0e9,
         mode3d: 0,
+        place: 0,
+        started: false,
         shared: false,
         pushed: None,
         eax_room: 0,
@@ -186,6 +194,7 @@ fn duplicate_sound_buffer(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (orig_id, mut b) = buf(m, orig)?;
     b.shared = true;
     b.looping = false;
+    (b.place, b.started) = (0, false);
     // The engine copies the parent's parameters; push this one's whatever they are.
     b.pushed = None;
     b.room_at = None;
@@ -266,7 +275,7 @@ const BUFFER: &[Method] = &[
     ("Unlock", Some(unlock)),
     ("Restore", Some(ok1)),
     ("SetFX", Some(set_fx)),
-    ("AcquireResources", Some(ok4)),
+    ("AcquireResources", Some(acquire_resources)),
     ("GetObjectInPath", None),
 ];
 
@@ -394,17 +403,21 @@ fn get_frequency(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, DS_OK, 2)
 }
 
-/// `GetStatus(this, LPDWORD)`: DSBSTATUS_PLAYING (1), LOOPING (4).
+/// `GetStatus(this, LPDWORD)`: DSBSTATUS_PLAYING (1), LOOPING (4), and for a deferred buffer where
+/// its voice is, LOCHARDWARE (8) or LOCSOFTWARE (0x10). The sound DLL reads that before each `Play`:
+/// it sets the voice's EAX `Room` only when the voice is in hardware.
 fn get_status(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (this, out) = (m.arg(0)?, m.arg(1)?);
     crate::pump_now(m);
-    let (id, b) = buf(m, this)?;
-    let s = if st(m).engine.playing(id) {
+    let id = id_of(m, this)?;
+    let playing = voice_playing(m, id);
+    let (_, b) = buf(m, this)?;
+    let s = if playing {
         1 | if b.looping { 4 } else { 0 }
     } else {
         0
     };
-    m.mem_mut().write_u32(out, s)?;
+    m.mem_mut().write_u32(out, s | b.place)?;
     ret(m, DS_OK, 2)
 }
 
@@ -461,19 +474,79 @@ fn unlock(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, DS_OK, 5)
 }
 
+/// Whether buffer `id` plays. A voice that has ended, by `Stop` or at the buffer's end, gives up its
+/// place here: every reader of the place asks this first.
+fn voice_playing(m: &mut Machine, id: u32) -> bool {
+    let s = st(m);
+    let playing = s.engine.playing(id);
+    if !playing
+        && let Some(b) = s.buffers.get_mut(&id).filter(|b| b.started)
+    {
+        (b.place, b.started) = (0, false);
+        crate::sync_voice(s, id);
+    }
+    playing
+}
+
+/// Puts a deferred buffer's voice where `flags` ask: DSBPLAY_LOCHARDWARE (2), DSBPLAY_LOCSOFTWARE
+/// (4), or with neither where it is already, else in hardware.
+fn acquire(b: &mut Buf, flags: u32) {
+    if b.flags & DSBCAPS_LOCDEFER == 0 {
+        return;
+    }
+    if flags & DSBPLAY_LOCSOFTWARE != 0 {
+        b.place = DSBSTATUS_LOCSOFTWARE;
+    } else if flags & DSBPLAY_LOCHARDWARE != 0 || b.place == 0 {
+        b.place = DSBSTATUS_LOCHARDWARE;
+    }
+}
+
+/// `AcquireResources(this, flags, effects, results)`: [`acquire`]. We mix every voice ourselves, so
+/// there is always room. A playing voice stays where it is; any other is placed afresh.
+fn acquire_resources(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (this, flags) = (m.arg(0)?, m.arg(1)?);
+    crate::pump_now(m);
+    let id = id_of(m, this)?;
+    if !voice_playing(m, id) {
+        update(m, this, |b| {
+            b.place = 0;
+            acquire(b, flags);
+        })?;
+    }
+    ret(m, DS_OK, 4)
+}
+
 /// `Play(this, reserved, priority, flags)`
 fn play(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (this, flags) = (m.arg(0)?, m.arg(3)?);
     crate::pump_now(m);
     let id = id_of(m, this)?;
-    // Before the parameters go to the engine, so the sound starts with its own room's echo.
+    // A playing voice stays where it is; `Play` changes its looping only.
+    let playing = voice_playing(m, id);
+    if let Some(b) = st(m).buffers.get_mut(&id) {
+        b.looping = flags & DSBPLAY_LOOPING != 0;
+        if !playing {
+            acquire(b, flags);
+            b.started = true;
+        }
+    }
+    // After the place, which decides if the room matters, and before the parameters go to the
+    // engine, so the sound starts with its own room's echo.
     crate::rooms::starting(m, id);
-    update(m, this, |b| b.looping = flags & DSBPLAY_LOOPING != 0)?;
+    crate::sync_voice(st(m), id);
     if trace_on() {
+        let (_, b) = buf(m, this)?;
+        let sends = st(m).eax_listener.is_some() && b.send() > 0.0;
         eprintln!(
-            "[dsound] Play id={id} looping={} at mixed_frames={}",
+            "[dsound] Play id={id} looping={} at mixed_frames={} flags={:#x} place={:#x} mode3d={} room={} sends={sends} vol={} pos={:?}",
             flags & DSBPLAY_LOOPING != 0,
-            st(m).engine.stats().mixed_frames
+            st(m).engine.stats().mixed_frames,
+            b.flags,
+            b.place,
+            b.mode3d,
+            b.eax_room,
+            b.volume,
+            b.pos3d
         );
     }
     st(m).engine.play(id);
@@ -491,6 +564,7 @@ fn stop(m: &mut Machine) -> Result<HostRet, ExecError> {
         );
     }
     st(m).engine.stop(id);
+    voice_playing(m, id);
     ret(m, DS_OK, 1)
 }
 

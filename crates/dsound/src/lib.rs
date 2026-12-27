@@ -29,7 +29,7 @@ pub const RING_FRAMES: usize = mixer::RATE as usize * 10;
 
 use engine::{IdMap, VoiceParams};
 use mixer::Format;
-use objects::DSBCAPS_CTRL3D;
+use objects::{DSBCAPS_CTRL3D, DSBSTATUS_LOCSOFTWARE};
 
 /// One DirectSound buffer.
 #[derive(Debug, Clone)]
@@ -50,6 +50,12 @@ pub(crate) struct Buf {
     pub max_dist: f32,
     /// DS3DMODE_NORMAL 0, HEADRELATIVE 1, DISABLE 2.
     pub mode3d: u32,
+    /// Where a deferred buffer's voice was put when its resources were last acquired
+    /// (`DSBSTATUS_LOCHARDWARE` or `DSBSTATUS_LOCSOFTWARE`; 0: not yet, or not deferred).
+    pub place: u32,
+    /// The voice at `place` has started, so the place goes when the voice ends
+    /// ([`objects::voice_playing`]). Until then it is only acquired, and waits for `Play`.
+    pub started: bool,
     /// Duplicates share their parent's memory and never free it.
     pub shared: bool,
     /// The EAX 3 `Room` send in millibels (EAX 3's default 0).
@@ -94,8 +100,10 @@ impl Buf {
     /// sound DLL's music, ambience and dialog streams, flags 0x80e8) stays dry, and a 3D buffer
     /// keeps its send in `DS3DMODE_DISABLE`, as DSOAL's buffer setup does: only buffers without
     /// CTRL3D get their effect slots cleared, the 3D mode never touches them.
+    /// A voice the game puts in software stays dry too: an EAX card echoed only its own voices, and
+    /// the sound DLL sets no `Room` on a software one (docs/re/eax-sound-dll.md).
     fn reverb_source(&self) -> bool {
-        self.flags & DSBCAPS_CTRL3D != 0 && !self.primary
+        self.flags & DSBCAPS_CTRL3D != 0 && !self.primary && self.place != DSBSTATUS_LOCSOFTWARE
     }
 
     /// The reverb send while a listener block is set (0: none).
