@@ -24,9 +24,22 @@ export struct SettingRow {
     first: bool,
     last: bool,
 }
+/// A section, or a page of the open one.
+export struct SectionRow {
+    label: string,
+    page: bool,
+    selected: bool,
+    /// The section whose page is shown.
+    open: bool,
+    /// How many pages are listed above it.
+    above: int,
+}
 export struct SettingsView {
-    sections: [string],
+    sections: [SectionRow],
+    /// The selected one of them.
     section: int,
+    /// How many pages the open section lists.
+    pages: int,
     title: string,
     rows: [SettingRow],
     /// The row with its list of choices open; -1 for none.
@@ -53,38 +66,49 @@ component Sections inherits Panel {
     callback reveal(top: length, high: length);
     title: @tr("SECTIONS");
     accessible-role: AccessibleRole.list;
-    property <length> row-h: Theme.px(46);
-    out property <length> wanted: root.strip-height + root.view.sections.length * root.row-h + 2 * Theme.px(8);
+    // Many pages stand a little closer.
+    property <length> section-h: Theme.px(root.view.pages < 5 ? 42 : 40);
+    property <length> page-h: Theme.px(root.view.pages < 5 ? 33 : 31);
+    /// Below the last page.
+    property <length> gap: root.view.pages > 0 ? Theme.px(6) : 0px;
+    /// Where an entry begins, below the title.
+    pure function top-of(i: int, entry: SectionRow) -> length {
+        root.strip-height + Theme.px(8) + (i - entry.above) * root.section-h + entry.above * root.page-h
+            + (!entry.page && entry.above > 0 ? root.gap : 0px)
+    }
+    out property <length> wanted: root.strip-height + (root.view.sections.length - root.view.pages) * root.section-h
+        + root.view.pages * root.page-h + root.gap + 2 * Theme.px(8);
     property <bool> focused: root.focus-on.shown && root.focus-on.area == Area.list;
-    property <length> sel-top: root.strip-height + Theme.px(8) + root.view.section * root.row-h;
+    property <length> sel-top: root.top-of(root.view.section, root.view.sections[root.view.section]);
     function show() {
         if (root.focused) {
-            root.reveal(root.absolute-position.y + root.sel-top, root.row-h);
+            root.reveal(root.absolute-position.y + root.sel-top, root.section-h);
         }
     }
     changed focused => { root.show(); }
     changed sel-top => { root.show(); }
-    for name[i] in root.view.sections: row := Rectangle {
-        property <bool> selected: i == root.view.section;
+    for entry[i] in root.view.sections: row := Rectangle {
+        property <bool> selected: entry.selected;
         property <bool> focused: self.selected && root.focused;
+        property <length> margin: Theme.px(entry.page ? 1 : 2);
         x: Theme.px(8);
-        y: root.strip-height + Theme.px(8) + i * root.row-h + Theme.px(3);
+        y: root.top-of(i, entry) + self.margin;
         width: root.width - 2 * Theme.px(8);
-        height: root.row-h - 2 * Theme.px(3);
+        height: (entry.page ? root.page-h : root.section-h) - 2 * self.margin;
         accessible-role: AccessibleRole.list-item;
-        accessible-label: name;
+        accessible-label: entry.label;
         accessible-item-selected: self.selected;
         accessible-action-default => { Logic.click(Area.list, i); }
         FocusFrame { focused: row.focused; selected: row.selected; }
         hit := Hit { clicked => { Logic.click(Area.list, i); } }
         Line {
-            x: Theme.px(12);
-            width: parent.width - 2 * Theme.px(12);
+            x: Theme.px(entry.page ? 28 : 12);
+            width: parent.width - self.x - Theme.px(12);
             height: 100%;
-            text: name;
-            size: 20 * (row.focused ? 1.08 : 1);
-            font-weight: 700;
-            color: row.focused || hit.has-hover ? Theme.cyan : row.selected ? Theme.white : Theme.rest;
+            text: entry.label;
+            size: (entry.page ? 17 : 19) * (row.focused ? 1.08 : 1);
+            font-weight: !entry.page || row.selected ? 700 : 400;
+            color: row.focused || hit.has-hover ? Theme.cyan : row.selected || entry.open ? Theme.white : Theme.rest;
         }
     }
 }
@@ -419,8 +443,9 @@ component Rows inherits Panel {
         }
         root.reveal(top, high);
     }
-    property <int> section: root.view.section;
-    changed section => {
+    // Not the place in the list: another page can be at the same one.
+    property <string> page: root.view.title;
+    changed page => {
         list.content-y = 0px;
         // The slider under the pointer is gone, and nothing says that the pointer left it.
         Logic.on-slider = false;

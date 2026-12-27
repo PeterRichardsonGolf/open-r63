@@ -1065,8 +1065,8 @@ fn write_the_pictures() {
             "settings-no-file",
             "settings-list",
             "settings-list-up",
-            "settings-controls",
-            "settings-snap",
+            "settings-controller",
+            "settings-mouse-page",
             "news-checking",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
@@ -1342,7 +1342,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
         let some = [
             "import-preview",
             "import-pack-newer",
-            "settings-controls",
+            "settings-controller",
             "settings-speed-windows-crashed",
             "settings-launcher",
             "news-newer",
@@ -1551,8 +1551,8 @@ fn the_list_of_a_setting_fits_every_window() {
         (0, 10),
         (0, 11),
         (1, 1),
-        (2, 0),
-        (2, 6),
+        (3, 0),
+        (3, 4),
     ];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
@@ -1560,7 +1560,7 @@ fn the_list_of_a_setting_fits_every_window() {
         for (section, row) in choices {
             let mut d = page_states::Desk::new(facts(), Input::Keys);
             d.page(Screen::Settings);
-            d.click(ui::Area::List, section);
+            d.acts(&vec![Act::Down; section]);
             d.act(Act::Right);
             d.acts(&vec![Act::Down; row]);
             page_opened(&mut d, w, h);
@@ -1808,12 +1808,12 @@ fn nothing_is_left_of_a_slider_on_the_next_page() {
     let b = bench();
     let logic = b.view.app.global::<ui::Logic<'_>>();
     for (w, h) in [(1280, 720), (390, 844)] {
-        for section in [false, true] {
+        for section in [0, 1, 2] {
             let (mut d, all) = sliders(w, h, 6);
             pointer_at(all[0]);
             assert!(logic.get_on_slider(), "{w}x{h}");
-            let page = if section {
-                d.click(ui::Area::List, 1);
+            let page = if section > 0 {
+                d.click(ui::Area::List, section);
                 Screen::Settings
             } else {
                 d.page(Screen::News);

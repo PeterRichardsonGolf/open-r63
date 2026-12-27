@@ -514,6 +514,13 @@ impl State {
             && match self.screen {
                 Screen::Setup => self.setup.letter(letter),
                 Screen::Mods => self.mods.letter(letter),
+                Screen::Settings => {
+                    let used = self.settings.letter(letter, &self.facts);
+                    // It only asks: there is nothing to do yet.
+                    let asked = self.after_settings();
+                    debug_assert!(asked.is_empty());
+                    used
+                }
                 _ => false,
             };
         if used {
@@ -1808,7 +1815,7 @@ impl State {
         if self.screen != Screen::Home {
             let all = match self.screen {
                 Screen::Mods => self.mods.hints(&self.facts),
-                Screen::Settings => self.settings.hints(),
+                Screen::Settings => self.settings.hints(pad),
                 Screen::News => self.news.hints(&self.facts),
                 _ => self.setup.hints(),
             };
@@ -1819,6 +1826,9 @@ impl State {
                 'A' => hint(&["A"], &["Enter"], &text),
                 'B' => hint(&["B"], &["Esc"], &text),
                 'X' => hint(&["X"], &["F2"], &text),
+                'R' => hint(&["X"], &["R"], &text),
+                '<' => hint(&["+"], &["Left"], &text),
+                '>' => hint(&["+"], &["Right"], &text),
                 'Y' => hint(&["Y"], &["F5"], &text),
                 // On the keyboard a letter goes to the next name that begins with it.
                 'L' if pad => hint(&["LB", "RB"], &[], &text),

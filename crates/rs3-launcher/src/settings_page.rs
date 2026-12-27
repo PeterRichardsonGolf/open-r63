@@ -177,47 +177,7 @@ const GAMEPLAY: [Item; 2] = [
     ),
 ];
 
-const CONTROLS: [Item; 7] = [
-    item(
-        "pad",
-        Choice,
-        "Game pad",
-        "game pad",
-        "Auto uses a pad when there is one. On also tells you when none is found. Off leaves \
-         pads alone.",
-    ),
-    item(
-        "gyro",
-        Choice,
-        "Gyro aiming",
-        "gyro aiming",
-        "Aims when you turn the pad in your hands, if the pad can feel that: always, or only \
-         while you look through a sight.",
-    ),
-    item(
-        "rose_mode",
-        Choice,
-        "Command rose",
-        "command rose",
-        "The wheel for team orders. Hold to open: it shows while you hold the button. Press to \
-         open: it stays until you pick, cancel or press again.",
-    ),
-    item(
-        "pad_look_sensitivity",
-        Number,
-        "Controller look speed",
-        "controller look speed",
-        "How fast you turn with the right stick and the right trackpad. Mouse Sensitivity in the \
-         game's Options does not change it, and it does not change gyro aiming.",
-    ),
-    item(
-        "aim_assist",
-        Choice,
-        "Controller aim assist",
-        "controller aim assist",
-        "While you look around with a pad: a shot that passes close to a head hits it, and you \
-         turn slower over an enemy. Higher levels reach further. Only in single player.",
-    ),
+const MOUSE: [Item; 2] = [
     item(
         "look_sensitivity",
         Number,
@@ -237,6 +197,49 @@ const CONTROLS: [Item; 7] = [
     ),
 ];
 
+const CONTROLLER: [Item; 5] = [
+    item(
+        "pad",
+        Choice,
+        "Game pad",
+        "game pad",
+        "Auto uses a pad when there is one. On also tells you when none is found. Off leaves \
+         pads alone.",
+    ),
+    item(
+        "pad_look_sensitivity",
+        Number,
+        "Look speed",
+        "look speed",
+        "How fast you turn with the right stick and the right trackpad. Mouse Sensitivity in the \
+         game's Options does not change it, and it does not change gyro aiming.",
+    ),
+    item(
+        "aim_assist",
+        Choice,
+        "Aim assist",
+        "aim assist",
+        "While you look around with a pad: a shot that passes close to a head hits it, and you \
+         turn slower over an enemy. Higher levels reach further. Only in single player.",
+    ),
+    item(
+        "gyro",
+        Choice,
+        "Gyro aiming",
+        "gyro aiming",
+        "Aims when you turn the pad in your hands, if the pad can feel that: always, or only \
+         while you look through a sight.",
+    ),
+    item(
+        "rose_mode",
+        Choice,
+        "Menus open",
+        "menus open",
+        "While held: a menu shows while you hold its button. After a press: it stays until you \
+         pick, cancel or press again.",
+    ),
+];
+
 const LAUNCHER: [Item; 1] = [item(
     CHECK,
     Check,
@@ -246,28 +249,53 @@ const LAUNCHER: [Item; 1] = [item(
      Nothing about you is sent, and nothing is downloaded.",
 )];
 
-struct Section {
+/// What stands over the rows, and the rows.
+struct Page {
     name: &'static str,
     items: &'static [Item],
 }
 
-const SECTIONS: [Section; 4] = [
+struct Section {
+    name: &'static str,
+    /// The only one of a section may have the section's name. Then it is not listed under it.
+    pages: &'static [Page],
+}
+
+impl Section {
+    /// The pages that are listed under it while it is open.
+    fn listed(&self) -> &'static [Page] {
+        match self.pages {
+            [only] if only.name == self.name => &[],
+            all => all,
+        }
+    }
+}
+
+/// A section that is one page.
+macro_rules! alone {
+    ($name:literal, $items:expr) => {
+        Section {
+            name: $name,
+            pages: &[Page {
+                name: $name,
+                items: $items,
+            }],
+        }
+    };
+}
+
+const SECTIONS: [Section; 5] = [
+    alone!("Display", &DISPLAY),
+    alone!("Gameplay", &GAMEPLAY),
     Section {
-        name: "Display",
-        items: &DISPLAY,
+        name: "Keyboard & Mouse",
+        pages: &[Page {
+            name: "Mouse",
+            items: &MOUSE,
+        }],
     },
-    Section {
-        name: "Gameplay",
-        items: &GAMEPLAY,
-    },
-    Section {
-        name: "Controls",
-        items: &CONTROLS,
-    },
-    Section {
-        name: "Launcher",
-        items: &LAUNCHER,
-    },
+    alone!("Controller", &CONTROLLER),
+    alone!("Launcher", &LAUNCHER),
 ];
 const LAST: usize = SECTIONS.len() - 1;
 
@@ -349,7 +377,7 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
             ("zoomed", "While zoomed"),
             ("always", "Always"),
         ]),
-        "rose_mode" => named(&[("hold", "Hold to open"), ("toggle", "Press to open")]),
+        "rose_mode" => named(&[("hold", "While held"), ("toggle", "After a press")]),
         "aim_assist" => named(&LEVELS),
         "mouse_aim_snap" => {
             let mut out = named(&[("game", "Set in game")]);
@@ -530,6 +558,8 @@ enum Said {
 #[derive(Default)]
 pub struct SettingsPage {
     section: usize,
+    /// Which page of the section.
+    page: usize,
     spot: Spot,
     list: Option<List>,
     /// The screen that the launcher is on.
@@ -542,7 +572,52 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     fn items(&self) -> &'static [Item] {
-        SECTIONS[self.section].items
+        self.page().items
+    }
+
+    fn page(&self) -> &'static Page {
+        &SECTIONS[self.section].pages[self.page]
+    }
+
+    /// The left list from top to bottom: each section, and under the open one its pages.
+    fn entries(&self) -> Vec<(usize, Option<usize>)> {
+        let mut out = Vec::new();
+        for (s, section) in SECTIONS.iter().enumerate() {
+            out.push((s, None));
+            if s == self.section {
+                out.extend((0..section.listed().len()).map(|p| (s, Some(p))));
+            }
+        }
+        out
+    }
+
+    /// How many pages the open section lists.
+    fn listed(&self) -> usize {
+        SECTIONS[self.section].listed().len()
+    }
+
+    /// Where the open page is in that list.
+    fn entry(&self) -> usize {
+        self.section
+            + match SECTIONS[self.section].listed() {
+                [] => 0,
+                _ => 1 + self.page,
+            }
+    }
+
+    /// The page after the open one, or before it.
+    fn beside(&self, next: bool) -> Option<(usize, usize)> {
+        let (section, page) = (self.section, self.page);
+        let pages = SECTIONS[section].pages.len();
+        match next {
+            true if page + 1 < pages => Some((section, page + 1)),
+            true => (section < LAST).then_some((section + 1, 0)),
+            false if page > 0 => Some((section, page - 1)),
+            false => {
+                let before = section.checked_sub(1)?;
+                Some((before, SECTIONS[before].pages.len() - 1))
+            }
+        }
     }
 
     /// The buttons that can have the focus below the rows.
@@ -590,10 +665,12 @@ impl SettingsPage {
             (Act::Activate, Spot::Row(i)) => self.change(i, true, true, f),
             (Act::Right, Spot::Row(i)) => self.change(i, true, false, f),
             (Act::Left, Spot::Row(i)) => self.change(i, false, false, f),
-            (Act::Up, Spot::Section) => self.go(self.section.saturating_sub(1)),
-            (Act::Down, Spot::Section) if self.section < LAST => self.go(self.section + 1),
-            (Act::Down, Spot::Section) if stacked => self.spot = Spot::Row(0),
-            (Act::Down, Spot::Section) => self.spot = Spot::Return,
+            (Act::Up | Act::Down, Spot::Section) => match self.beside(act == Act::Down) {
+                Some((section, page)) => self.go(section, page),
+                None if act == Act::Up => {}
+                None if stacked => self.spot = Spot::Row(0),
+                None => self.spot = Spot::Return,
+            },
             (Act::Up, Spot::Row(0)) if stacked => self.spot = Spot::Section,
             (Act::Up, Spot::Row(i)) => self.spot = Spot::Row(i.saturating_sub(1)),
             (Act::Down, Spot::Row(i)) if i + 1 < n => self.spot = Spot::Row(i + 1),
@@ -633,9 +710,18 @@ impl SettingsPage {
         }
     }
 
-    fn go(&mut self, section: usize) {
-        if section != self.section {
-            self.section = section;
+    /// R restores the defaults, as F2 does.
+    pub(crate) fn letter(&mut self, letter: &str, f: &Facts) -> bool {
+        let used = letter.eq_ignore_ascii_case("r") && self.section != LAST && !self.is_open();
+        if used {
+            self.run(Do::AskRestore, f);
+        }
+        used
+    }
+
+    fn go(&mut self, section: usize, page: usize) {
+        if (section, page) != (self.section, self.page) {
+            (self.section, self.page) = (section, page);
             self.said = None;
         }
     }
@@ -650,9 +736,11 @@ impl SettingsPage {
         }
         let row = |s: &Self| i < s.items().len();
         match area {
-            ui::Area::List if i <= LAST => {
-                self.go(i);
-                self.spot = Spot::Section;
+            ui::Area::List => {
+                if let Some(&(section, page)) = self.entries().get(i) {
+                    self.go(section, page.unwrap_or(0));
+                    self.spot = Spot::Section;
+                }
             }
             ui::Area::Table if row(self) => self.spot = Spot::Row(i),
             ui::Area::Less if row(self) => {
@@ -820,7 +908,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn run(&mut self, d: Do, f: &Facts) {
-        let section = &SECTIONS[self.section];
+        let page = self.page();
         match d {
             Do::OpenFolder => self.out.effects.push(Effect::OpenFile(f.data.clone())),
             Do::OpenFile => {
@@ -831,19 +919,20 @@ impl SettingsPage {
                 if let Err(why) = &f.settings {
                     return self.unreadable(why);
                 }
-                let names: Vec<String> = section.items.iter().map(|i| i.name.into()).collect();
+                let names: Vec<String> = page.items.iter().map(|i| i.name.into()).collect();
                 let others: Vec<String> = SECTIONS
                     .iter()
-                    .filter(|s| s.name != section.name)
-                    .map(|s| s.name.to_string())
+                    .flat_map(|s| s.pages)
+                    .filter(|p| p.name != page.name)
+                    .map(|p| p.name.to_string())
                     .collect();
                 let one = names.len() == 1;
                 self.out.dialog = Some(Dialog {
-                    title: format!("RESTORE {} DEFAULTS?", section.name.to_uppercase()),
+                    title: format!("RESTORE {} DEFAULTS?", page.name.to_uppercase()),
                     text: format!(
                         "{} {} {} back to {}: {}.",
                         if one { "This" } else { "These" },
-                        count(names.len(), &format!("{} setting", section.name)),
+                        count(names.len(), &format!("{} setting", page.name)),
                         if one { "goes" } else { "go" },
                         if one { "its default" } else { "their defaults" },
                         listed(&names)
@@ -861,10 +950,10 @@ impl SettingsPage {
             Do::Restore => {
                 self.saving = Some(format!(
                     "{} defaults. They apply the next time a profile starts.",
-                    section.name
+                    page.name
                 ));
                 let first = |i: &Item| (i.key, first_value(i.key).map(String::from));
-                let keys = section.items.iter().map(first).collect();
+                let keys = page.items.iter().map(first).collect();
                 self.out.effects.push(Effect::SaveSettings(keys));
             }
         }
@@ -881,7 +970,7 @@ impl SettingsPage {
 
     pub(crate) fn focus(&self) -> (ui::Area, usize) {
         match self.spot {
-            Spot::Section => (ui::Area::List, self.section),
+            Spot::Section => (ui::Area::List, self.entry()),
             Spot::Row(i) => match &self.list {
                 Some(l) => (ui::Area::Choice, l.at),
                 None => (ui::Area::Table, i),
@@ -894,7 +983,7 @@ impl SettingsPage {
     }
 
     /// What the buttons do, as in [`crate::setup_flow::Flow::hints`].
-    pub(crate) fn hints(&self) -> Vec<(char, String)> {
+    pub(crate) fn hints(&self, pad: bool) -> Vec<(char, String)> {
         if self.is_open() {
             return vec![
                 ('A', "Pick".into()),
@@ -903,9 +992,18 @@ impl SettingsPage {
             ];
         }
         let restore = || {
-            let name = SECTIONS[self.section].name;
-            (self.section != LAST).then(|| ('X', format!("Restore {name} defaults")))
+            let name = self.page().name;
+            (self.section != LAST).then(|| ('R', format!("Restore {name} defaults")))
         };
+        if let Spot::Row(i) = self.spot
+            && !pad
+            && self.items()[i].key == "look_sensitivity"
+        {
+            let mut out = vec![('<', "Slower".into()), ('>', "Faster".into())];
+            out.extend(restore());
+            out.push(('B', "Sections".into()));
+            return out;
+        }
         let a = match self.spot {
             Spot::Section => "Open",
             Spot::Row(i) if self.items()[i].looks == Choice => "Show choices",
@@ -929,7 +1027,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn view(&self, f: &Facts, last_checked: String) -> ui::SettingsView {
-        let section = &SECTIONS[self.section];
+        let page = self.page();
         let row = |item: &Item| {
             let now = Self::now(item, f);
             let (all, at) = stops_with(item.key, &now, self.screen);
@@ -953,8 +1051,22 @@ impl SettingsPage {
             Spot::Row(i) => i,
             _ => 0,
         };
-        let item = &section.items[chosen];
-        let sections = SECTIONS.iter().map(|s| s.name.into()).collect();
+        let item = &page.items[chosen];
+        let entries = self.entries().into_iter().enumerate();
+        let sections = entries.map(|(i, (section, page))| {
+            let s = &SECTIONS[section];
+            ui::SectionRow {
+                label: page.map_or(s.name, |p| s.pages[p].name).into(),
+                page: page.is_some(),
+                selected: i == self.entry(),
+                open: section == self.section && page.is_none(),
+                above: match page {
+                    Some(p) => p as i32,
+                    None if section > self.section => self.listed() as i32,
+                    None => 0,
+                },
+            }
+        });
         let is_last = self.section == LAST;
         let head = match (&self.said, &f.settings) {
             (Some(Said::Saved(t)), _) => t.clone(),
@@ -969,10 +1081,11 @@ impl SettingsPage {
         };
         let mods = f.mods().len();
         ui::SettingsView {
-            sections: model(sections),
-            section: self.section as i32,
-            title: section.name.to_uppercase().into(),
-            rows: model(section.items.iter().map(row).collect()),
+            sections: model(sections.collect()),
+            section: self.entry() as i32,
+            pages: self.listed() as i32,
+            title: page.name.to_uppercase().into(),
+            rows: model(page.items.iter().map(row).collect()),
             open: self.list.as_ref().map_or(-1, |l| l.row as i32),
             choices: model(match &self.list {
                 Some(l) => l.all.iter().map(|(_, text)| text.into()).collect(),
@@ -983,7 +1096,7 @@ impl SettingsPage {
             restore: if is_last {
                 "".into()
             } else {
-                format!("RESTORE {} DEFAULTS", section.name.to_uppercase()).into()
+                format!("RESTORE {} DEFAULTS", page.name.to_uppercase()).into()
             },
             folder: if is_last {
                 shown_path(&f.data).into()
@@ -1027,6 +1140,10 @@ impl SettingsPage {
         } else if item.key == speed::KEY {
             // Its text names the choices and the default.
             more.extend(f.speed.pairs(Self::now(item, f).0 == speed::AUTO));
+        } else if item.key == "look_sensitivity" {
+            more.push(("STANDARD", value(item.key, &Settings::default()).1));
+        } else if item.key == "rose_mode" {
+            more.push(("COUNTS FOR", "Team, weapon, gear and go-code menus".into()));
         } else {
             let all = stops(item.key, self.screen);
             let names: Vec<&str> = all.iter().map(|(_, t)| t.as_str()).collect();
@@ -1052,9 +1169,6 @@ impl SettingsPage {
                 None => value(item.key, &Settings::default()).1,
             };
             more.push(("DEFAULT", default));
-            if self.section == 2 {
-                more.push(("KEYS", "Set in the game's Options".into()));
-            }
         }
         ui::SheetView {
             text: match item.key {

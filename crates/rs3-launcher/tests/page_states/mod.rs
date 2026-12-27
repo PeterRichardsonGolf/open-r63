@@ -71,7 +71,7 @@ pub const MODS: [&str; 46] = [
     "import-full",
 ];
 
-pub const SETTINGS: [&str; 23] = [
+pub const SETTINGS: [&str; 24] = [
     "settings",
     "settings-no-file",
     "settings-mouse",
@@ -88,7 +88,8 @@ pub const SETTINGS: [&str; 23] = [
     "settings-speed-windows",
     "settings-speed-windows-crashed",
     "settings-speed-forced",
-    "settings-controls",
+    "settings-controller",
+    "settings-mouse-page",
     "settings-snap",
     "settings-launcher",
     "settings-restore",
@@ -720,7 +721,10 @@ fn speed_state(name: &str) -> Speed {
         Some(Last { fast, why })
     };
     let twice = "direct mode ended 2 times without a report on this computer";
-    let deaths = Deaths { counted: 2, ..Deaths::default() };
+    let deaths = Deaths {
+        counted: 2,
+        ..Deaths::default()
+    };
     match name {
         "settings-speed-refused" => Speed {
             // The longest one that the game writes, about.
@@ -804,14 +808,15 @@ fn settings_state(name: &str, from: Input) -> Desk {
         "settings-gameplay" => d.acts(&[Act::Down, Act::Right]),
         "settings-speed-list" => d.acts(&[Act::Down, Act::Right, Act::Down, Act::Activate]),
         _ if name.starts_with("settings-speed") => d.acts(&[Act::Down, Act::Right, Act::Down]),
-        "settings-controls" | "settings-snap" => {
-            d.acts(&[Act::Down; 2]);
+        "settings-mouse-page" => d.acts(&[Act::Down, Act::Down, Act::Right]),
+        "settings-snap" => d.acts(&[Act::Down, Act::Down, Act::Right, Act::Down]),
+        "settings-controller" => {
+            d.acts(&[Act::Down; 3]);
             d.act(Act::Right);
-            let last = name == "settings-snap";
-            d.acts(&vec![Act::Down; if last { 6 } else { 3 }]);
+            d.acts(&[Act::Down; 4]);
         }
         "settings-launcher" => {
-            d.acts(&[Act::Down; 3]);
+            d.acts(&[Act::Down; 4]);
             d.act(Act::Right);
         }
         "settings-restore" => d.act(Act::Secondary),
