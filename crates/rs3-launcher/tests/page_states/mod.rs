@@ -19,6 +19,7 @@ use rs3_launch::setup::releases::{LastCheck, Look, Release};
 use rs3_launch::setup::run::{Amount, SetupError};
 use rs3_launcher::facts::{Facts, Layer, Profile, Source, VANILLA};
 use rs3_launcher::folder_pick::{Folder, Listing};
+use rs3_launcher::keys_page::{KeysSaved, Pressed};
 use rs3_launcher::mods::{Did, Job};
 use rs3_launcher::setup_flow::Copied;
 use rs3_launcher::speed::{Last, Speed};
@@ -172,6 +173,13 @@ impl Desk {
         for a in acts {
             self.act(*a);
         }
+    }
+
+    /// Presses a key or a button, by its name in the game, while a function waits for one.
+    pub fn press(&mut self, key: &str) {
+        let key = rs3_pad::Input::from_ini_name(key).unwrap_or_else(|| panic!("{key}"));
+        let next = self.state.pressed(Pressed::Input(key), false);
+        self.hear(next);
     }
 
     pub fn click(&mut self, area: Area, i: usize) {
@@ -615,7 +623,7 @@ pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
     d.state.input = d.from;
 }
 
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 23] = [
     "keys-reading",
     "keys-unreadable",
     "keys",
@@ -627,6 +635,18 @@ pub const KEYS: [&str; 11] = [
     "keys-none",
     "keys-vanilla",
     "keys-not-complete",
+    "keys-wait",
+    "keys-refused",
+    "keys-dialog",
+    "keys-dialog-list",
+    "keys-dialog-swap",
+    "keys-dialog-window",
+    "keys-saved",
+    "keys-restore",
+    "keys-unreadable-dialog",
+    "window",
+    "window-free",
+    "window-dialog",
 ];
 
 fn keys_state(name: &str, from: Input) -> Desk {
@@ -685,6 +705,72 @@ fn keys_state(name: &str, from: Input) -> Desk {
             folders.choose(None, "SmartGunRose", "none");
             let mut d = keys_page(folders.view(), from);
             d.act(Act::Down);
+            d
+        }
+        "keys-wait" | "keys-refused" => {
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Down, Act::Activate]);
+            if name == "keys-refused" {
+                d.press("RightMouse");
+            }
+            d
+        }
+        "keys-dialog" => {
+            let mut d = keys_for(folders.view(), PLAIN, from);
+            d.acts(&[Act::Down, Act::Activate]);
+            d.press("R");
+            d
+        }
+        "keys-dialog-list" | "keys-dialog-swap" | "keys-dialog-window" => {
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Down, Act::Activate]);
+            d.press(match name {
+                "keys-dialog-list" => "R",
+                "keys-dialog-swap" => "F6",
+                _ => "F10",
+            });
+            d
+        }
+        "keys-saved" => {
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Down, Act::Activate]);
+            d.press("F7");
+            folders.choose(None, "SmartGunRose", "F7");
+            let next = d.state.keys_saved(KeysSaved::Yes, folders.view());
+            d.hear(next);
+            d
+        }
+        "keys-restore" => {
+            for (action, key) in [
+                ("SmartGunRose", "B"),
+                ("SmartGoRose", "none"),
+                ("SmartGearRose", "NumPad0 over fov"),
+                ("SmartRoe", "RightMouse"),
+            ] {
+                folders.choose(None, action, key);
+            }
+            folders.choose(Some(CE), "SmartRoe", "H");
+            let mut d = keys_page(folders.view(), from);
+            d.act(Act::Secondary);
+            d
+        }
+        "keys-unreadable-dialog" => {
+            let mut view = folders.view();
+            view.unreadable = Some(format!("{DATA}/keys.json: it is not complete"));
+            let mut d = keys_page(view, from);
+            d.act(Act::Activate);
+            d
+        }
+        "window" | "window-free" | "window-dialog" => {
+            if name == "window-free" {
+                folders.choose(None, "panel", "ScrollLock");
+            }
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Back, Act::Down, Act::Right, Act::Down, Act::Down]);
+            if name == "window-dialog" {
+                d.act(Act::Activate);
+                d.press("F6");
+            }
             d
         }
         "keys-vanilla" => keys_for(folders.view(), VANILLA, from),
@@ -1004,12 +1090,12 @@ fn settings_state(name: &str, from: Input) -> Desk {
         "settings-mouse-page" => d.acts(&[Act::Down, Act::Down, Act::Right]),
         "settings-snap" => d.acts(&[Act::Down, Act::Down, Act::Right, Act::Down]),
         "settings-controller" => {
-            d.acts(&[Act::Down; 4]);
+            d.acts(&[Act::Down; 5]);
             d.act(Act::Right);
             d.acts(&[Act::Down; 4]);
         }
         "settings-launcher" => {
-            d.acts(&[Act::Down; 5]);
+            d.acts(&[Act::Down; 6]);
             d.act(Act::Right);
         }
         "settings-restore" => d.act(Act::Secondary),

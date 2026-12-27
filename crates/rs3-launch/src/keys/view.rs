@@ -8,7 +8,7 @@ use rs3_pad::Input;
 use rs3_pad::layout::OUTER_ACTIONS;
 
 use super::choices::{self, Choices, Scope, Want};
-use super::functions::{Function, Section};
+use super::functions::{self, Function, Section};
 use super::ini::{Binds, Name};
 use super::plan::Row;
 use super::readers::{self, By, Reader};
@@ -69,6 +69,9 @@ pub struct Uses {
     pub window: Option<&'static Function>,
     /// Other functions of ours that have it, with the profile.
     pub ours: Vec<(String, &'static Function)>,
+    /// The function of ours that has it for all profiles, when no profile has that one yet: the player may have
+    /// no mod.
+    pub for_all: Option<&'static Function>,
     /// What the game or a pack does with it, also under a function of ours.
     pub game: Vec<Use>,
     /// Who reads it, whatever it is bound to, with the profiles for a pack's.
@@ -78,7 +81,11 @@ pub struct Uses {
 impl Uses {
     /// It can be saved without a question.
     pub fn is_free(&self) -> bool {
-        self.refused.is_none() && self.window.is_none() && self.ours.is_empty() && self.game.is_empty()
+        self.refused.is_none()
+            && self.window.is_none()
+            && self.ours.is_empty()
+            && self.for_all.is_none()
+            && self.game.is_empty()
     }
 
     /// What the player says yes to: the `over` of the choice.
@@ -236,6 +243,10 @@ impl KeysView {
                 let pad_order = OUTER_ACTIONS.iter().any(|a| action.as_str().eq_ignore_ascii_case(a));
                 out.game.push(Use { profile: p.shown.clone(), action: action.clone(), pad_order });
             }
+        }
+        if *scope == Scope::All {
+            let mut others = functions::of(Section::Input).filter(|o| *o != f && self.for_all(o) == Some(key));
+            out.for_all = others.find(|o| !out.ours.iter().any(|(_, had)| had == o));
         }
         for r in readers::of(key) {
             let with: Vec<String> = profiles.iter().filter(|(_, k)| k.has(r)).map(|(p, _)| p.shown.clone()).collect();

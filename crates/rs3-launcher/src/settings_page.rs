@@ -8,11 +8,11 @@ use rs3_launch::setup::run::FIRST_SETTINGS as FIRST;
 use rs3_launch::setup::size_text;
 
 use crate::facts::Facts;
-use crate::keys_page::{KeyRow, KeysPage};
+use crate::keys_page::{Answer, KeyRow, KeySave, KeysPage, KeysSaved, Pressed};
 use crate::page::{Lie, Out, pairs, sheet};
 use crate::setup_flow::listed;
 use crate::speed;
-use crate::state::{Act, Action, Dialog, Effect, count, model, shown_path};
+use crate::state::{Act, Action, Dialog, Effect, Input, count, model, shown_path};
 use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,7 @@ const DISPLAY: [Item; 13] = [
         "display mode",
         "Borderless fills the whole screen. Window opens a window as large as the resolution, or \
          smaller when that does not fit on the screen. With Set in game, the window is almost as \
-         high as the screen. F11 changes between the two while you play.",
+         high as the screen.",
     ),
     item(
         "render_size",
@@ -308,6 +308,10 @@ const SECTIONS: [Section; 5] = [
                 name: "Menus & orders",
                 rows: Rows::Keys(keys::Page::Orders),
             },
+            Page {
+                name: "Window",
+                rows: Rows::Keys(keys::Page::Window),
+            },
         ],
     },
     alone!("Controller", &CONTROLLER),
@@ -541,6 +545,10 @@ pub enum Do {
     OpenFolder,
     /// Opens `settings.toml`, which cannot be read.
     OpenFile,
+    /// Gives a function the key that is in use.
+    UseKey,
+    /// Asks for another one.
+    AnotherKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -659,10 +667,18 @@ impl SettingsPage {
 
     /// What can have the focus below the rows.
     fn below(&self) -> Spot {
+        if self.section == LAST {
+            Spot::Folder
+        } else {
+            Spot::Restore
+        }
+    }
+
+    /// What the strip under the rows restores: `Mouse defaults`, `standard keys`.
+    fn defaults(&self) -> String {
         match self.key_rows() {
-            Some(_) => Spot::Return,
-            None if self.section == LAST => Spot::Folder,
-            None => Spot::Restore,
+            Some(_) => "standard keys".into(),
+            None => format!("{} defaults", self.page().name),
         }
     }
 
@@ -680,7 +696,15 @@ impl SettingsPage {
         self.list = None;
     }
 
-    pub(crate) fn act(&mut self, act: Act, f: &Facts, lie: Lie, stacked: bool) {
+    pub(crate) fn act(&mut self, act: Act, from: Input, f: &Facts, lie: Lie, stacked: bool) {
+        if self.keys.waits() {
+            // The window tells of the keys themselves. This is for the pad, and for a window that
+            // cannot.
+            if act == Act::Back {
+                self.keys.stop();
+            }
+            return;
+        }
         if let Some(list) = &mut self.list {
             match act {
                 Act::Up => list.at = list.at.saturating_sub(1),
@@ -697,18 +721,18 @@ impl SettingsPage {
         let n = self.count();
         if let Spot::Row(i) = self.spot
             && let Some(row) = self.key_row(i)
-            && self.act_on_key(act, i, row, f)
+            && self.act_on_key(act, from, i, row, f)
         {
             return;
         }
         match (act, self.spot) {
             (Act::Back, Spot::Section | Spot::Return) => self.out.leave = true,
             (Act::Back, _) => self.spot = Spot::Section,
-            (Act::Secondary, _) if self.restores() => self.run(Do::AskRestore, f),
+            (Act::Secondary, _) if self.restores() => self.run(Do::AskRestore, false, f),
             (Act::Activate | Act::Right, Spot::Section) => self.spot = Spot::Row(0),
             (Act::Activate, Spot::Return) => self.out.leave = true,
-            (Act::Activate, Spot::Restore) => self.run(Do::AskRestore, f),
-            (Act::Activate, Spot::Folder) => self.run(Do::OpenFolder, f),
+            (Act::Activate, Spot::Restore) => self.run(Do::AskRestore, false, f),
+            (Act::Activate, Spot::Folder) => self.run(Do::OpenFolder, false, f),
             (Act::Activate, Spot::Row(i)) if self.items()[i].looks == Choice => self.open(i, f),
             (Act::Activate, Spot::Row(i)) => self.change(i, true, true, f),
             (Act::Right, Spot::Row(i)) => self.change(i, true, false, f),
@@ -736,9 +760,6 @@ impl SettingsPage {
             }
             (Act::Up | Act::Activate, Spot::Text) => self.spot = self.below(),
             (Act::Left, Spot::Restore | Spot::Folder) if !stacked => self.spot = Spot::Section,
-            (Act::Up, Spot::Return) if self.below() == Spot::Return => {
-                self.spot = Spot::Row(n - 1);
-            }
             (Act::Up, Spot::Return) => self.spot = self.below(),
             (Act::NextArea | Act::PrevArea, _) => {
                 let mut areas = vec![Spot::Section, Spot::Row(0), self.below(), Spot::Return];
@@ -756,7 +777,7 @@ impl SettingsPage {
     }
 
     /// What a button does on a row of the keys. Returns whether that is all.
-    fn act_on_key(&mut self, act: Act, i: usize, row: KeyRow, f: &Facts) -> bool {
+    fn act_on_key(&mut self, act: Act, from: Input, i: usize, row: KeyRow, f: &Facts) -> bool {
         match (act, row) {
             (Act::Activate, KeyRow::For) => self.open(i, f),
             (Act::Left | Act::Right, KeyRow::For) => {
@@ -771,10 +792,125 @@ impl SettingsPage {
                 }
             }
             (Act::Left, KeyRow::Of(_)) => self.spot = Spot::Section,
-            (Act::Activate | Act::Right, KeyRow::Of(_)) => {}
+            (Act::Activate, KeyRow::Of(function)) => self.wait_for(function),
+            (Act::Right, KeyRow::Of(_)) => {}
+            (Act::Delete, KeyRow::Of(function)) => self.no_key(function),
+            // The keyboard's F5 is the same action, and is not meant.
+            (Act::Refresh, KeyRow::Of(function)) if from == Input::Pad => self.no_key(function),
             _ => return false,
         }
         true
+    }
+
+    /// Why nothing can be saved, when the player's keys cannot be read.
+    fn keys_unreadable(&mut self) -> bool {
+        let Some(why) = self.keys.unreadable() else {
+            return false;
+        };
+        self.out.dialog = Some(Dialog {
+            title: "YOUR KEYS CANNOT BE READ".into(),
+            text: format!(
+                "Nothing was saved, so that nothing in the file is lost. Repair it, or move it away \
+                 to start with the standard keys. {why}."
+            ),
+            buttons: vec![Action::Settings(Do::OpenFolder), Action::Close],
+            focus: 1,
+            width: 640.0,
+            ..Dialog::default()
+        });
+        true
+    }
+
+    fn wait_for(&mut self, function: &'static keys::Function) {
+        if !self.keys_unreadable() {
+            self.keys.start(function);
+            if self.keys.waits() {
+                self.said = None;
+            }
+        }
+    }
+
+    fn no_key(&mut self, function: &'static keys::Function) {
+        if !self.keys_unreadable()
+            && let Some(saves) = self.keys.no_key(function)
+        {
+            self.save_keys(saves);
+        }
+    }
+
+    fn ask_restore_keys(&mut self) {
+        let Rows::Keys(page) = self.page().rows else {
+            return;
+        };
+        if self.keys_unreadable() {
+            return;
+        }
+        let q = match self.keys.ask_restore(page) {
+            None => return,
+            Some(Err(said)) => {
+                self.said = Some(Said::Saved(said));
+                return;
+            }
+            Some(Ok(q)) => q,
+        };
+        self.out.dialog = Some(Dialog {
+            title: "RESTORE STANDARD KEYS?".into(),
+            text: q.text,
+            lines: q.lines,
+            check: q.own.map(|text| (text, false)),
+            tail: q.tail,
+            buttons: vec![Action::Settings(Do::Restore), Action::Cancel],
+            focus: 1,
+            width: 640.0,
+            ..Dialog::default()
+        });
+    }
+
+    fn save_keys(&mut self, saves: Vec<KeySave>) {
+        self.said = None;
+        self.out.effects.push(Effect::SaveKeys(saves));
+    }
+
+    /// A key, a mouse button or the wheel, while a function waits for one. `repeat`: it is still held.
+    pub(crate) fn pressed(&mut self, p: Pressed, repeat: bool) {
+        if !repeat && self.keys.waits() {
+            let answer = self.keys.press(p);
+            self.answered(answer);
+        }
+    }
+
+    fn answered(&mut self, answer: Answer) {
+        let q = match answer {
+            Answer::Waits | Answer::Over => return,
+            Answer::Save(saves) => return self.save_keys(saves),
+            Answer::Ask(q) => q,
+        };
+        let mut buttons = vec![Action::Settings(Do::AnotherKey), Action::Cancel];
+        if q.use_it.is_some() {
+            buttons.insert(0, Action::Settings(Do::UseKey));
+        }
+        self.out.dialog = Some(Dialog {
+            title: q.title,
+            text: q.text,
+            lines: q.lines,
+            focus: buttons.len() - 2,
+            buttons,
+            use_it: q.use_it.unwrap_or_default(),
+            width: 660.0,
+            ..Dialog::default()
+        });
+    }
+
+    /// The save of keys ended, and these are the keys now.
+    pub(crate) fn keys_saved(&mut self, how: KeysSaved, view: KeysView) {
+        let (said, answer) = self.keys.saved(how, view);
+        if let Some(said) = said {
+            self.saving = said.as_ref().ok().cloned();
+            self.saved(&said.map(drop));
+        }
+        if let Some(answer) = answer {
+            self.answered(answer);
+        }
     }
 
     /// The layout has no text of its own to go to.
@@ -788,7 +924,7 @@ impl SettingsPage {
     pub(crate) fn letter(&mut self, letter: &str, f: &Facts) -> bool {
         let used = letter.eq_ignore_ascii_case("r") && self.restores() && !self.is_open();
         if used {
-            self.run(Do::AskRestore, f);
+            self.run(Do::AskRestore, false, f);
         }
         used
     }
@@ -801,6 +937,9 @@ impl SettingsPage {
     }
 
     pub(crate) fn click(&mut self, area: ui::Area, i: usize, f: &Facts) {
+        if self.keys.waits() {
+            return self.keys.stop();
+        }
         if self.is_open() {
             match area {
                 ui::Area::Choice => self.pick(i, f),
@@ -816,7 +955,12 @@ impl SettingsPage {
                     self.spot = Spot::Section;
                 }
             }
-            ui::Area::Table if row(self) => self.spot = Spot::Row(i),
+            ui::Area::Table if row(self) => {
+                self.spot = Spot::Row(i);
+                if let Some(KeyRow::Of(function)) = self.key_row(i) {
+                    self.wait_for(function);
+                }
+            }
             ui::Area::More if self.key_row(i) == Some(KeyRow::For) => {
                 self.spot = Spot::Row(i);
                 self.open(i, f);
@@ -837,11 +981,11 @@ impl SettingsPage {
             }
             ui::Area::Add if self.restores() => {
                 self.spot = Spot::Restore;
-                self.run(Do::AskRestore, f);
+                self.run(Do::AskRestore, false, f);
             }
             ui::Area::Preview if self.section == LAST => {
                 self.spot = Spot::Folder;
-                self.run(Do::OpenFolder, f);
+                self.run(Do::OpenFolder, false, f);
             }
             ui::Area::Quit => self.out.leave = true,
             _ => {}
@@ -1001,14 +1145,25 @@ impl SettingsPage {
         });
     }
 
-    pub(crate) fn run(&mut self, d: Do, f: &Facts) {
+    /// `ticked`: the box in the dialog.
+    pub(crate) fn run(&mut self, d: Do, ticked: bool, f: &Facts) {
         let page = self.page();
         match d {
+            Do::UseKey => {
+                let saves = self.keys.yes();
+                self.save_keys(saves);
+            }
+            Do::AnotherKey => self.keys.again(),
             Do::OpenFolder => self.out.effects.push(Effect::OpenFile(f.data.clone())),
             Do::OpenFile => {
                 let file = f.data.join(settings::FILE);
                 self.out.effects.push(Effect::OpenFile(file));
             }
+            Do::AskRestore if self.key_rows().is_some() => self.ask_restore_keys(),
+            Do::Restore if self.key_rows().is_some() => match self.keys.restore(ticked) {
+                Ok(saves) => self.save_keys(saves),
+                Err(why) => self.said = Some(Said::Saved(why)),
+            },
             Do::AskRestore => {
                 if let Err(why) = &f.settings {
                     return self.unreadable(why);
@@ -1078,6 +1233,9 @@ impl SettingsPage {
 
     /// What the buttons do, as in [`crate::setup_flow::Flow::hints`].
     pub(crate) fn hints(&self, pad: bool) -> Vec<(char, String)> {
+        if let Some(keep) = self.keys.keep() {
+            return vec![('B', keep)];
+        }
         if self.is_open() {
             return vec![
                 ('A', "Pick".into()),
@@ -1086,10 +1244,17 @@ impl SettingsPage {
             ];
         }
         let restore = || {
-            let name = self.page().name;
             self.restores()
-                .then(|| ('R', format!("Restore {name} defaults")))
+                .then(|| ('R', format!("Restore {}", self.defaults())))
         };
+        if let Spot::Row(i) = self.spot
+            && let Some(KeyRow::Of(_)) = self.key_row(i)
+        {
+            let mut out = vec![('A', "Change key".into()), ('D', "No key".into())];
+            out.extend(restore());
+            out.push(('B', "Sections".into()));
+            return out;
+        }
         if let Spot::Row(i) = self.spot
             && !pad
             && self
@@ -1127,7 +1292,7 @@ impl SettingsPage {
         out
     }
 
-    pub(crate) fn view(&self, f: &Facts, last_checked: String) -> ui::SettingsView {
+    pub(crate) fn view(&self, f: &Facts, last_checked: String, pad: bool) -> ui::SettingsView {
         let page = self.page();
         let row = |item: &Item| {
             let now = Self::now(item, f);
@@ -1203,7 +1368,7 @@ impl SettingsPage {
         };
         let head = match (&self.said, &trouble) {
             (Some(Said::Saved(t)), _) => t.clone(),
-            (Some(Said::Failed(why)), _) => format!("Not saved. {why}."),
+            (Some(Said::Failed(why)), _) => format!("Not saved. {}.", why.trim_end_matches('.')),
             (None, Some(why)) => why.clone(),
             (None, None) if self.key_rows().is_some() => {
                 "Saved at once. Counts the next time a profile starts.".into()
@@ -1212,6 +1377,13 @@ impl SettingsPage {
             (None, None) => "What you change here is saved at once. It counts for every profile \
                               the next time one starts."
                 .into(),
+        };
+        let waiting = self.keys.waiting();
+        let refused = waiting.as_ref().is_some_and(|w| w.1);
+        let head = match waiting {
+            Some((text, _)) => text,
+            None if self.keys.is_saving() => "Saving...".into(),
+            None => head,
         };
         let mods = f.mods().len();
         ui::SettingsView {
@@ -1232,7 +1404,7 @@ impl SettingsPage {
             chosen: self.list.as_ref().map_or(0, |l| l.chosen as i32),
             at: self.list.as_ref().map_or(0, |l| l.at as i32),
             restore: if restores {
-                format!("RESTORE {} DEFAULTS", page.name.to_uppercase()).into()
+                format!("RESTORE {}", self.defaults().to_uppercase()).into()
             } else {
                 "".into()
             },
@@ -1257,30 +1429,35 @@ impl SettingsPage {
                 None => "It cannot be told".into(),
             },
             about: match self.key_row(chosen) {
-                Some(row) => self.about_key(row),
+                Some(row) => self.about_key(row, pad),
                 None => self.about(&self.items()[chosen], last_checked, f),
             },
-            said: if self.said.is_some() || trouble.is_some() {
+            said: if refused || self.said.is_some() || trouble.is_some() {
                 head.as_str().into()
             } else {
                 "".into()
             },
             help: head.into(),
-            amber: matches!(self.said, Some(Said::Failed(_)))
+            amber: refused
+                || matches!(self.said, Some(Said::Failed(_)))
                 || (self.said.is_none() && trouble.is_some()),
         }
     }
 
     /// The description of a function that has a key.
-    fn about_key(&self, row: KeyRow) -> ui::SheetView {
+    fn about_key(&self, row: KeyRow, pad: bool) -> ui::SheetView {
         let (title, text, more) = match row {
             KeyRow::For => (
                 "KEYS FOR".to_string(),
                 "With All profiles, a key counts in every profile. Pick a profile to give it keys \
-                 of its own.",
+                 of its own."
+                    .to_string(),
                 Vec::new(),
             ),
-            KeyRow::Of(f) => (f.label.to_uppercase(), f.help, self.keys.pairs(f)),
+            KeyRow::Of(f) => match self.keys.help_waiting(pad) {
+                Some((text, pairs)) => (f.label.to_uppercase(), text, pairs),
+                None => (f.label.to_uppercase(), f.help.into(), self.keys.pairs(f)),
+            },
         };
         ui::SheetView {
             text: text.into(),
@@ -1343,6 +1520,13 @@ impl SettingsPage {
         ui::SheetView {
             text: match item.key {
                 speed::KEY => f.speed.help().into(),
+                "display_mode" => {
+                    let keys = match self.keys.of_window(keys::functions::FULLSCREEN) {
+                        Some(key) => format!("{key} or Alt+Enter changes"),
+                        None => "Alt+Enter changes".into(),
+                    };
+                    format!("{} {keys} between the two while you play.", item.help).into()
+                }
                 _ => item.help.into(),
             },
             text_size: 18.0,
@@ -1354,6 +1538,7 @@ impl SettingsPage {
 
     pub(crate) fn opened(&mut self) {
         self.list = None;
+        self.keys.stop();
         self.said = None;
         self.spot = Spot::Section;
     }

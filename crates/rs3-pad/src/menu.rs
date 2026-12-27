@@ -32,6 +32,8 @@ pub enum Act {
     NextArea,
     PrevArea,
     AskQuit,
+    /// Del: the key of this function goes.
+    Delete,
 }
 
 /// How a pad's buttons are drawn, and whether it is the one that the game knows.

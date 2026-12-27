@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use rs3_launch::devenv::{choose_data_dir, native_marker};
+use rs3_launch::keys::choices::{self, Change, Want};
 use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
@@ -19,7 +20,8 @@ use rs3_launch::setup::releases::{LastCheck, fetch_releases};
 use rs3_launch::setup::run::{SetupError, check_again, resolve_game};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
-use slint::winit_030::WinitWindowAccessor as _;
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::{EventResult, WinitWindowAccessor as _};
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
 
 use crate::art::{self, Art, Ground};
@@ -27,7 +29,8 @@ use crate::caps::{self, Caps, Strikes};
 use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
 use crate::folder_pick::{Listing, Picked};
-use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
+use crate::input::{self, Act, Chosen, Heard, PadReader, Pads, act_of_key};
+use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods;
 use crate::mods_work::{self, check_releases};
 use crate::setup_flow::{Did, Job, NoFolder, PageAt, Stage};
@@ -212,6 +215,7 @@ struct Work {
     /// The one request that the launcher makes.
     releases: fn(Duration) -> Result<String, String>,
     keys: fn(&Path) -> KeysView,
+    save_keys: fn(&Path, &[Change]) -> Result<(), String>,
     /// On the window's thread, as SDL needs it.
     pads: fn() -> Option<Box<dyn PadReader>>,
 }
@@ -230,6 +234,7 @@ const WORK: Work = Work {
     mods: |worker, job, tell| worker.work(job, tell),
     releases: fetch_releases,
     keys: read_keys,
+    save_keys: choices::save,
     pads: input::open_pads,
 };
 
@@ -418,6 +423,39 @@ impl Launcher {
             };
             l.input(|s| s.act(act, Input::Keys));
             true
+        });
+        // While a function waits for its key, the page hears of no key and no button that goes down.
+        // What comes up it hears: it may have gone down before.
+        let l = Rc::downgrade(self);
+        let mut chosen = Chosen::default();
+        self.view.app.window().on_winit_window_event(move |_, e| {
+            let Some(l) = l.upgrade() else {
+                return EventResult::Propagate;
+            };
+            // Another part of the launcher may be at work with it, below a call into the window.
+            let waits = l.state.try_borrow().is_ok_and(|s| s.waits_for_key());
+            if chosen.takes(e) {
+                return EventResult::PreventDefault;
+            }
+            if !waits {
+                return EventResult::Propagate;
+            }
+            if matches!(e, WindowEvent::Focused(false)) {
+                l.change(State::left);
+                return EventResult::Propagate;
+            }
+            let Some((p, repeat)) = input::pressed(e) else {
+                return EventResult::Propagate;
+            };
+            l.state.borrow_mut().input = match p {
+                Pressed::Input(rs3_pad::Input::Mouse(_) | rs3_pad::Input::Wheel(_)) => Input::Mouse,
+                _ => Input::Keys,
+            };
+            l.input(|s| s.pressed(p, repeat));
+            if !repeat && l.state.try_borrow().is_ok_and(|s| !s.waits_for_key()) {
+                chosen.ends(e);
+            }
+            EventResult::PreventDefault
         });
         let l = Rc::downgrade(self);
         logic.on_in_front(move || {
@@ -642,6 +680,26 @@ impl Launcher {
         });
     }
 
+    /// Saves keys on a thread of its own, and shows what the keys are then.
+    fn save_keys(&self, saves: Vec<KeySave>) {
+        let (data, work) = (self.data.borrow().clone(), self.work);
+        // It holds the lock that the save needs.
+        let tidying = self.tidying.take();
+        std::thread::spawn(move || {
+            if let Some(t) = tidying {
+                let _ = t.join();
+            }
+            let how = guarded(|| save_keys(work, &data, &saves))
+                .unwrap_or_else(|| KeysSaved::No(FAULT.into()));
+            let at = next_read();
+            let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
+            on_window(move |l| {
+                is_newest(&l.keys_read, at);
+                l.input(|s| s.keys_saved(how, view));
+            });
+        });
+    }
+
     /// Reads what is in the profiles, and deletes what is not needed any more. The first does not
     /// wait for the second, but PLAY does.
     fn read_disk(&self) {
@@ -783,6 +841,7 @@ impl Launcher {
                     show_keys(work, data.clone());
                 }
             }
+            Effect::SaveKeys(saves) => self.save_keys(saves),
             Effect::SetUpdateCheck(on) => {
                 let saved = set_update_check(&data, on);
                 self.input(|s| s.update_check_saved(on, saved));
@@ -980,14 +1039,40 @@ fn read_facts(work: Work, data: &Path) {
     }
 }
 
+/// The keys after a panic.
+fn no_keys() -> KeysView {
+    KeysView {
+        unreadable: Some(FAULT.trim_end_matches('.').into()),
+        ..KeysView::default()
+    }
+}
+
+/// Saves the keys, unless one of them is used for something else than what the player was told.
+fn save_keys(work: Work, data: &Path, saves: &[KeySave]) -> KeysSaved {
+    if saves.iter().any(|s| s.seen.is_some()) {
+        let now = (work.keys)(data);
+        let same = |s: &KeySave| match (&s.seen, &s.change.want) {
+            (Some(seen), Some(Want::Key { key, .. })) => {
+                now.uses(&s.change.scope, s.change.function, *key) == *seen
+            }
+            _ => true,
+        };
+        if now.unreadable.is_none() && !saves.iter().all(same) {
+            return KeysSaved::Changed;
+        }
+    }
+    let changes: Vec<Change> = saves.iter().map(|s| s.change.clone()).collect();
+    match (work.save_keys)(data, &changes) {
+        Ok(()) => KeysSaved::Yes,
+        Err(why) => KeysSaved::No(why),
+    }
+}
+
 /// Reads the keys on a thread of its own, and shows them when that is done.
 fn show_keys(work: Work, data: PathBuf) {
     let at = next_read();
     std::thread::spawn(move || {
-        let view = guarded(|| (work.keys)(&data)).unwrap_or_else(|| KeysView {
-            unreadable: Some(FAULT.trim_end_matches('.').into()),
-            ..KeysView::default()
-        });
+        let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
         on_window(move |l| {
             if is_newest(&l.keys_read, at) {
                 l.change(|s| s.keys_read(view));
@@ -1021,8 +1106,9 @@ mod tests {
 
     use rs3_pad::PadState;
     use rs3_pad::layout::Btn;
+    use slint::platform::WindowEvent;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter, WindowEvent};
+    use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter};
     use slint::{EventLoopError, PlatformError, SharedString};
 
     use super::*;
@@ -1071,6 +1157,7 @@ mod tests {
         mods: |_, _, _| panic!("mods"),
         releases: |_| panic!("a request"),
         keys: |_| panic!("keys"),
+        save_keys: |_, _| panic!("save keys"),
         pads: || None,
     };
 

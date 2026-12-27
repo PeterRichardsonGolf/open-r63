@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
+use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods::{self, Mods};
 use crate::news::News;
 use crate::osk::{self, Does, Entry, Outcome, Place};
@@ -80,6 +81,9 @@ pub enum Effect {
     /// Write these keys into it, or take them out, for [`State::settings_saved`]. Automatic for Game
     /// speed mode is also a new try of the fast mode after it crashed.
     SaveSettings(Vec<(&'static str, Option<String>)>),
+    /// Save these keys, if each still has only the uses that the player was told, for
+    /// [`State::keys_saved`].
+    SaveKeys(Vec<KeySave>),
     /// Turn the release check on or off, for [`State::update_check_saved`].
     SetUpdateCheck(bool),
     /// Ask GitHub for the newest release, for [`State::releases_checked`].
@@ -132,6 +136,9 @@ impl Action {
             Self::Setup(d) => d.in_dialog(),
             Self::Mods(d) => d.in_dialog(),
             Self::Settings(settings_page::Do::OpenFile) => "OPEN THE FILE",
+            Self::Settings(settings_page::Do::OpenFolder) => "OPEN FOLDER",
+            Self::Settings(settings_page::Do::UseKey) => "USE IT HERE",
+            Self::Settings(settings_page::Do::AnotherKey) => "ANOTHER KEY",
             Self::Settings(_) => "RESTORE",
         }
     }
@@ -154,6 +161,8 @@ pub(crate) struct Dialog {
     /// The first line of the list that is shown.
     pub scroll: usize,
     pub buttons: Vec<Action>,
+    /// The first button's label, when that names a key.
+    pub use_it: String,
     /// The first button is what the player most likely came for.
     pub primary: bool,
     pub focus: usize,
@@ -429,7 +438,46 @@ impl State {
 
     pub fn settings_view(&self) -> ui::SettingsView {
         let last = self.news.last_checked(&self.facts);
-        self.settings.view(&self.facts, last)
+        let pad = self.input == Input::Pad;
+        let mut view = self.settings.view(&self.facts, last, pad);
+        if self.asks_about_keys() {
+            view.help = "Nothing is changed yet.".into();
+            view.said = "".into();
+            view.amber = false;
+        }
+        view
+    }
+
+    /// The question about a key in use is open.
+    fn asks_about_keys(&self) -> bool {
+        let another = Action::Settings(settings_page::Do::AnotherKey);
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| d.buttons.contains(&another))
+    }
+
+    /// A function waits for its key: the window gives what is pressed to [`Self::pressed`].
+    pub fn waits_for_key(&self) -> bool {
+        self.dialog.is_none() && self.screen == Screen::Settings && self.settings.keys.waits()
+    }
+
+    /// A key, a mouse button or the wheel, while a function waits for one. `repeat`: it is still held.
+    pub fn pressed(&mut self, p: Pressed, repeat: bool) -> Vec<Effect> {
+        if self.waits_for_key() {
+            self.settings.pressed(p, repeat);
+        }
+        self.after_settings()
+    }
+
+    /// Another window is in front: no function waits any more.
+    pub fn left(&mut self) {
+        self.settings.keys.stop();
+    }
+
+    /// The save of keys ended, and these are the keys of all profiles now.
+    pub fn keys_saved(&mut self, how: KeysSaved, view: KeysView) -> Vec<Effect> {
+        self.settings.keys_saved(how, view);
+        self.after_settings()
     }
 
     pub fn news_view(&self) -> ui::NewsView {
@@ -631,6 +679,11 @@ impl State {
             return self.wrote(how);
         }
         match act {
+            _ if self.waits_for_key() => {
+                self.settings
+                    .act(act, from, &self.facts, self.lie, self.stacked);
+                return self.after_settings();
+            }
             Act::AskQuit => {
                 self.settings.close_list();
                 if !self.ask_stop() {
@@ -643,7 +696,8 @@ impl State {
                 return self.after_setup();
             }
             _ if self.screen == Screen::Settings && self.settings.is_open() => {
-                self.settings.act(act, &self.facts, self.lie, self.stacked);
+                self.settings
+                    .act(act, from, &self.facts, self.lie, self.stacked);
                 return self.after_settings();
             }
             Act::Tab(i) => return self.go(i),
@@ -667,7 +721,8 @@ impl State {
                         self.after_mods()
                     }
                     Screen::Settings => {
-                        self.settings.act(act, &self.facts, self.lie, self.stacked);
+                        self.settings
+                            .act(act, from, &self.facts, self.lie, self.stacked);
                         self.after_settings()
                     }
                     Screen::News => {
@@ -1128,7 +1183,7 @@ impl State {
                 return self.after_mods();
             }
             Action::Settings(d) => {
-                self.settings.run(d, &self.facts);
+                self.settings.run(d, check, &self.facts);
                 return self.after_settings();
             }
         }
@@ -1445,7 +1500,10 @@ impl State {
             checked: d.check.as_ref().is_some_and(|c| c.1),
             tail: d.tail.as_str().into(),
             scroll: d.scroll as i32,
-            buttons: strings(d.buttons.iter().map(|a| a.label())),
+            buttons: strings(d.buttons.iter().enumerate().map(|(i, a)| match i {
+                0 if !d.use_it.is_empty() => d.use_it.as_str(),
+                _ => a.label(),
+            })),
             primary: if d.primary { 0 } else { -1 },
             width: d.width,
         }
@@ -1780,12 +1838,24 @@ impl State {
         let pages = hint(&["LB", "RB"], &["Ctrl", "1-4"], "Pages");
         let choose = hint(&["+"], &["↑", "↓"], "Choose profile");
         if let Some(d) = &self.dialog {
-            let mut out = vec![a("Select"), b("Cancel")];
+            let select = if self.asks_about_keys() {
+                "Choose"
+            } else {
+                "Select"
+            };
+            let mut out = vec![a(select), b("Cancel")];
             if d.lines.len() > LINES {
                 out.insert(1, hint(&["+"], &["↑", "↓"], "Scroll"));
             }
             if d.check.is_some() {
-                out.insert(1, x("Keep plans on/off"));
+                out.insert(
+                    1,
+                    x(if self.screen == Screen::Settings {
+                        "Own keys on/off"
+                    } else {
+                        "Keep plans on/off"
+                    }),
+                );
             }
             // B is not always CANCEL. Escape is.
             if pad && d.back == Some(SKIP) {
@@ -1833,6 +1903,7 @@ impl State {
                 'B' => hint(&["B"], &["Esc"], &text),
                 'X' => hint(&["X"], &["F2"], &text),
                 'R' => hint(&["X"], &["R"], &text),
+                'D' => hint(&["Y"], &["Del"], &text),
                 '<' => hint(&["+"], &["Left"], &text),
                 '>' => hint(&["+"], &["Right"], &text),
                 'Y' => hint(&["Y"], &["F5"], &text),

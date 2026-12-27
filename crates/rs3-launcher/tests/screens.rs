@@ -875,6 +875,10 @@ fn all_of_a_page_is_read_with_the_arrows_alone() {
             if list || d.state.dialog_view().open || d.state.entry_view().open {
                 continue;
             }
+            // The page stays with the row that waits for a key.
+            if d.state.waits_for_key() {
+                continue;
+            }
             d.from = Input::Pad;
             d.state.input = Input::Pad;
             shot(d.state.screen, &mut d.state, w, h);
@@ -1552,8 +1556,9 @@ fn the_list_of_a_setting_fits_every_window() {
         (0, 10),
         (0, 11),
         (1, 1),
-        (4, 0),
-        (4, 4),
+        // The section above has two more pages, which are in between.
+        (5, 0),
+        (5, 4),
     ];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {

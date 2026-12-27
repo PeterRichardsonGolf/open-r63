@@ -1694,8 +1694,9 @@ fn the_pages_of_the_open_section_are_listed_under_it() {
                 [
                     "*Display,Gameplay,Keyboard & Mouse,Controller,Launcher",
                     "Display,*Gameplay,Keyboard & Mouse,Controller,Launcher",
-                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,Controller,Launcher",
-                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> Menus & orders,> *Window,Controller,Launcher",
                     "Display,Gameplay,Keyboard & Mouse,*Controller,Launcher",
                     "Display,Gameplay,Keyboard & Mouse,Controller,*Launcher",
                 ],
@@ -1705,8 +1706,9 @@ fn the_pages_of_the_open_section_are_listed_under_it() {
                 [
                     "Display,Gameplay,Keyboard & Mouse,Controller,*Launcher",
                     "Display,Gameplay,Keyboard & Mouse,*Controller,Launcher",
-                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,Controller,Launcher",
-                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> Menus & orders,> *Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,> Window,Controller,Launcher",
                     "Display,*Gameplay,Keyboard & Mouse,Controller,Launcher",
                     "*Display,Gameplay,Keyboard & Mouse,Controller,Launcher",
                 ],
@@ -1743,11 +1745,11 @@ fn a_click_on_a_section_opens_its_first_page() {
             ("MOUSE", (Area::List, 3))
         );
     }
-    d.click(Area::List, 5);
+    d.click(Area::List, 6);
     assert_eq!(settings(&d).title, "CONTROLLER");
     assert_eq!(d.focus(), (Area::List, 3));
     // There is nothing.
-    d.click(Area::List, 5);
+    d.click(Area::List, 6);
     assert_eq!(settings(&d).title, "CONTROLLER");
 }
 
@@ -1756,12 +1758,12 @@ fn mouse_and_controller_are_restored_each_alone() {
     for (page, others, keys) in [
         (
             "Mouse",
-            "Display, Gameplay, Menus & orders, Controller and Launcher are not changed",
+            "Display, Gameplay, Menus & orders, Window, Controller and Launcher are not changed",
             vec!["look_sensitivity", "mouse_aim_snap"],
         ),
         (
             "Controller",
-            "Display, Gameplay, Mouse, Menus & orders and Launcher are not changed",
+            "Display, Gameplay, Mouse, Menus & orders, Window and Launcher are not changed",
             vec![
                 "pad",
                 "pad_look_sensitivity",
@@ -2168,7 +2170,7 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
     assert!(v.text.contains("13 Display settings"), "{}", v.text);
     assert!(
         v.tail.starts_with(
-            "Gameplay, Mouse, Menus & orders, Controller and Launcher are not changed"
+            "Gameplay, Mouse, Menus & orders, Window, Controller and Launcher are not changed"
         )
     );
     assert_eq!(d.focus(), (Area::Dialog, 1), "CANCEL");
@@ -2235,7 +2237,7 @@ fn the_ways_through_settings() {
             (&[NextArea, NextArea], (Area::Add, 0)),
             (&[PrevArea], (Area::Quit, 0)),
             (
-                &[Down, Down, Down, Down, Down, Right, Down],
+                &[Down, Down, Down, Down, Down, Down, Right, Down],
                 (Area::Preview, 0),
             ),
         ];

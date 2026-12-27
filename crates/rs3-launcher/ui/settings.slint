@@ -510,6 +510,9 @@ component Rows inherits Panel {
     property <int> again;
     property <length> list-h: list.height;
     changed list-h => { self.again += 1; }
+    /// How much of the one column is seen: a message below it takes some.
+    in property <length> room;
+    changed room => { self.again += 1; }
     changed width => { self.again += 1; }
     Ends { x: list.x; y: list.y; width: list.width; height: list.height; }
     list := Flickable {
@@ -679,6 +682,7 @@ export component SettingsPage inherits Rectangle {
                 height: Theme.stacked ? self.wanted : frame.room;
                 view: root.view;
                 focus-on: root.focus-on;
+                room: all.height;
                 opened(x, y, w, h) => {
                     root.of-x = x - root.absolute-position.x;
                     root.of-y = y - root.absolute-position.y;

@@ -7,7 +7,7 @@ pub mod facts;
 pub mod fallback;
 pub mod folder_pick;
 pub mod input;
-mod keys_page;
+pub mod keys_page;
 pub mod mods;
 pub mod mods_work;
 pub mod news;

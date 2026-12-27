@@ -273,6 +273,20 @@ fn the_key_it_has_is_a_new_choice_only_where_something_is_in_the_way() {
     assert!(v.uses(&one("plain"), f("SmartGunRose"), key("GreyStar")).current);
 }
 
+/// A player without a mod has only vanilla, which has no menus of ours. Their keys are there to be changed already.
+#[test]
+fn two_functions_cannot_have_one_key_for_all_profiles_without_a_question() {
+    let me = Folders::new();
+    let mut v = me.view(true);
+    v.profiles.retain(|p| p.name == "vanilla");
+    let u = v.uses(&Scope::All, f("SmartGunRose"), key("NumPad0"));
+    assert!(u.for_all == Some(f("SmartGearRose")) && !u.is_free(), "{u:?}");
+    assert_eq!(v.uses(&Scope::All, f("SmartGunRose"), key("0")).for_all, Some(f("RegroupOnMe")));
+    assert_eq!(v.uses(&Scope::All, f("panel"), key("F6")).for_all, Some(f("SmartGoRose")));
+    assert!(v.uses(&Scope::All, f("SmartGunRose"), key("H")).is_free());
+    assert!(v.uses(&Scope::All, f("SmartGunRose"), key("GreyStar")).current);
+}
+
 #[test]
 fn a_window_key_is_looked_up_in_every_profile() {
     let me = Folders::new();
