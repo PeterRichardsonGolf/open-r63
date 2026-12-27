@@ -176,6 +176,13 @@ fn side_buttons_are_xbutton_messages() {
     let btn = |m: &mut Machine, button, down| {
         win_api::window::push_event(m, HostEvent::MouseButton { button, down });
         let r = peek(m).expect("a mouse message");
+        if button >= 3 {
+            // The game reads them as the keys 5 and 6.
+            let k = peek(m).expect("a key message");
+            let vk = u32::from(button) + 2;
+            assert_eq!((k.1, k.2), (if down { 0x100 } else { 0x101 }, vk));
+            assert_eq!(u32c(m, "GetKeyState", &[vk]) & 0x8000 != 0, down);
+        }
         (r.1, r.2)
     };
     // 0 left, 1 right, 2 middle, 3 and 4 the side buttons.

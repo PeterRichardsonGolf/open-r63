@@ -963,6 +963,14 @@ impl WindowSys {
                     xy(self.input.mouse_x, self.input.mouse_y),
                 );
                 self.post(msg, mk, p);
+                // The game knows no side button. It has names for their key codes though (5 and 6), so
+                // they come as keys too, and as held ones: it lets go of a key that is not.
+                if b >= 3 {
+                    let vk = b + 2; // VK_XBUTTON1, VK_XBUTTON2
+                    self.input.vk[vk] = down;
+                    let (msg, l) = if down { (0x100, 1) } else { (0x101, 0xC000_0001) };
+                    self.post(msg, vk as u32, l);
+                }
             }
             HostEvent::Wheel(d) => {
                 self.input.wheel += d;
