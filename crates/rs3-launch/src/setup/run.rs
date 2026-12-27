@@ -1468,7 +1468,8 @@ mod tests {
         write(root, &format!("Mods/{name}/System/{name}.u"), body.as_bytes());
     }
 
-    /// Every file under `root` with its size (or contents when `bytes`), sorted.
+    /// Every file under `root` with its size (or contents when `bytes`), sorted. The game lock counts
+    /// as empty: on Windows nobody can read it while a run holds it.
     fn tree(root: &Path, bytes: bool) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut todo = vec![root.to_path_buf()];
@@ -1479,7 +1480,7 @@ mod tests {
                     todo.push(p);
                 } else {
                     let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                    let v = if bytes { fs::read(&p).unwrap() } else { fs::metadata(&p).unwrap().len().to_le_bytes().to_vec() };
+                    let v = if rel == "game.lock" { Vec::new() } else if bytes { fs::read(&p).unwrap() } else { fs::metadata(&p).unwrap().len().to_le_bytes().to_vec() };
                     out.push((rel, v));
                 }
             }

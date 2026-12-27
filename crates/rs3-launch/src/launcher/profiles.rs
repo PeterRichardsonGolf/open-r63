@@ -5104,6 +5104,10 @@ mod tests {
     fn a_restored_profile_gets_a_name_that_every_system_can_hold() {
         let long = "x".repeat(210);
         for name in ["CON.foo", "nul", "a?b", &long, "campaign."] {
+            // On Windows no profile can have most of them.
+            if cfg!(windows) && name != "campaign." {
+                continue;
+            }
             let d = two_profiles();
             let data = d.path();
             profile(name, &["base"]).save(data).unwrap();

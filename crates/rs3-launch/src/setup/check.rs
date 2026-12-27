@@ -721,7 +721,9 @@ pub(crate) mod tests {
         write(dir.path(), "system/ravenshield.exe", &pe(3, 0x5000, 0x400));
         assert!(classify(dir.path(), &stock).unwrap().is_clean());
         write(dir.path(), "system/UCC.exe", &pe(3, 0x5000, 0x400));
-        assert_eq!(classify(dir.path(), &stock).unwrap().changed, ["system/UCC.exe"]);
+        // Where names have no case, the folder of the stock tree is the one that was written to.
+        let folder = if dir.path().join("SYSTEM").exists() { "System" } else { "system" };
+        assert_eq!(classify(dir.path(), &stock).unwrap().changed, [format!("{folder}/UCC.exe")]);
     }
 
     #[test]
