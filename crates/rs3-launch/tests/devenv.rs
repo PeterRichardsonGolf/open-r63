@@ -431,6 +431,7 @@ fn overlay_lines_mention_fps_and_gaps() {
         "none",
         "hud fit name: off",
         Some(3),
+        &rs3_launch::keys::Keys::Standard.of_window(),
     );
     let all = l.join("\n");
     assert!(all.contains("fps") && all.contains("gaps") && all.contains("0003"), "{all}");

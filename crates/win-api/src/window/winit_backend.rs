@@ -16,10 +16,10 @@ use winit::monitor::MonitorHandle;
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use super::{Covers, HostEvent, Picture, WindowBackend};
+use super::{Covers, Fate, HostEvent, Picture, WindowBackend, WindowKeys};
 
 mod keys;
-pub use keys::sendable as sendable_keys;
+pub use keys::{sendable as sendable_keys, win32_key as key_codes};
 
 struct App {
     window: Option<Window>,
@@ -47,8 +47,8 @@ struct App {
     inside: bool,
     /// The size of a mission's picture (`render_size`): a window has it, as far as it fits.
     picture: Picture,
-    /// Borderless fullscreen (the default unless a window size was asked for); F11 or
-    /// Alt+Enter toggles it.
+    /// Borderless fullscreen (the default unless a window size was asked for); a key
+    /// ([`WindowKeys`]) or Alt+Enter toggles it.
     fullscreen: bool,
     /// `host` was told by the window system since the window covers the screen.
     covered: bool,
@@ -282,15 +282,12 @@ impl ApplicationHandler for App {
                     }
                     return;
                 };
-                if super::is_fullscreen_toggle(vk, self.modifiers.alt_key()) {
-                    if event.state == ElementState::Pressed && !event.repeat {
-                        self.toggle_fullscreen();
-                    }
-                    return;
-                }
                 let down = event.state == ElementState::Pressed;
-                if !self.fresh.pass(vk, down, is_synthetic, event.repeat) {
-                    return;
+                let alt = self.modifiers.alt_key();
+                match self.fresh.key((vk, scan), down, alt, is_synthetic, event.repeat) {
+                    Fate::Pass => {}
+                    Fate::Drop => return,
+                    Fate::Fullscreen => return self.toggle_fullscreen(),
                 }
                 HostEvent::Key { vk, scan, down }
             }
@@ -312,13 +309,16 @@ impl WinitBackend {
 
     /// [`WinitBackend::with_host_size`], in a window when `windowed` (`display_mode = windowed`).
     /// Without a host size, a window has the size of `picture`, as far as it fits on the screen.
+    /// `keys`: those of the window's own functions.
     pub fn with_options(
         host: Option<(u32, u32)>,
         windowed: bool,
         picture: Picture,
+        keys: WindowKeys,
     ) -> Result<Self, String> {
         let mut b = Self::with_host_size(host)?;
         b.app.picture = picture;
+        b.app.fresh = super::FreshKeys::new(keys);
         b.app.fullscreen = host.is_none() && !windowed;
         Ok(b)
     }

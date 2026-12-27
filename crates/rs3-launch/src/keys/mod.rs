@@ -7,6 +7,7 @@ pub mod ini;
 pub mod names;
 pub mod note;
 pub mod plan;
+pub mod pressed;
 pub mod readers;
 pub mod start;
 pub mod view;

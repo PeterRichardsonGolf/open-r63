@@ -3,7 +3,7 @@
 mod common;
 
 use win_api::testing::{guest_wstr, scratch, stdcall};
-use win_api::window::{HeadlessBackend, HostEvent};
+use win_api::window::{Fate, HeadlessBackend, HostEvent, WindowKeys};
 use x86_jit::{ExecError, HostRet, Machine};
 
 const WM_CREATE: u32 = 0x01;
@@ -962,10 +962,17 @@ struct HostWindow {
     m: Machine,
     typed: std::rc::Rc<std::cell::RefCell<Vec<HostEvent>>>,
     fresh: win_api::window::FreshKeys,
+    keys: WindowKeys,
+    /// How often the window went to the full screen or back.
+    fullscreen: u32,
 }
 
 impl HostWindow {
     fn new() -> Self {
+        Self::with(WindowKeys::default())
+    }
+
+    fn with(keys: WindowKeys) -> Self {
         let (_d, mut m, class) = setup();
         let typed = std::rc::Rc::default();
         win_api::install_window(
@@ -975,6 +982,7 @@ impl HostWindow {
                 HeadlessBackend::new(800, 600),
             )),
         );
+        win_api::window::set_window_keys(&mut m, keys);
         create(&mut m, class);
         win_api::window::set_input_log(&mut m, true);
         while peek(&mut m).is_some() {}
@@ -982,11 +990,14 @@ impl HostWindow {
             _d,
             m,
             typed,
-            fresh: Default::default(),
+            fresh: win_api::window::FreshKeys::new(keys),
+            keys,
+            fullscreen: 0,
         }
     }
 
-    /// The presses of (F10, Shift+F10, F12) that counted, and what the game got of F12.
+    /// The presses of the panel's key, that key with Shift, and the screenshot's that counted, and what the
+    /// game got of the screenshot's.
     fn tell(&mut self, told: &[Told]) -> ((bool, bool, bool), Vec<u32>) {
         for &t in told {
             let (e, made_up, repeat) = match t {
@@ -1001,16 +1012,19 @@ impl HostWindow {
                     continue;
                 }
             };
-            let HostEvent::Key { vk, down, .. } = e else {
+            let HostEvent::Key { vk, scan, down } = e else {
                 unreachable!()
             };
-            if self.fresh.pass(vk, down, made_up, repeat) {
-                self.typed.borrow_mut().push(e);
+            match self.fresh.key((vk, scan), down, false, made_up, repeat) {
+                Fate::Pass => self.typed.borrow_mut().push(e),
+                Fate::Drop => {}
+                Fate::Fullscreen => self.fullscreen += 1,
             }
         }
+        let shot = self.keys.screenshot.map(|k| u32::from(k.0));
         let f12 = guest_keys(&mut self.m)
             .into_iter()
-            .filter(|k| k.1 == 0x7B)
+            .filter(|k| Some(k.1) == shot)
             .map(|k| k.0)
             .collect();
         (
@@ -1024,23 +1038,124 @@ impl HostWindow {
     }
 }
 
-/// The presses that count when the recorded input is replayed: (F10, Shift+F10, F12).
+/// The presses that count when the recorded input is replayed: the panel's key, with Shift, the
+/// screenshot's.
 fn replayed(log: &[HostEvent]) -> [u32; 3] {
+    replayed_with(log, WindowKeys::default()).0
+}
+
+/// The same with these keys, and what the game got.
+fn replayed_with(log: &[HostEvent], keys: WindowKeys) -> ([u32; 3], Vec<(u32, u32)>) {
     let (_d, mut m, class) = setup();
+    win_api::window::set_window_keys(&mut m, keys);
     create(&mut m, class);
     let mut n = [0; 3];
     for e in log {
-        let (f10, shift_f10) = f10_toggles(&mut m, &[*e]);
-        let f12 = win_api::window::take_screenshot_request(&mut m);
-        for (n, on) in n.iter_mut().zip([f10, shift_f10, f12]) {
+        let (panel, counter) = f10_toggles(&mut m, &[*e]);
+        let shot = win_api::window::take_screenshot_request(&mut m);
+        for (n, on) in n.iter_mut().zip([panel, counter, shot]) {
             *n += u32::from(on);
         }
     }
-    n
+    (n, guest_keys(&mut m))
 }
 
 const F10: (u8, u16) = (0x79, 0x44);
 const F12: (u8, u16) = (0x7B, 0x58);
+const F11: (u8, u16) = (0x7A, 0x57);
+const F9: (u8, u16) = (0x78, 0x43);
+const SCROLL_LOCK: (u8, u16) = (0x91, 0x46);
+const INSERT: (u8, u16) = (0x2D, 0x152);
+
+fn down(k: (u8, u16)) -> Told {
+    Told::Key(key(k.0, k.1, true))
+}
+
+fn up(k: (u8, u16)) -> Told {
+    Told::Key(key(k.0, k.1, false))
+}
+
+/// F9 for the full screen, Scroll Lock for the screenshot, Insert for the panel.
+fn other_keys() -> WindowKeys {
+    WindowKeys { fullscreen: Some(F9), screenshot: Some(SCROLL_LOCK), panel: Some(INSERT) }
+}
+
+#[test]
+fn other_keys_do_the_work_of_the_window_and_the_old_ones_are_the_games() {
+    let mut w = HostWindow::with(other_keys());
+    assert_eq!(w.tell(&[down(F9), down(F9), up(F9), down(SCROLL_LOCK), down(INSERT)]).0, (true, false, true));
+    assert_eq!(w.fullscreen, 1);
+    assert_eq!(w.tell(&[down(SCROLL_LOCK), down(INSERT)]).0, (false, false, false), "repeats");
+    w.tell(&[up(SCROLL_LOCK), up(INSERT)]);
+    assert_eq!(w.tell(&[down((0x10, LSHIFT)), down(INSERT)]).0, (false, true, false), "with Shift");
+    for k in [F9, INSERT] {
+        assert_eq!(u32c(&mut w.m, "GetAsyncKeyState", &[u32::from(k.0)]) & 0x8001, 0, "the game never saw {k:?}");
+    }
+    // The three standard keys do nothing here.
+    for k in [F10, F11, F12] {
+        assert_eq!(w.tell(&[down(k)]).0, (false, false, false));
+        assert_ne!(u32c(&mut w.m, "GetAsyncKeyState", &[u32::from(k.0)]) & 0x8000, 0, "{k:?} is the game's");
+    }
+    assert_eq!(w.fullscreen, 1);
+}
+
+#[test]
+fn the_game_gets_the_screenshots_key_and_not_the_other_two() {
+    let mut w = HostWindow::with(other_keys());
+    let mut got = Vec::new();
+    for k in [SCROLL_LOCK, INSERT, F9, F10] {
+        w.tell(&[]);
+        for t in [down(k), up(k)] {
+            let Told::Key(e) = t else { unreachable!() };
+            let HostEvent::Key { vk, scan, down } = e else { unreachable!() };
+            if w.fresh.key((vk, scan), down, false, false, false) == Fate::Pass {
+                w.typed.borrow_mut().push(e);
+            }
+        }
+        got.extend(guest_keys(&mut w.m));
+    }
+    let both = |k: (u8, u16)| [(WM_KEYDOWN, u32::from(k.0)), (0x101, u32::from(k.0))];
+    assert_eq!(got, [both(SCROLL_LOCK), both(F10)].concat());
+}
+
+#[test]
+fn a_function_without_a_key_has_none() {
+    let mut w = HostWindow::with(WindowKeys { fullscreen: None, screenshot: None, panel: None });
+    for k in [F10, F11, F12] {
+        assert_eq!(w.tell(&[down(k), up(k)]).0, (false, false, false));
+    }
+    assert_eq!(w.fullscreen, 0);
+    let log = win_api::window::take_input_log(&mut w.m);
+    assert_eq!(log.len(), 6, "all of it is the game's: {log:?}");
+}
+
+/// The numpad 0 without Num Lock has Insert's number, with the scan code of its own place.
+#[test]
+fn the_panel_on_insert_does_not_open_with_the_numpad_0() {
+    let mut w = HostWindow::with(other_keys());
+    let numpad_0 = (0x2D, 0x52);
+    assert_eq!(w.tell(&[down(numpad_0), up(numpad_0)]).0, (false, false, false));
+    assert_eq!(win_api::window::take_input_log(&mut w.m).len(), 2, "the game's");
+    assert_eq!(w.tell(&[down(INSERT)]).0, (true, false, false));
+}
+
+/// A recording plays with the keys that its session had.
+#[test]
+fn a_recording_with_other_keys_gives_the_game_its_f10() {
+    let keys = WindowKeys { panel: Some(F9), ..WindowKeys::default() };
+    let mut w = HostWindow::with(keys);
+    w.tell(&[down(F9), up(F9), down(F10), up(F10)]);
+    let log = win_api::window::take_input_log(&mut w.m);
+    let f10 = vec![(WM_KEYDOWN, 0x79), (0x101, 0x79)];
+    assert_eq!(replayed_with(&log, keys), ([1, 0, 0], f10));
+    assert_eq!(replayed(&log)[0], 1, "with the standard keys F10 would open the panel");
+}
+
+/// A script that gives only a key's number.
+#[test]
+fn a_script_can_leave_out_the_place_of_a_window_key() {
+    assert_eq!(replayed(&[key(0x79, 0, true), key(0x79, 0, false), key(0x7B, 0, true)]), [1, 0, 1]);
+}
 
 /// What each window system tells when the focus goes, and when it comes back, with `held` down.
 fn focus_events(held: &[(u8, u16)]) -> [(&'static str, Vec<Told>, Vec<Told>); 3] {
@@ -1076,11 +1191,19 @@ fn focus_events(held: &[(u8, u16)]) -> [(&'static str, Vec<Told>, Vec<Told>); 3]
 /// in play nor when the input is replayed, and the game gets one release of F12.
 #[test]
 fn a_key_held_over_a_change_of_focus_is_no_new_press() {
+    let standard = WindowKeys::default();
+    let runs = [(standard, [F10, F12]), (other_keys(), [INSERT, SCROLL_LOCK])];
+    for (keys, two) in runs {
+        focus_with(keys, two);
+    }
+}
+
+fn focus_with(keys: WindowKeys, two: [(u8, u16); 2]) {
     let (down, up) = (WM_KEYDOWN, 0x101);
-    for (system, go, back) in focus_events(&[F10, F12]) {
-        let mut w = HostWindow::new();
-        let press = [F10, F12].map(|k| Told::Key(key(k.0, k.1, true)));
-        let release = [F10, F12].map(|k| Told::Key(key(k.0, k.1, false)));
+    for (system, go, back) in focus_events(&two) {
+        let mut w = HostWindow::with(keys);
+        let press = two.map(|k| Told::Key(key(k.0, k.1, true)));
+        let release = two.map(|k| Told::Key(key(k.0, k.1, false)));
         assert_eq!(
             w.tell(&press),
             ((true, false, true), vec![down]),
@@ -1102,7 +1225,7 @@ fn a_key_held_over_a_change_of_focus_is_no_new_press() {
             "{system}: up"
         );
         let log = win_api::window::take_input_log(&mut w.m);
-        assert_eq!(replayed(&log), [1, 0, 1], "{system}: {log:?}");
+        assert_eq!(replayed_with(&log, keys).0, [1, 0, 1], "{system}: {log:?}");
         assert_eq!(
             w.tell(&press),
             ((true, false, true), vec![down]),

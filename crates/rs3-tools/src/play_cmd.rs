@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use rs3_launch::devenv::OldSaves;
 use rs3_launch::keys::Keys;
+use rs3_launch::keys::choices::recorded_window;
 use rs3_launch::launcher::profiles::finish_interrupted;
 use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
@@ -185,7 +186,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
     let as_is = std::env::var("RS3_KEYS").is_ok_and(|v| v.eq_ignore_ascii_case("standard"));
     let name = o.profile.as_deref().unwrap_or("vanilla");
-    let recorded = replay.as_ref().map(|r| r.window_keys.is_some());
+    let recorded = replay.as_ref().map(|r| r.window_keys.as_ref());
     let (keys, message) = whose_keys(recorded, as_is, own_folder, &rs3_launch::devenv::data_dir(), name);
     cfg.keys = keys;
     cfg.notice = cfg.notice.into_iter().chain(message).reduce(|a, b| format!("{a} {b}"));
@@ -440,21 +441,22 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
 }
 
-/// Whose keys a run plays with, and what to tell the player when they cannot be read. A replay (`recorded`:
-/// whether the recording has the keys that were set) changes none, or has the standard ones. `as_is` is
+/// Whose keys a run plays with, and what to tell the player when they cannot be read. A replay changes none
+/// and has the window's keys of its recording (`recorded`); one from before those were in it has the
+/// standard keys. `as_is` is
 /// `RS3_KEYS=standard`, for a player who cannot play with the keys that were chosen. Only a run in the
 /// profile's own folder has the player's.
 fn whose_keys(
-    recorded: Option<bool>,
+    recorded: Option<Option<&BTreeMap<String, Option<String>>>>,
     as_is: bool,
     own_folder: bool,
     data: &std::path::Path,
     profile: &str,
 ) -> (Keys, Option<String>) {
     match recorded {
-        Some(true) => (Keys::AsIs, None),
-        Some(false) => (Keys::Standard, None),
-        None if as_is => (Keys::AsIs, None),
+        Some(Some(window)) => (Keys::AsIs(recorded_window(window)), None),
+        Some(None) => (Keys::Standard, None),
+        None if as_is => (Keys::AsIs(BTreeMap::new()), None),
         None if own_folder => Keys::read(data, profile),
         None => (Keys::Standard, None),
     }
@@ -963,13 +965,21 @@ mod tests {
         let of = |recorded, as_is, own| whose_keys(recorded, as_is, own, d.path(), "vanilla");
         assert!(matches!(of(None, false, true), (Keys::Player { .. }, None)));
         assert_eq!(of(None, false, false), (Keys::Standard, None));
-        assert_eq!(of(None, true, true), (Keys::AsIs, None));
+        let as_is = || Keys::AsIs(BTreeMap::new());
+        assert_eq!(of(None, true, true), (as_is(), None));
         // A recording has them in its own folder, or is older.
-        assert_eq!(of(Some(true), false, true), (Keys::AsIs, None));
-        assert_eq!(of(Some(false), false, true), (Keys::Standard, None));
+        let window = [("panel".into(), Some("F9".into())), ("screenshot".into(), None), ("zoom".into(), None)].into();
+        let want = [("panel", Some(rs3_pad::Key::F9)), ("screenshot", None)].into();
+        assert_eq!(of(Some(Some(&window)), false, true), (Keys::AsIs(want), None));
+        assert_eq!(of(Some(None), false, true), (Keys::Standard, None));
+        // The way out for a player who chose keys that do not work has the standard ones in the window too.
+        std::fs::write(d.path().join("keys.json"), r#"{"version": 1, "window": {"fullscreen": "F9"}}"#).unwrap();
+        let full = |k: Keys| k.of_window()[0].1;
+        assert_eq!(full(of(None, false, true).0), Some(rs3_pad::Key::F9));
+        assert_eq!(full(of(None, true, true).0), Some(rs3_pad::Key::F11));
         std::fs::write(d.path().join("keys.json"), "{").unwrap();
         let (keys, message) = of(None, false, true);
-        assert_eq!(keys, Keys::AsIs);
+        assert_eq!(keys, as_is());
         assert!(message.unwrap().contains("cannot be read"));
     }
 

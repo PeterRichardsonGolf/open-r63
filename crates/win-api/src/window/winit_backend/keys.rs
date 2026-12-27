@@ -136,7 +136,7 @@ pub fn sendable() -> impl Iterator<Item = (u8, u16)> {
 /// (a laptop's Fn+arrow Page Up can come with no physical code). A numpad key with Num Lock off
 /// types a navigation key; Windows then sends that key's virtual key with the numpad's own
 /// (non-extended) scan code, and so does this.
-pub(super) fn win32_key(physical: PhysicalKey, logical: &Key) -> Option<(u8, u16)> {
+pub fn win32_key(physical: PhysicalKey, logical: &Key) -> Option<(u8, u16)> {
     if let PhysicalKey::Code(code) = physical {
         let numpad = NUMPAD_DIGITS
             .iter()

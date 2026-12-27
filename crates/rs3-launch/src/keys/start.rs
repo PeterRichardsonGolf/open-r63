@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rs3_pad::Key;
+use rs3_pad::{Input, Key};
 use serde_json::{Value, json};
+use win_api::window::WindowKeys;
 
 use super::choices::{self, Window, Words};
 use super::functions::{self, Function, Needs, Section};
@@ -27,8 +28,9 @@ pub enum Keys {
     Standard,
     /// The player's, for the profile whose folder it is.
     Player { own: Words, all: Words, window: Window },
-    /// The profile keeps the keys it has, and nothing is written; the window has its standard keys.
-    AsIs,
+    /// The profile keeps the keys it has, and nothing is written. The window has the standard keys, except
+    /// for the ones given: those of a recording.
+    AsIs(Window),
 }
 
 impl Keys {
@@ -52,7 +54,7 @@ impl Keys {
             }
             Err(e) => {
                 eprintln!("[keys] {e}");
-                (Self::AsIs, Some("Your key settings cannot be read, so the keys are as they were.".into()))
+                (Self::AsIs(Window::new()), Some("Your key settings cannot be read, so the keys are as they were.".into()))
             }
         }
     }
@@ -61,7 +63,10 @@ impl Keys {
     /// player gave it, and then to the first.
     pub fn of_window(&self) -> Vec<(&'static Function, Option<Key>)> {
         let none = Window::new();
-        let chosen = if let Self::Player { window, .. } = self { window } else { &none };
+        let chosen = match self {
+            Self::Player { window, .. } | Self::AsIs(window) => window,
+            Self::Standard => &none,
+        };
         let all: Vec<_> = functions::of(Section::Window).collect();
         let mut out: Vec<Option<Key>> = vec![None; all.len()];
         for by_player in [true, false] {
@@ -72,6 +77,16 @@ impl Keys {
         }
         all.into_iter().zip(out).collect()
     }
+}
+
+/// The keys for the window that the game runs in. One that types, or that a test run's card uses, would be
+/// taken from both: that function goes without.
+pub fn for_window(keys: &[(&'static Function, Option<Key>)]) -> WindowKeys {
+    let of = |action: &str| {
+        let (f, key) = keys.iter().find(|(f, _)| f.action == action)?;
+        key.filter(|&k| f.refusal(Input::Key(k)).is_none()).map(Key::codes)
+    };
+    WindowKeys { fullscreen: of("fullscreen"), screenshot: of("screenshot"), panel: of("panel") }
 }
 
 /// The window's keys as a recording has them.
@@ -254,7 +269,7 @@ pub struct Outcome {
 /// Gives the functions their keys in the profile's `user.ini`.
 pub fn apply(place: &Place, keys: &Keys, parts: Parts) -> Outcome {
     let mode = match keys {
-        Keys::AsIs => return Outcome { mode: "as is", untouched: true, ..Outcome::default() },
+        Keys::AsIs(_) => return Outcome { mode: "as is", untouched: true, ..Outcome::default() },
         Keys::Standard => "standard",
         Keys::Player { .. } => "player",
     };

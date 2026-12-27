@@ -2222,6 +2222,8 @@ fn run(
     );
     m.set_ext(hle::FirstUse::new(hle::VERIFY_CALLS, verified));
     let headless_run = matches!(cfg.backend, Backend::Headless(..));
+    let window_keys = cfg.keys.of_window();
+    let host_keys = keys::start::for_window(&window_keys);
     let backend: Box<dyn win_api::window::WindowBackend> = match cfg.backend {
         Backend::Headless(w, h) => Box::new(win_api::window::HeadlessBackend::new(w, h)),
         Backend::Winit => Box::new(
@@ -2233,11 +2235,13 @@ fn run(
                     settings::RenderSize::Native => win_api::window::Picture::Screen,
                     settings::RenderSize::Game => win_api::window::Picture::Game,
                 },
+                host_keys,
             )
                 .map_err(ExecError::Host)?,
         ),
     };
     win_api::install_window(m, backend);
+    win_api::window::set_window_keys(m, host_keys);
     let asked = cfg.desktop.or_else(|| {
         let v = std::env::var("RS3_DESKTOP").ok()?;
         let (w, h) = v.split_once(['x', 'X'])?;
@@ -2467,7 +2471,7 @@ fn run(
         if let Some(s) = session {
             let manifest = devenv::replay::Manifest {
                 original_hud: cfg.original_hud,
-                window_keys: Some(keys::start::window_names(&cfg.keys.of_window())),
+                window_keys: Some(keys::start::window_names(&window_keys)),
                 ..devenv::replay::Manifest::new(
                     &cfg.layers,
                     cfg.start_mod.as_deref(),
@@ -3793,6 +3797,7 @@ fn run(
                     center_optics::status_line(m)
                 ),
                 (marks > 0).then_some(marks),
+                &window_keys,
             );
             lines.push(hudwide::status_line(m));
             lines.push(backend::panel_line(m, *frames));
@@ -4801,7 +4806,7 @@ mod start_mod_tests {
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
         cfg.pad = PadMode::On;
-        cfg.keys = keys::Keys::AsIs;
+        cfg.keys = keys::Keys::AsIs(Default::default());
         seed_keys(&cfg);
         assert_eq!(fs::read_to_string(&user).unwrap(), old);
         assert_eq!(fs::read_dir(user.parent().unwrap()).unwrap().count(), 1, "no note");

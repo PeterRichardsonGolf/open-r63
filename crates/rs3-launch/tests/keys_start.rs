@@ -9,7 +9,7 @@ use rs3_launch::keys::choices::{Change, OwnKeys, Scope, Want, save};
 use rs3_launch::keys::functions::{FUNCTIONS, Function};
 use rs3_launch::keys::ini::{binds, decoded, encoded};
 use rs3_launch::keys::plan::Has;
-use rs3_launch::keys::start::{Outcome, Parts, Place, apply};
+use rs3_launch::keys::start::{Outcome, Parts, Place, apply, for_window};
 use rs3_launch::keys::{Keys, NOTE};
 use rs3_launch::modprofile::ModProfile;
 use rs3_pad::{Input, Key};
@@ -77,6 +77,10 @@ impl Folders {
         let text = decoded(&fs::read(self.file(root)).unwrap()).0;
         binds(&text).get(&key.into()).map_or(String::new(), ToString::to_string)
     }
+}
+
+fn as_is() -> Keys {
+    Keys::AsIs(Default::default())
 }
 
 /// Every file under `dir` and what is in it.
@@ -218,17 +222,17 @@ fn each_kind_of_run_has_its_keys() {
     let standard = [Some(Key::F11), Some(Key::F12), Some(Key::F10)];
     assert_eq!(window(&player), [Some(Key::F9), Some(Key::F12), Some(Key::F11)]);
     assert_eq!(window(&Keys::Standard), standard);
-    assert_eq!(window(&Keys::AsIs), standard);
+    assert_eq!(window(&as_is()), standard);
 
     f.put("data/overlay", ini("J= 0="));
-    f.start_with("vanilla", VANILLA, &Keys::AsIs);
+    f.start_with("vanilla", VANILLA, &as_is());
     assert_eq!(fs::read_to_string(f.file("data/overlay")).unwrap(), ini("J= 0="));
     f.start_with("vanilla", VANILLA, &Keys::Standard);
     assert_eq!(f.on("data/overlay", "0"), "RegroupOnMe");
     f.start_with("vanilla", VANILLA, &player);
     assert_eq!((f.on("data/overlay", "0"), f.on("data/overlay", "J")), (String::new(), "RegroupOnMe".into()));
     let before = tree(f.dir.path());
-    f.start_with("vanilla", VANILLA, &Keys::AsIs);
+    f.start_with("vanilla", VANILLA, &as_is());
     assert_eq!(tree(f.dir.path()), before);
 }
 
@@ -247,14 +251,14 @@ fn keys_that_cannot_be_read_leave_the_profile_as_it_is() {
     f.put(PACK, ini("R=SmartGunRose"));
     fs::write(f.path("data/keys.json"), r#"{"version": 9}"#).unwrap();
     let (keys, message) = Keys::read(&f.path("data"), "pack");
-    assert_eq!(keys, Keys::AsIs);
+    assert_eq!(keys, as_is());
     assert!(message.is_some());
     // A profile's own keys that make no sense, too.
     fs::remove_file(f.path("data/keys.json")).unwrap();
     let mut p = ModProfile::load(&f.path("data"), "pack").unwrap();
     p.keys = serde_json::from_str::<OwnKeys>("[]").unwrap();
     p.save(&f.path("data")).unwrap();
-    assert_eq!(Keys::read(&f.path("data"), "pack").0, Keys::AsIs);
+    assert_eq!(Keys::read(&f.path("data"), "pack").0, as_is());
     assert!(matches!(Keys::read(&f.path("data"), "vanilla").0, Keys::Player { .. }));
 }
 
@@ -320,4 +324,19 @@ fn a_run_with_no_user_ini_anywhere_writes_none() {
     let done = f.start("vanilla", VANILLA);
     assert!(done.untouched && done.errors.is_empty());
     assert!(!f.file("data/overlay").exists());
+}
+
+#[test]
+fn a_window_key_that_types_or_that_the_card_uses_is_none() {
+    let of = |k| {
+        let w = for_window(&Keys::AsIs([("panel", Some(k))].into()).of_window());
+        (w.panel, w.fullscreen)
+    };
+    let full = Some(Key::F11.codes());
+    assert_eq!(of(Key::Insert), (Some((0x2D, 0x152)), full));
+    assert_eq!(of(Key::N), (None, full));
+    for vk in rs3_launch::testrun::runner::CLAIMED {
+        assert_eq!(of(Key::from_vk(vk).unwrap()), (None, full), "{vk:#x}");
+    }
+    assert_eq!(for_window(&Keys::Standard.of_window()), win_api::window::WindowKeys::default());
 }

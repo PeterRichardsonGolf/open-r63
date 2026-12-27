@@ -192,6 +192,11 @@ fn window(set: &Value, skipped: &mut Vec<String>) -> Result<Window, String> {
     Ok(out)
 }
 
+/// The window's keys of a recording. What this version does not know is left out.
+pub fn recorded_window(names: &std::collections::BTreeMap<String, Option<String>>) -> Window {
+    window(&json!(names), &mut Vec::new()).unwrap_or_default()
+}
+
 /// The highest number of a choice anywhere in a file of ours.
 fn highest(v: &Value) -> u64 {
     match v {

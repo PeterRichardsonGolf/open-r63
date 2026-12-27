@@ -1,9 +1,38 @@
-//! Which key events of the host window count: the window system also makes up releases and presses
-//! when the focus changes, and repeats a key that is held.
+//! Which key events of the host window count, and which keys are the window's own: the window system
+//! also makes up releases and presses when the focus changes, and repeats a key that is held.
 
-use super::{VK_F10, VK_F12};
+use std::collections::HashMap;
 
-/// Where a key of the host (F10, F12) is.
+/// A key as the window sends it: `(virtual key, scan code)`.
+pub type KeyCodes = (u8, u16);
+
+const VK_RETURN: u8 = 0x0D;
+
+/// The keys of the window's own functions. `None`: the function has no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowKeys {
+    /// Between the full screen and a window. Alt+Enter always does the same.
+    pub fullscreen: Option<KeyCodes>,
+    /// A screenshot and a mark. The game gets this key too.
+    pub screenshot: Option<KeyCodes>,
+    /// The info panel; with Shift the FPS counter.
+    pub panel: Option<KeyCodes>,
+}
+
+impl Default for WindowKeys {
+    /// F11, F12 and F10.
+    fn default() -> Self {
+        Self { fullscreen: Some((0x7A, 0x57)), screenshot: Some((0x7B, 0x58)), panel: Some((0x79, 0x44)) }
+    }
+}
+
+/// Whether the event `(vk, scan)` is of `key`. The scan code tells Insert from a numpad 0 without Num
+/// Lock; a script may leave it out.
+pub(super) fn is(key: Option<KeyCodes>, vk: u8, scan: u16) -> bool {
+    key.is_some_and(|k| k.0 == vk && (scan == k.1 || scan == 0))
+}
+
+/// Where a key that the window watches is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Held {
     #[default]
@@ -14,46 +43,127 @@ enum Held {
     Before,
 }
 
+/// What becomes of a key event of the window system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// It is passed on as a [`HostEvent`](super::HostEvent).
+    Pass,
+    Drop,
+    /// The window changes between the full screen and a window. The event is not passed on.
+    Fullscreen,
+}
+
 /// The filter between the window system's key events and [`HostEvent`](super::HostEvent)s.
 ///
 /// A window that loses the focus is told of made-up releases on X11 and Windows, and of none on
 /// Wayland. `WindowSys` releases what is held itself on every system, so they are dropped. (They
 /// are the only made-up releases winit has.) When the focus comes back, X11 and Windows make up a
 /// press of each key still held, and its repeats follow; on X11 the first one is not marked as a
-/// repeat. None of that is a press of F10 or F12, but a real one is, even if the last release went
-/// to another window.
+/// repeat. None of that is a press of a key of the window, but a real one is, even if the last release
+/// went to another window.
 #[derive(Debug, Default)]
 pub struct FreshKeys {
-    f10: Held,
-    f12: Held,
+    keys: WindowKeys,
+    held: HashMap<KeyCodes, Held>,
 }
 
 impl FreshKeys {
-    /// The window lost the focus: the releases from now on go elsewhere.
-    pub fn focus_lost(&mut self) {
-        *self = Self::default();
+    pub fn new(keys: WindowKeys) -> Self {
+        Self { keys, held: HashMap::new() }
     }
 
-    /// Whether the event is to be passed on. `made_up`: winit's `is_synthetic`.
-    pub fn pass(&mut self, vk: u8, down: bool, made_up: bool, repeat: bool) -> bool {
+    /// The window lost the focus: the releases from now on go elsewhere.
+    pub fn focus_lost(&mut self) {
+        self.held.clear();
+    }
+
+    /// What to do with the event. `alt`: Alt is held. `made_up`: winit's `is_synthetic`.
+    pub fn key(&mut self, key: KeyCodes, down: bool, alt: bool, made_up: bool, repeat: bool) -> Fate {
         if made_up && !down {
-            return false;
+            return Fate::Drop;
         }
-        let held = match vk {
-            VK_F10 => &mut self.f10,
-            VK_F12 => &mut self.f12,
-            _ => return true,
+        let is = |k| is(k, key.0, key.1);
+        let is_enter = key.0 == VK_RETURN;
+        let is_fullscreen = is(self.keys.fullscreen);
+        if !is_enter && !is_fullscreen && !is(self.keys.screenshot) && !is(self.keys.panel) {
+            return Fate::Pass;
+        }
+        let held = self.held.entry(key).or_default();
+        let is_press = down && *held == Held::No && !made_up && !repeat;
+        let was = if down {
+            if *held == Held::No {
+                *held = if is_press { Held::Here } else { Held::Before };
+            }
+            *held
+        } else {
+            std::mem::take(held)
         };
-        if !down {
-            return std::mem::take(held) != Held::Before;
+        if is_fullscreen || (is_enter && alt) {
+            return if is_press { Fate::Fullscreen } else { Fate::Drop };
         }
-        if *held == Held::No {
-            *held = if made_up || repeat {
-                Held::Before
-            } else {
-                Held::Here
-            };
+        let counts = if down { was == Held::Here && !made_up } else { was != Held::Before };
+        if is_enter || counts { Fate::Pass } else { Fate::Drop }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTER: KeyCodes = (0x0D, 0x1C);
+    const F9: KeyCodes = (0x78, 0x43);
+    const F11: KeyCodes = (0x7A, 0x57);
+
+    fn press(f: &mut FreshKeys, key: KeyCodes, alt: bool) -> Fate {
+        f.key(key, true, alt, false, false)
+    }
+
+    #[test]
+    fn the_full_screen_key_works_once_for_a_press() {
+        let mut f = FreshKeys::new(WindowKeys { fullscreen: Some(F9), ..WindowKeys::default() });
+        assert_eq!(press(&mut f, F9, false), Fate::Fullscreen);
+        assert_eq!(f.key(F9, true, false, false, true), Fate::Drop, "a repeat");
+        assert_eq!(press(&mut f, F9, false), Fate::Drop, "a repeat that is not marked");
+        assert_eq!(f.key(F9, false, false, false, false), Fate::Drop, "the game sees no release either");
+        assert_eq!(press(&mut f, F9, false), Fate::Fullscreen);
+        assert_eq!(press(&mut f, F11, false), Fate::Pass, "F11 is the game's now");
+    }
+
+    #[test]
+    fn a_full_screen_key_that_is_held_when_the_focus_comes_back_is_no_press() {
+        let mut f = FreshKeys::default();
+        assert_eq!(press(&mut f, F11, false), Fate::Fullscreen);
+        f.focus_lost();
+        assert_eq!(f.key(F11, true, false, true, false), Fate::Drop, "made up");
+        assert_eq!(press(&mut f, F11, false), Fate::Drop, "the first repeat of X11");
+        assert_eq!(f.key(F11, false, false, false, false), Fate::Drop);
+        assert_eq!(press(&mut f, F11, false), Fate::Fullscreen);
+    }
+
+    #[test]
+    fn alt_and_enter_always_change_the_full_screen_and_enter_alone_never() {
+        let none = WindowKeys { fullscreen: None, screenshot: None, panel: None };
+        for keys in [WindowKeys::default(), none] {
+            let mut f = FreshKeys::new(keys);
+            assert_eq!(press(&mut f, ENTER, true), Fate::Fullscreen);
+            assert_eq!(f.key(ENTER, true, true, false, true), Fate::Drop);
+            assert_eq!(f.key(ENTER, false, true, false, false), Fate::Drop);
+            assert_eq!(press(&mut f, ENTER, false), Fate::Pass);
+            assert_eq!(f.key(ENTER, true, false, false, true), Fate::Pass, "a repeat");
+            assert_eq!(f.key(ENTER, false, false, false, false), Fate::Pass);
+            assert_eq!(press(&mut f, (0x0D, 0x11C), true), Fate::Fullscreen, "the numpad's");
         }
-        *held == Held::Here && !made_up
+        let mut f = FreshKeys::new(none);
+        for key in [F11, (0x7B, 0x58), (0x79, 0x44)] {
+            assert_eq!(press(&mut f, key, true), Fate::Pass);
+        }
+    }
+
+    #[test]
+    fn insert_is_not_the_numpad_0_without_num_lock() {
+        let insert = Some((0x2D, 0x152));
+        let mut f = FreshKeys::new(WindowKeys { fullscreen: insert, ..WindowKeys::default() });
+        assert_eq!(press(&mut f, (0x2D, 0x52), false), Fate::Pass);
+        assert_eq!(press(&mut f, (0x2D, 0x152), false), Fate::Fullscreen);
     }
 }

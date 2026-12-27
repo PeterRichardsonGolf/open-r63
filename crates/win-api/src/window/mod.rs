@@ -11,9 +11,11 @@ mod winit_backend;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-pub use fresh::FreshKeys;
+pub use fresh::{Fate, FreshKeys, KeyCodes, WindowKeys};
 pub use headless::HeadlessBackend;
-pub use winit_backend::{WinitBackend, sendable_keys};
+pub use winit_backend::{WinitBackend, key_codes, sendable_keys};
+/// The window system's events, for the launcher, whose windows have the same ones.
+pub use winit::event as winit_event;
 
 use x86_jit::Machine;
 
@@ -98,14 +100,6 @@ pub enum Covers {
     Part,
     /// The whole screen, with its size once the window system has said it.
     Screen(Option<(u32, u32)>),
-}
-
-/// The host's fullscreen toggle: F11, or Enter with Alt held, on the press (not on repeats,
-/// which the caller filters). The game never sees these.
-pub fn is_fullscreen_toggle(vk: u8, alt: bool) -> bool {
-    const VK_F11: u8 = 0x7A;
-    const VK_RETURN: u8 = 0x0D;
-    vk == VK_F11 || (vk == VK_RETURN && alt)
 }
 
 /// The size of a window for a picture of the size `chosen`: that size, or smaller in the same shape
@@ -524,15 +518,17 @@ pub struct WindowSys {
     pub input: InputState,
     /// Telemetry: messages delivered through `PeekMessage`/`GetMessage`.
     pub messages_pumped: u64,
-    /// F12 was pressed: the host saves a screenshot (the game still gets the key).
+    /// The keys of the host's own functions ([`set_window_keys`]).
+    keys: WindowKeys,
+    /// The screenshot key was pressed: the host saves one (the game still gets the key).
     pub(crate) screenshot_requested: bool,
-    /// F10 was pressed: the host toggles its dev overlay (the game never sees F10).
+    /// The panel key was pressed: the host toggles its dev overlay (the game never sees the key).
     pub(crate) overlay_requested: bool,
-    /// Shift+F10 was pressed: the host toggles its FPS counter (the game never sees F10).
+    /// It was pressed with Shift: the host toggles its FPS counter.
     counter_requested: bool,
-    /// F12 / F10 are held: auto-repeat key-downs are not new presses.
-    f12_held: bool,
-    f10_held: bool,
+    /// These two keys are held: auto-repeat key-downs are not new presses.
+    screenshot_held: bool,
+    panel_held: bool,
     /// The left and the right Shift are held, whether the game or the host took the press.
     shift_held: [bool; 2],
     /// The keys (with their scan codes) and mouse buttons of the host window that the game holds:
@@ -603,11 +599,12 @@ impl WindowSys {
             cursor_count: 0,
             input: InputState::default(),
             messages_pumped: 0,
+            keys: WindowKeys::default(),
             screenshot_requested: false,
             overlay_requested: false,
             counter_requested: false,
-            f12_held: false,
-            f10_held: false,
+            screenshot_held: false,
+            panel_held: false,
             shift_held: [false; 2],
             window_keys: Vec::new(),
             window_buttons: [false; 5],
@@ -680,8 +677,8 @@ impl WindowSys {
         self.report_display(false);
     }
 
-    /// Whether the host takes `e` before the game. F10 and F12 are never claimed: they keep their
-    /// own handling. A release goes where its press went: to the game for a key the game holds,
+    /// Whether the host takes `e` before the game. The keys of the panel and of the screenshot are never
+    /// claimed: they keep their own handling. A release goes where its press went: to the game for a key the game holds,
     /// to the host for a key whose press the host took.
     ///
     /// With Num Lock off (or Shift held) a numpad key comes as the navigation key it types with the
@@ -693,7 +690,7 @@ impl WindowSys {
         let HostEvent::Key { vk, scan, down } = *e else {
             return matches!(e, HostEvent::Char(_)) && self.text_capture;
         };
-        if matches!(vk, VK_F10 | VK_F12) {
+        if fresh::is(self.keys.panel, vk, scan) || fresh::is(self.keys.screenshot, vk, scan) {
             return false;
         }
         // A release of a key the game holds is the game's, whatever is claimed now. The scan code
@@ -721,8 +718,8 @@ impl WindowSys {
         take
     }
 
-    /// The host's own keys, each once per press: F10 for the dev overlay, Shift+F10 for the FPS
-    /// counter, F12 for a screenshot. Sees every event in order, before anyone takes it.
+    /// The host's own keys, each once per press: the dev overlay's, with Shift the FPS counter's, and
+    /// the screenshot's. Sees every event in order, before anyone takes it.
     fn host_keys(&mut self, e: &HostEvent) {
         match *e {
             HostEvent::Key {
@@ -730,10 +727,8 @@ impl WindowSys {
                 scan,
                 down,
             } => self.shift_held[usize::from(scan == SCAN_RSHIFT)] = down,
-            HostEvent::Key {
-                vk: VK_F10, down, ..
-            } => {
-                if down && !self.f10_held {
+            HostEvent::Key { vk, scan, down } if fresh::is(self.keys.panel, vk, scan) => {
+                if down && !self.panel_held {
                     if self.shift_held.contains(&true) {
                         self.counter_requested = true;
                         self.log_taken_shift();
@@ -741,29 +736,27 @@ impl WindowSys {
                         self.overlay_requested = true;
                     }
                 }
-                self.f10_held = down;
+                self.panel_held = down;
             }
-            HostEvent::Key {
-                vk: VK_F12, down, ..
-            } => {
-                if down && !self.f12_held {
+            HostEvent::Key { vk, scan, down } if fresh::is(self.keys.screenshot, vk, scan) => {
+                if down && !self.screenshot_held {
                     self.screenshot_requested = true;
                 }
-                self.f12_held = down;
+                self.screenshot_held = down;
             }
             // The releases of what is held now may never come, so the next press is a new one. A
             // key kept down over the change is none: `FreshKeys` drops its repeats.
             HostEvent::Focus(false) => {
                 self.shift_held = [false; 2];
-                (self.f10_held, self.f12_held) = (false, false);
+                (self.panel_held, self.screenshot_held) = (false, false);
             }
             _ => {}
         }
     }
 
-    /// The recorded input holds only what the game got. When the host took the Shift of a
-    /// Shift+F10, a press and release of it are recorded around the F10, or the replay would
-    /// toggle the dev overlay.
+    /// The recorded input holds only what the game got. When the host took the Shift before the panel's
+    /// key, a press and release of it are recorded around that key, or the replay would toggle the dev
+    /// overlay.
     fn log_taken_shift(&mut self) {
         if self.input.vk[usize::from(VK_SHIFT)] {
             return; // the game's own Shift is in the record
@@ -796,7 +789,7 @@ impl WindowSys {
             }
             match e {
                 HostEvent::Focus(false) => self.release_held(),
-                HostEvent::Key { vk, scan, down } if from_window && vk != VK_F10 => {
+                HostEvent::Key { vk, scan, down } if from_window && !fresh::is(self.keys.panel, vk, scan) => {
                     self.window_keys.retain(|&k| k != (vk, scan));
                     if down {
                         self.window_keys.push((vk, scan));
@@ -908,7 +901,8 @@ impl WindowSys {
     fn deliver(&mut self, e: HostEvent) {
         let xy = |x: i32, y: i32| ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
         match e {
-            HostEvent::Key { vk: VK_F10, .. } => {} // the host's alone: see `host_keys`
+            // The host's alone: see `host_keys`.
+            HostEvent::Key { vk, scan, .. } if fresh::is(self.keys.panel, vk, scan) => {}
             HostEvent::Key { vk, scan, down } => {
                 self.input.keys[usize::from(dik(scan))] = if down { 0x80 } else { 0 };
                 self.input.key_events.push_back((scan, down));
@@ -1082,8 +1076,6 @@ pub fn take_raw_motion(m: &mut Machine) -> f64 {
 }
 
 const WM_CLOSE: u32 = 0x10;
-const VK_F12: u8 = 0x7B;
-const VK_F10: u8 = 0x79;
 const VK_SHIFT: u8 = 0x10;
 /// The right Shift's scan code (the left one's is 0x2A).
 const SCAN_LSHIFT: u16 = 0x2A;
@@ -1124,9 +1116,15 @@ pub fn take_input_log(m: &mut Machine) -> Vec<HostEvent> {
         .unwrap_or_default()
 }
 
+/// Gives the host's own functions their keys. The backend of a real window gets the same ones when it is
+/// made ([`WinitBackend::with_options`]): it takes the full-screen key itself.
+pub fn set_window_keys(m: &mut Machine, keys: WindowKeys) {
+    crate::state_mut(m).window.keys = keys;
+}
+
 /// The keys the host takes before the game sees them, from now on (an empty list clears them).
 /// Claimed events are not delivered to the game and not recorded in the input log; read them with
-/// [`take_claimed`]. F10 and F12 cannot be claimed. Events pushed by a script are judged like the
+/// [`take_claimed`]. The keys of the panel and of the screenshot cannot be claimed. Events pushed by a script are judged like the
 /// window's own. A claimed numpad key is also taken in its Num Lock off form (the navigation key
 /// with the numpad's scan code) and handed over as the numpad key.
 pub fn set_claimed_keys(m: &mut Machine, vks: &[u8]) {
@@ -1150,17 +1148,17 @@ pub fn take_claimed(m: &mut Machine) -> Vec<HostEvent> {
     }
 }
 
-/// Whether F10 (the host's dev-overlay key, without Shift) was pressed since the last call.
+/// Whether the key of the host's dev overlay (without Shift) was pressed since the last call.
 pub fn take_overlay_toggle(m: &mut Machine) -> bool {
     std::mem::take(&mut crate::state_mut(m).window.overlay_requested)
 }
 
-/// Whether Shift+F10 (the host's FPS counter key) was pressed since the last call.
+/// Whether that key was pressed with Shift (the host's FPS counter) since the last call.
 pub fn take_counter_toggle(m: &mut Machine) -> bool {
     std::mem::take(&mut crate::state_mut(m).window.counter_requested)
 }
 
-/// Whether F12 was pressed since the last call (the host's screenshot key).
+/// Whether the host's screenshot key was pressed since the last call.
 pub fn take_screenshot_request(m: &mut Machine) -> bool {
     std::mem::take(&mut crate::state_mut(m).window.screenshot_requested)
 }
@@ -1192,15 +1190,4 @@ fn numpad_vk(scan: u16) -> Option<u8> {
 /// The DirectInput key code of a scan code (extended keys, 0x100, set the high bit).
 pub(crate) fn dik(scan: u16) -> u8 {
     (scan & 0x7F) as u8 | if scan & 0x100 != 0 { 0x80 } else { 0 }
-}
-
-#[cfg(test)]
-mod fullscreen_tests {
-    #[test]
-    fn f11_and_alt_enter_toggle_fullscreen_and_plain_enter_does_not() {
-        assert!(super::is_fullscreen_toggle(0x7A, false));
-        assert!(super::is_fullscreen_toggle(0x0D, true));
-        assert!(!super::is_fullscreen_toggle(0x0D, false));
-        assert!(!super::is_fullscreen_toggle(0x7B, true), "F12 stays the screenshot key");
-    }
 }
