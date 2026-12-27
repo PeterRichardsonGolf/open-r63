@@ -207,46 +207,107 @@ fn keys_that_cannot_be_read_say_why() {
     let me = Folders::new();
     fs::write(me.data().join("keys.json"), "{").unwrap();
     let v = me.view(true);
-    assert!(v.unreadable.unwrap().contains("keys.json") && v.profiles.is_empty());
+    assert!(v.unreadable.as_ref().unwrap().contains("keys.json") && v.profiles.is_empty());
+    // The game then has the standard keys, the window too.
+    for f in &FUNCTIONS {
+        assert_eq!(v.for_all(f), Some(Input::Key(f.standard[0])), "{}", f.action);
+    }
+}
+
+/// The uses that `f` takes `key` from: whose, and with leave for what.
+fn taken(v: &KeysView, scope: &Scope, f: &'static Function, key: Input) -> (Vec<(String, String)>, Vec<String>) {
+    let (changes, after) = v.give(scope, &[(f, Some(key))]);
+    let lost = v.difference(&after).lost;
+    let Some(Want::Key { over, .. }) = changes[0].want.clone() else { panic!("{changes:?}") };
+    (lost.into_iter().map(|u| (u.profile, u.action.to_string())).collect(), over)
+}
+
+fn shown(v: &KeysView, name: &str) -> String {
+    v.profiles.iter().find(|p| p.name == name).unwrap().shown.clone()
 }
 
 #[test]
-fn a_key_is_looked_up_in_the_scope() {
+fn a_change_takes_a_key_only_in_its_scope() {
     let me = Folders::new();
     let v = me.view(true);
     let one = |name: &str| Scope::Profile(name.into());
     let gun = f("SmartGunRose");
-    let u = v.uses(&Scope::All, gun, key("R"));
-    let game: Vec<_> = u.game.iter().map(|u| (u.profile.clone(), u.action.to_string(), u.pad_order)).collect();
-    let shown = |name: &str| v.profiles.iter().find(|p| p.name == name).unwrap().shown.clone();
+    let (lost, over) = taken(&v, &Scope::All, gun, key("R"));
     // Vanilla has no weapon menu, so nothing changes there.
-    assert_eq!(game, [(shown("overhaul"), "rmr".into(), false), (shown("plain"), "ToggleTeamHold".into(), false)]);
-    assert_eq!(u.over(), ["rmr", "ToggleTeamHold"]);
-    assert!(!u.is_free() && !u.current);
-    assert_eq!(v.uses(&one("overhaul"), gun, key("R")).over(), ["rmr"]);
-    assert!(v.uses(&one("overhaul"), gun, key("J")).is_free());
-
-    let u = v.uses(&one("plain"), gun, key("F6"));
-    assert_eq!(u.ours, [(shown("plain"), f("SmartGoRose"))]);
-    assert_eq!(v.uses(&Scope::All, gun, key("F10")).window, Some(f("panel")));
+    assert_eq!(lost, [(shown(&v, "overhaul"), "rmr".into()), (shown(&v, "plain"), "ToggleTeamHold".into())]);
+    assert_eq!(over, ["rmr", "ToggleTeamHold"]);
+    assert_eq!(taken(&v, &one("overhaul"), gun, key("R")).1, ["rmr"]);
+    assert_eq!(taken(&v, &one("overhaul"), gun, key("J")), (vec![], vec![]));
     assert!(v.uses(&Scope::All, gun, key("F4")).refused.unwrap().contains("F4"));
 
+    // Where the profile keeps its own key, there is nothing to have leave for.
+    me.save(one("plain"), "SmartGunRose", Want::Key { key: key("K"), over: vec![] });
+    assert_eq!(taken(&me.view(true), &Scope::All, gun, key("R")).1, ["rmr"]);
+
     // Who reads the key.
+    let me = Folders::new();
     let u = v.uses(&Scope::All, gun, key("F7"));
-    assert!(u.is_free());
     assert_eq!(u.readers.len(), 1);
-    assert_eq!((u.readers[0].0.amber, &u.readers[0].1), (true, &vec![shown("overhaul")]));
+    assert_eq!((u.readers[0].0.amber, &u.readers[0].1), (true, &vec![shown(&v, "overhaul")]));
     assert!(v.uses(&one("plain"), gun, key("F7")).readers.is_empty());
     // Only of the profiles that have the function: vanilla has no weapon menu, and the plain mod no radio
     // silence.
     me.put("data/mods/plain/System/R6ModernHandling.u", "");
     let v = me.view(true);
-    assert_eq!(v.uses(&Scope::All, gun, key("F7")).readers[0].1, [shown("overhaul"), shown("plain")]);
-    assert_eq!(v.uses(&Scope::All, f("ToggleRadioSilence"), key("F7")).readers[0].1, [shown("overhaul")]);
+    assert_eq!(v.uses(&Scope::All, gun, key("F7")).readers[0].1, [shown(&v, "overhaul"), shown(&v, "plain")]);
+    assert_eq!(v.uses(&Scope::All, f("ToggleRadioSilence"), key("F7")).readers[0].1, [shown(&v, "overhaul")]);
     assert_eq!(v.uses(&Scope::All, f("RegroupOnMe"), key("GreyStar")).readers.len(), 1, "the game's own");
     let everyone: Vec<_> = v.profiles.iter().map(|p| p.shown.clone()).collect();
     assert_eq!(v.uses(&Scope::All, f("RegroupOnMe"), key("GreyStar")).readers[0].1, everyone);
-    assert_eq!(v.uses(&Scope::All, gun, key("GreyStar")).readers[0].1, [shown("overhaul"), shown("plain")]);
+    assert_eq!(v.uses(&Scope::All, gun, key("GreyStar")).readers[0].1, [shown(&v, "overhaul"), shown(&v, "plain")]);
+}
+
+/// What the launcher works out for a change is what the starts do once it is saved.
+#[test]
+fn the_keys_after_a_change_are_those_of_the_next_start() {
+    let one = |name: &str| Scope::Profile(name.into());
+    let started = Folders::new();
+    for name in ["vanilla", "overhaul", "plain"] {
+        started.start(name, true);
+    }
+    // The player gave the team menu another key in the game.
+    let ini = started.data().join("overlays/plain/Save/Profiles/user.ini");
+    let text = fs::read_to_string(&ini).unwrap();
+    fs::write(&ini, text.replace("SingleQuote=SmartTeamRose", "H=SmartTeamRose")).unwrap();
+    for me in [Folders::new(), started] {
+        me.save(Scope::All, "SmartGunRose", Want::Key { key: key("R"), over: vec!["ToggleTeamHold".into()] });
+        me.save(one("overhaul"), "SmartRoe", Want::NoKey);
+        for (scope, keys) in [
+            (Scope::All, vec![("SmartGunRose", Some("F6")), ("SmartGoRose", Some("R"))]),
+            (Scope::All, vec![("SmartGearRose", Some("NumPad0"))]),
+            (Scope::All, vec![("panel", Some("F12")), ("screenshot", Some("F10"))]),
+            (Scope::All, vec![("SmartTeamRose", None)]),
+            (one("overhaul"), vec![("SmartRoe", Some("R"))]),
+            (one("plain"), vec![("SmartTeamRose", Some("GreyStar"))]),
+            (one("vanilla"), vec![("RegroupOnMe", Some("R"))]),
+        ] {
+            let v = me.view(true);
+            let keys: Vec<_> = keys.into_iter().map(|(a, k)| (f(a), k.map(key))).collect();
+            let (mut changes, after) = v.give(&scope, &keys);
+            let same = |after: &KeysView| {
+                let now = me.view(true);
+                assert_eq!(after.window, now.window);
+                for name in ["vanilla", "overhaul", "plain"] {
+                    assert_eq!(rows(after, name), rows(&now, name), "{name}: {changes:?}");
+                }
+            };
+            save(&me.data(), &changes).unwrap();
+            same(&after);
+            // And back.
+            for c in &mut changes {
+                c.want = None;
+            }
+            let back = me.view(true).after(&changes);
+            save(&me.data(), &changes).unwrap();
+            let now = me.view(true);
+            assert!(["vanilla", "overhaul", "plain"].iter().all(|n| rows(&back, n) == rows(&now, n)), "{changes:?}");
+        }
+    }
 }
 
 #[test]
@@ -258,9 +319,8 @@ fn the_key_it_has_is_a_new_choice_only_where_something_is_in_the_way() {
     assert!(v.uses(&Scope::All, f("SmartGoRose"), key("F6")).current);
     assert!(v.uses(&one("plain"), gear, key("NumPad0")).current);
     assert!(!v.uses(&one("overhaul"), gear, key("GreyPlus")).current, "it is there because Keypad 0 is in use");
-    let u = v.uses(&Scope::All, gear, key("NumPad0"));
-    assert!(!u.current, "Overhaul has another use for it");
-    assert_eq!(u.over(), ["fov"]);
+    assert!(!v.uses(&Scope::All, gear, key("NumPad0")).current, "Overhaul has another use for it");
+    assert_eq!(taken(&v, &Scope::All, gear, key("NumPad0")).1, ["fov"]);
     assert_eq!(v.for_all(gear), Some(key("NumPad0")));
     // The weapon menu cannot have R there, so it has its standard key. That key again is a new choice.
     me.save(Scope::Profile("plain".into()), "SmartGunRose", Want::Key { key: key("R"), over: vec![] });
@@ -275,29 +335,37 @@ fn the_key_it_has_is_a_new_choice_only_where_something_is_in_the_way() {
 
 /// A player without a mod has only vanilla, which has no menus of ours. Their keys are there to be changed already.
 #[test]
-fn two_functions_cannot_have_one_key_for_all_profiles_without_a_question() {
+fn two_functions_do_not_get_one_key_for_all_profiles() {
     let me = Folders::new();
     let mut v = me.view(true);
     v.profiles.retain(|p| p.name == "vanilla");
-    let u = v.uses(&Scope::All, f("SmartGunRose"), key("NumPad0"));
-    assert!(u.for_all == Some(f("SmartGearRose")) && !u.is_free(), "{u:?}");
-    assert_eq!(v.uses(&Scope::All, f("SmartGunRose"), key("0")).for_all, Some(f("RegroupOnMe")));
-    assert_eq!(v.uses(&Scope::All, f("panel"), key("F6")).for_all, Some(f("SmartGoRose")));
-    assert!(v.uses(&Scope::All, f("SmartGunRose"), key("H")).is_free());
-    assert!(v.uses(&Scope::All, f("SmartGunRose"), key("GreyStar")).current);
+    let gun = f("SmartGunRose");
+    let moved = |k: &str| {
+        let (_, after) = v.give(&Scope::All, &[(gun, Some(key(k)))]);
+        let all = v.difference(&after).moved;
+        all.into_iter().filter(|m| m.function != gun).map(|m| (m.profile, m.function.action)).collect::<Vec<_>>()
+    };
+    assert_eq!(moved("NumPad0"), [(None, "SmartGearRose")]);
+    assert_eq!(moved("0"), [(None, "RegroupOnMe")], "vanilla keeps it: nothing takes it there");
+    assert_eq!(moved("H"), []);
+    assert!(v.uses(&Scope::All, gun, key("GreyStar")).current);
 }
 
 #[test]
-fn a_window_key_is_looked_up_in_every_profile() {
+fn a_window_key_is_kept_from_the_game_in_every_profile() {
     let me = Folders::new();
     let v = me.view(true);
-    let shot = f("screenshot");
+    let (shot, panel) = (f("screenshot"), f("panel"));
     assert!(v.uses(&Scope::All, shot, key("F12")).current);
-    let u = v.uses(&Scope::Profile("plain".into()), shot, key("F6"));
-    assert_eq!(u.ours.len(), 2, "the go-code menu in both mods");
-    assert_eq!(v.uses(&Scope::All, shot, key("F11")).window, Some(f("fullscreen")));
-    let u = v.uses(&Scope::All, f("panel"), key("F12"));
-    assert_eq!((u.window, u.over()), (Some(shot), vec!["Shot".to_string()]));
+    let does = |f, k: &str| v.difference(&v.give(&Scope::All, &[(f, Some(key(k)))]).1);
+    let d = does(shot, "F6");
+    assert_eq!(d.moved.iter().filter(|m| m.function == self::f("SmartGoRose") && m.profile.is_some()).count(), 2);
+    let d = does(panel, "R");
+    assert!(d.hidden.is_empty(), "it types");
+    let d = does(panel, "F12");
+    let of: Vec<_> = d.hidden.iter().map(|u| (u.key.as_str(), u.action.as_str())).collect();
+    assert_eq!(of, [("F12", "Shot"); 2]);
+    assert!(d.lost.is_empty(), "their own setting stays");
     me.save(Scope::All, "panel", Want::Key { key: key("ScrollLock"), over: vec![] });
     assert_eq!(me.view(true).for_all(f("panel")), Some(key("ScrollLock")));
 }
@@ -307,6 +375,8 @@ fn an_order_of_the_controller_is_named_as_one() {
     let me = Folders::new();
     let action = rs3_pad::layout::OUTER_ACTIONS[0];
     me.put("data/overlays/plain/Save/Profiles/user.ini", &format!("[Engine.Input]\r\nO={action}\r\n"));
-    let u = me.view(true).uses(&Scope::Profile("plain".into()), f("SmartGunRose"), key("O"));
-    assert!(u.game.len() == 1 && u.game[0].pad_order, "{u:?}");
+    let v = me.view(true);
+    let (_, after) = v.give(&Scope::Profile("plain".into()), &[(f("SmartGunRose"), Some(key("O")))]);
+    let lost = v.difference(&after).lost;
+    assert!(lost.len() == 1 && lost[0].pad_order, "{lost:?}");
 }

@@ -83,7 +83,7 @@ pub enum Effect {
     SaveSettings(Vec<(&'static str, Option<String>)>),
     /// Save these keys, if each still has only the uses that the player was told, for
     /// [`State::keys_saved`].
-    SaveKeys(Vec<KeySave>),
+    SaveKeys(KeySave),
     /// Turn the release check on or off, for [`State::update_check_saved`].
     SetUpdateCheck(bool),
     /// Ask GitHub for the newest release, for [`State::releases_checked`].
@@ -158,6 +158,8 @@ pub(crate) struct Dialog {
     pub check: Option<(String, bool)>,
     /// The last line.
     pub tail: String,
+    /// The list and the last line with the box ticked, when they are others then. With it ticked, those without.
+    pub ticked: Option<(Vec<String>, String)>,
     /// The first line of the list that is shown.
     pub scroll: usize,
     pub buttons: Vec<Action>,
@@ -171,6 +173,19 @@ pub(crate) struct Dialog {
     pub width: f32,
     /// The crash report.
     pub report: Option<PathBuf>,
+}
+
+impl Dialog {
+    /// Ticks the box, or takes the tick away.
+    fn tick(&mut self) {
+        let Some(c) = &mut self.check else { return };
+        c.1 = !c.1;
+        if let Some((lines, tail)) = &mut self.ticked {
+            std::mem::swap(lines, &mut self.lines);
+            std::mem::swap(tail, &mut self.tail);
+            self.scroll = 0;
+        }
+    }
 }
 
 /// Rows of a dialog's list that are shown at once.
@@ -197,6 +212,8 @@ pub struct State {
     trouble: Vec<(String, Trouble)>,
     /// Said in the help box until another profile is selected.
     note: Option<(String, String)>,
+    /// What the launcher itself does that a game has to wait for.
+    held: Option<&'static str>,
     /// Something is being done that the game must wait for: what.
     busy: Option<&'static str>,
     setup: Flow,
@@ -235,6 +252,7 @@ impl State {
             pad_told: false,
             trouble: Vec::new(),
             note: None,
+            held: None,
             busy: None,
             setup: Flow::default(),
             mods: Mods::default(),
@@ -424,6 +442,7 @@ impl State {
 
     fn after_settings(&mut self) -> Vec<Effect> {
         let out = std::mem::take(&mut self.settings.out);
+        self.hold();
         self.after(out)
     }
 
@@ -474,9 +493,15 @@ impl State {
         self.settings.keys.stop();
     }
 
-    /// The save of keys ended, and these are the keys of all profiles now.
-    pub fn keys_saved(&mut self, how: KeysSaved, view: KeysView) -> Vec<Effect> {
-        self.settings.keys_saved(how, view);
+    /// The save of keys ended, and these are the keys of all profiles now. `None`: newer ones are shown.
+    pub fn keys_saved(&mut self, how: KeysSaved, view: impl Into<Option<KeysView>>) -> Vec<Effect> {
+        let seen = self.screen == Screen::Settings && self.dialog.is_none();
+        if let Some(why) = self.settings.keys_saved(how, view.into(), seen) {
+            // Settings says it itself. Home has a line for it too.
+            if self.screen != Screen::Settings {
+                self.note = Some(("Your key was not saved.".into(), why));
+            }
+        }
         self.after_settings()
     }
 
@@ -596,6 +621,7 @@ impl State {
     pub fn waits_for(&self) -> Option<&'static str> {
         let copy = self.setup.is_copying();
         self.busy
+            .or(self.saving_keys())
             .or(copy.then_some("Setup is copying mod files..."))
             .or(self.mods.waits_for())
     }
@@ -612,8 +638,25 @@ impl State {
     }
 
     fn set_held(&mut self, what: Option<&'static str>) {
-        self.mods.held = what;
-        self.mods.settle(&self.facts);
+        self.held = what;
+        self.hold();
+    }
+
+    /// The save has the lock that a game and a change of the profiles need.
+    fn saving_keys(&self) -> Option<&'static str> {
+        self.settings
+            .keys
+            .is_saving()
+            .then_some("Saving your keys...")
+    }
+
+    /// Tells the Mods page what it has to wait for.
+    fn hold(&mut self) {
+        let what = self.saving_keys().or(self.held);
+        if self.mods.held != what {
+            self.mods.held = what;
+            self.mods.settle(&self.facts);
+        }
     }
 
     /// The size of the screen that the window is on, when it is known.
@@ -966,7 +1009,7 @@ impl State {
         match act {
             Act::Down if scrolls => d.scroll = (d.scroll + 1).min(d.lines.len() - LINES),
             Act::Up if scrolls => d.scroll = d.scroll.saturating_sub(1),
-            Act::Secondary => d.check.iter_mut().for_each(|c| c.1 = !c.1),
+            Act::Secondary => d.tick(),
             Act::Left | Act::Up => d.focus = d.focus.saturating_sub(1),
             Act::Right | Act::Down => d.focus = (d.focus + 1).min(n - 1),
             Act::NextArea => d.focus = (d.focus + 1) % n,
@@ -998,7 +1041,7 @@ impl State {
                 return self.run(a);
             }
             if area == ui::Area::Field {
-                d.check.iter_mut().for_each(|c| c.1 = !c.1);
+                d.tick();
             }
             return Vec::new();
         }

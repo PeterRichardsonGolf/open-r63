@@ -623,7 +623,7 @@ pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
     d.state.input = d.from;
 }
 
-pub const KEYS: [&str; 23] = [
+pub const KEYS: [&str; 24] = [
     "keys-reading",
     "keys-unreadable",
     "keys",
@@ -642,6 +642,7 @@ pub const KEYS: [&str; 23] = [
     "keys-dialog-swap",
     "keys-dialog-window",
     "keys-saved",
+    "keys-dialog-long",
     "keys-restore",
     "keys-unreadable-dialog",
     "window",
@@ -729,6 +730,25 @@ fn keys_state(name: &str, from: Input) -> Desk {
                 "keys-dialog-swap" => "F6",
                 _ => "F10",
             });
+            d
+        }
+        // The most that a question has to say.
+        "keys-dialog-long" => {
+            folders.put(
+                "data/overlays/overhaul/Save/Profiles/user.ini",
+                "[Engine.Input]\r\nB=Talk\r\nHome=Talk\r\nR=ToggleTeamHold\r\n",
+            );
+            folders.choose(Some(PLAIN), "SmartTeamRose", "B").choose(
+                None,
+                "RegroupOnMe",
+                "R over ToggleTeamHold",
+            );
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Down; 8]);
+            d.act(Act::Activate);
+            d.press("B");
+            let text = d.state.dialog_view().text;
+            assert!(text.ends_with("R is free for Team Hold again."), "{text}");
             d
         }
         "keys-saved" => {

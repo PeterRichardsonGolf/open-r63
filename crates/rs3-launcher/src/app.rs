@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use rs3_launch::devenv::{choose_data_dir, native_marker};
-use rs3_launch::keys::choices::{self, Change, Want};
+use rs3_launch::keys::choices::{self, Change};
 use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
@@ -447,10 +447,15 @@ impl Launcher {
             let Some((p, repeat)) = input::pressed(e) else {
                 return EventResult::Propagate;
             };
-            l.state.borrow_mut().input = match p {
-                Pressed::Input(rs3_pad::Input::Mouse(_) | rs3_pad::Input::Wheel(_)) => Input::Mouse,
-                _ => Input::Keys,
-            };
+            // A button of the mouse is a key like others here: the brackets stay for those who steer without a
+            // pointer. One that is still held from before says nothing about the player's hands.
+            let mouse = matches!(
+                p,
+                Pressed::Input(rs3_pad::Input::Mouse(_) | rs3_pad::Input::Wheel(_))
+            );
+            if !repeat && !mouse {
+                l.state.borrow_mut().input = Input::Keys;
+            }
             l.input(|s| s.pressed(p, repeat));
             if !repeat && l.state.try_borrow().is_ok_and(|s| !s.waits_for_key()) {
                 chosen.ends(e);
@@ -681,23 +686,25 @@ impl Launcher {
     }
 
     /// Saves keys on a thread of its own, and shows what the keys are then.
-    fn save_keys(&self, saves: Vec<KeySave>) {
+    fn save_keys(&self, save: KeySave) {
         let (data, work) = (self.data.borrow().clone(), self.work);
         // It holds the lock that the save needs.
         let tidying = self.tidying.take();
-        std::thread::spawn(move || {
+        let saving = std::thread::spawn(move || {
             if let Some(t) = tidying {
                 let _ = t.join();
             }
-            let how = guarded(|| save_keys(work, &data, &saves))
+            let how = guarded(|| save_keys(work, &data, &save))
                 .unwrap_or_else(|| KeysSaved::No(FAULT.into()));
             let at = next_read();
             let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
             on_window(move |l| {
-                is_newest(&l.keys_read, at);
+                let view = is_newest(&l.keys_read, at).then_some(view);
                 l.input(|s| s.keys_saved(how, view));
             });
         });
+        // What needs the lock next waits for this too.
+        self.tidying.replace(Some(saving));
     }
 
     /// Reads what is in the profiles, and deletes what is not needed any more. The first does not
@@ -841,7 +848,7 @@ impl Launcher {
                     show_keys(work, data.clone());
                 }
             }
-            Effect::SaveKeys(saves) => self.save_keys(saves),
+            Effect::SaveKeys(save) => self.save_keys(save),
             Effect::SetUpdateCheck(on) => {
                 let saved = set_update_check(&data, on);
                 self.input(|s| s.update_check_saved(on, saved));
@@ -1041,28 +1048,18 @@ fn read_facts(work: Work, data: &Path) {
 
 /// The keys after a panic.
 fn no_keys() -> KeysView {
-    KeysView {
-        unreadable: Some(FAULT.trim_end_matches('.').into()),
-        ..KeysView::default()
-    }
+    KeysView::unreadable(FAULT.trim_end_matches('.').into())
 }
 
-/// Saves the keys, unless one of them is used for something else than what the player was told.
-fn save_keys(work: Work, data: &Path, saves: &[KeySave]) -> KeysSaved {
-    if saves.iter().any(|s| s.seen.is_some()) {
+/// Saves the keys, unless that would do something else than what the player was told.
+fn save_keys(work: Work, data: &Path, save: &KeySave) -> KeysSaved {
+    if let Some(told) = &save.told {
         let now = (work.keys)(data);
-        let same = |s: &KeySave| match (&s.seen, &s.change.want) {
-            (Some(seen), Some(Want::Key { key, .. })) => {
-                now.uses(&s.change.scope, s.change.function, *key) == *seen
-            }
-            _ => true,
-        };
-        if now.unreadable.is_none() && !saves.iter().all(same) {
+        if now.unreadable.is_none() && now.difference(&now.after(&save.changes)) != *told {
             return KeysSaved::Changed;
         }
     }
-    let changes: Vec<Change> = saves.iter().map(|s| s.change.clone()).collect();
-    match (work.save_keys)(data, &changes) {
+    match (work.save_keys)(data, &save.changes) {
         Ok(()) => KeysSaved::Yes,
         Err(why) => KeysSaved::No(why),
     }
@@ -1365,6 +1362,7 @@ mod tests {
         setup_works_beside_the_window(&events, &d);
         an_old_read_does_not_undo_setup(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
+        a_change_waits_for_the_keys_and_an_old_read_replaces_nothing(&events, &d);
         the_window_does_not_wait_for_the_disk(&events, &d);
         automatic_again_forgets_the_crashes();
     }
@@ -1651,6 +1649,64 @@ mod tests {
         assert!(l.state.borrow().waits_for().is_none());
         answer_of(events, "the facts again");
         assert_eq!(l.state.borrow().facts().used, 2);
+    }
+
+    /// The save of keys has the lock that a change of the profiles needs.
+    fn a_change_waits_for_the_keys_and_an_old_read_replaces_nothing(
+        events: &Receiver<Event>,
+        d: &tempfile::TempDir,
+    ) {
+        static SAVING: AtomicBool = AtomicBool::new(true);
+        static CHANGED_AFTER: AtomicBool = AtomicBool::new(false);
+        let work = Work {
+            save_keys: |_, _| {
+                while SAVING.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            keys: |_| KeysView::unreadable("an old read".into()),
+            mods: |_, _, tell| {
+                CHANGED_AFTER.store(!SAVING.load(Relaxed), Relaxed);
+                tell(mods::Did::HudSet(Ok(())));
+            },
+            facts: |_| Facts::default(),
+            ..FAILS
+        };
+        let l = launcher(work, d.path());
+        l.do_it(Effect::SaveKeys(KeySave {
+            changes: Vec::new(),
+            told: None,
+        }));
+        let hud = mods::Job::OriginalHud {
+            name: "Zombies".into(),
+            on: true,
+        };
+        l.mods_job(0, hud);
+        let early = events.recv_timeout(Duration::from_millis(100));
+        assert!(early.is_err(), "the change did not wait");
+        SAVING.store(false, Relaxed);
+        // A newer read is there before the answer of the save is heard.
+        let newer = events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(is_newest(&l.keys_read, next_read()));
+        l.change(|s| s.keys_read(KeysView::default()));
+        newer();
+        for a in [
+            Act::Tab(2),
+            Act::Down,
+            Act::Down,
+            Act::Down,
+            Act::Right,
+            Act::Down,
+        ] {
+            l.input(|s| s.act(a, Input::Keys));
+        }
+        let v = l.state.borrow().settings_view();
+        assert!(v.keys && !v.help.contains("cannot be read"), "{}", v.help);
+        for what in ["the change", "the facts after it", "the keys of the page"] {
+            answer_of(events, what);
+        }
+        assert!(CHANGED_AFTER.load(Relaxed));
     }
 
     /// Setup has a newer look at the disk than a slow read that began before it ended.

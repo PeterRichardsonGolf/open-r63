@@ -3,10 +3,11 @@
 mod page_states;
 
 use rs3_launch::keys::choices::{self, Change, Want};
+use rs3_launch::keys::view::KeysView;
 use rs3_launch::modprofile::ModProfile;
 use rs3_launcher::facts::VANILLA;
 use rs3_launcher::keys_page::{KeysSaved, Pressed};
-use rs3_launcher::state::{Act, Effect, Input};
+use rs3_launcher::state::{Act, Effect, Input, Screen};
 use rs3_launcher::ui::{self, Area, KeyState};
 use slint::Model;
 
@@ -333,11 +334,10 @@ fn keys_that_cannot_be_read_say_why() {
 /// Does what the page asked for, as the launcher does it.
 fn save(d: &mut Desk, f: &KeyFolders) {
     for e in d.asks() {
-        let Effect::SaveKeys(saves) = e else {
+        let Effect::SaveKeys(save) = e else {
             panic!("{e:?}");
         };
-        let all: Vec<Change> = saves.into_iter().map(|s| s.change).collect();
-        let how = match choices::save(&f.data(), &all) {
+        let how = match choices::save(&f.data(), &save.changes) {
             Ok(()) => KeysSaved::Yes,
             Err(why) => KeysSaved::No(why),
         };
@@ -539,12 +539,12 @@ fn a_key_of_the_game_is_asked_about() {
         assert_eq!(d.asks(), []);
         give(&mut d, "Weapon menu", "R");
         d.answer("USE R HERE");
-        let [Effect::SaveKeys(saves)] = &d.asked[..] else {
+        let [Effect::SaveKeys(asked)] = &d.asked[..] else {
             panic!("{:?}", d.asked);
         };
         let over = vec!["ToggleTeamHold".to_string()];
         let key = rs3_pad::Input::Key(rs3_pad::Key::R);
-        assert_eq!(saves[0].change.want, Some(Want::Key { key, over }));
+        assert_eq!(asked.changes[0].want, Some(Want::Key { key, over }));
         save(&mut d, &f);
         assert_eq!(view(&d).help, "Saved: weapon menu R.");
         assert_eq!(shown(&d, "Weapon menu"), is("R", KeyState::Usual, ""));
@@ -601,7 +601,7 @@ fn two_functions_of_ours_swap_their_keys() {
     );
     assert_eq!(buttons, ["SWAP THEM", "ANOTHER KEY", "CANCEL"]);
     d.answer("SWAP THEM");
-    assert!(matches!(&d.asked[..], [Effect::SaveKeys(s)] if s.len() == 2));
+    assert!(matches!(&d.asked[..], [Effect::SaveKeys(s)] if s.changes.len() == 2));
     save(&mut d, &f);
     assert_eq!(
         view(&d).help,
@@ -825,8 +825,9 @@ fn the_standard_keys_come_back() {
         lines,
         [
             "Weapon menu: B, back to Keypad *",
-            "Gear menu: Keypad 0 is free for `fov` again",
+            &format!("Gear menu in {PACK}: Keypad 0, then Keypad +"),
             "Go-code menu: no key, back to F6",
+            &format!("Keypad 0 is free for `fov` again in {PACK}"),
         ]
     );
     assert_eq!(buttons, ["RESTORE", "CANCEL"]);
@@ -970,7 +971,9 @@ fn the_window_has_three_keys_for_all_profiles() {
         lines,
         [
             "Screenshot: Scroll Lock, back to F12",
-            "Info panel: no key, back to F10"
+            "Info panel: no key, back to F10",
+            "The game sees F12 too: each press takes a picture and does Game Screenshot in Vanilla \
+             and Iron Wrath"
         ]
     );
     d.answer("RESTORE");
@@ -1017,12 +1020,12 @@ fn the_window_takes_a_key_from_the_game_or_shares_it() {
     let end = "The game sees Home too: each press takes a picture and does Team Hold.";
     assert!(text.ends_with(end), "{text}");
     d.answer("USE HOME HERE");
-    let [Effect::SaveKeys(saves)] = &d.asked[..] else {
+    let [Effect::SaveKeys(asked)] = &d.asked[..] else {
         panic!("{:?}", d.asked);
     };
     let key = rs3_pad::Input::Key(rs3_pad::Key::Home);
     let over = Vec::new();
-    assert_eq!(saves[0].change.want, Some(Want::Key { key, over }));
+    assert_eq!(asked.changes[0].want, Some(Want::Key { key, over }));
 }
 
 #[test]
@@ -1056,4 +1059,334 @@ fn without_a_mod_two_functions_do_not_get_one_key() {
         dialog(&d).1,
         "Keypad 0 is the key of the gear menu. Swap them? The gear menu then gets Keypad *."
     );
+}
+
+// ---- What the dialog says is what the next start does. Cases that once were not so; every function on
+// every key is in `keys_told.rs`.
+
+/// What is asked when this function gets this key.
+fn asked(view: KeysView, label: &str, key: &str) -> (Desk, String, Vec<String>) {
+    let mut d = keys_page(view, Input::Keys);
+    d.asks();
+    give(&mut d, label, key);
+    let (_, text, lines, _) = dialog(&d);
+    (d, text, lines)
+}
+
+/// The changes that are saved, after a yes.
+fn saved(d: &mut Desk, yes: &str) -> Vec<Change> {
+    d.answer(yes);
+    let all = d.asks();
+    let [Effect::SaveKeys(save)] = &all[..] else {
+        panic!("{all:?}");
+    };
+    save.changes.clone()
+}
+
+fn leave(changes: &[Change]) -> Vec<String> {
+    let of = |c: &Change| match &c.want {
+        Some(Want::Key { over, .. }) => over.clone(),
+        _ => Vec::new(),
+    };
+    changes.iter().flat_map(of).collect()
+}
+
+#[test]
+fn a_swap_takes_no_key_of_the_game_unasked() {
+    // The pack has a use for Keypad 0, and its gear menu is on Keypad + because of that.
+    let f = KeyFolders::default();
+    let (mut d, text, _) = asked(f.view(), "Gear menu", "F6");
+    assert_eq!(
+        text,
+        format!(
+            "F6 is the key of the go-code menu. Swap them? The go-code menu then gets Keypad 0.\n\n\
+             `fov` then loses Keypad 0 in {PACK}."
+        )
+    );
+    assert_eq!(leave(&saved(&mut d, "SWAP THEM")), ["fov"]);
+
+    // Vanilla has a use for B, and only one of the two functions.
+    let f = KeyFolders::default();
+    own_ini(&f, PLAIN, "R=ToggleTeamHold");
+    own_ini(&f, CE, "R=rmr");
+    own_ini(&f, "vanilla", "B=Talk");
+    f.choose(None, "SmartGunRose", "B");
+    let (mut d, text, _) = asked(f.view(), "Weapon menu", "0");
+    assert!(
+        text.ends_with("\n\nTalk then loses B in Vanilla."),
+        "{text}"
+    );
+    assert_eq!(leave(&saved(&mut d, "SWAP THEM")), ["Talk"]);
+
+    // The pack's profile has a key of its own, so its use of R never lost it.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGunRose", "R over ToggleTeamHold");
+    f.choose(Some(CE), "SmartGunRose", "K");
+    let (mut d, text, _) = asked(f.view(), "Weapon menu", "SingleQuote");
+    assert!(
+        text.contains(&format!("`rmr` then loses R in {PACK}.")),
+        "{text}"
+    );
+    assert!(text.contains("Team Hold stays without a key."), "{text}");
+    let mut over = leave(&saved(&mut d, "SWAP THEM"));
+    over.sort();
+    assert_eq!(over, ["ToggleTeamHold", "rmr"]);
+}
+
+#[test]
+fn a_swap_of_window_keys_says_what_the_game_sees() {
+    let f = KeyFolders::default();
+    let mut d = window(&f);
+    give(&mut d, "Screenshot", "F10");
+    let text = dialog(&d).1;
+    assert_eq!(
+        text,
+        "F10 is the key of the info panel. Swap them? The info panel then gets F12.\n\nThe game then \
+         no longer sees F12 for Game Screenshot in Vanilla and Iron Wrath."
+    );
+}
+
+#[test]
+fn a_swap_names_a_third_function_that_is_in_the_way() {
+    let f = KeyFolders::default();
+    f.choose(Some(PLAIN), "SmartRoe", "GreyStar");
+    let (_, text, _) = asked(f.view(), "Weapon menu", "F6");
+    assert!(
+        text.starts_with(&format!(
+            "F6 is the key of the go-code menu. Swap them? The go-code menu then has no key in Iron \
+             Wrath. The go-code menu then gets Keypad * in {PACK}."
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_second_standard_key_is_not_said_to_stay() {
+    let f = KeyFolders::default();
+    let (mut d, text, _) = asked(f.view(), "Weapon menu", "GreyPlus");
+    assert_eq!(
+        text,
+        format!(
+            "Keypad + is the key of the gear menu in {PACK}.\n\nUse Keypad + for the weapon menu?\n\n\
+             The gear menu then has no key in {PACK}."
+        )
+    );
+    let changes = saved(&mut d, "USE KEYPAD + HERE");
+    choices::save(&f.data(), &changes).unwrap();
+    let d = keys_for(f.view(), CE, Input::Keys);
+    assert_eq!(shown(&d, "Weapon menu").0, "Keypad +");
+    assert_eq!(shown(&d, "Gear menu").0, "No key");
+}
+
+#[test]
+fn a_choice_has_leave_only_for_what_was_named() {
+    let f = KeyFolders::default();
+    f.choose(Some(PLAIN), "SmartGearRose", "R over ToggleTeamHold");
+    let (mut d, text, _) = asked(f.view(), "Weapon menu", "R");
+    assert_eq!(text.matches("Use R for").count(), 1, "{text}");
+    assert!(
+        text.contains("R is the key of the gear menu in Iron Wrath, and stays it there."),
+        "{text}"
+    );
+    assert!(!text.contains("Team Hold"), "{text}");
+    assert_eq!(leave(&saved(&mut d, "USE R HERE")), ["rmr"]);
+}
+
+#[test]
+fn a_restore_names_the_functions_of_the_other_page() {
+    // A menu has the standard key of the window.
+    let f = KeyFolders::default();
+    f.choose(None, "panel", "ScrollLock");
+    f.choose(None, "SmartGunRose", "F10");
+    let mut d = window(&f);
+    d.act(Act::Secondary);
+    assert_eq!(
+        dialog(&d).2,
+        [
+            "Weapon menu: F10, then Keypad *, because F10 is a key of the window",
+            "Info panel: Scroll Lock, back to F10"
+        ]
+    );
+    assert_eq!(
+        d.state.dialog_view().tail,
+        "The game's own key settings stay as they are."
+    );
+
+    // The window has the standard key of a menu.
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGoRose", "B");
+    f.choose(None, "panel", "F6");
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.act(Act::Secondary);
+    assert_eq!(
+        dialog(&d).2,
+        ["Go-code menu: B, then no key, because F6 is a key of the window"]
+    );
+}
+
+#[test]
+fn no_key_in_a_profile_and_for_all_comes_back_too() {
+    let f = KeyFolders::default();
+    f.choose(None, "SmartGunRose", "none");
+    f.choose(Some(CE), "SmartGunRose", "none");
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.asks();
+    d.acts(&[Act::Secondary, Act::Secondary]);
+    assert!(d.state.dialog_view().checked);
+    d.answer("RESTORE");
+    save(&mut d, &f);
+    let gun = |f: &KeyFolders, p| shown(&keys_for(f.view(), p, Input::Keys), "Weapon menu").0;
+    assert_eq!(
+        (gun(&f, CE), gun(&f, PLAIN)),
+        ("Keypad *".into(), "Keypad *".into())
+    );
+
+    // The profile alone: it has a choice of its own, though it changes nothing yet.
+    f.choose(None, "SmartGunRose", "none");
+    f.choose(Some(CE), "SmartGunRose", "none");
+    let mut d = keys_for(f.view(), CE, Input::Keys);
+    d.asks();
+    d.act(Act::Secondary);
+    assert_eq!(dialog(&d).2, ["Weapon menu: the same key as now"]);
+    d.answer("RESTORE");
+    save(&mut d, &f);
+    f.choose(None, "SmartGunRose", "B");
+    assert_eq!(gun(&f, CE), "B");
+}
+
+#[test]
+fn a_restore_in_one_profile_names_the_key_that_it_gets() {
+    for (key, line) in [
+        ("NumPad0 over fov", "Gear menu: Keypad 0, back to Keypad +"),
+        ("B", "Gear menu: B, back to Keypad +"),
+    ] {
+        let f = KeyFolders::default();
+        f.choose(Some(CE), "SmartGearRose", key);
+        let mut d = keys_for(f.view(), CE, Input::Keys);
+        d.act(Act::Secondary);
+        let lines = dialog(&d).2;
+        assert_eq!(lines[0], line);
+        if key.starts_with("Num") {
+            assert!(
+                lines.contains(&"Keypad 0 is free for `fov` again".to_string()),
+                "{lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_window_names_every_function_with_its_profiles() {
+    let f = KeyFolders::default();
+    f.choose(Some(CE), "SmartGunRose", "Home");
+    f.choose(Some(PLAIN), "SmartGearRose", "Home");
+    let mut d = window(&f);
+    give(&mut d, "Info panel", "Home");
+    let text = dialog(&d).1;
+    assert!(
+        text.contains(&format!("of the weapon menu in {PACK}"))
+            && text.contains("of the gear menu in Iron Wrath"),
+        "{text}"
+    );
+}
+
+#[test]
+fn keys_that_cannot_be_read_show_the_standard_window_keys() {
+    let mut d = page_state("keys-unreadable", Input::Keys);
+    d.acts(&[Act::Back, Act::Down, Act::Right]);
+    let v = view(&d);
+    assert_eq!(v.title, "WINDOW");
+    let rows: Vec<String> = v.rows.iter().map(|r| r.value.into()).collect();
+    assert_eq!(rows, ["F11", "F12", "F10"]);
+    assert_eq!(pair(&mut d, "Info panel", "SET FREE"), None);
+}
+
+/// The answer of a slow disk, when the player is somewhere else by then.
+#[test]
+fn a_late_save_opens_nothing_on_another_page() {
+    let f = KeyFolders::default();
+    let start = || {
+        own_ini(&f, PLAIN, "");
+        let mut d = keys_for(f.view(), PLAIN, Input::Keys);
+        give(&mut d, "Weapon menu", "B");
+        d.asks();
+        own_ini(&f, PLAIN, "B=Talk");
+        d
+    };
+    let why = "The key of the weapon menu: other keys changed meanwhile. Choose again.";
+    let changed = |d: &mut Desk| {
+        let next = d.state.keys_saved(KeysSaved::Changed, f.view());
+        d.hear(next);
+        assert!(!d.state.dialog_view().open && !d.state.waits_for_key());
+        assert_eq!(d.asks(), []);
+    };
+    let mut d = start();
+    d.acts(&[Act::Back, Act::Down, Act::Right]);
+    assert_eq!(view(&d).title, "WINDOW");
+    changed(&mut d);
+    assert_eq!(view(&d).help, format!("Not saved. {why}"));
+
+    let mut d = start();
+    d.page(Screen::Home);
+    changed(&mut d);
+    let help = d.state.home().help;
+    assert_eq!(
+        (help.head.as_str(), help.text.as_str()),
+        ("Your key was not saved.", why)
+    );
+}
+
+#[test]
+fn an_old_read_does_not_replace_a_newer_one() {
+    let f = KeyFolders::default();
+    let mut d = keys_page(f.view(), Input::Keys);
+    give(&mut d, "Weapon menu", "B");
+    d.asks();
+    f.choose(None, "SmartTeamRose", "J");
+    d.state.keys_read(f.view());
+    let next = d.state.keys_saved(KeysSaved::Yes, None);
+    d.hear(next);
+    assert_eq!(view(&d).help, "Saved: weapon menu B.");
+    assert_eq!(shown(&d, "Team menu").0, "J");
+}
+
+#[test]
+fn a_game_and_the_other_pages_wait_for_the_keys() {
+    let f = KeyFolders::default();
+    let mut d = keys_page(f.view(), Input::Keys);
+    assert_eq!(d.state.waits_for(), None);
+    give(&mut d, "Weapon menu", "B");
+    assert_eq!(d.state.waits_for(), Some("Saving your keys..."));
+    d.asks();
+    d.page(Screen::Home);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [], "no game");
+    let next = d.state.keys_saved(KeysSaved::Yes, f.view());
+    d.hear(next);
+    assert_eq!(d.state.waits_for(), None);
+}
+
+#[test]
+fn a_waiting_window_function_does_not_ask_for_the_mouse() {
+    let f = KeyFolders::default();
+    for from in [Input::Keys, Input::Pad] {
+        let mut d = window(&f);
+        d.from = from;
+        d.act(Act::Activate);
+        let help = view(&d).about.text;
+        assert!(
+            help.contains("types nothing") && !help.contains("mouse"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
+fn the_letter_of_restore_does_nothing_while_a_function_waits() {
+    let f = KeyFolders::default();
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.act(Act::Activate);
+    assert!(d.state.waits_for_key());
+    assert!(!d.state.letter("r"));
+    assert!(d.state.waits_for_key() && !d.state.dialog_view().open);
 }

@@ -371,16 +371,17 @@ impl Place<'_> {
         let (own, all) = if let Keys::Player { own, all, .. } = keys { (own, all) } else { (&none, &none) };
         let window: Vec<Key> = keys.of_window().into_iter().filter_map(|(_, k)| k).collect();
         let (text, utf16) = decoded(&bytes);
+        let found = Found { binds: binds(&text), state: note.as_ref().and_then(|n| n.state(&bytes)).cloned() };
         let planned = plan(&Given {
-            binds: &binds(&text),
-            state: note.as_ref().and_then(|n| n.state(&bytes)),
+            binds: &found.binds,
+            state: found.state.as_ref(),
             own,
             all,
             has: &|f| parts.has(f),
             window: &window,
         });
         let new = encoded(&with_binds(&text, &planned.binds), utf16);
-        Ok(Some(Preview { ini, bytes, is_own, note, broken_note, new, planned }))
+        Ok(Some(Preview { ini, bytes, is_own, note, broken_note, new, found, planned }))
     }
 }
 
@@ -396,7 +397,15 @@ pub struct Preview {
     /// What the note holds that makes no sense.
     broken_note: Option<Vec<u8>>,
     new: Vec<u8>,
+    pub found: Found,
     pub planned: Planned,
+}
+
+/// What a start finds of the binds, before it does anything with them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub binds: Binds,
+    pub state: Option<State>,
 }
 
 /// Writes a file whole, and before anything that is written afterwards: a power cut never leaves only the later one.

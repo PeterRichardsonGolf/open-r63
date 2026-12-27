@@ -130,7 +130,7 @@ Message line at rest: "Saved at once. Counts the next time a profile starts."
 
 Enter, a click or A on a row starts the wait.
 
-- Help text: "Press the key or mouse button you want for this menu." For a function that is no menu: "... for this." Pairs: NOW, "Keypad *"; CHANGED YOUR MIND?, "Esc keeps the key you have."
+- Help text: "Press the key or mouse button you want for this menu." For a function that is no menu: "... for this." On the page Window, where mouse buttons cannot be used: "Press a key that types nothing, such as F8 or Scroll Lock." Pairs: NOW, "Keypad *"; CHANGED YOUR MIND?, "Esc keeps the key you have."
 - Message: "Waiting for a key: weapon menu." Hint: Esc "Keep Keypad *". With no key now: "Keep no key".
 - With the pad: the text begins "Press the key on the keyboard, or a mouse button." and the hint is B. The pad cannot name a key.
 - While it waits, the launcher takes every key: F2, F5, Tab, Ctrl+Q and the rest do nothing else. A key that was down before, and repeats, do not count. The key that started the wait has to come up first.
@@ -151,7 +151,9 @@ Esc is never offered: it cancels. The left mouse button is never offered: it pic
 
 **Pressed the key it really has:** the wait ends, nothing is written. If the row says "is in use", or NOT IN names a profile, the same key counts as a new choice. *Example:* All profiles, gear menu, Keypad 0 again: the dialog asks about `fov` in Community Edition. **Pressed a free key:** saved, message "Saved: weapon menu R." **Pressed a key in use:** section 5.
 
-**No key:** Del, or Y on the pad. It needs no question. Message "Saved: weapon menu has no key."
+**No key:** Del, or Y on the pad. It needs no question. Message "Saved: weapon menu has no key." What gets a key because of it is said there too: "Keypad 0 is free for `fov` again in Community Edition."
+
+**While a save runs,** PLAY, Mods and Setup wait: "Saving your keys...". The save works out again what the change does. If that is not what the dialog said, because the files changed meanwhile, nothing is saved. The question comes again if the player still sees that page. If not, the message says "The key of the weapon menu: other keys changed meanwhile. Choose again.", in Settings and on Home.
 
 Hints at rest: Enter "Change key", Del "No key", R "Restore standard keys", Esc "Sections". On the pad: A, Y, X, B. F2 does the same as R, because it restores on every other page. On this page F5 does nothing. While waiting, LB, RB and the rest of the pad do nothing either.
 
@@ -160,7 +162,7 @@ Hints at rest: Enter "Change key", Del "No key", R "Restore standard keys", Esc 
 The strip is RESTORE STANDARD KEYS. It is for this page only and asks first:
 
 - Title "RESTORE STANDARD KEYS?"
-- All profiles: "These 10 keys go back to the standard for all profiles." List: each function that changes, "Weapon menu: R, back to Keypad *". Box to tick, off: "Also in profiles with keys of their own". With it, those profiles follow the keys for all profiles again. Last line: "The game's own keys and the window's keys are not changed."
+- All profiles: "These 10 keys go back to the standard for all profiles." List: each function that changes, "Weapon menu: R, back to Keypad *", also those of the other page, and each use of the game's or a pack's that gets its key back or loses it. The key is the one that the function will have: "Go-code menu: B, then no key, because F6 is a key of the window". A profile where it is another one has its own line: "Gear menu in Community Edition: Keypad 0, then Keypad +". Box to tick, off: "Also in profiles with keys of their own". With it, those profiles follow the keys for all profiles again, and the list says what that does. "No key" in a profile is a key of its own too, also while all profiles have none. Last line: "The game's own keys and the window's keys are not changed.", as far as that is so.
 - One profile: "Community Edition uses the keys for all profiles again." List as above.
 - Buttons: RESTORE | CANCEL (focused).
 
@@ -169,6 +171,8 @@ When nothing differs, the message says "These are the standard keys." and there 
 ## 5. Dialogs for a key in use
 
 660u wide, buttons in one row. The middle one has the focus. Message: "Nothing is changed yet." Hints: Enter "Choose", Esc "Cancel".
+
+**All of it is the difference between two plans.** The dialog does not work out by itself what a change does. The launcher puts the change into the choices, in memory, and runs the plan of section 9 for every profile, as the next start will. What is different afterwards is what the dialog says: each function that gets another key or loses it, each use of the game's or a pack's that loses its key or has it again, with the profiles. No profile is named when it is so in all of them. The leave in `over` is for the uses that lose a key by it, and for those that stay without one, and for nothing else. When nobody else has anything of a change, there is no question. A use that has its key again needs none either; the message says it: "Saved: weapon menu B. R is free for Team Hold again." When the key itself is free but something else changes, the title is "OTHER KEYS CHANGE TOO". A restore uses the same difference. The test `keys_told.rs` puts every function on every key, for all profiles and for each, and compares what is said with what the plan does.
 
 **The game or a pack uses it.** Title "R IS IN USE".
 
@@ -183,9 +187,11 @@ USE R HERE | ANOTHER KEY | CANCEL. ANOTHER KEY goes back to waiting. CANCEL keep
 
 **Another function of ours has it.** Title "F6 IS IN USE". "F6 is the key of the go-code menu. Swap them? The go-code menu then gets Keypad *." Buttons SWAP THEM | ANOTHER KEY | CANCEL. If the row had no key: "The go-code menu then has no key." and USE F6 HERE.
 
-A swap saves both rows at once, in the scope that is chosen, each with leave to stand on what is under its new key. *Example:* the weapon menu is on R over Team Hold, the team menu on '. After the swap in Community Edition, that profile has two keys of its own: team menu R over Team Hold, weapon menu '. Team Hold does not come back in between. The dialog names it: "Team Hold stays without a key."
+A swap saves both rows at once, in the scope that is chosen, each with leave to stand on what is under its new key. *Example:* the weapon menu is on R over Team Hold, the team menu on '. After the swap in Community Edition, that profile has two keys of its own: team menu R over Team Hold, weapon menu '. Team Hold does not come back in between. The dialog names it: "Team Hold stays without a key." A use that only now loses its key is named with that key: "`fov` then loses Keypad 0 in Community Edition."
 
-**A key of the window.** No swap, in either direction. "F10 is the key of the info panel, in every profile. Change that on the page Window first." On the page Window: "F6 is the key of the go-code menu. Change that first.", with "in Community Edition" when only that profile has it. Buttons ANOTHER KEY | CANCEL.
+**Another function has it in some profiles only.** If that profile chose it itself: "Home is the key of the gear menu in Iron Wrath, and stays it there. Use Home for the weapon menu in the other profiles?" If the function would lose it, that is said: "Keypad + is the key of the gear menu in Community Edition. Use Keypad + for the weapon menu? The gear menu then has no key in Community Edition."
+
+**A key of the window.** No swap, in either direction. "F10 is the key of the info panel, in every profile. Change that on the page Window first." On the page Window: "F6 is the key of the go-code menu. Change that first.", with "in Community Edition" when only that profile has it. Each function that has it is named, with its profiles. Buttons ANOTHER KEY | CANCEL.
 
 **A key that carries a squad order of the pad** (9, Insert, M, O, P, `.`, `;`, `\`), when it does so in that profile: "O carries an order of the controller: <name>. Use O for the weapon menu? That order then no longer works on the controller." USE O HERE | ANOTHER KEY | CANCEL.
 
@@ -239,7 +245,7 @@ Sentence for F7: "In Community Edition, F7 opens the weapon tuning panel too. Th
 - `over` is the player's yes: the uses that may lose this key. It holds only what the dialog named.
 - `n` goes up with every save, also when the same key is chosen again: two more than the highest number in the player's files and notes. It says which word is the newest; the gap leaves room for a change in the game. That is why pressing R again always works.
 - **Locks:** every save holds the game lock, waits for the launcher's own tidying, and reads the file again before it writes, as for every other change of a profile (`launcher/profiles.rs:162`). *Example:* with the game running, a save says "The game is running, or its files are being changed. Try again when that is done." and the row keeps its key.
-- Written whole or not at all. A file that cannot be read, or has a newer version, is never written: the page says "Your keys cannot be read" with OPEN FOLDER, and the game starts with the keys the profile has.
+- Written whole or not at all. A file that cannot be read, or has a newer version, is never written: the page says "Your keys cannot be read" with OPEN FOLDER and shows the standard keys, those of the window too, and the game starts with the keys the profile has.
 - An unknown action or key name is kept and skipped, with a line in the log.
 
 **`user.ini.rs3-keys`** beside each `user.ini`: the note. For each line of ours: what stood there before, and the other keys that had the same use then. Also what the player changed in the game, and the highest `n` this start knew. It is written by the start only, never by the launcher.

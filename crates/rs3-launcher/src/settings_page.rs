@@ -832,9 +832,9 @@ impl SettingsPage {
 
     fn no_key(&mut self, function: &'static keys::Function) {
         if !self.keys_unreadable()
-            && let Some(saves) = self.keys.no_key(function)
+            && let Some(save) = self.keys.no_key(function)
         {
-            self.save_keys(saves);
+            self.save_keys(save);
         }
     }
 
@@ -853,12 +853,14 @@ impl SettingsPage {
             }
             Some(Ok(q)) => q,
         };
+        let (check, ticked) = q.own.map(|(text, d)| (text, (d.lines, d.tail))).unzip();
         self.out.dialog = Some(Dialog {
             title: "RESTORE STANDARD KEYS?".into(),
             text: q.text,
-            lines: q.lines,
-            check: q.own.map(|text| (text, false)),
-            tail: q.tail,
+            lines: q.does.lines,
+            tail: q.does.tail,
+            check: check.map(|text| (text, false)),
+            ticked,
             buttons: vec![Action::Settings(Do::Restore), Action::Cancel],
             focus: 1,
             width: 640.0,
@@ -866,9 +868,9 @@ impl SettingsPage {
         });
     }
 
-    fn save_keys(&mut self, saves: Vec<KeySave>) {
+    fn save_keys(&mut self, save: KeySave) {
         self.said = None;
-        self.out.effects.push(Effect::SaveKeys(saves));
+        self.out.effects.push(Effect::SaveKeys(save));
     }
 
     /// A key, a mouse button or the wheel, while a function waits for one. `repeat`: it is still held.
@@ -882,7 +884,7 @@ impl SettingsPage {
     fn answered(&mut self, answer: Answer) {
         let q = match answer {
             Answer::Waits | Answer::Over => return,
-            Answer::Save(saves) => return self.save_keys(saves),
+            Answer::Save(save) => return self.save_keys(save),
             Answer::Ask(q) => q,
         };
         let mut buttons = vec![Action::Settings(Do::AnotherKey), Action::Cancel];
@@ -901,9 +903,20 @@ impl SettingsPage {
         });
     }
 
-    /// The save of keys ended, and these are the keys now.
-    pub(crate) fn keys_saved(&mut self, how: KeysSaved, view: KeysView) {
-        let (said, answer) = self.keys.saved(how, view);
+    /// The save of keys ended, and these are the keys now, if nothing newer was read. `seen`: the player sees
+    /// this page, and no dialog. Returns why the keys were not saved.
+    pub(crate) fn keys_saved(
+        &mut self,
+        how: KeysSaved,
+        view: Option<KeysView>,
+        seen: bool,
+    ) -> Option<String> {
+        let page = match self.page().rows {
+            Rows::Keys(page) if seen => Some(page),
+            _ => None,
+        };
+        let (said, answer) = self.keys.saved(how, view, page);
+        let why = said.as_ref().and_then(|s| s.as_ref().err().cloned());
         if let Some(said) = said {
             self.saving = said.as_ref().ok().cloned();
             self.saved(&said.map(drop));
@@ -911,6 +924,7 @@ impl SettingsPage {
         if let Some(answer) = answer {
             self.answered(answer);
         }
+        why
     }
 
     /// The layout has no text of its own to go to.
@@ -922,7 +936,10 @@ impl SettingsPage {
 
     /// R restores the defaults, as F2 does.
     pub(crate) fn letter(&mut self, letter: &str, f: &Facts) -> bool {
-        let used = letter.eq_ignore_ascii_case("r") && self.restores() && !self.is_open();
+        let used = letter.eq_ignore_ascii_case("r")
+            && self.restores()
+            && !self.is_open()
+            && !self.keys.waits();
         if used {
             self.run(Do::AskRestore, false, f);
         }
@@ -933,6 +950,7 @@ impl SettingsPage {
         if (section, page) != (self.section, self.page) {
             (self.section, self.page) = (section, page);
             self.said = None;
+            self.keys.stop();
         }
     }
 
@@ -1150,8 +1168,9 @@ impl SettingsPage {
         let page = self.page();
         match d {
             Do::UseKey => {
-                let saves = self.keys.yes();
-                self.save_keys(saves);
+                if let Some(save) = self.keys.yes() {
+                    self.save_keys(save);
+                }
             }
             Do::AnotherKey => self.keys.again(),
             Do::OpenFolder => self.out.effects.push(Effect::OpenFile(f.data.clone())),
@@ -1161,7 +1180,7 @@ impl SettingsPage {
             }
             Do::AskRestore if self.key_rows().is_some() => self.ask_restore_keys(),
             Do::Restore if self.key_rows().is_some() => match self.keys.restore(ticked) {
-                Ok(saves) => self.save_keys(saves),
+                Ok(save) => self.save_keys(save),
                 Err(why) => self.said = Some(Said::Saved(why)),
             },
             Do::AskRestore => {
