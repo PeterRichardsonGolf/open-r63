@@ -505,6 +505,31 @@ fn a_broken_note_is_put_aside() {
     assert_eq!(fs::read(&aside).unwrap(), half);
 }
 
+/// The start that sets the keys tells about it, also when one before could write nothing.
+#[test]
+fn a_start_that_fails_leaves_the_broken_note() {
+    for place in [".user.ini.writing", ".user.ini.rs3-keys.writing"] {
+        let f = Folders::new();
+        f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+        f.start("pack", ALL);
+        let note = f.file(PACK).with_file_name(NOTE);
+        fs::write(&note, "{").unwrap();
+        // So that this start has keys to set.
+        let text = fs::read_to_string(f.file(PACK)).unwrap();
+        f.put(PACK, text.replace("SmartGoRose", ""));
+        let part = f.file(PACK).with_file_name(place);
+        fs::create_dir(&part).unwrap();
+        let done = f.start("pack", ALL);
+        assert!(done.untouched && done.errors.len() == 1, "{place}: {done:?}");
+        assert_eq!(fs::read_to_string(&note).unwrap_or_default(), "{", "{place}");
+        fs::remove_dir(&part).unwrap();
+        let done = f.start("pack", ALL);
+        assert!(done.broken_note, "{place}: {done:?}");
+        assert_eq!(fs::read(f.file(PACK).with_file_name("user.ini.rs3-keys.broken")).unwrap(), b"{");
+        assert!(!f.start("pack", ALL).broken_note, "{place}");
+    }
+}
+
 #[test]
 fn each_kind_of_run_has_its_keys() {
     let f = Folders::new();

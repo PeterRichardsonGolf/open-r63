@@ -181,19 +181,20 @@ fn named(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
-/// The note beside a `user.ini`, and whether there is one that makes no sense, which counts as none. One that
+/// The note beside a `user.ini`, and what one holds that makes no sense, which counts as none. One that
 /// cannot be read is an error: without it nobody knows what stood under our lines.
-fn read_note(ini: &Path) -> Result<(Option<Note>, bool), String> {
+fn read_note(ini: &Path) -> Result<(Option<Note>, Option<Vec<u8>>), String> {
     let path = note_of(ini);
     let failed = |e: io::Error| named(&path, e).to_string();
     if !is_there(&path).map_err(failed)? {
-        return Ok((None, false));
+        return Ok((None, None));
     }
-    match Note::read(&read_file(&path).map_err(failed)?) {
-        Ok(n) => Ok((Some(n), false)),
+    let bytes = read_file(&path).map_err(failed)?;
+    match Note::read(&bytes) {
+        Ok(n) => Ok((Some(n), None)),
         Err(Unusable::Broken(e)) => {
             eprintln!("[keys] {}: {e}", path.display());
-            Ok((None, true))
+            Ok((None, Some(bytes)))
         }
         Err(Unusable::Newer) => Err(format!("{} is from a newer version", path.display())),
     }
@@ -365,7 +366,7 @@ impl Place<'_> {
         let ini = user_ini(self.overlay).map_err(|e| e.to_string())?;
         let Some((bytes, is_own)) = self.first_file().map_err(|e| e.to_string())? else { return Ok(None) };
         // Without its `user.ini` a note says nothing.
-        let (note, broken_note) = if is_own { read_note(&ini)? } else { (None, false) };
+        let (note, broken_note) = if is_own { read_note(&ini)? } else { (None, None) };
         let none = Words::new();
         let (own, all) = if let Keys::Player { own, all, .. } = keys { (own, all) } else { (&none, &none) };
         let window: Vec<Key> = keys.of_window().into_iter().filter_map(|(_, k)| k).collect();
@@ -392,8 +393,8 @@ pub struct Preview {
     bytes: Vec<u8>,
     is_own: bool,
     note: Option<Note>,
-    /// There is one that makes no sense.
-    broken_note: bool,
+    /// What the note holds that makes no sense.
+    broken_note: Option<Vec<u8>>,
     new: Vec<u8>,
     pub planned: Planned,
 }
@@ -427,8 +428,9 @@ impl Preview {
         if !self.is_own {
             put_first(ini, &self.bytes)?;
         }
-        if self.broken_note {
-            std::fs::rename(&note, ini.with_file_name(BROKEN))?;
+        // It stays where it is too, until the new note takes its place: a start that fails must find it again.
+        if let Some(broken) = &self.broken_note {
+            write_whole(&ini.with_file_name(BROKEN), broken)?;
         }
         let mut has_new_keys = false;
         for w in writes(&self.bytes, self.note.as_ref(), self.new.clone(), self.planned.state.clone()) {
@@ -441,7 +443,8 @@ impl Preview {
                 Write::Ini(b) => {
                     if let Err(e) = write_whole(ini, &b) {
                         // The game goes on with the old file, and may write it: the note must be of that one.
-                        let old = self.note.as_ref().map_or_else(|| remove(&note), |n| write_whole(&note, &n.bytes()));
+                        let old = self.note.as_ref().map(Note::bytes).or(self.broken_note.clone());
+                        let old = old.map_or_else(|| remove(&note), |b| write_whole(&note, &b));
                         old.unwrap_or_else(|e| eprintln!("[keys] {}: {e}", note.display()));
                         return Err(e);
                     }
@@ -490,7 +493,7 @@ pub fn apply(place: &Place, keys: &Keys, parts: Parts) -> Outcome {
     match place.preview(keys, parts) {
         Ok(None) => Outcome { mode, untouched: true, ..Outcome::default() },
         Ok(Some(p)) => match p.write() {
-            Ok(()) => Outcome { mode, rows: p.planned.rows, broken_note: p.broken_note, ..Outcome::default() },
+            Ok(()) => Outcome { mode, rows: p.planned.rows, broken_note: p.broken_note.is_some(), ..Outcome::default() },
             Err(e) => failed(named(&p.ini, e).to_string()),
         },
         Err(e) => failed(e),
