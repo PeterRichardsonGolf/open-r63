@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::choices;
 use super::ini::{Name, binds, decoded};
 use crate::ini_seed::fingerprint;
 
@@ -51,6 +52,19 @@ pub struct State {
     pub seen: u64,
     /// Functions that had a key which we did not write.
     pub found: BTreeSet<Name>,
+}
+
+impl State {
+    /// Numbers that were typed in by hand count as they do in the choices.
+    fn bound(&mut self) {
+        self.seen = choices::bounded(self.seen);
+        for n in self.lines.values_mut().filter_map(|l| l.n.as_mut()).chain(self.game.values_mut().map(|w| &mut w.n)) {
+            *n = choices::bounded(*n);
+        }
+        for l in self.lost.values_mut() {
+            *l = l.iter().map(|&n| choices::bounded(n)).collect();
+        }
+    }
 }
 
 /// The state from before a change of `user.ini`, and which file that was.
@@ -102,7 +116,12 @@ impl Note {
         if v["version"].as_u64().is_some_and(|n| n > VERSION) {
             return Err(Unusable::Newer);
         }
-        serde_json::from_value(v).map_err(broken)
+        let mut note: Note = serde_json::from_value(v).map_err(broken)?;
+        note.cur.bound();
+        if let Some(old) = note.back.as_mut().and_then(|b| b.state.as_mut()) {
+            old.bound();
+        }
+        Ok(note)
     }
 
     pub fn bytes(&self) -> Vec<u8> {
@@ -122,9 +141,11 @@ impl Note {
             let (none, now) = (State::default(), binds(&decoded(ini).0));
             let old = back.state.as_ref().unwrap_or(&none);
             // Lines that only one of the two has. Where such a line is not there, its key does what it did
-            // without it, which speaks for the other one.
+            // without it, which speaks for the other one. A function that has the key in both says nothing,
+            // whatever it stands on.
             let votes = |of: &State, other: &State| {
-                let own = of.lines.iter().filter(|(k, l)| other.lines.get(k) != Some(l));
+                let function = |k| other.lines.get(k).map(|l| &l.function);
+                let own = of.lines.iter().filter(|(k, l)| function(k) != Some(&l.function));
                 own.fold((0, 0), |(yes, no), (key, line)| match now.get(key) {
                     Some(a) if *a == line.function => (yes + 1, no),
                     a if a == line.under.as_ref() => (yes, no + 1),
@@ -199,5 +220,27 @@ mod tests {
         let off = of(Some(&before), &State::default());
         assert_eq!(off.state(&ini("R=SmartGunRose J=Talk")), Some(&old));
         assert_eq!(off.state(&ini("R=ToggleTeamHold J=Talk")), Some(&State::default()));
+    }
+
+    /// Weapon menu on R in both; only what was under it changed, as the player gave that a new key.
+    #[test]
+    fn a_line_that_both_have_says_nothing_about_which_it_was() {
+        let old = state(&[("R", "SmartGunRose", "ToggleTeamHold"), ("F6", "SmartGoRose", "")]);
+        let new = state(&[("R", "SmartGunRose", ""), ("K", "SmartGoRose", "GoCodeAlpha")]);
+        let before = Note { version: VERSION, cur: old, back: None };
+        let files = [ini("R=SmartGunRose F6=SmartGoRose K=GoCodeAlpha H=ToggleTeamHold"), ini("R=SmartGunRose K=SmartGoRose H=ToggleTeamHold")];
+        let Write::Note(half) = writes(&files[0], Some(&before), files[1].clone(), new.clone()).remove(0) else { panic!() };
+        assert_eq!(half.state(&ini("R= K= F6=Talk H=ToggleTeamHold")), Some(&new));
+    }
+
+    #[test]
+    fn a_number_that_was_typed_in_is_bounded_as_in_the_choices() {
+        let high = u64::MAX;
+        let text = format!(
+            r#"{{"version":1,"cur":{{"seen":{high},"lines":{{"R":{{"function":"SmartRoe","n":{high}}}}},"game":{{"SmartRoe":{{"key":"K","n":{high}}}}},"lost":{{"SmartRoe":[{high},4]}}}}}}"#
+        );
+        let n = Note::read(text.as_bytes()).unwrap().cur;
+        assert_eq!((n.seen, n.lines[&"R".into()].n, n.game[&"SmartRoe".into()].n), (0, Some(0), 0));
+        assert_eq!(n.lost[&"SmartRoe".into()], [0, 4].into());
     }
 }

@@ -137,7 +137,17 @@ const TOO_HIGH: u64 = 1 << 53;
 
 /// The number of a choice. One that was typed in by hand can be anything.
 fn number(v: &Value) -> u64 {
-    v.as_u64().filter(|n| *n < TOO_HIGH).unwrap_or(0)
+    v.as_u64().map_or(0, bounded)
+}
+
+pub(super) fn bounded(n: u64) -> u64 {
+    if n < TOO_HIGH { n } else { 0 }
+}
+
+/// The number of a change in the game, after a start that knew all up to `seen`. The one before the last is the
+/// highest that [`next_number`] gives, so this is newer than every choice even when it cannot go on.
+pub(super) fn after(seen: u64) -> u64 {
+    (seen + 1).min(TOO_HIGH - 1)
 }
 
 /// One set of keys: `{ "input": { "SmartGunRose": { "key": "R", "over": ["Reload"], "n": 7 } } }`.
@@ -219,18 +229,19 @@ fn highest(v: &Value) -> u64 {
 }
 
 /// The number for the next save: two more than the highest in the player's files and notes. The gap is
-/// for a change in the game that no start has seen yet. An error: nothing could be newer, which only a number
-/// typed in by hand can do.
+/// for a change in the game that no start has seen yet. An error: a note cannot be read, or nothing could be newer,
+/// which only a number typed in by hand can do.
 fn next_number(data: &Path, keys: &Value) -> Result<u64, String> {
     let mut top = highest(keys);
-    let read = |p: PathBuf| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok();
     for name in ModProfile::list(data) {
         let Ok(p) = ModProfile::load(data, &name) else { continue };
-        let note = crate::ini_seed::find_ci(&p.overlay_dir(data), &["Save", "Profiles", super::NOTE]);
-        top = top.max(highest(&p.keys.0)).max(note.and_then(read).map_or(0, |n| highest(&n)));
+        let note = super::start::note_bytes(&p.overlay_dir(data)).map_err(|e| e.to_string())?;
+        // One that makes no sense is put aside by the next start.
+        let note = note.and_then(|b| serde_json::from_slice(&b).ok()).map_or(0, |n| highest(&n));
+        top = top.max(highest(&p.keys.0)).max(note);
     }
     let next = top + 2;
-    if next < TOO_HIGH { Ok(next) } else { Err(format!("a choice of keys has the number {top}, which leaves none for a newer one")) }
+    if next + 1 < TOO_HIGH { Ok(next) } else { Err(format!("a choice of keys has the number {top}, which leaves none for a newer one")) }
 }
 
 /// Makes the change in one set of keys.
@@ -421,16 +432,24 @@ mod tests {
             text
         };
         let save = || save(d.path(), &[for_all("SmartGunRose", key("R", &[]))]);
-        for n in [TOO_HIGH - 2, TOO_HIGH - 1] {
+        for n in [TOO_HIGH - 3, TOO_HIGH - 2, TOO_HIGH - 1] {
             let text = typed(n);
             assert!(save().unwrap_err().contains(&n.to_string()));
             assert_eq!(fs::read_to_string(file(d.path())).unwrap(), text);
         }
-        for (n, next) in [(TOO_HIGH - 3, TOO_HIGH - 1), (TOO_HIGH, 2), (u64::MAX, 2)] {
+        for (n, next) in [(TOO_HIGH - 4, TOO_HIGH - 2), (TOO_HIGH, 2), (u64::MAX, 2)] {
             typed(n);
             save().unwrap();
             assert_eq!(read(d.path()).unwrap().all["SmartGunRose"].n, next);
         }
+    }
+
+    #[test]
+    fn a_change_in_the_game_is_newer_than_every_choice() {
+        assert_eq!(after(4), 5);
+        let last_choice = TOO_HIGH - 2;
+        let n = after(last_choice);
+        assert!(n > last_choice && bounded(n) == n && after(n) == n);
     }
 
     #[test]

@@ -634,7 +634,7 @@ fn seed_keys(cfg: &PlayConfig) -> keys::start::Outcome {
     if !done.untouched
         && let Err(e) = seed_internal_keys(cfg)
     {
-        done.errors.push(format!("{}: {e}", keys::start::user_ini(&cfg.overlay_dir).display()));
+        done.errors.push(format!("{}: {e}", cfg.overlay_dir.display()));
     }
     done.lines().iter().for_each(|l| eprintln!("[keys] {l}"));
     done
@@ -927,7 +927,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     let text = std::iter::once(&cfg.overlay_dir)
         .chain(cfg.layers.iter().rev())
         .chain(std::iter::once(&cfg.game_dir))
-        .find_map(|d| read_file(&keys::start::user_ini(d)).ok())
+        .find_map(|d| read_file(&keys::start::user_ini(d).ok()?).ok())
         .map(|b| keys::ini::decoded(&b).0)
         .unwrap_or_default();
     let default = Layout::default_rs3();

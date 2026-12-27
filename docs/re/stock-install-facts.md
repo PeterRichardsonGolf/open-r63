@@ -108,6 +108,10 @@ Corrections to the spec: the stock install has no `system/User.ini` (the user in
 `Save/Profiles/user.ini`), and the game's screenshot folder is `ScreenShot/`. `ScreenShots/`
 (plural, PNG files) is Open-R63's own screenshot folder in the overlay.
 
+Without a `user.ini` the game makes one: `appInit` (Core.dll) looks for `User.ini` in the folder that
+`[Engine.User] ProfilesPath` of `RavenShield.ini` names (stock: `..\Save\Profiles`), and when it is
+not there writes the text of `DefUser.ini` to that place before it reads it.
+
 Mods write their own ini files in `system/` while playing (for example the Community Edition
 pack's mods). Those belong to the mod profile, not to vanilla.
 

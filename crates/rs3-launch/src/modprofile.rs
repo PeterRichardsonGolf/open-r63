@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::keys::{self, choices::OwnKeys, start::Place};
+use crate::keys::{choices::OwnKeys, start::Place};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModProfile {
@@ -202,7 +202,7 @@ impl ModProfile {
         } else {
             let own = data.join("overlays").join(&self.name);
             let place = Place { game, layers: &layers, overlay: &own, vanilla: Some(&vanilla_overlay) };
-            place.copy_vanillas().map_err(|e| format!("seeding {}: {e}", keys::start::user_ini(&own).display()))?;
+            place.copy_vanillas().map_err(|e| format!("seeding {}: {e}", own.display()))?;
             own
         };
         Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone(), features: self.features.clone() })

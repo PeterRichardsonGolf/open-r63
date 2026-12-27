@@ -84,7 +84,7 @@ pub fn move_binding(text: &str, from: &str, to: &str, action: &str) -> Option<St
 /// Changes the overlay's profile with `change`, which gives the new text. Without a profile there it starts
 /// from the top layer's, else the game's. True when it wrote.
 fn seed(game: &Path, layers: &[PathBuf], overlay: &Path, change: impl Fn(&str) -> Option<String>) -> std::io::Result<bool> {
-    let out = user_ini(overlay);
+    let out = user_ini(overlay)?;
     let source = if out.exists() {
         Some(out.clone())
     } else {
@@ -131,7 +131,7 @@ fn give_back(text: &str, key: &str, from: &str, to: &str) -> Option<String> {
 
 /// [`give_back`] on the overlay's profile, when there is one. True when it changed.
 pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
-    let file = user_ini(overlay);
+    let file = user_ini(overlay)?;
     let bytes = match read_file(&file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),

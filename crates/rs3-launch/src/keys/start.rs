@@ -15,15 +15,21 @@ use super::ini::{Binds, binds, changed_since, decoded, encoded, with_binds};
 use super::note::{Note, State, Unusable, Write, writes};
 use super::plan::{By, From, Given, Has, Planned, Row, plan};
 use crate::builtin_layers::read_file;
-use crate::ini_seed::{find_ci, seed_source};
+use crate::ini_seed::{merge_player_changes, seed_source};
 use crate::setup::copy::{sync_names, write_new_whole};
 
 const USER_INI: [&str; 3] = ["Save", "Profiles", "user.ini"];
 
 /// Beside a profile's `user.ini`: vanilla's keys could not be read when the profile should have got them. The
 /// next start tries again, also when the game has made a `user.ini` there meanwhile. In it is the file that the
-/// game began with.
+/// game began with, or [`NO_BASE`].
 const WAIT: &str = "user.ini.rs3-wait";
+
+/// Nobody knows what the game began with.
+const NO_BASE: &[u8] = b"; no base\r\n";
+
+/// Beside a `user.ini`: its last note that made no sense.
+const BROKEN: &str = "user.ini.rs3-keys.broken";
 
 /// Whose keys a run plays with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -133,29 +139,61 @@ impl Parts {
     }
 }
 
-/// The `user.ini` in a profile's folder: the one that is there, else where it goes.
-pub fn user_ini(overlay: &Path) -> PathBuf {
-    find_ci(overlay, &USER_INI).unwrap_or_else(|| USER_INI.iter().fold(overlay.to_path_buf(), |p, n| p.join(n)))
+/// The `user.ini` in a profile's folder: the one that is there, else where it goes, in the folders that are
+/// there. An error: a folder cannot be read, so it cannot be told.
+pub fn user_ini(overlay: &Path) -> io::Result<PathBuf> {
+    USER_INI.iter().try_fold(overlay.to_path_buf(), |dir, name| {
+        entry(&dir, name).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
+    })
+}
+
+/// The entry `name` of a folder, in any letters. What is not there has the name as given.
+fn entry(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let exact = dir.join(name);
+    if is_there(&exact)? {
+        return Ok(exact);
+    }
+    let entries = match std::fs::read_dir(dir) {
+        // A link to nothing is no folder that is missing.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !is_there(dir)? => return Ok(exact),
+        entries => entries?,
+    };
+    let mut same = Vec::new();
+    for e in entries {
+        let e = e?;
+        if e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            same.push(e.path());
+        }
+    }
+    Ok(same.into_iter().min().unwrap_or(exact))
 }
 
 fn note_of(ini: &Path) -> PathBuf {
     ini.with_file_name(super::NOTE)
 }
 
-/// The note beside a `user.ini`. A broken one counts as none. One that cannot be read is an error: without it
-/// nobody knows what stood under our lines.
-fn read_note(ini: &Path) -> Result<Option<Note>, String> {
+/// The bytes of the note in a profile's folder, if there is one.
+pub(super) fn note_bytes(overlay: &Path) -> io::Result<Option<Vec<u8>>> {
+    read_there(&note_of(&user_ini(overlay)?))
+}
+
+fn named(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// The note beside a `user.ini`, and whether there is one that makes no sense, which counts as none. One that
+/// cannot be read is an error: without it nobody knows what stood under our lines.
+fn read_note(ini: &Path) -> Result<(Option<Note>, bool), String> {
     let path = note_of(ini);
-    let bytes = match read_file(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    match Note::read(&bytes) {
-        Ok(n) => Ok(Some(n)),
+    let failed = |e: io::Error| named(&path, e).to_string();
+    if !is_there(&path).map_err(failed)? {
+        return Ok((None, false));
+    }
+    match Note::read(&read_file(&path).map_err(failed)?) {
+        Ok(n) => Ok((Some(n), false)),
         Err(Unusable::Broken(e)) => {
-            eprintln!("[keys] {}: {e}; it is written anew", path.display());
-            Ok(None)
+            eprintln!("[keys] {}: {e}", path.display());
+            Ok((None, true))
         }
         Err(Unusable::Newer) => Err(format!("{} is from a newer version", path.display())),
     }
@@ -170,24 +208,30 @@ fn is_there(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Removes a file, if there is one.
+/// Removes a file, if there is one, before anything that is written afterwards.
 fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(()) => {
+            sync_names(path.parent().expect("a file in a folder"));
+            Ok(())
+        }
     }
+}
+
+/// The file's bytes. `None`: there is nothing with this name.
+fn read_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let read = || if is_there(path)? { read_file(path).map(Some) } else { Ok(None) };
+    read().map_err(|e| named(path, e))
 }
 
 /// Vanilla's `user.ini` for a profile that has none: as it is without us, because vanilla's own keys are
 /// vanilla's.
 fn from_vanilla(overlay: &Path) -> io::Result<Option<Vec<u8>>> {
-    let ini = user_ini(overlay);
-    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", ini.display()));
-    if !is_there(&ini).map_err(named)? {
-        return Ok(None);
-    }
-    let bytes = read_file(&ini).map_err(named)?;
-    let note = read_note(&ini).map_err(io::Error::other)?;
+    let ini = user_ini(overlay)?;
+    let Some(bytes) = read_there(&ini)? else { return Ok(None) };
+    let (note, _) = read_note(&ini).map_err(io::Error::other)?;
     let (text, utf16) = decoded(&bytes);
     let base = without_us(&binds(&text), note.as_ref().and_then(|n| n.state(&bytes)));
     Ok(Some(encoded(&with_binds(&text, &base), utf16)))
@@ -208,75 +252,120 @@ pub struct Place<'a> {
     pub vanilla: Option<&'a Path>,
 }
 
+/// Why a profile does not get vanilla's file.
+enum Failed {
+    /// Vanilla's cannot be read.
+    Vanilla(io::Error),
+    /// The profile's own cannot.
+    Own(io::Error),
+}
+
+/// `vanillas` with what the player changed in a session that began with `began` and left `own`: of the binds
+/// each key, and every other setting.
+fn with_session(vanillas: &[u8], began: &[u8], own: &[u8]) -> Vec<u8> {
+    let (text, utf16) = decoded(vanillas);
+    let (began, own) = (decoded(began).0, decoded(own).0);
+    let mut to = binds(&text);
+    for (key, action) in changed_since(&binds(&began), &binds(&own)) {
+        to.set(key, action);
+    }
+    let new = with_binds(&merge_player_changes(&text, &began, &own), &to);
+    let utf16 = utf16 || new.chars().any(|c| u32::from(c) > 0xff);
+    encoded(&new, utf16)
+}
+
 impl Place<'_> {
     /// The `user.ini` that the profile starts from, and whether it is its own already: that one, else
     /// vanilla's, else the top layer's, else the game's. `None`: there is none anywhere.
     pub fn first_file(&self) -> io::Result<Option<(Vec<u8>, bool)>> {
-        if let Some(b) = self.vanillas_file()? {
+        let vanillas = self.vanillas_file().map_err(|e| match e {
+            Failed::Vanilla(e) | Failed::Own(e) => e,
+        })?;
+        if let Some(b) = vanillas {
             return Ok(Some((b, false)));
         }
-        let own = user_ini(self.overlay);
-        if is_there(&own)? {
-            return read_file(&own).map(|b| Some((b, true)));
+        if let Some(b) = read_there(&user_ini(self.overlay)?)? {
+            return Ok(Some((b, true)));
         }
         Ok(self.without_vanilla()?.map(|b| (b, false)))
     }
 
     /// The top layer's file, else the game's.
     fn without_vanilla(&self) -> io::Result<Option<Vec<u8>>> {
-        seed_source(self.game, self.layers, &USER_INI).map(|(p, _)| read_file(&p)).transpose()
+        for root in self.layers.iter().rev().map(PathBuf::as_path).chain([self.game]) {
+            if let Some(b) = read_there(&user_ini(root)?)? {
+                return Ok(Some(b));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What the game begins with when the profile has no `user.ini`. Without one anywhere it makes one from
+    /// its `DefUser.ini` (`docs/re/stock-install-facts.md`).
+    fn begins(&self) -> Option<Vec<u8>> {
+        let file = self.without_vanilla().and_then(|file| match file {
+            Some(b) => Ok(Some(b)),
+            None => {
+                let defaults = seed_source(self.game, self.layers, &["system", "DefUser.ini"]);
+                defaults.map(|(p, _)| read_file(&p).map_err(|e| named(&p, e))).transpose()
+            }
+        });
+        file.unwrap_or_else(|e| {
+            eprintln!("[keys] {e}");
+            None
+        })
     }
 
     /// Vanilla's file, when the profile is to start from it. If the game made a file in a start that could not
-    /// read vanilla's, the keys that differ there from what the game began with are the player's, and newer.
-    fn vanillas_file(&self) -> io::Result<Option<Vec<u8>>> {
-        let own = user_ini(self.overlay);
-        let has_own = is_there(&own)?;
-        let wait = own.with_file_name(WAIT);
-        if has_own && !is_there(&wait)? {
+    /// read vanilla's, what differs there from what the game began with is the player's, and newer.
+    fn vanillas_file(&self) -> Result<Option<Vec<u8>>, Failed> {
+        let ini = user_ini(self.overlay).map_err(Failed::Own)?;
+        let own = is_there(&ini).map_err(Failed::Own)?;
+        let wait = ini.with_file_name(WAIT);
+        if own && !is_there(&wait).map_err(Failed::Own)? {
             return Ok(None);
         }
-        let Some(bytes) = self.vanilla.map_or(Ok(None), from_vanilla)? else { return Ok(None) };
-        if !has_own {
-            return Ok(Some(bytes));
-        }
-        let began = binds(&decoded(&read_file(&wait)?).0);
-        let (text, utf16) = decoded(&bytes);
-        let mut to = binds(&text);
-        for (key, action) in changed_since(&began, &binds(&decoded(&read_file(&own)?).0)) {
-            to.set(key, action);
-        }
-        Ok(Some(encoded(&with_binds(&text, &to), utf16)))
+        let vanillas = self.vanilla.map_or(Ok(None), from_vanilla).map_err(Failed::Vanilla)?;
+        let bytes = match vanillas {
+            Some(b) if own => b,
+            other => return Ok(other),
+        };
+        let read = |p: &Path| read_file(p).map_err(|e| Failed::Own(named(p, e)));
+        let (began, own) = (read(&wait)?, read(&ini)?);
+        Ok(Some(if began == NO_BASE { bytes } else { with_session(&bytes, &began, &own) }))
     }
 
     /// Gives a profile without a `user.ini` vanilla's, before anything else is done with the keys. When that one
     /// cannot be read, the start goes on: [`apply`] then writes nothing, and the next start tries again. An
     /// error: nothing can be written there.
     pub fn copy_vanillas(&self) -> io::Result<()> {
-        let ini = user_ini(self.overlay);
+        let ini = user_ini(self.overlay)?;
         let wait = ini.with_file_name(WAIT);
         match self.vanillas_file() {
             Ok(Some(bytes)) => put_first(&ini, &bytes),
             Ok(None) => remove(&wait),
-            Err(e) => {
+            // `apply` says it.
+            Err(Failed::Own(e)) => if is_there(&wait)? { Ok(()) } else { Err(e) },
+            Err(Failed::Vanilla(e)) => {
                 eprintln!("[keys] {e}");
-                if is_there(&wait)? {
+                // The game goes on with a file that it made in an earlier start.
+                if is_there(&ini)? {
                     return Ok(());
                 }
                 std::fs::create_dir_all(ini.parent().expect("a file in a folder"))?;
-                // What cannot be read the game does not begin with either.
-                let begins = self.without_vanilla().ok().flatten().unwrap_or_default();
-                write_whole(&wait, &begins)
+                // It is about a file that is gone.
+                remove(&note_of(&ini))?;
+                write_whole(&wait, self.begins().as_deref().unwrap_or(NO_BASE))
             }
         }
     }
 
     /// What a start would do with the keys. It writes nothing.
     pub fn preview(&self, keys: &Keys, parts: Parts) -> Result<Option<Preview>, String> {
-        let failed = |e: io::Error| format!("{}: {e}", user_ini(self.overlay).display());
-        let Some((bytes, is_own)) = self.first_file().map_err(failed)? else { return Ok(None) };
+        let ini = user_ini(self.overlay).map_err(|e| e.to_string())?;
+        let Some((bytes, is_own)) = self.first_file().map_err(|e| e.to_string())? else { return Ok(None) };
         // Without its `user.ini` a note says nothing.
-        let note = if is_own { read_note(&user_ini(self.overlay))? } else { None };
+        let (note, broken_note) = if is_own { read_note(&ini)? } else { (None, false) };
         let none = Words::new();
         let (own, all) = if let Keys::Player { own, all, .. } = keys { (own, all) } else { (&none, &none) };
         let window: Vec<Key> = keys.of_window().into_iter().filter_map(|(_, k)| k).collect();
@@ -290,17 +379,21 @@ impl Place<'_> {
             window: &window,
         });
         let new = encoded(&with_binds(&text, &planned.binds), utf16);
-        Ok(Some(Preview { bytes, is_own, note, new, planned }))
+        Ok(Some(Preview { ini, bytes, is_own, note, broken_note, new, planned }))
     }
 }
 
 /// See [`Place::preview`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
+    /// The profile's `user.ini`, which may not be there yet.
+    ini: PathBuf,
     /// The file it starts from.
     bytes: Vec<u8>,
     is_own: bool,
     note: Option<Note>,
+    /// There is one that makes no sense.
+    broken_note: bool,
     new: Vec<u8>,
     pub planned: Planned,
 }
@@ -328,11 +421,14 @@ fn put_first(ini: &Path, bytes: &[u8]) -> io::Result<()> {
 
 impl Preview {
     /// Puts it on the disk. An error leaves the old `user.ini` and its old note.
-    fn write(&self, overlay: &Path) -> io::Result<()> {
-        let ini = user_ini(overlay);
-        let note = note_of(&ini);
+    fn write(&self) -> io::Result<()> {
+        let ini = &self.ini;
+        let note = note_of(ini);
         if !self.is_own {
-            put_first(&ini, &self.bytes)?;
+            put_first(ini, &self.bytes)?;
+        }
+        if self.broken_note {
+            std::fs::rename(&note, ini.with_file_name(BROKEN))?;
         }
         let mut has_new_keys = false;
         for w in writes(&self.bytes, self.note.as_ref(), self.new.clone(), self.planned.state.clone()) {
@@ -343,7 +439,7 @@ impl Preview {
                     done => done?,
                 },
                 Write::Ini(b) => {
-                    if let Err(e) = write_whole(&ini, &b) {
+                    if let Err(e) = write_whole(ini, &b) {
                         // The game goes on with the old file, and may write it: the note must be of that one.
                         let old = self.note.as_ref().map_or_else(|| remove(&note), |n| write_whole(&note, &n.bytes()));
                         old.unwrap_or_else(|e| eprintln!("[keys] {}: {e}", note.display()));
@@ -369,6 +465,8 @@ pub struct Outcome {
     pub untouched: bool,
     /// The profile does not have vanilla's keys yet.
     pub waits: bool,
+    /// The note made no sense and was put aside.
+    pub broken_note: bool,
 }
 
 /// Gives the functions their keys in the profile's `user.ini`.
@@ -378,26 +476,36 @@ pub fn apply(place: &Place, keys: &Keys, parts: Parts) -> Outcome {
         Keys::Standard => "standard",
         Keys::Player { .. } => "player",
     };
-    let wait = user_ini(place.overlay).with_file_name(WAIT);
-    // If it cannot be told, the `user.ini` beside it cannot be read either.
-    if is_there(&wait).unwrap_or(false) {
-        let e = format!("{}: this profile waits for vanilla's keys", wait.display());
-        return Outcome { mode, errors: vec![e], untouched: true, waits: true, ..Outcome::default() };
+    let failed = |e: String| Outcome { mode, errors: vec![e], untouched: true, ..Outcome::default() };
+    match waits(place.overlay) {
+        Ok(None) => {}
+        Ok(Some(wait)) => {
+            return Outcome { waits: true, ..failed(format!("{}: this profile waits for vanilla's keys", wait.display())) };
+        }
+        Err(e) => return failed(e.to_string()),
     }
     if let Keys::AsIs(_) = keys {
         return Outcome { mode, untouched: true, ..Outcome::default() };
     }
     match place.preview(keys, parts) {
         Ok(None) => Outcome { mode, untouched: true, ..Outcome::default() },
-        Ok(Some(p)) => match p.write(place.overlay) {
-            Ok(()) => Outcome { mode, rows: p.planned.rows, ..Outcome::default() },
-            Err(e) => {
-                let e = format!("{}: {e}", user_ini(place.overlay).display());
-                Outcome { mode, errors: vec![e], untouched: true, ..Outcome::default() }
-            }
+        Ok(Some(p)) => match p.write() {
+            Ok(()) => Outcome { mode, rows: p.planned.rows, broken_note: p.broken_note, ..Outcome::default() },
+            Err(e) => failed(named(&p.ini, e).to_string()),
         },
-        Err(e) => Outcome { mode, errors: vec![e], untouched: true, ..Outcome::default() },
+        Err(e) => failed(e),
     }
+}
+
+/// The mark of a profile that has no keys of vanilla's yet. An error: they could be read, but not what the
+/// profile has itself.
+fn waits(overlay: &Path) -> io::Result<Option<PathBuf>> {
+    let ini = user_ini(overlay)?;
+    let wait = ini.with_file_name(WAIT);
+    if read_there(&wait)?.is_none() {
+        return Ok(None);
+    }
+    read_there(&ini).map(|_| Some(wait))
 }
 
 fn from_name(f: From) -> &'static str {
@@ -412,6 +520,11 @@ fn from_name(f: From) -> &'static str {
 impl Outcome {
     /// What to tell the player on the game's picture.
     pub fn message(&self) -> Option<String> {
+        if self.errors.is_empty() {
+            return self.broken_note.then(|| {
+                format!("The note about your keys was damaged, so what those keys did before is lost. It is kept as {BROKEN}.")
+            });
+        }
         let text = if self.waits {
             "Vanilla's keys could not be read, so this profile does not have them yet. The next start tries again."
         } else if self.untouched {
@@ -420,12 +533,15 @@ impl Outcome {
             // Those that the program fills in afterwards.
             "Some keys that a controller uses could not be set."
         };
-        (!self.errors.is_empty()).then(|| text.into())
+        Some(text.into())
     }
 
     /// The lines for the log.
     pub fn lines(&self) -> Vec<String> {
         let mut out: Vec<String> = self.errors.clone();
+        if self.broken_note {
+            out.push(format!("the note made no sense; it is kept as {BROKEN}"));
+        }
         for r in self.rows.iter().filter(|r| r.exists) {
             let key = r.key.as_ref().map_or("no key", |k| k.as_str());
             let from = r.from.map_or(String::new(), |f| format!(" ({})", from_name(f)));

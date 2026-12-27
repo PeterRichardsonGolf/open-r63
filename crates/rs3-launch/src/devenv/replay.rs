@@ -117,7 +117,7 @@ fn copy_tree(root: &Path, dir: &Path, dest: &Path, total: &mut u64) -> io::Resul
 /// Copies the overlay's `user.ini` and its note into the snapshot at `dest`, over what is there: a start gives
 /// our functions their keys after the snapshot.
 pub fn snapshot_keys(overlay: &Path, dest: &Path) -> io::Result<()> {
-    let ini = crate::keys::start::user_ini(overlay);
+    let ini = crate::keys::start::user_ini(overlay)?;
     for from in [ini.with_file_name(crate::keys::NOTE), ini] {
         let rel = from.strip_prefix(overlay).expect("a file in the overlay");
         if from.is_file() {

@@ -246,11 +246,15 @@ fn a_note_that_cannot_be_read_is_not_none() {
     f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
     f.start("pack", ALL);
     let note = f.file(PACK).with_file_name(NOTE);
+    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
     let kept = fs::read(&note).unwrap();
     // Reading a folder is an error on every system.
     fs::remove_file(&note).unwrap();
     fs::create_dir(&note).unwrap();
-    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
+    // A choice could be older than what is in it, and the start would then not take it.
+    let function = FUNCTIONS.iter().find(|f| f.action == "SmartRoe").unwrap();
+    let change = Change { scope: Scope::All, function, want: Some(Want::NoKey) };
+    assert!(save(&f.path("data"), &[change]).unwrap_err().contains(NOTE));
     let before = fs::read(f.file(PACK)).unwrap();
     let done = f.start("pack", ALL);
     assert!(done.untouched && done.errors.len() == 1 && done.message().is_some(), "{done:?}");
@@ -310,6 +314,195 @@ fn a_new_profile_waits_for_vanillas_keys() {
             assert_eq!(tree(&f.path(PACK)), after);
         }
     }
+}
+
+/// A profile whose first start could not read vanilla's keys, and the file of vanilla's that is in the way.
+fn waiting(f: &Folders, vanillas: &str) -> PathBuf {
+    f.put("data/overlay", vanillas);
+    let away = f.file("data/overlay").with_file_name("away");
+    fs::rename(f.file("data/overlay"), &away).unwrap();
+    fs::create_dir(f.file("data/overlay")).unwrap();
+    let done = f.start("pack", ALL);
+    assert!(done.waits && done.untouched, "{done:?}");
+    away
+}
+
+fn readable_again(f: &Folders, away: &Path) {
+    fs::remove_dir(f.file("data/overlay")).unwrap();
+    fs::rename(away, f.file("data/overlay")).unwrap();
+}
+
+/// The mark says what the game began with: a file of the folders, else the defaults that the game makes its
+/// `user.ini` from, else that nobody knows.
+#[test]
+fn stock_keys_are_no_change_of_the_players() {
+    for (defaults, unreadable) in [(true, false), (false, false), (false, true)] {
+        let f = Folders::new();
+        fs::remove_file(f.file("game")).unwrap();
+        let stock = "R=ToggleTeamHold K=GoCodeAlpha 0=";
+        if defaults {
+            fs::create_dir_all(f.path("game/system")).unwrap();
+            fs::write(f.path("game/system/DefUser.ini"), ini(stock)).unwrap();
+        }
+        if unreadable {
+            fs::create_dir(f.file("game")).unwrap();
+        }
+        let away = waiting(&f, &ini("R=Crouch K=LeanRight 0="));
+        f.put(PACK, ini("R=ToggleTeamHold K=GoCodeAlpha 0= J=Jump"));
+        readable_again(&f, &away);
+        let done = f.start("pack", ALL);
+        assert!(done.message().is_none(), "{done:?}");
+        let on = |k| f.on(PACK, k);
+        assert_eq!([on("R"), on("K")], ["Crouch", "LeanRight"], "{defaults}");
+        assert_eq!(on("J"), if defaults { "Jump" } else { "" });
+    }
+}
+
+#[test]
+fn other_settings_of_a_waiting_session_are_kept() {
+    let f = Folders::new();
+    let with = |lines: &str, sense: &str, name: &str| {
+        format!("{}[Engine.PlayerInput]\r\nMouseSensitivity={sense}\r\nbInvertMouse=False\r\n[DefaultPlayer]\r\nName={name}\r\n", ini(lines))
+    };
+    f.put("game", with("R=ToggleTeamHold K=GoCodeAlpha 0=", "3.0", "Rook"));
+    let away = waiting(&f, &with("R=Crouch K=GoCodeAlpha 0=", "5.0", "Ren\u{e9}").replace("Invert", "Swap"));
+    let own = with("R=ToggleTeamHold K=Talk 0=", "3.0", "\u{39b}\u{3ad}\u{3c9}").replace("Mouse=False", "Mouse=True");
+    f.put(PACK, encoded(&own, true));
+    readable_again(&f, &away);
+    f.start("pack", ALL);
+    let (text, utf16) = decoded(&fs::read(f.file(PACK)).unwrap());
+    assert!(utf16);
+    for line in ["R=Crouch", "K=Talk", "MouseSensitivity=5.0", "bInvertMouse=True", "bSwapMouse=False", "Name=\u{39b}\u{3ad}\u{3c9}"] {
+        assert!(text.contains(&format!("{line}\r\n")), "{line}: {text}");
+    }
+}
+
+#[test]
+fn a_mark_is_of_the_last_start_without_a_file() {
+    let f = Folders::new();
+    f.put("data/mods/pack", ini("R=Prone K=GoCodeAlpha 0="));
+    let away = waiting(&f, &ini("R=Crouch K=GoCodeAlpha 0="));
+    f.put("data/mods/pack", ini("R=Flash K=GoCodeAlpha 0="));
+    assert!(f.start("pack", ALL).waits);
+    f.put(PACK, ini("R=Flash K=GoCodeAlpha 0="));
+    f.put("data/mods/pack", ini("R=Smoke K=GoCodeAlpha 0="));
+    assert!(f.start("pack", ALL).waits);
+    readable_again(&f, &away);
+    f.start("pack", ALL);
+    assert_eq!(f.on(PACK, "R"), "Crouch");
+}
+
+#[test]
+fn a_waiting_start_leaves_no_note_of_an_old_file() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    fs::remove_file(f.file(PACK)).unwrap();
+    let away = waiting(&f, &ini("R=Crouch"));
+    assert!(!f.file(PACK).with_file_name(NOTE).exists());
+    // Vanilla's file is gone after that.
+    fs::remove_dir(f.file("data/overlay")).unwrap();
+    fs::remove_file(away).unwrap();
+    f.put(PACK, ini("R= K=GoCodeAlpha 0="));
+    f.start("pack", VANILLA);
+    assert_eq!(f.on(PACK, "R"), "", "the old note had something under it");
+}
+
+/// Reading a folder is an error on every system.
+#[test]
+fn only_vanillas_own_trouble_is_called_vanillas() {
+    for name in ["user.ini", "user.ini.rs3-wait"] {
+        let f = Folders::new();
+        let away = waiting(&f, &ini("R=Crouch K=GoCodeAlpha 0="));
+        f.put(PACK, ini("R=ToggleTeamHold K=Talk 0="));
+        readable_again(&f, &away);
+        let file = f.file(PACK).with_file_name(name);
+        let kept = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let done = f.start("pack", ALL);
+        assert!(done.untouched && !done.waits && done.errors[0].contains(name), "{done:?}");
+        assert!(!done.message().unwrap().contains("Vanilla"), "{name}");
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, kept).unwrap();
+        assert_eq!(f.start("pack", ALL).errors, Vec::<String>::new());
+        assert_eq!([f.on(PACK, "R"), f.on(PACK, "K")], ["Crouch", "Talk"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_is_not_nothing() {
+    use std::os::unix::fs::symlink;
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    let note = f.file(PACK).with_file_name(NOTE);
+    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
+    let away = f.path("away");
+    fs::rename(&note, &away).unwrap();
+    symlink(f.path("not there"), &note).unwrap();
+    let done = f.start("pack", ALL);
+    assert!(done.untouched && done.errors.len() == 1, "{done:?}");
+    fs::remove_file(&note).unwrap();
+    symlink(&away, &note).unwrap();
+    f.start("pack", ALL);
+    assert_eq!([f.on(PACK, "R"), f.on(PACK, "K")], ["ToggleTeamHold", "SmartGunRose"]);
+
+    // Vanilla's note, and the folder of vanilla's keys.
+    for rel in ["Save/Profiles/user.ini.rs3-keys", "Save/Profiles", "Save"] {
+        let f = Folders::new();
+        f.save(Scope::Profile("vanilla".into()), "RegroupOnMe", "K", &["GoCodeAlpha"]);
+        f.start("vanilla", VANILLA);
+        let at = f.path("data/overlay").join(rel);
+        fs::rename(&at, f.path("away")).unwrap();
+        symlink(f.path("not there"), &at).unwrap();
+        assert!(f.start("pack", ALL).waits, "{rel}");
+        fs::remove_file(&at).unwrap();
+        fs::rename(f.path("away"), &at).unwrap();
+        f.start("pack", ALL);
+        assert_eq!(f.on(PACK, "K"), "GoCodeAlpha", "{rel}");
+    }
+}
+
+/// On a system that tells `save` from `Save`.
+#[cfg(target_os = "linux")]
+#[test]
+fn folders_in_other_letters_are_used_and_an_unreadable_one_is_no_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Folders::new();
+    let small = |root: &str| f.path(root).join("save/profiles/user.ini");
+    fs::create_dir_all(small("data/overlay").parent().unwrap()).unwrap();
+    fs::write(small("data/overlay"), ini("R=Crouch K=GoCodeAlpha 0=")).unwrap();
+    fs::create_dir_all(small(PACK).parent().unwrap()).unwrap();
+    let mode = |m| fs::set_permissions(small("data/overlay").parent().unwrap(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    if fs::read_dir(small("data/overlay").parent().unwrap()).is_err() {
+        assert!(f.start("pack", ALL).waits);
+    } // else the tests run as root
+    mode(0o755);
+    f.start("pack", ALL);
+    assert!(!f.path(PACK).join("Save").exists(), "the folder that is there");
+    let text = fs::read_to_string(small(PACK)).unwrap();
+    assert!(text.contains("R=Crouch\r\n"), "{text}");
+}
+
+#[test]
+fn a_broken_note_is_put_aside() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    let note = f.file(PACK).with_file_name(NOTE);
+    let aside = f.file(PACK).with_file_name("user.ini.rs3-keys.broken");
+    let half = &fs::read(&note).unwrap()[..40];
+    fs::write(&note, half).unwrap();
+    let done = f.start("pack", ALL);
+    assert!(!done.untouched && !done.rows.is_empty(), "{done:?}");
+    assert!(done.message().unwrap().contains("user.ini.rs3-keys.broken"), "{done:?}");
+    assert_eq!(fs::read(&aside).unwrap(), half);
+    let done = f.start("pack", ALL);
+    assert!(done.message().is_none(), "only once: {done:?}");
+    assert_eq!(fs::read(&aside).unwrap(), half);
 }
 
 #[test]
@@ -374,7 +567,7 @@ fn a_note_of_a_newer_version_is_left_alone_and_a_broken_one_is_not() {
     assert!(done.untouched && done.errors.len() == 1 && done.message().is_some());
     assert_eq!(tree(&f.path(PACK)), before);
     fs::write(&note, "{").unwrap();
-    assert_eq!(f.start("pack", ALL).errors, Vec::<String>::new());
+    assert!(!f.start("pack", ALL).untouched);
     assert_eq!(f.on(PACK, "F6"), "SmartGoRose");
 }
 

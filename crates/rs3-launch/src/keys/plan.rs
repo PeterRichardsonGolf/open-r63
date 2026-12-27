@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use rs3_pad::{Input, Key};
 
-use super::choices::{Want, Word, Words};
+use super::choices::{self, Want, Word, Words};
 use super::functions::{self, Function, Section};
 use super::ini::{Binds, Name};
 use super::note::{InGame, Line, State};
@@ -218,7 +218,7 @@ fn without_us(g: &Given) -> (Binds, State) {
         }
     }
     // Newer than all that the last start knew, and older than each save since.
-    let n = g.state.map_or(0, |s| s.seen) + 1;
+    let n = choices::after(g.state.map_or(0, |s| s.seen));
     for f in functions::of(Section::Input) {
         let action = Name::from(f.action);
         let at = now.keys_of(&action);
