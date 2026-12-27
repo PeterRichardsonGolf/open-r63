@@ -119,3 +119,21 @@ fn esp_balanced_after_nested_calls() {
     }
     assert_eq!(m.cpu().gpr[4], before);
 }
+
+#[test]
+fn a_missing_function_called_at_any_depth_is_named() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = machine();
+    // A -> H1 -> B -> a function nothing implements: the same error as with the translator.
+    let ghost = m.thunk_for("host.dll", "ghost");
+    m.mem_mut().write_u32(IAT + 8, ghost).unwrap();
+    m.mem_mut().write_bytes(A, &calls_host(A, IAT, 1, |_| {})).unwrap();
+    m.mem_mut().write_bytes(B, &calls_host(B, IAT + 8, 2, |_| {})).unwrap();
+    assert_eq!(
+        m.call(A, &[]),
+        Err(ExecError::UnimplementedImport {
+            dll: "host.dll".into(),
+            name: "ghost".into()
+        })
+    );
+}

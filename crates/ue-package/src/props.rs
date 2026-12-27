@@ -104,7 +104,7 @@ fn name_at<'p>(pkg: &'p Package, r: &mut Reader<'_>) -> Result<&'p str> {
         })
 }
 
-fn object_ref(pkg: &Package, r: &mut Reader<'_>) -> Result<ObjRef> {
+pub(crate) fn object_ref(pkg: &Package, r: &mut Reader<'_>) -> Result<ObjRef> {
     let offset = r.pos();
     let raw = r.index()?;
     let obj = ObjRef::from_raw(raw);

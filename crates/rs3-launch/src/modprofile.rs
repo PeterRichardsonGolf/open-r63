@@ -14,10 +14,18 @@ pub struct ModProfile {
     /// `crate::gadget_hide`), with or without their package: `LegacyDescHolo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_gadgets: Vec<String>,
+    /// The feature list the session's feature log follows (see `crate::devenv::features`):
+    /// `ce-2.6`. None: no feature log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<String>,
     /// First-start setup made this profile, so a later setup run may refresh its layers (after
     /// the player agrees). Setup never changes a profile without it.
     #[serde(default)]
     pub made_by_setup: bool,
+    /// The name to show: what the mod calls itself, or what the player typed, also when that is
+    /// `name`. None: the one that [`crate::names`] has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 pub struct Resolved {
@@ -25,6 +33,7 @@ pub struct Resolved {
     pub overlay: PathBuf,
     pub mod_keyword: String,
     pub hidden_gadgets: Vec<String>,
+    pub features: Option<String>,
 }
 
 /// Accepts a name that is exactly one normal path component: no separators, no `.` or `..`,
@@ -44,13 +53,28 @@ fn profile_path(data: &Path, name: &str) -> PathBuf {
 }
 
 impl ModProfile {
+    /// The name to show for it, where no other profile is shown beside it.
+    pub fn shown(&self) -> String {
+        crate::names::shown(&self.name, self.title.as_deref())
+    }
+
+    /// For one that takes the place of `old`: it is called what the player knows that one by. Only
+    /// a profile that never had a title gets the mod's own.
+    pub(crate) fn keep_title_of(&mut self, old: &Self) {
+        if old.title.is_some() || self.name != old.name {
+            self.title.clone_from(&old.title);
+        }
+    }
+
     pub fn vanilla() -> Self {
         Self {
             name: "vanilla".into(),
             mod_keyword: "RavenShield".into(),
             layers: Vec::new(),
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         }
     }
 
@@ -74,37 +98,35 @@ impl ModProfile {
         Ok(p)
     }
 
-    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+    /// Each name in the profile that is used as a file or folder name.
+    fn check_names(&self) -> std::io::Result<()> {
         valid_name(&self.name)
             .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            .and_then(|()| self.features.iter().try_for_each(|f| valid_name(f)))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    }
+
+    /// Writes the profile; a write that fails leaves the old file as it was.
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        self.check_names()?;
         let path = profile_path(data, &self.name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        crate::setup::copy::write_whole(&path, text.as_bytes())
     }
 
     /// Writes the profile only when no file of that name exists yet (created exclusively, so
     /// another profile's file is never replaced). Returns whether it wrote.
     pub fn save_new(&self, data: &Path) -> std::io::Result<bool> {
-        use std::io::Write;
-        valid_name(&self.name)
-            .and_then(|()| self.layers.iter().try_for_each(|l| valid_name(l)))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        self.check_names()?;
         let path = profile_path(data, &self.name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        f.write_all(text.as_bytes())?;
-        Ok(true)
+        crate::setup::copy::write_new_whole(&path, text.as_bytes())
     }
 
     pub fn list(data: &Path) -> Vec<String> {
@@ -151,8 +173,16 @@ impl ModProfile {
     }
 
     pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
+        self.resolve_with(data, self.resolve_layers(data)?)
+    }
+
+    /// [`ModProfile::resolve`] with the layers the caller worked out (see
+    /// [`crate::builtin_layers::play_layers`]).
+    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>) -> Result<Resolved, String> {
         valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
-        let layers = self.resolve_layers(data)?;
+        if let Some(f) = &self.features {
+            valid_name(f).map_err(|e| format!("profile {}: features {e}", self.name))?;
+        }
         let vanilla_overlay = data.join("overlay");
         let overlay = if self.name == "vanilla" {
             vanilla_overlay
@@ -167,7 +197,7 @@ impl ModProfile {
             }
             own
         };
-        Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone() })
+        Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone(), features: self.features.clone() })
     }
 }
 
@@ -200,7 +230,9 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["ce-base".into(), "supplydrop".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -228,7 +260,9 @@ mod tests {
             mod_keyword: "X".into(),
             layers: vec!["ce-base".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -246,7 +280,9 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec![],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -264,7 +300,9 @@ mod tests {
             mod_keyword: "X".into(),
             layers: layers.iter().map(|l| l.to_string()).collect(),
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         }
     }
 
@@ -281,6 +319,17 @@ mod tests {
         ok.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "v1..2").unwrap(), ok);
         assert!(ok.resolve(&d).is_ok());
+    }
+
+    #[test]
+    fn a_new_profile_with_a_bad_feature_list_name_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = prof("x", &[]);
+        p.features = Some("../../x".into());
+        assert_eq!(p.save_new(d.path()).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!d.path().join("mod-profiles").exists());
+        p.features = Some("ce-2.6".into());
+        assert!(p.save_new(d.path()).unwrap());
     }
 
     #[test]
@@ -307,5 +356,22 @@ mod tests {
         fs::write(d.join("mod-profiles/p.json"), other).unwrap();
         let e = ModProfile::load(&d, "p").err().unwrap();
         assert!(e.contains("other"), "{e}");
+    }
+
+    #[test]
+    fn an_old_profile_without_features_loads() {
+        let d = tmp("features");
+        fs::create_dir_all(d.join("mod-profiles")).unwrap();
+        let old = r#"{"name": "old", "mod_keyword": "X", "layers": []}"#;
+        fs::write(d.join("mod-profiles/old.json"), old).unwrap();
+        assert_eq!(ModProfile::load(&d, "old").unwrap().features, None);
+
+        let mut p = prof("pack", &[]);
+        p.features = Some("ce-2.6".into());
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+        assert_eq!(p.resolve(&d).unwrap().features, p.features);
+        p.features = Some("../x".into());
+        assert!(p.save(&d).is_err() && p.resolve(&d).is_err());
     }
 }

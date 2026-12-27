@@ -79,6 +79,77 @@ pub(crate) fn tls_set_value(m: &mut Machine) -> Result<HostRet, ExecError> {
     Ok(HostRet::RetN(8))
 }
 
+/// `FLS_MAXIMUM_AVAILABLE`.
+const FLS_SLOTS: u32 = 128;
+
+/// Fiber-local storage. No program here makes fibers, so a value belongs to its thread.
+#[derive(Debug, Default)]
+pub struct Fls {
+    /// Allocated index -> the callback a thread's value is handed to when the thread ends (0: none).
+    callbacks: std::collections::BTreeMap<u32, u32>,
+    /// By (thread id, index).
+    values: std::collections::HashMap<(u32, u32), u32>,
+}
+
+impl Fls {
+    /// Drops the values of the ending thread `tid` from index `from` up to the first one with a
+    /// callback: that index, its callback and the value.
+    pub(crate) fn take_from(&mut self, tid: u32, from: u32) -> Option<(u32, u32, u32)> {
+        let values = &mut self.values;
+        self.callbacks.range(from..).find_map(|(&i, &callback)| {
+            let v = values.remove(&(tid, i))?;
+            (callback != 0 && v != 0).then_some((i, callback, v))
+        })
+    }
+}
+
+/// `DWORD FlsAlloc(PFLS_CALLBACK_FUNCTION)`
+pub(crate) fn fls_alloc(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let callback = m.arg(0)?;
+    let callbacks = &mut state_mut(m).fls.callbacks;
+    match (1..FLS_SLOTS).find(|i| !callbacks.contains_key(i)) {
+        Some(i) => {
+            callbacks.insert(i, callback);
+            m.set_eax(i);
+        }
+        None => {
+            set_last_error(m, crate::Win32Error::NOT_ENOUGH_MEMORY.0)?;
+            m.set_eax(TLS_OUT_OF_INDEXES);
+        }
+    }
+    Ok(HostRet::RetN(4))
+}
+
+/// `PVOID FlsGetValue(DWORD)`: 0 in a thread that has set none; clears the last error on success.
+pub(crate) fn fls_get_value(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let i = m.arg(0)?;
+    let st = state_mut(m);
+    let known = st.fls.callbacks.contains_key(&i);
+    let v = st
+        .fls
+        .values
+        .get(&(st.threads.current_tid(), i))
+        .copied()
+        .unwrap_or(0);
+    set_last_error(m, if known { 0 } else { ERROR_INVALID_PARAMETER })?;
+    m.set_eax(v);
+    Ok(HostRet::RetN(4))
+}
+
+/// `BOOL FlsSetValue(DWORD, PVOID)`
+pub(crate) fn fls_set_value(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (i, v) = (m.arg(0)?, m.arg(1)?);
+    let st = state_mut(m);
+    let known = st.fls.callbacks.contains_key(&i);
+    if known {
+        st.fls.values.insert((st.threads.current_tid(), i), v);
+    } else {
+        set_last_error(m, ERROR_INVALID_PARAMETER)?;
+    }
+    m.set_eax(u32::from(known));
+    Ok(HostRet::RetN(8))
+}
+
 // CRITICAL_SECTION: DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore, SpinCount.
 
 fn init_cs(m: &mut Machine, cs: u32, spin: u32) -> Result<(), ExecError> {
@@ -104,15 +175,19 @@ pub(crate) fn initialize_critical_section_and_spin_count(
     Ok(HostRet::RetN(8))
 }
 
+/// Whether thread `tid` can have `cs` now: nobody holds it, or `tid` itself does.
+pub(crate) fn section_free(m: &Machine, cs: u32, tid: u32) -> Result<bool, ExecError> {
+    Ok(m.mem().read_u32(cs + 8)? == 0 || m.mem().read_u32(cs + 12)? == tid)
+}
+
 /// Takes `cs` for the current thread unless another thread holds it. Returns whether it was
 /// taken.
 fn try_take(m: &mut Machine, cs: u32) -> Result<bool, ExecError> {
     let me = crate::state(m).threads.current_tid();
-    let rec = m.mem().read_u32(cs + 8)?;
-    let owner = m.mem().read_u32(cs + 12)?;
-    if rec > 0 && owner != me {
+    if !section_free(m, cs, me)? {
         return Ok(false);
     }
+    let rec = m.mem().read_u32(cs + 8)?;
     let lock = m.mem().read_u32(cs + 4)?.wrapping_add(1);
     let mem = m.mem_mut();
     mem.write_u32(cs + 4, lock)?;
@@ -122,20 +197,18 @@ fn try_take(m: &mut Machine, cs: u32) -> Result<bool, ExecError> {
 }
 
 /// `void EnterCriticalSection(LPCRITICAL_SECTION)`: recursive for its owner; another thread
-/// yields and retries until the owner leaves.
+/// blocks until the owner leaves.
 pub(crate) fn enter_critical_section(m: &mut Machine) -> Result<HostRet, ExecError> {
     let cs = m.arg(0)?;
-    if try_take(m, cs)? {
-        return Ok(HostRet::RetN(4));
+    while !try_take(m, cs)? {
+        let owner = m.mem().read_u32(cs + 12)?;
+        let what = format!("critical section 0x{cs:08x}, held by thread 0x{owner:x}");
+        if crate::thread::block(m, Wait::CriticalSection(cs), &what)? {
+            return Ok(HostRet::Jump);
+        }
     }
-    let resume = crate::thread::retry_call(m);
-    if crate::thread::switch(m, resume) {
-        return Ok(HostRet::Jump);
-    }
-    Err(ExecError::Host(format!(
-        "deadlock: critical section 0x{cs:08x} is held by thread 0x{:x}, nothing else can run",
-        m.mem().read_u32(cs + 12)?
-    )))
+    state_mut(m).threads.set_wait(None);
+    Ok(HostRet::RetN(4))
 }
 
 /// `BOOL TryEnterCriticalSection(LPCRITICAL_SECTION)`
@@ -361,6 +434,13 @@ fn wait_on(
 pub(crate) fn wait_for_single_object(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (h, ms) = (m.arg(0)?, m.arg(1)?);
     wait_on(m, vec![h], false, ms, 2)
+}
+
+/// `DWORD WaitForSingleObjectEx(HANDLE, DWORD ms, BOOL alertable)`: nothing queues an APC here, so an
+/// alertable wait is a plain one.
+pub(crate) fn wait_for_single_object_ex(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (h, ms) = (m.arg(0)?, m.arg(1)?);
+    wait_on(m, vec![h], false, ms, 3)
 }
 
 /// `DWORD WaitForMultipleObjects(DWORD n, const HANDLE*, BOOL all, DWORD ms)`

@@ -65,8 +65,14 @@ struct Fov {
     /// The view FOV read at the last controller tick.
     view: f32,
     patches: u64,
+    /// Patches in the log, for each class.
+    logged: Vec<(u32, u32)>,
     weapon_draws: u64,
 }
+
+/// A script can write its number at each frame (an in-game menu of the pack does): the log has
+/// the first few for each class, and `live.json` counts them all.
+const LOGGED: u32 = 3;
 
 /// What the setting did, for `live.json`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +89,17 @@ pub struct Stats {
     pub weapon_draws: u64,
 }
 
+/// The log's line for the `n`-th patch of a class, from 1 on.
+fn patch_line(n: u32, class: u32, old: f32, target: f32) -> Option<String> {
+    match n {
+        ..=LOGGED => Some(format!("[fov] class {class:#x}: default FOV {old} -> {target}")),
+        _ if n == LOGGED + 1 => {
+            Some(format!("[fov] class {class:#x}: a script writes {old} again and again; not logged any more"))
+        }
+        _ => None,
+    }
+}
+
 /// Turns the setting on for this run (`fov` as in `settings.toml`; 0 does nothing).
 pub fn init(m: &mut Machine, fov: u32) {
     if let Some(target) = target_degrees(fov) {
@@ -92,6 +109,7 @@ pub fn init(m: &mut Machine, fov: u32) {
             vanilla: None,
             view: 0.0,
             patches: 0,
+            logged: Vec::new(),
             weapon_draws: 0,
         });
     }
@@ -148,7 +166,15 @@ pub fn on_controller_tick(m: &mut Machine, this: u32) -> Result<(), ExecError> {
             Some(e) => e.1 = old,
             None => f.classes.push((class, old)),
         }
-        eprintln!("[fov] class {class:#x}: default FOV {old} -> {target}");
+        let at = f.logged.iter().position(|(c, _)| *c == class).unwrap_or_else(|| {
+            f.logged.push((class, 0));
+            f.logged.len() - 1
+        });
+        let n = &mut f.logged[at].1;
+        *n += 1;
+        if let Some(line) = patch_line(*n, class, old, target) {
+            eprintln!("{line}");
+        }
     }
     let view = m.mem().read_f32(this + FOV_ANGLE)?;
     m.ext_mut::<Fov>().expect("checked above").view = view;
@@ -204,4 +230,17 @@ fn draw_display_fov(m: &mut Machine) -> Result<HostRet, ExecError> {
     }
     m.cpu_mut().gpr[0] = out.to_bits();
     Ok(HostRet::Ret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_that_writes_at_each_frame_does_not_fill_the_log() {
+        let lines: Vec<String> = (1..=1000).filter_map(|n| patch_line(n, 0x10, 106.0, 90.0)).collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0], "[fov] class 0x10: default FOV 106 -> 90");
+        assert!(lines[3].ends_with("not logged any more"), "{lines:?}");
+    }
 }

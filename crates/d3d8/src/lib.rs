@@ -27,7 +27,7 @@ pub use gpu::{WgpuRenderer, generate_wgsl};
 pub use hitbatch::{HitBox, HitLock, back_read_backs, hit_batch_finish, hit_batch_next, hit_batch_ready};
 pub use objects::{index_range_fixes, stride_of};
 pub use renderer::{
-    BackWrite, DrawCall, Image, Light, Lighting, Material, NullLog, NullRenderer, Rect, Renderer,
+    BackWrite, DrawCall, Image, LateImage, Light, Lighting, Material, NullLog, NullRenderer, Rect, Renderer,
     TexDesc, Transforms, Viewport,
 };
 pub use state::StateKey;
@@ -398,6 +398,17 @@ fn save_present_shot(m: &mut Machine, dir: &std::path::Path, n: u64) {
 
 pub fn read_back(m: &mut Machine) -> Option<Image> {
     m.ext_mut::<D3dState>()?.renderer.read_back()
+}
+
+/// [`read_back`] without a wait: the image comes at one of the next presents, and a failure drops
+/// the channel. None with a renderer that cannot do it.
+pub fn read_back_later(m: &mut Machine) -> Option<std::sync::mpsc::Receiver<LateImage>> {
+    let r = &mut m.ext_mut::<D3dState>()?.renderer;
+    r.reads_back_later().then(|| {
+        let (reply, image) = std::sync::mpsc::channel();
+        r.read_back_later(reply);
+        image
+    })
 }
 
 /// `IDirect3D8* Direct3DCreate8(UINT SDKVersion)`

@@ -1,0 +1,227 @@
+# Rainbow Six 3 Community Edition 2.6: the features a session's feature log looks for.
+# Facts only (class, property, package and file names). Format: devenv/features/list.rs.
+# A copy at <data>/features/ce-2.6.toml replaces this one.
+
+[[feature]]
+id = "weapon-akm"
+label = "AKM fired"
+signal = "fired"
+classes = ["AKMNormal", "AKMSilenced"]
+
+[[feature]]
+id = "weapon-m1911"
+label = "M1911 fired"
+signal = "fired"
+classes = ["M1911Normal", "M1911Silenced"]
+
+[[feature]]
+id = "weapon-deagle"
+label = "Desert Eagle fired"
+signal = "fired"
+classes = ["DEagleNormal", "DEagleSilenced"]
+
+[[feature]]
+id = "weapon-saiga"
+label = "Saiga fired"
+signal = "fired"
+classes = ["AKSUNormal", "AKSUSilenced"]
+
+[[feature]]
+id = "colour-aimpoint"
+label = "Aimpoint reticle colour changed"
+signal = "sight"
+classes = ["OpticsAimpoint"]
+colour = true
+
+[[feature]]
+id = "colour-fastfire"
+label = "FastFire reticle colour changed"
+signal = "sight"
+classes = ["OpticsFastFire"]
+colour = true
+
+[[feature]]
+id = "colour-fastfire-glock"
+label = "FastFire (Glock) reticle colour changed"
+signal = "sight"
+classes = ["OpticsFastFireGlock"]
+colour = true
+
+[[feature]]
+id = "colour-rmr"
+label = "RMR reticle colour changed"
+signal = "sight"
+classes = ["Opticsrmr"]
+colour = true
+
+[[feature]]
+id = "colour-rmr-glock"
+label = "RMR (Glock) reticle colour changed"
+signal = "sight"
+classes = ["OpticsrmrGlock", "Opticsrmrglockc"]
+colour = true
+
+[[feature]]
+id = "colour-acog"
+label = "ACOG reticle colour changed"
+signal = "sight"
+classes = ["OpticsACOG", "OpticsACOGa"]
+colour = true
+
+[[feature]]
+id = "colour-exps3"
+label = "EXPS-3 reticle colour changed"
+signal = "sight"
+classes = ["OpticsEotecheb", "OpticsEotechet"]
+colour = true
+
+[[feature]]
+id = "hands-base"
+label = "First-person hands (base game)"
+signal = "package"
+file = "R61stHands_UKX.ukx"
+
+[[feature]]
+id = "hands-athena"
+label = "First-person hands (Athena Sword)"
+signal = "package"
+file = "AS1stHands_UKX.ukx"
+
+[[feature]]
+id = "hands-ironwrath"
+label = "First-person hands (Iron Wrath)"
+signal = "package"
+file = "MP21stHands_UKX.ukx"
+
+[[feature]]
+id = "standin-coop"
+label = "R6CommunityCoop stand-in"
+signal = "standin"
+dll = "R6CommunityCoop.dll"
+
+[[feature]]
+id = "standin-menu-hd"
+label = "R6CEMenuHD stand-in"
+signal = "standin"
+dll = "R6CEMenuHD.dll"
+
+# One object does all takedowns; only a finished one sets `Committed`, and the next one clears it.
+[[feature]]
+id = "takedown"
+label = "Takedown"
+signal = "prop"
+class = "R6CloseAction83"
+prop = "Committed"
+value = "True"
+at_first_sight = true
+
+[[feature]]
+id = "deathcam"
+label = "Death camera"
+signal = "log"
+starts = "R6DeathCam 0.7 started"
+
+# One per kind of mission point that can be completed. Camera shots set `Done` as well, so
+# each entry names its kind. A mission's set-up clears `Done` and only play sets it, so a point
+# found done was done in play.
+
+[[feature]]
+id = "objective-intel"
+label = "Intel objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "intel"]
+
+[[feature]]
+id = "objective-device"
+label = "Device objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "device"]
+
+[[feature]]
+id = "objective-site"
+label = "Bomb site objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "site"]
+
+[[feature]]
+id = "objective-crate"
+label = "Crate objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "crate"]
+
+[[feature]]
+id = "objective-hostage"
+label = "Hostage rescued"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "hostage"]
+
+[[feature]]
+id = "objective-downed"
+label = "Downed casualty brought out"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "downed"]
+
+[[feature]]
+id = "objective-zombie"
+label = "Zombie objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "zombie"]
+
+[[feature]]
+id = "objective-pickup"
+label = "Pickup collected"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "pickup"]
+
+[[feature]]
+id = "objective-exfil"
+label = "Extraction reached"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = ["Kind", "exfil"]
+
+# A trigger also completes on scripted events, so only a required one is an objective.
+[[feature]]
+id = "objective-trigger"
+label = "Scripted objective"
+signal = "prop"
+class = "CEPoint"
+prop = "Done"
+value = "True"
+at_first_sight = true
+when = [["Kind", "trigger"], ["Required", "True"]]

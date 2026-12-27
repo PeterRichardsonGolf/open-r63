@@ -2,7 +2,7 @@
 
 Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. Windows and macOS are planned.
 
-It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. The program is called `rs3`.
+It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
 **It is early.** There is no download yet, so for now you [build it yourself](#build-and-run).
 
@@ -22,7 +22,7 @@ It runs the game's own code and files from your install, and replaces everything
 
 The full campaign loop (new campaign, save, reload) has no automated test yet.
 
-**Coming next:** a launcher with first-time setup, and ready-made downloads. Every open item is in the [roadmap](docs/roadmap.md).
+**Coming next:** ready-made downloads, with the launcher in them. Every open item is in the [roadmap](docs/roadmap.md).
 
 ## Community Edition compatibility
 
@@ -32,9 +32,9 @@ Known gaps, checked against the code on 2026-12-11:
 
 - The pack's `.asi` plugin (R6TeammateCollision) is not loaded. A built-in version of the teammate collision rule is planned.
 - The pack's `Mods/RavenShield.mod` is not part of the base profile, so the plain Raven Shield mod uses the stock game's `RavenShield.mod`, without the pack's additions (OpenRVS beacon, BloodSplats, RealSmoke and others).
-- Some mods (Zombies, Merc2, ModU, Iron Wrath 2) each run as their own mod profile (`--profile <name>`), not from the in-game Mods menu.
+- Some mods (Zombies, Mercenaries 2, Unlock Mods, Iron Wrath 2) each run as their own mod profile (`--profile zombies`, `merc2`, `modu`, `ironwrath2`), not from the in-game Mods menu.
 - The pack's Discord Rich Presence (its `wsock32.dll` proxy) is not loaded.
-- The guide's optional `user.ini` additions (lower recoil, `hold_zoom`, `irons`) go in the profile's own `user.ini`, `~/.local/share/rs3/overlays/<profile>/Save/Profiles/user.ini`, not the one in the game folder.
+- The guide's optional `user.ini` additions (lower recoil, `hold_zoom`, `irons`) go in the profile's own `user.ini`, `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)), not the one in the game folder.
 
 Thanks to **blueq** for the Community Edition pack and its guide, and to the **Tactical Gaming Network** ([tactical-gaming.net](https://tactical-gaming.net)), the community Discord where the pack lives and where Raven Shield players, modders and server hosts gather.
 
@@ -63,9 +63,11 @@ There is no download yet: today you build Open-R63 from source (next section). W
 cargo build --release
 ```
 
-The binary is `target/release/rs3`. The commands below assume you are in the repository folder and that `rs3` is `target/release/rs3`.
+The programs are `target/release/open-r63` and `target/release/rs3`. Keep them in one folder: the launcher starts the `rs3` beside it.
 
-**Run.** First run setup once, then play:
+**The launcher:** `target/release/open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Setup, importing a pack and starting the game also work in a terminal, as follows. The commands assume you are in the repository folder.
+
+**Run in a terminal.** First run setup once, then play:
 
 ```sh
 target/release/rs3 setup
@@ -82,12 +84,12 @@ target/release/rs3 mods list
 target/release/rs3 play --profile <name>
 ```
 
-[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, Elite Counter-Terror, and how to add our own script mods (SmartTarget and ECTFix).
+[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
 
 **Steam Controller** (optional, needs SDL3):
 
 ```sh
-cargo build --release --features steam-controller
+cargo build --release -p rs3-tools -p rs3-launcher --features steam-controller
 target/release/rs3 play --game "/path/to/Rainbow Six 3 Gold" --pad on --gyro zoomed
 ```
 
@@ -114,7 +116,9 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 - **Menus work from the pad:** it acts as the mouse while a menu is open.
 
 ### Squad command
-These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It needs a mod profile ([how to add it](docs/setup.md#our-own-script-mods)).
+These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
+- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
+- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.

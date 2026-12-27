@@ -1,0 +1,16 @@
+# Community Edition 2.6: our team and gun menus on their own keys, then the pack's two editors on theirs
+# (BANK_PLAN: the Bank mission, the player with a gun that has the pack's alignment editor). 30 fps.
+0 map Bank plan BANK_PLAN
+2400 key 0xDE down   # ': the team menu
+2403 key 0xDE up
+2430 key 0xDE down   # again: closed
+2433 key 0xDE up
+2460 key 0x6A down   # keypad *: the gun menu, held
+2475 key 0x6A up
+2700 key 0x76 down   # F7: the pack's tuning panel
+2703 key 0x76 up
+2730 key 0x76 down   # again: closed
+2733 key 0x76 up
+2760 key 0x77 down   # F8: the pack's alignment editor
+2763 key 0x77 up
+2800 quit

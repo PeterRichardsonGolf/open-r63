@@ -9,6 +9,7 @@ mod mem;
 mod module;
 pub(crate) mod proc;
 mod profile;
+pub(crate) mod srw;
 pub(crate) mod sync;
 pub(crate) mod time;
 
@@ -329,6 +330,46 @@ pub(crate) const FUNCTIONS2: &[Entry] = &[
         "GetProcessWorkingSetSize",
         proc::get_process_working_set_size,
     ),
+    (K, "GetThreadId", proc::get_thread_id),
+    (
+        K,
+        "GetActiveProcessorCount",
+        proc::get_active_processor_count,
+    ),
+    (K, "FormatMessageA", proc::format_message_a),
+    (
+        K,
+        "FreeLibraryAndExitThread",
+        crate::thread::free_library_and_exit_thread,
+    ),
+    (K, "K32EnumProcessModules", module::enum_process_modules),
+    (K, "GetFileAttributesExW", fs::get_file_attributes_ex_w),
+    (K, "CompareFileTime", time::compare_file_time),
+    (K, "LocalFree", mem::local_free),
+    (K, "GlobalLock", mem::global_lock),
+    (K, "GlobalUnlock", mem::global_unlock),
+    (K, "WaitForSingleObjectEx", sync::wait_for_single_object_ex),
+    (K, "FlsAlloc", sync::fls_alloc),
+    (K, "FlsGetValue", sync::fls_get_value),
+    (K, "FlsSetValue", sync::fls_set_value),
+    (K, "AcquireSRWLockExclusive", srw::acquire_exclusive),
+    (K, "AcquireSRWLockShared", srw::acquire_shared),
+    (K, "TryAcquireSRWLockExclusive", srw::try_acquire_exclusive),
+    (K, "ReleaseSRWLockExclusive", srw::release_exclusive),
+    (K, "ReleaseSRWLockShared", srw::release_shared),
+    (
+        K,
+        "SleepConditionVariableSRW",
+        srw::sleep_condition_variable_srw,
+    ),
+    (K, "WakeConditionVariable", srw::wake_condition_variable),
+    (
+        K,
+        "WakeAllConditionVariable",
+        srw::wake_all_condition_variable,
+    ),
+    (K, "InitOnceExecuteOnce", srw::init_once_execute_once),
+    ("rs3", "init_once_done", srw::init_once_done),
 ];
 
 use console::get_file_type as file_type;

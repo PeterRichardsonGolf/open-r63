@@ -24,6 +24,22 @@ fn missing_keys_take_defaults() {
 }
 
 #[test]
+fn squad_orders_default_on_and_parse_off() {
+    assert!(Settings::default().squad_orders && parse("").0.squad_orders);
+    for (text, on) in [("off", false), ("false", false), ("on", true)] {
+        let (s, w) = parse(&format!("squad_orders = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.squad_orders, on, "{text}");
+        assert_eq!(s.to_json()["squad_orders"], on);
+        assert!(s.summary().contains(&format!("squad_orders={on}")));
+    }
+    let (s, w) = parse("squad_orders = maybe\n");
+    assert!(s.squad_orders && w.len() == 1, "{w:?}");
+    let dir = std::env::temp_dir().join("rs3-settings-none");
+    assert!(!load(&dir, env(&[("RS3_SQUAD_ORDERS", "off")])).settings.squad_orders);
+}
+
+#[test]
 fn keys_parse_with_comments_and_blank_lines() {
     let (s, w) = parse(
         "# my settings\n\nanisotropy = 4\nfps_limit = 60  # cap\nskip_intros = true\nbrightness = 110\n",
@@ -591,6 +607,36 @@ fn display_and_render_size_parse() {
     let (s, w) = parse("display_mode = windowed\nrender_size = native\n");
     assert!(w.is_empty(), "{w:?}");
     assert_eq!((s.display_mode, s.render_size), (DisplayMode::Windowed, RenderSize::Native));
+    // A size of its own.
+    for (text, want) in [
+        ("1920x1080", (1920, 1080)),
+        ("\"640X480\"", (640, 480)),
+        ("8192x8192", (8192, 8192)),
+    ] {
+        let (s, w) = parse(&format!("render_size = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.render_size, RenderSize::Size(want.0, want.1));
+        assert_eq!(s.to_json()["render_size"], format!("{}x{}", want.0, want.1));
+        assert!(
+            s.summary()
+                .contains(&format!("render_size={}x{}", want.0, want.1))
+        );
+    }
+    for bad in [
+        "639x480",
+        "640x479",
+        "8193x1080",
+        "1920",
+        "x",
+        "1920x",
+        "1920 x 1080 x 2",
+        "-1920x1080",
+        "wide",
+    ] {
+        let (s, w) = parse(&format!("render_size = {bad}\n"));
+        assert_eq!((s.render_size, w.len()), (RenderSize::Game, 1), "{bad}");
+        assert!(w[0].contains("640x480 to 8192x8192"), "{w:?}");
+    }
     let (s, w) = parse("display_mode = fullscreen\n");
     assert_eq!((s.display_mode, w.len()), (DisplayMode::Borderless, 1), "no exclusive fullscreen");
     assert_eq!(d.to_json()["render_size"], "game");
@@ -623,4 +669,61 @@ fn auto_without_a_rate_is_off() {
     let (cap, warning) = s.resolve_fps_limit(None);
     assert_eq!(cap, 0);
     assert!(warning.is_some_and(|w| w.contains("refresh")));
+}
+
+#[test]
+fn the_pad_keys_parse_and_default_to_the_play_flags_defaults() {
+    use rs3_launch::PadMode;
+    use rs3_pad::gyro::GyroMode;
+    let pad = |s: &Settings| (s.pad, s.gyro, s.aim_assist);
+    let d = (PadMode::Auto, GyroMode::Off, 1);
+    assert_eq!(pad(&Settings::default()), d);
+    let (s, w) = parse("pad = on\ngyro = zoomed\naim_assist = 3\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::On, GyroMode::OnlyZoomed, 3));
+    assert!(s.summary().contains("pad=on gyro=zoomed aim_assist=3"), "{}", s.summary());
+    let j = s.to_json();
+    assert_eq!((&j["pad"], &j["gyro"], &j["aim_assist"]), (&"on".into(), &"zoomed".into(), &3.into()));
+    let (s, w) = parse("pad = \"Off\"\ngyro = always\naim_assist = 0\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::Off, GyroMode::Always, 0));
+    // Wrong words leave the default, a level above the highest is the highest: both warn.
+    let (s, w) = parse("pad = yes\ngyro = sometimes\naim_assist = high\n");
+    assert_eq!((pad(&s), w.len()), (d, 3), "{w:?}");
+    let (s, w) = parse("aim_assist = 9\n");
+    assert_eq!((s.aim_assist, w.len()), (3, 1), "{w:?}");
+    let (s, w) = s.with_env(env(&[("RS3_PAD", "off"), ("RS3_GYRO", "always"), ("RS3_AIM_ASSIST", "2")]));
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(pad(&s), (PadMode::Off, GyroMode::Always, 2));
+}
+
+#[test]
+fn the_mouse_aim_snap_is_the_games_own_or_a_level() {
+    assert_eq!(Settings::default().mouse_aim_snap, None);
+    for (text, level) in [("game", None), ("Game", None), ("0", Some(0)), ("3", Some(3))] {
+        let (s, w) = parse(&format!("mouse_aim_snap = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((s.mouse_aim_snap, s.aim_assist), (level, 1), "{text}: the pad keeps its own");
+        let name = level.map_or("game".to_owned(), |n: u8| n.to_string());
+        assert_eq!(s.to_json()["mouse_aim_snap"], name);
+        assert!(s.summary().contains(&format!("mouse_aim_snap={name}")));
+    }
+    let (s, w) = parse("mouse_aim_snap = 7\n");
+    assert_eq!((s.mouse_aim_snap, w.len()), (Some(3), 1), "{w:?}");
+    let (s, w) = parse("mouse_aim_snap = strong\n");
+    assert_eq!((s.mouse_aim_snap, w.len()), (None, 1), "{w:?}");
+    let (s, _) = parse("mouse_aim_snap = 2\n").0.with_env(env(&[("RS3_MOUSE_AIM_SNAP", "game")]));
+    assert_eq!(s.mouse_aim_snap, None);
+}
+
+#[test]
+fn vsync_is_on_unless_the_file_or_the_variable_says_off() {
+    assert!(Settings::default().vsync);
+    let (s, w) = parse("vsync = false\n");
+    assert!(w.is_empty() && !s.vsync, "{w:?}");
+    assert_eq!(s.to_json()["vsync"], false);
+    assert!(s.summary().contains("vsync=false"));
+    for (var, on) in [("0", false), ("1", true), ("", false)] {
+        assert_eq!(s.with_env(env(&[("RS3_VSYNC", var)])).0.vsync, on, "{var:?}");
+    }
 }

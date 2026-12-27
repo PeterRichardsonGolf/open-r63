@@ -2,6 +2,12 @@
 
 The short version is in the [README](../README.md#build-and-run). This page has the details. The commands assume that `rs3` is `target/release/rs3`.
 
+## The launcher
+
+`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, and the check for a new release, are only in the launcher.
+
+While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod.
+
 ## What `rs3 setup` does
 
 `rs3 setup` finds the game in your Steam libraries, or asks for its folder: the one that holds `System/` and `Maps/`. `--game <folder>` names it.
@@ -21,27 +27,32 @@ Run `rs3 setup` again after adding mods or a Steam update; `rs3 play` says when 
 
 ## Where your files go
 
-The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/`. The game folder is never written. Most settings are in `settings.toml` there; [`devenv.md`](devenv.md) lists them all.
+The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if set, else the folder you chose in the launcher's Setup (named in `data-folder.txt` in `$XDG_CONFIG_HOME/rs3`, else `$HOME/.config/rs3`; on Windows in `%LOCALAPPDATA%\rs3`), else `$XDG_DATA_HOME/rs3`, else `~/.local/share/rs3/` (on Windows `%APPDATA%\rs3`). When a folder you chose is not there, because its drive is not connected, Open-R63 says so and makes no new one. The game folder is never written: a player folder inside it is refused. Most settings are in `settings.toml` there; [`devenv.md`](devenv.md) lists them all.
 
 ## Mod profiles
 
-`rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own mod profile. `rs3 mods list` shows their names; start one with `--profile`. The pack's main mod, Supply Drops, is the profile named `overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
+`rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own mod profile. It never changes the profiles you have: a mod that is there with other files gets a second profile, such as Zombies (pack).
+
+With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one; your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it.
+
+`rs3 mods list` shows the name of each, as the launcher does, and after `profile:` the word for `--profile`. The pack's main mod is RvS: Community Edition by blueq: `--profile overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 
 ```sh
 rs3 mods import "/path/to/Rainbow Six 3 Community Edition"
 rs3 mods list
-rs3 play --profile <name>
+rs3 play --profile overhaul
 ```
 
 If you skipped `rs3 setup`, add `--game "/path/to/Rainbow Six 3 Gold"` to `import` and `play`.
 
 ## Our own script mods
 
-They come prebuilt in `data/prebuilt/`. Add each to a mod profile:
+They are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the [squad orders](../README.md#squad-command)), and a profile whose `.mod` sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI`, such as the pack's main one, plays with ECTFix too. ECTFix patches only that build of Elite Counter-Terror's squad AI, not ECT 2.074. Vanilla always stays as it is.
 
-```sh
-rs3 mods smart-target <name> data/prebuilt/SmartTarget.u
-rs3 mods ect-fix <name> data/prebuilt/ECTFix.u
+To play without them, put this line in `settings.toml` in the player folder, or set `RS3_SQUAD_ORDERS=off` for one run:
+
+```toml
+squad_orders = off
 ```
 
-The form is `rs3 mods smart-target <profile> <package> [--as <new profile>]`, and the same for `ect-fix`. A `SmartTarget.int` next to the package (SmartTarget's own strings) is installed with it. The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. ECTFix patches the squad AI of Elite Counter-Terror's Supply Drops build, which the pack's main profile runs.
+Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back. The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. Our prebuilt packages are in `data/prebuilt/`.

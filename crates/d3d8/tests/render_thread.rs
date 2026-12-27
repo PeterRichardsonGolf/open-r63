@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use d3d8::ThreadedRenderer;
-use d3d8::renderer::{DrawCall, Image, Rect, Renderer, TexDesc, Transforms, Viewport};
+use d3d8::renderer::{DrawCall, Image, LateImage, Rect, Renderer, TexDesc, Transforms, Viewport};
 use d3d8::state::{StateKey, default_render_states, default_stage_states};
 
 fn call(prim: u32, vertices: Vec<u8>) -> DrawCall {
@@ -90,6 +90,13 @@ impl Renderer for Rec {
             h: 1,
             rgba: vec![self.draws, 0, 0, 255],
         })
+    }
+    fn reads_back_later(&self) -> bool {
+        true
+    }
+    fn read_back_later(&mut self, reply: mpsc::Sender<LateImage>) {
+        let img = self.read_back();
+        reply.send(Box::new(move || img)).ok();
     }
     fn set_overlay(&mut self, img: Option<&Image>) {
         self.push(format!(
@@ -216,6 +223,39 @@ fn read_back_after_draws_shows_those_draws() {
     assert_eq!(r.read_back().map(|i| i.rgba[0]), Some(4));
 }
 
+#[test]
+fn read_back_later_does_not_wait_for_the_render_thread() {
+    let (tx, release) = mpsc::channel();
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut r = ThreadedRenderer::new(Gate { release, started });
+    assert!(r.reads_back_later());
+    r.present(true); // rendering until released
+    let (reply, image) = mpsc::channel();
+    r.read_back_later(reply);
+    r.present(true);
+    assert_eq!(image.try_recv().err(), Some(mpsc::TryRecvError::Empty));
+    tx.send(()).unwrap();
+    assert!(image.recv().is_ok_and(|image| image().is_none()));
+    tx.send(()).unwrap();
+}
+
+#[test]
+fn read_back_later_shows_the_draws_before_it() {
+    let (rec, _log) = Rec::new();
+    let mut r = ThreadedRenderer::new(rec);
+    r.draw(call(4, vec![0; 4]));
+    let (reply, image) = mpsc::channel();
+    r.read_back_later(reply);
+    r.draw(call(4, vec![0; 4]));
+    r.present(true);
+    assert_eq!(image.recv().unwrap()().map(|i| i.rgba[0]), Some(1));
+}
+
+#[test]
+fn a_renderer_that_cannot_read_back_later_says_so() {
+    assert!(!ThreadedRenderer::new(Boom).reads_back_later());
+}
+
 /// The GPU path: a clear on the render thread is in the image read back.
 #[test]
 fn read_back_through_the_thread_on_the_gpu() {
@@ -252,6 +292,12 @@ impl Renderer for Gate {
     }
     fn read_back(&mut self) -> Option<Image> {
         None
+    }
+    fn reads_back_later(&self) -> bool {
+        true
+    }
+    fn read_back_later(&mut self, reply: mpsc::Sender<LateImage>) {
+        reply.send(Box::new(|| None)).ok();
     }
 }
 
@@ -459,5 +505,8 @@ fn draw_handoff_cost_bench() {
     }
     let el = t.elapsed();
     r.read_back();
-    eprintln!("draw handoff: {:.0} ns a draw (clone included)", el.as_secs_f64() * 1e9 / f64::from(n));
+    eprintln!(
+        "draw handoff: {:.0} ns a draw (clone included)",
+        el.as_secs_f64() * 1e9 / f64::from(n)
+    );
 }

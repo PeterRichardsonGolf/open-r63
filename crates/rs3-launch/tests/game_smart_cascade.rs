@@ -195,6 +195,8 @@ fn the_other_contexts_follow_the_spec_and_the_owner_rulings() {
         ("terrorist-dynops-nokey root", "… 1=Tag for Snipers 2=Comply!No key bound to Compliance 9=Team>>"),
         ("terrorist-dynops-off root", "… 1=Tag for Snipers 2=Comply!Compliance rule off 9=Team>>"),
         ("civilian root", "0=Exit Menu 9=Team>>"),
+        ("civilian-ordinary root", "0=Exit Menu 1=Come With Me!Civilian: won't follow 9=Team>>"),
+        ("civilian-ordinary header", "RED \u{B7} CIVILIAN"),
         ("surrendered root", "… 1=Secure 9=Team>>"),
         ("bomb root", "… 1=Disarm Bomb 9=Team>>"),
         ("device root", "… 1=Keypad 9=Team>>"),

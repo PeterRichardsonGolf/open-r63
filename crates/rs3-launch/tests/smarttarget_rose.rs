@@ -255,16 +255,18 @@ fn a_sub_wheel_with_no_entries_is_never_offered_and_never_opens() {
 
 const CA_SOURCE: &str = include_str!("../../../mods-src/smart-target/Classes/SmartTargetCA.uc");
 
-/// The View shift layer is gone: nothing is drawn behind or over the Operative
-/// menu. The `SmartShiftHeld` key stays only as a keyboard key that shows the team chips.
+/// The View shift layer and the team chips at the left edge are gone: the HUD draws neither, and no
+/// key asks for them. The teams' state is still logged when it changes.
 #[test]
-fn view_draws_no_shift_legend() {
-    assert!(!CA_SOURCE.contains("DrawShiftLegend"), "no legend drawing left");
-    assert!(!CA_SOURCE.contains("LegendGadget"), "no legend gadget names left");
-    let key = function_body(CA_SOURCE, "KeyEvent");
-    assert!(key.contains("SmartShiftHeld") && key.contains("m_bShiftHeld = true") && key.contains("m_bShiftHeld = false"), "{key}");
+fn the_hud_draws_no_shift_legend_and_no_team_chips() {
+    for gone in ["DrawShiftLegend", "LegendGadget", "DrawChips", "ShiftHeld", "m_fChipUntil", "m_bChipsLogged", "[SmartTarget] chip\""] {
+        assert!(!CA_SOURCE.contains(gone), "{gone} is still there");
+    }
     let post = function_body(CA_SOURCE, "PostRender");
-    assert!(post.contains("DrawChips(C)"), "the chips still draw:\n{post}");
+    assert!(post.contains("LogTeams();"), "the log line stays:\n{post}");
+    let log = function_body(CA_SOURCE, "LogTeams");
+    assert!(log.contains("log(\"[SmartTarget] chips:\" @ sSig)"), "{log}");
+    assert!(!log.contains("Canvas") && !log.contains("C.Style"), "it draws nothing:\n{log}");
 }
 
 /// A hidden entry highlights nothing and fires nothing: no fall back to the entry before it (a left

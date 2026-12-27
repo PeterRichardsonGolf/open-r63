@@ -13,3 +13,4 @@ guest-mem = { path = "../guest-mem" }
 thiserror.workspace = true
 winit = "0.30"
 raw-window-handle = "0.6"
+font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }

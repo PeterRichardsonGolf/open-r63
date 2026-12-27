@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Open-R63
+Comment=Play your own copy of Rainbow Six 3: Raven Shield
+Exec=open-r63
+Icon=open-r63
+Terminal=false
+Categories=Game;ActionGame;
+StartupWMClass=open-r63

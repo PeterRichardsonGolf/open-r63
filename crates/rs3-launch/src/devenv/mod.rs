@@ -5,6 +5,7 @@
 pub mod casualty;
 pub mod crash;
 pub mod engine_stats;
+pub mod features;
 pub mod frames;
 pub mod guest_reflect;
 pub mod hitch;
@@ -30,5 +31,9 @@ pub mod wheel;
 mod paths;
 mod session;
 
-pub use paths::{data_dir, data_dir_from, migrate_legacy};
-pub use session::{InputRecorder, Session, stamp};
+pub use paths::{
+    Absent, NotChosen, absent_data_dir, absent_data_dir_from, can_choose_data_dir, choose_data_dir,
+    choose_data_dir_from, chosen_data_dir, data_dir, data_dir_from, how_to_use_a_copy,
+    migrate_legacy,
+};
+pub use session::{InputRecorder, Session, local_date, local_time, stamp};

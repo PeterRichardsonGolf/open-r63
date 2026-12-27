@@ -48,7 +48,7 @@ pub struct ExportEntry {
     pub serial_offset: u32,
 }
 
-fn non_negative(r: &mut Reader<'_>, what: &'static str) -> Result<usize> {
+pub(crate) fn non_negative(r: &mut Reader<'_>, what: &'static str) -> Result<usize> {
     let offset = r.pos();
     let v = r.index()?;
     usize::try_from(v).map_err(|_| PackageError::BadIndex {

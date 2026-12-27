@@ -10,7 +10,7 @@
 //=============================================================================
 class SmartTargetCmds extends Object abstract;
 
-static function int NameCount() { return 164; }
+static function int NameCount() { return 166; }
 
 static function string NameAt(int i)
 {
@@ -180,6 +180,8 @@ static function string NameAt(int i)
         case 161: return "CmdZoneHoleToggle_EX";
         case 162: return "CmdZoneSwing90_EX";
         case 163: return "CmdTestKillBloodOn_EX";
+        case 164: return "CmdDeviceRaised_EX";
+        case 165: return "CmdDeviceFarUp_EX";
     }
     return "";
 }
@@ -243,6 +245,8 @@ static function Run(SmartTargetCA CA, string N)
     else if (N ~= "CmdComplyProbe_EX") class'SmartTargetCmdTest'.static.ComplyProbe(CA);
     else if (N ~= "CmdComplyNow_EX")   { CA.OpenCmdList(); CA.ComplyOrder(); }
     else if (N ~= "CmdTrapPlace_EX")   class'SmartTargetCmdTest'.static.TrapPlace(CA);
+    else if (N ~= "CmdDeviceRaised_EX") class'SmartTargetCmdTest'.static.DeviceOrder(CA, 110.0);
+    else if (N ~= "CmdDeviceFarUp_EX") class'SmartTargetCmdTest'.static.DeviceOrder(CA, 700.0);
     else if (N ~= "CmdTrapRemove_EX")  class'SmartTargetCmdTest'.static.TrapRemove(CA);
     else if (N ~= "CmdFaceDoorLeaf_EX") class'SmartTargetCmdTest'.static.FaceDoorLeaf(CA);
     else if (N ~= "CmdTrapCheck_EX")   CA.TrapCheckOrder(CA.m_Player.m_CurrentCircumstantialAction, CA.DoorAhead());

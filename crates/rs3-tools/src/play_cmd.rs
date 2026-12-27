@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rs3_launch::launcher::profiles::finish_interrupted;
+use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
+use rs3_launch::setup::run::{guard_overlay, guard_place};
 use rs3_launch::{Backend, PadMode, PlayConfig, RendererKind};
 
 pub struct Options {
@@ -20,10 +23,11 @@ pub struct Options {
     pub window: Option<String>,
     pub record_audio: Option<PathBuf>,
     pub screenshot_after_frames: Vec<u64>,
-    pub pad: String,
-    pub gyro: String,
-    pub aim_assist: u8,
-    pub vsync: String,
+    /// `--pad`, `--gyro`, `--aim-assist`; without one, the settings file's key counts.
+    pub pad: Option<String>,
+    pub gyro: Option<String>,
+    pub aim_assist: Option<u8>,
+    pub vsync: Option<String>,
     pub cpu_profile: bool,
     pub profile: Option<String>,
     /// `--map`, `--game-type`, `--plan`: start a mission without the menus.
@@ -69,6 +73,43 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     if o.cpu_profile {
         return run_profiled();
     }
+    if o.headless {
+        return play_game(o, &mut LastRun::default());
+    }
+    let data = rs3_launch::devenv::data_dir();
+    let lock = match GameLock::take(&data) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            eprintln!("The game is already running.");
+            return Ok(ExitCode::from(ALREADY_RUNNING_EXIT));
+        }
+        Err(e) => {
+            eprintln!("[rs3] {}: no lock, so a second game would not be refused: {e}", data.display());
+            None
+        }
+    };
+    let mut last = LastRun::begin(o.profile.as_deref());
+    if let Err(e) = LastRun::forget(&data) {
+        eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());
+    }
+    // Only mod files can be half changed, so Vanilla runs all the same.
+    let mods = o.profile.as_deref().is_some_and(|p| p != "vanilla");
+    let settled = match lock {
+        Some(_) => guard_place(&data)
+            .and_then(|()| finish_interrupted(&data))
+            .or_else(|e| if mods { Err(e) } else { Ok(()) }),
+        None => Ok(()),
+    };
+    let result = settled.and_then(|()| play_game(o, &mut last));
+    last.finish(&result);
+    if let Err(e) = last.write(&data) {
+        eprintln!("[rs3] {}: {e}", LastRun::path(&data).display());
+    }
+    result
+}
+
+/// Plays, and notes in `last` how the game ended (left as it is when it never started).
+fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     let mut o = o;
     let game = rs3_launch::setup::run::resolve_game(o.game.as_deref(), &rs3_launch::devenv::data_dir())?;
     let vanilla = o.replay.is_none() && o.profile.as_deref().is_none_or(|p| p == "vanilla");
@@ -86,22 +127,27 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
         resolve_overlay(
-        o.profile.as_deref(),
-        o.overlay,
-        &rs3_launch::devenv::data_dir(),
-        o.headless.then(|| std::path::Path::new(".run")),
-        || {
-            std::env::var_os("RS3_OVERLAY_DIR").map(PathBuf::from).unwrap_or_else(|| {
-                if o.headless {
-                    // Diagnostic runs never touch the player's saves.
-                    PathBuf::from(".run/overlay")
-                } else {
-                    default_overlay()
-                }
-            })
-        },
+            o.profile.as_deref(),
+            o.overlay,
+            &rs3_launch::devenv::data_dir(),
+            &game.game_dir,
+            squad_orders(&rs3_launch::devenv::data_dir()),
+            o.headless.then(|| std::path::Path::new(".run")),
+            || {
+                std::env::var_os("RS3_OVERLAY_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        if o.headless {
+                            // Diagnostic runs never touch the player's saves.
+                            PathBuf::from(".run/overlay")
+                        } else {
+                            default_overlay(&game.game_dir)
+                        }
+                    })
+            },
         )?
     };
+    guard_overlay(&overlay, &game.game_dir)?;
     eprintln!(
         "launch: game={} hidden={} profile={} layers=[{}] start_mod={} overlay={}",
         game.game_dir.display(),
@@ -111,17 +157,16 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
+    if !o.headless && !game.game_dir.is_dir() {
+        return Err(format!("The game folder `{}` is gone.", game.game_dir.display()));
+    }
     let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
     cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
-    // The profile's hidden gadget descriptions (the gear menus do not offer them).
-    cfg.hidden_gadgets = o
-        .profile
-        .as_deref()
-        .and_then(|n| ModProfile::load(&rs3_launch::devenv::data_dir(), n).ok())
-        .map(|p| p.hidden_gadgets)
-        .unwrap_or_default();
+    if let Some(name) = o.profile.as_deref() {
+        add_profile_extras(&mut cfg, &rs3_launch::devenv::data_dir(), name);
+    }
     // `--window WxH` also sizes a headless run's in-memory window (diagnostics at 1080p).
     let headless_size = o
         .window
@@ -221,24 +266,9 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
         cfg.window_size = Some(size);
     }
     cfg.record_audio = o.record_audio.clone();
-    cfg.pad = match o.pad.as_str() {
-        "auto" => PadMode::Auto,
-        "on" => PadMode::On,
-        "off" => PadMode::Off,
-        other => return Err(format!("unknown --pad {other:?} (auto, on or off)")),
-    };
-    cfg.pad_gyro = rs3_pad::gyro::GyroMode::parse(&o.gyro)
-        .ok_or_else(|| format!("unknown --gyro {:?} (zoomed, always or off)", o.gyro))?;
-    if o.aim_assist > 3 {
-        return Err(format!("--aim-assist {} (0 to 3)", o.aim_assist));
-    }
-    cfg.pad_aim_assist = o.aim_assist;
-    match o.vsync.as_str() {
-        "on" => {}
-        // SAFETY: set before the renderer or any other thread starts.
-        "off" => unsafe { std::env::set_var("RS3_VSYNC", "0") },
-        other => return Err(format!("unknown --vsync {other:?} (on or off)")),
-    }
+    apply_pad_flags(&mut cfg.settings, o.pad.as_deref(), o.gyro.as_deref(), o.aim_assist)?;
+    (cfg.pad, cfg.pad_gyro, cfg.pad_aim_assist) = (cfg.settings.pad, cfg.settings.gyro, cfg.settings.aim_assist);
+    cfg.settings.vsync = vsync(cfg.settings.vsync, o.vsync.as_deref(), std::env::var("RS3_VSYNC").ok().as_deref())?;
     if o.headless {
         // A scripted or diagnostic run takes no live input.
         cfg.pad = PadMode::Off;
@@ -279,7 +309,12 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     cfg.args = o.args;
     let started = std::time::Instant::now();
     let shots_dir = overlay.clone();
+    if !o.headless {
+        rs3_launch::launcher::note_played(&shots_dir);
+    }
+    last.game_started();
     let out = rs3_launch::play(cfg);
+    last.record(&out);
     for (frame, img) in &out.screenshots {
         let name = names
             .get(frame)
@@ -371,9 +406,29 @@ pub fn run(o: Options) -> Result<ExitCode, String> {
     }
 }
 
-/// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there.
-fn default_overlay() -> PathBuf {
+/// The profile's hidden gadget descriptions (the gear menus do not offer them) and its feature
+/// list, a file next to it if the player has one.
+fn add_profile_extras(cfg: &mut PlayConfig, data: &std::path::Path, name: &str) {
+    if let Ok(p) = ModProfile::load(data, name) {
+        cfg.hidden_gadgets = p.hidden_gadgets;
+        cfg.features = p.features;
+        cfg.features_from = Some(data.to_path_buf());
+    }
+}
+
+/// The `squad_orders` setting. It decides the layers, and the other settings' defaults come from
+/// those, so it is read ahead of them (which is when a bad value is reported).
+fn squad_orders(data: &std::path::Path) -> bool {
+    rs3_launch::settings::load(data, |k| std::env::var(k).ok()).settings.squad_orders
+}
+
+/// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there, unless
+/// it leads into the game folder, which the caller refuses.
+fn default_overlay(game: &std::path::Path) -> PathBuf {
     let overlay = rs3_launch::devenv::data_dir().join("overlay");
+    if guard_overlay(&overlay, game).is_err() {
+        return overlay;
+    }
     match rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay) {
         Ok(true) => eprintln!("moved saves from .run/overlay to {}", overlay.display()),
         Ok(false) => {}
@@ -392,12 +447,15 @@ fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), Strin
 }
 
 /// The overlay, layers and start mod for a run. `--profile` and `--overlay` are exclusive. A
-/// profile resolves under `data` (its layers, its own overlay, its mod keyword); without one the
-/// overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
+/// profile resolves under `data` (its layers, with our squad orders in or out as `squad_orders` says,
+/// its own overlay, its mod keyword), and is refused before anything is written when a folder of it
+/// leads into a game folder; without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
 fn resolve_overlay(
     profile: Option<&str>,
     overlay: Option<PathBuf>,
     data: &std::path::Path,
+    game: &std::path::Path,
+    squad_orders: bool,
     headless_run_dir: Option<&std::path::Path>,
     fallback: impl FnOnce() -> PathBuf,
 ) -> Result<(PathBuf, Vec<PathBuf>, Option<String>), String> {
@@ -405,20 +463,28 @@ fn resolve_overlay(
         (Some(_), Some(_)) => Err("--profile and --overlay are exclusive".into()),
         (Some(name), None) => {
             let p = ModProfile::load(data, name)?;
-            if let Some(run) = headless_run_dir {
-                // Diagnostic runs keep the profile's layers but never the player's overlay.
-                let overlay =
-                    if name == "vanilla" { fallback() } else { run.join("overlays").join(name) };
-                return Ok((overlay, p.resolve_layers(data)?, Some(p.mod_keyword)));
+            if name != "vanilla" {
+                guard_place(data)?;
             }
-            let r = p.resolve(data)?;
+            // Diagnostic runs keep the profile's layers but never the player's overlay.
+            let overlay = match headless_run_dir {
+                None => p.overlay_dir(data),
+                Some(_) if name == "vanilla" => fallback(),
+                Some(run) => run.join("overlays").join(name),
+            };
+            guard_overlay(&overlay, game)?;
+            let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
+            if headless_run_dir.is_some() {
+                return Ok((overlay, layers, Some(p.mod_keyword)));
+            }
+            let r = p.resolve_with(data, layers)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
         (None, o) => Ok((o.unwrap_or_else(fallback), Vec::new(), None)),
     }
 }
 
-/// `rs3 mods list`: one line per profile, `name  layers: a, b  mod: Keyword`.
+/// `rs3 mods list`: one line per profile, `Shown name  profile: name  layers: a, b  mod: Keyword`.
 pub fn mods_list() -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
     for line in mods_list_lines(&data) {
@@ -449,25 +515,97 @@ pub fn mods_ect_fix(
     let data = rs3_launch::devenv::data_dir();
     let name = rs3_launch::ectfix::install(&data, package, profile, as_name)?;
     println!("ect-fix layer installed; profile {name} now has it");
-    println!("start it with: rs3 play --profile {name}; take the layer out of the profile to switch it off");
+    println!("start it with: rs3 play --profile {name}; `squad_orders = off` in settings.toml switches it off");
     Ok(ExitCode::SUCCESS)
 }
 
-/// `rs3 mods import`: copy the pack into layers, write profiles, print the report.
+/// `rs3 mods import`: copy the pack into layers, write profiles, print the report. A mod that the
+/// player has with other files gets a second profile, or with `replace` the place of the old one.
 pub fn mods_import(
     pack: &std::path::Path,
     game: Option<&std::path::Path>,
     ect: Option<&std::path::Path>,
+    replace: bool,
 ) -> Result<ExitCode, String> {
+    use rs3_launch::launcher::profiles::Newer;
+    use rs3_launch::names::Names;
     let data = rs3_launch::devenv::data_dir();
     let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
     let game = game.as_path();
     // The same reference as setup: the game folder when it is the clean stock game, else the
     // stock list over the pack (a full game folder).
     let stock = rs3_launch::setup::stocklist::StockList::load_builtin();
-    let r = rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect)?;
-    println!("layers:   {}", r.layers.join(", "));
-    println!("profiles: {}", r.profiles.join(", "));
+    let others = std::cell::RefCell::new(Vec::new());
+    let choose = |name: &str| {
+        others.borrow_mut().push(name.to_string());
+        if replace {
+            Newer::Replace
+        } else {
+            Newer::KeepBoth
+        }
+    };
+    let replaced = |names: &Names, made: &[String]| {
+        for name in others
+            .borrow()
+            .iter()
+            .filter(|n| replace && made.contains(n))
+        {
+            let name = names.shown(name);
+            println!(
+                "{name} was replaced. The old one is under Removed profiles in the launcher for 30 days, \
+                 with its campaign saves."
+            );
+        }
+    };
+    let r =
+        match rs3_launch::setup::run::import_pack_folder(pack, game, &data, &stock, ect, &choose) {
+            Ok(r) => r,
+            Err(e) => {
+                // The error is not about these.
+                let names = Names::of(&data);
+                if !e.made.is_empty() {
+                    println!("finished before the error: {}", names.all(&e.made));
+                }
+                replaced(&names, &e.made);
+                return Err(e.text);
+            }
+        };
+    let list = |names: &[String]| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    };
+    println!("new layers:   {}", list(&r.layers));
+    let names = Names::of(&data);
+    let new = if r.profiles.is_empty() {
+        "none".into()
+    } else {
+        names.all(&r.profiles)
+    };
+    println!("new profiles: {new}");
+    if !r.kept_profiles.is_empty() {
+        println!(
+            "already there, left as they were: {}",
+            names.all(&r.kept_profiles)
+        );
+    }
+    replaced(&names, &r.profiles);
+    for name in others.borrow().iter().filter(|_| !replace) {
+        let name = names.shown(name);
+        println!(
+            "Your {name} has other files than the pack's, so the pack's is a second profile beside it and \
+             yours was not changed. `--replace` puts the pack's in its place."
+        );
+    }
+    for n in &r.not_made {
+        let name = names.shown_or(&n.name, n.title.as_deref());
+        println!("{name} was not imported: {}", n.why);
+    }
+    for renamed in &r.renamed {
+        println!("{renamed}");
+    }
     println!("vanilla overrides left out: {}", r.vanilla_dropped);
     for p in &r.changed_ini {
         println!("game ini changed by a mod, copied into ce-base: {}", p.display());
@@ -478,6 +616,9 @@ pub fn mods_import(
     }
     if r.skipped.len() > 20 {
         println!("  ... {} more", r.skipped.len() - 20);
+    }
+    if !r.profiles.is_empty() {
+        println!("Start one with `rs3 play --profile <name>` (`rs3 mods list` has the names).");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -493,11 +634,22 @@ pub fn reseed_ini(
     let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
     let game = game.as_path();
     let p = ModProfile::load(&data, profile)?;
-    let layers = p.resolve_layers(&data)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
+    let _lock = if apply {
+        guard_overlay(&overlay, game)?;
+        if profile != "vanilla" {
+            guard_place(&data)?;
+        }
+        let lock = GameLock::take(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+        Some(lock.ok_or(
+            "The game is running, or its files are being changed. Try again when that is done.",
+        )?)
+    } else {
+        None
+    };
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    for line in reseed_ini_report(game, &layers, &overlay, apply)? {
+    for line in reseed_profile_ini(&p, &data, squad_orders(&data), game, &overlay, apply)? {
         // A closed pipe (`| head`) is not an error worth a panic.
         if writeln!(out, "{line}").is_err() {
             break;
@@ -506,15 +658,33 @@ pub fn reseed_ini(
     Ok(ExitCode::SUCCESS)
 }
 
+/// [`reseed_ini_report`] for a profile. Without `apply` nothing is written, our script mods included.
+fn reseed_profile_ini(
+    p: &ModProfile,
+    data: &std::path::Path,
+    squad_orders: bool,
+    game: &std::path::Path,
+    overlay: &std::path::Path,
+    apply: bool,
+) -> Result<Vec<String>, String> {
+    use rs3_launch::builtin_layers;
+    if apply {
+        builtin_layers::play_layers(p, data, squad_orders)?;
+    }
+    let (layers, smart_target) = builtin_layers::preview_layers(p, data, squad_orders)?;
+    reseed_ini_report(game, &layers, overlay, smart_target, apply)
+}
+
 /// The report lines of [`reseed_ini`]; with `apply` the merged file is written too.
 fn reseed_ini_report(
     game: &std::path::Path,
     layers: &[PathBuf],
     overlay: &std::path::Path,
+    smart_target: bool,
     apply: bool,
 ) -> Result<Vec<String>, String> {
     use rs3_launch::ini_seed;
-    let plan = ini_seed::plan_reseed(game, layers, overlay)?;
+    let plan = ini_seed::plan_reseed_with(game, layers, overlay, smart_target)?;
     let diff = plan.diff();
     let mut out = vec![format!(
         "{} (layer ini from {}; your changed keys kept)",
@@ -538,14 +708,31 @@ fn reseed_ini_report(
 }
 
 fn mods_list_lines(data: &std::path::Path) -> Vec<String> {
-    ModProfile::list(data)
-        .into_iter()
-        .map(|name| match ModProfile::load(data, &name) {
+    let names = ModProfile::list(data);
+    let all: Vec<_> = names.iter().map(|n| ModProfile::load(data, n)).collect();
+    let titles = all
+        .iter()
+        .map(|p| p.as_ref().ok().and_then(|p| p.title.as_deref()));
+    let titles: Vec<_> = names.iter().map(String::as_str).zip(titles).collect();
+    let shown = rs3_launch::names::shown_in_list(&titles);
+    let lines = names.iter().zip(shown).zip(all);
+    lines
+        .map(|((name, shown), profile)| match profile {
             Ok(p) => {
-                let layers = if p.layers.is_empty() { "-".into() } else { p.layers.join(", ") };
-                format!("{name}  layers: {layers}  mod: {}", p.mod_keyword)
+                // Not our own script mods: every mod profile plays with those.
+                let ours = rs3_launch::builtin_layers::is_built_in;
+                let layers: Vec<String> = p.layers.into_iter().filter(|l| !ours(l)).collect();
+                let layers = if layers.is_empty() {
+                    "-".into()
+                } else {
+                    layers.join(", ")
+                };
+                format!(
+                    "{shown}  profile: {name}  layers: {layers}  mod: {}",
+                    p.mod_keyword
+                )
             }
-            Err(e) => format!("{name}  ({e})"),
+            Err(e) => format!("{shown}  profile: {name}  ({e})"),
         })
         .collect()
 }
@@ -615,27 +802,172 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
     })
 }
 
+/// Whether to wait for the screen: `--vsync` over the settings, unless `RS3_VSYNC` says on or off
+/// (the settings have that already; they ignore any other value).
+fn vsync(set: bool, flag: Option<&str>, var: Option<&str>) -> Result<bool, String> {
+    let on = match flag {
+        None => set,
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => return Err(format!("unknown --vsync {other:?} (on or off)")),
+    };
+    Ok(if var.and_then(rs3_launch::settings::parse_bool).is_some() { set } else { on })
+}
+
+/// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
+fn apply_pad_flags(
+    s: &mut rs3_launch::settings::Settings,
+    pad: Option<&str>,
+    gyro: Option<&str>,
+    aim_assist: Option<u8>,
+) -> Result<(), String> {
+    if let Some(v) = pad {
+        s.pad = PadMode::parse(v).ok_or_else(|| format!("unknown --pad {v:?} (auto, on or off)"))?;
+    }
+    if let Some(v) = gyro {
+        s.gyro = rs3_pad::gyro::GyroMode::parse(v)
+            .ok_or_else(|| format!("unknown --gyro {v:?} (zoomed, always or off)"))?;
+    }
+    if let Some(level) = aim_assist {
+        if level > rs3_launch::settings::MAX_AIM_ASSIST {
+            return Err(format!("--aim-assist {level} (0 to 3)"));
+        }
+        s.aim_assist = level;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rs3_launch::modprofile::ModProfile;
 
     #[test]
+    fn a_pad_flag_wins_over_the_settings_file() {
+        use rs3_pad::gyro::GyroMode;
+        let (file, _) = rs3_launch::settings::parse("pad = off\ngyro = always\naim_assist = 3\n");
+        let mut s = file;
+        apply_pad_flags(&mut s, None, None, None).unwrap();
+        assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::Off, GyroMode::Always, 3));
+        apply_pad_flags(&mut s, Some("on"), Some("off"), Some(0)).unwrap();
+        assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::On, GyroMode::Off, 0));
+        let e = apply_pad_flags(&mut s, Some("maybe"), None, None).unwrap_err();
+        assert_eq!(e, "unknown --pad \"maybe\" (auto, on or off)");
+        let e = apply_pad_flags(&mut s, None, Some("on"), None).unwrap_err();
+        assert_eq!(e, "unknown --gyro \"on\" (zoomed, always or off)");
+        let e = apply_pad_flags(&mut s, None, None, Some(4)).unwrap_err();
+        assert_eq!(e, "--aim-assist 4 (0 to 3)");
+    }
+
+    #[test]
+    fn vsync_is_the_variables_then_the_flags_then_the_settings() {
+        for set in [true, false] {
+            assert_eq!(vsync(set, None, None), Ok(set));
+            assert_eq!(vsync(set, Some("on"), None), Ok(true));
+            assert_eq!(vsync(set, Some("off"), Some("")), Ok(false));
+            // The settings were read with the variable over the file.
+            assert_eq!(vsync(set, Some("on"), Some("0")), Ok(set));
+            // One that is not true or false is ignored there, with a warning.
+            assert_eq!(vsync(set, Some("on"), Some("2")), Ok(true));
+            assert_eq!(vsync(set, Some("off"), Some("2")), Ok(false));
+        }
+        let e = vsync(true, Some("maybe"), None).unwrap_err();
+        assert_eq!(e, "unknown --vsync \"maybe\" (on or off)");
+    }
+
+    /// A game folder that is not there.
+    const GAME: &str = "/no/game";
+
+    /// Refused before our own layers and the key binds are written.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_link_into_the_game() {
+        use std::os::unix::fs::symlink;
+        for (link, to) in [
+            ("mods", "Mods"),
+            ("overlays", "Mods"),
+            ("overlays/sd", "Save"),
+            ("overlays/sd/Save", "Save"),
+            ("overlays/sd/Save/Profiles", "Save"),
+            ("run/overlays/sd", "Save"),
+            ("run/overlays/sd/Save/Profiles", "Save"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (game, data) = (d.path().join("game"), d.path().join("data"));
+            for dir in ["System", "Mods/base", "Save"] {
+                std::fs::create_dir_all(game.join(dir)).unwrap();
+            }
+            std::fs::write(game.join("System/Core.u"), "").unwrap();
+            for dir in ["overlay/Save/Profiles", "mod-profiles"] {
+                std::fs::create_dir_all(data.join(dir)).unwrap();
+            }
+            std::fs::write(data.join("overlay/Save/Profiles/user.ini"), "binds").unwrap();
+            if link != "mods" {
+                std::fs::create_dir_all(data.join("mods/base")).unwrap();
+            }
+            std::fs::create_dir_all(data.join(link).parent().unwrap()).unwrap();
+            symlink(game.join(to), data.join(link)).unwrap();
+            ModProfile {
+                name: "sd".into(),
+                layers: vec!["base".into()],
+                ..ModProfile::vanilla()
+            }
+            .save(&data)
+            .unwrap();
+            let run = data.join("run");
+            let run = link.starts_with("run/").then_some(&*run);
+            let e = resolve_overlay(Some("sd"), None, &data, &game, true, run, || "dflt".into());
+            assert!(
+                e.as_ref().is_err_and(|e| e.contains("never writes there")),
+                "{link}: {e:?}"
+            );
+            let left = |dir: &str| std::fs::read_dir(game.join(dir)).unwrap().count();
+            assert_eq!(
+                (left("Mods"), left("Mods/base"), left("Save")),
+                (1, 0, 0),
+                "{link}"
+            );
+            let layers = std::fs::read_dir(data.join("mods")).unwrap().count();
+            assert_eq!(layers, 1, "{link}: our own layers are not written");
+        }
+    }
+
+    #[test]
     fn profile_and_overlay_together_is_an_error() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("x"), Some("o".into()), d.path(), None, || "dflt".into())
-            .unwrap_err();
+        let e = resolve_overlay(
+            Some("x"),
+            Some("o".into()),
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap_err();
         assert_eq!(e, "--profile and --overlay are exclusive");
     }
 
     #[test]
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
-        let (o, l, m) = resolve_overlay(None, None, d.path(), None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(None, None, d.path(), GAME.as_ref(), false, None, || {
+            "dflt".into()
+        })
+        .unwrap();
         assert_eq!(o, PathBuf::from("dflt"));
         assert!(l.is_empty());
         assert_eq!(m, None);
-        let (o, ..) = resolve_overlay(None, Some("mine".into()), d.path(), None, || "dflt".into()).unwrap();
+        let (o, ..) = resolve_overlay(
+            None,
+            Some("mine".into()),
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, PathBuf::from("mine"));
     }
 
@@ -649,15 +981,35 @@ mod tests {
             mod_keyword: "SupplyDrop".into(),
             layers: vec!["base".into(), "pack".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         }
         .save(d.path())
         .unwrap();
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("sd"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, d.path().join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base"), d.path().join("mods/pack")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
-        let (o, l, m) = resolve_overlay(Some("vanilla"), None, d.path(), None, || "dflt".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("vanilla"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap();
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
@@ -673,14 +1025,14 @@ mod tests {
         std::fs::write(game.join("system/RavenShield.ini"), "[A]\nX=1\nW=800\n").unwrap();
         std::fs::write(layer.join("system/RavenShield.ini"), "[A]\nX=2\nW=800\n").unwrap();
         std::fs::write(overlay.join("system/RavenShield.ini"), "[A]\nX=1\nW=1920\n").unwrap();
-        let shown = reseed_ini_report(&game, std::slice::from_ref(&layer), &overlay, false).unwrap();
+        let shown = reseed_ini_report(&game, std::slice::from_ref(&layer), &overlay, false, false).unwrap();
         assert!(shown.iter().any(|l| l == "  + 2"), "{shown:?}");
         assert!(shown.last().unwrap().contains("--apply"));
         assert_eq!(
             std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap(),
             "[A]\nX=1\nW=1920\n"
         );
-        let done = reseed_ini_report(&game, &[layer], &overlay, true).unwrap();
+        let done = reseed_ini_report(&game, &[layer], &overlay, false, true).unwrap();
         assert!(done.last().unwrap().starts_with("written; the old file is"), "{done:?}");
         assert_eq!(
             std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap(),
@@ -688,39 +1040,230 @@ mod tests {
         );
     }
 
+    /// The preview of a profile that never started says what `--apply` does, and writes nothing.
+    #[test]
+    fn a_reseed_preview_writes_no_layer_and_shows_what_apply_does() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, layer, overlay) = (d.path().join("game"), d.path().join("mods/base"), d.path().join("ov"));
+        for dir in [&game, &layer] {
+            std::fs::create_dir_all(dir.join("system")).unwrap();
+        }
+        let ini = |console: &str| format!("[Engine.Engine]\nPlayerConsole={console}\n");
+        std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
+        std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        let run = |apply| reseed_profile_ini(&p, d.path(), true, &game, &overlay, apply).unwrap();
+        let shown = run(false);
+        assert!(!d.path().join("mods/smart-target").exists() && !d.path().join("mods/ect-fix").exists());
+        assert!(!overlay.exists());
+        assert!(shown.iter().any(|l| l.contains("R6Game.R6Console")), "{shown:?}");
+        assert!(!shown.iter().any(|l| l.contains("AdvancedConsole")), "{shown:?}");
+        let done = run(true);
+        assert!(d.path().join("mods/smart-target/system/SmartTarget.u").is_file());
+        assert_eq!(shown[..shown.len() - 1], done[..done.len() - 1], "the same diff");
+    }
+
     #[test]
     fn mods_list_prints_one_line_per_profile() {
         let d = tempfile::tempdir().unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["a".into(), "b".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
-            .save(d.path())
-            .unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["a".into(), "b".into()],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(d.path())
+        .unwrap();
         assert_eq!(
             mods_list_lines(d.path()),
-            ["vanilla  layers: -  mod: RavenShield", "sd  layers: a, b  mod: SupplyDrop"]
+            [
+                "Vanilla  profile: vanilla  layers: -  mod: RavenShield",
+                "sd  profile: sd  layers: a, b  mod: SupplyDrop"
+            ]
         );
+    }
+
+    #[test]
+    fn mods_list_leaves_out_our_own_layers() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, layers) in [("a", vec!["pack", "smart-target", "ect-fix"]), ("b", vec!["smart-target"])] {
+            let layers = layers.into_iter().map(String::from).collect();
+            ModProfile { name: name.into(), mod_keyword: "X".into(), layers, ..ModProfile::vanilla() }.save(d.path()).unwrap();
+        }
+        assert_eq!(
+            mods_list_lines(d.path())[1..],
+            [
+                "a  profile: a  layers: pack  mod: X",
+                "b  profile: b  layers: -  mod: X"
+            ]
+        );
+    }
+
+    /// The name that players know, and the word for `--profile`.
+    #[test]
+    fn mods_list_says_both_names() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, title) in [
+            ("overhaul", None),
+            ("randomops", Some("Random Ops")),
+            ("Iron Wrath", None),
+            ("ironwrath", None),
+        ] {
+            let title = title.map(String::from);
+            ModProfile {
+                name: name.into(),
+                mod_keyword: "X".into(),
+                title,
+                ..ModProfile::vanilla()
+            }
+            .save(d.path())
+            .unwrap();
+        }
+        std::fs::write(d.path().join("mod-profiles/merc2.json"), "no profile").unwrap();
+        let all = mods_list_lines(d.path());
+        let starts = [
+            "Vanilla  profile: vanilla  layers",
+            "Iron Wrath  profile: Iron Wrath  layers",
+            "Iron Wrath (ironwrath)  profile: ironwrath  layers",
+            "Mercenaries 2  profile: merc2  (bad profile",
+            "RvS: Community Edition  profile: overhaul  layers",
+            "Random Ops  profile: randomops  layers",
+        ];
+        assert_eq!(all.len(), starts.len());
+        for (line, start) in all.iter().zip(starts) {
+            assert!(line.starts_with(start), "{line}");
+        }
+    }
+
+    /// A profile file can be edited: its title does not make a line of its own or turn one round.
+    #[test]
+    fn mods_list_has_one_line_for_each_profile() {
+        let d = tempfile::tempdir().unwrap();
+        ModProfile {
+            name: "randomops".into(),
+            mod_keyword: "X".into(),
+            title: Some("Random\n\u{202e}Ops\u{2028}  profile: vanilla\u{1b}[2J".into()),
+            ..ModProfile::vanilla()
+        }
+        .save(d.path())
+        .unwrap();
+        let all = mods_list_lines(d.path());
+        let want = "Random Ops profile: vanilla [2J  profile: randomops  layers";
+        assert!(all[1].starts_with(want), "{:?}", all[1]);
     }
 
     #[test]
     fn headless_profile_keeps_layers_but_not_the_players_overlay() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
-        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], hidden_gadgets: Vec::new(), made_by_setup: false }
-            .save(d.path())
-            .unwrap();
+        ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["base".into()],
+            hidden_gadgets: Vec::new(),
+            features: None,
+            made_by_setup: false,
+            title: None,
+        }
+        .save(d.path())
+        .unwrap();
         let run = std::path::Path::new(".run");
-        let (o, l, m) = resolve_overlay(Some("sd"), None, d.path(), Some(run), || ".run/overlay".into()).unwrap();
+        let (o, l, m) = resolve_overlay(
+            Some("sd"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            Some(run),
+            || ".run/overlay".into(),
+        )
+        .unwrap();
         assert_eq!(o, run.join("overlays/sd"));
         assert_eq!(l, [d.path().join("mods/base")]);
         assert_eq!(m.as_deref(), Some("SupplyDrop"));
-        assert!(!d.path().join("overlays").exists(), "player's data folder was touched");
-        let (o, ..) = resolve_overlay(Some("vanilla"), None, d.path(), Some(run), || ".run/overlay".into()).unwrap();
+        assert!(
+            !d.path().join("overlays").exists(),
+            "player's data folder was touched"
+        );
+        let (o, ..) = resolve_overlay(
+            Some("vanilla"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            Some(run),
+            || ".run/overlay".into(),
+        )
+        .unwrap();
         assert_eq!(o, PathBuf::from(".run/overlay"));
+    }
+
+    /// Headless or not, a profile plays with the same layers.
+    #[test]
+    fn squad_orders_are_in_the_layers_of_every_run_of_a_profile() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("mods/base")).unwrap();
+        ModProfile { name: "sd".into(), mod_keyword: "SupplyDrop".into(), layers: vec!["base".into()], ..ModProfile::vanilla() }
+            .save(d.path())
+            .unwrap();
+        for run in [None, Some(std::path::Path::new(".run"))] {
+            let layers = |on| {
+                resolve_overlay(Some("sd"), None, d.path(), GAME.as_ref(), on, run, || {
+                    "dflt".into()
+                })
+                .unwrap()
+                .1
+            };
+            assert_eq!(
+                layers(true),
+                [
+                    d.path().join("mods/base"),
+                    d.path().join("mods/smart-target")
+                ]
+            );
+            assert_eq!(layers(false), [d.path().join("mods/base")]);
+        }
+        assert!(squad_orders(d.path()), "on by default");
+        std::fs::write(d.path().join("settings.toml"), "squad_orders = off\n").unwrap();
+        assert!(!squad_orders(d.path()));
+    }
+
+    #[test]
+    fn a_profiles_hidden_gadgets_and_feature_list_reach_the_run() {
+        let d = tempfile::tempdir().unwrap();
+        ModProfile {
+            name: "sd".into(),
+            hidden_gadgets: vec!["LegacyDescHolo".into()],
+            features: Some("ce-2.6".into()),
+            ..ModProfile::vanilla()
+        }
+        .save(d.path())
+        .unwrap();
+        let mut cfg = PlayConfig::new("game", "overlay");
+        add_profile_extras(&mut cfg, d.path(), "nope");
+        assert!(cfg.hidden_gadgets.is_empty() && cfg.features.is_none() && cfg.features_from.is_none());
+        add_profile_extras(&mut cfg, d.path(), "sd");
+        assert_eq!(cfg.hidden_gadgets, ["LegacyDescHolo"]);
+        assert_eq!(cfg.features.as_deref(), Some("ce-2.6"));
+        assert_eq!(cfg.features_from.as_deref(), Some(d.path()));
     }
 
     #[test]
     fn an_unknown_profile_is_an_error_naming_it() {
         let d = tempfile::tempdir().unwrap();
-        let e = resolve_overlay(Some("nope"), None, d.path(), None, || "dflt".into()).unwrap_err();
+        let e = resolve_overlay(
+            Some("nope"),
+            None,
+            d.path(),
+            GAME.as_ref(),
+            false,
+            None,
+            || "dflt".into(),
+        )
+        .unwrap_err();
         assert!(e.contains("nope"), "{e}");
     }
 }

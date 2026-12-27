@@ -1,0 +1,205 @@
+import { Area, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Pair, Row } from "components.slint";
+import { Focus, Help, HomePage, HomeView, Layer, Preview } from "home.slint";
+import { SetupPage, SetupView } from "setup.slint";
+import { ModsPage, ModsView } from "mods.slint";
+import { NewsPage, NewsView } from "news.slint";
+import { SettingKind, SettingRow, SettingsPage, SettingsView } from "settings.slint";
+import { Column, Mark, SheetRow, SheetView } from "sheet.slint";
+import { EntryView, GridKeyView, TextDialog } from "osk.slint";
+import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
+
+export { Logic, Native, PadLook, Theme }
+
+export enum Page { setup, home, mods, settings, news }
+
+/// What is on the screen. The program sets all of it.
+export global Shown {
+    in property <Page> page: Page.home;
+    in property <GroundKind> ground: GroundKind.neutral;
+    in property <HomeView> home;
+    in property <SetupView> setup;
+    in property <ModsView> mods;
+    in property <SettingsView> settings;
+    in property <NewsView> news;
+    in property <DialogView> dialog;
+    in property <EntryView> entry;
+    in property <Focus> focus;
+    in property <[Hint]> hints;
+    /// The last input was a pad's: glyphs of its buttons are shown, not keys.
+    in property <bool> pad;
+    in property <string> version;
+    /// The desktop asks for less motion: nothing fades.
+    in property <bool> less-motion;
+}
+
+/// Ties the scale to the window: a global cannot see it.
+component Scale {
+    in property <float> k <=> Theme.k;
+    in property <float> sf <=> Theme.sf;
+    in property <bool> stacked <=> Theme.stacked;
+    in property <bool> plain <=> Theme.plain;
+}
+
+export component App inherits Window {
+    title: "Open-R63";
+    icon: @image-url("../../../tools/release/open-r63.svg");
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    default-font-family: "Liberation Sans";
+    background: #0F131F;
+    forward-focus: keys;
+
+    Scale {
+        k: Native.unit(root.width / 1px, root.height / 1px) * (1px / 1phx);
+        sf: 1px / 1phx;
+        stacked: Native.stacked(root.width / 1px, root.height / 1px);
+        plain: Shown.page == Page.setup && Shown.ground == GroundKind.neutral;
+    }
+
+    // The program words some things by the layout.
+    property <bool> stacked: Theme.stacked;
+    changed stacked => { Logic.layout(); }
+
+    /// The window is the one in use: a pad's presses are for it.
+    out property <bool> active: keys.has-focus || (Shown.entry.open && Logic.field-active);
+    changed active => {
+        if (self.active) {
+            Logic.in-front();
+        }
+    }
+    property <bool> writing: Shown.entry.open;
+    changed writing => {
+        if (!self.writing) {
+            keys.focus();
+        }
+    }
+
+    // For the tests.
+    out property <[length]> boxes: [
+        home.list-x, home.list-y, home.list-w, home.list-h,
+        home.preview-x, home.help-x, home.help-w,
+        home.play-x, home.play-y, home.play-w, home.play-h,
+    ];
+
+    // For the tests: how far Setup's page is scrolled, how far it can be, and what it shows.
+    out property <[length]> setup-boxes: [setup.scrolled, setup.beyond, setup.view-top, setup.view-end];
+
+    // For the tests: where the open list of a setting is.
+    out property <[length]> choices: settings.choices;
+
+    // How Setup's page lies: how far it is scrolled, how far it can be, how much of it is seen, and
+    // where the things on it are that can have the focus.
+    out property <[length]> setup-page: [
+        setup.scrolled, setup.beyond, setup.view-end - setup.view-top,
+        setup.rows-from, setup.rows-to, setup.table-from, setup.table-to, setup.box-from, setup.box-to,
+        setup.task0-from, setup.task0-to, setup.task1-from, setup.task1-to,
+        setup.task2-from, setup.task2-to, setup.task3-from, setup.task3-to,
+    ];
+    public function scroll-setup(to: length) { setup.scroll-to(to); }
+
+    /// How the open page lies; see the Mods page.
+    out property <[length]> lie: Shown.page == Page.mods ? mods.lie : Shown.page == Page.settings ? settings.lie : news.lie;
+    public function scroll-page(to: length) {
+        if (Shown.page == Page.mods) {
+            mods.scroll-to(to);
+        } else if (Shown.page == Page.settings) {
+            settings.scroll-to(to);
+        } else {
+            news.scroll-to(to);
+        }
+    }
+    /// Nothing under a dialog has the focus.
+    property <Focus> page-focus: {
+        shown: Shown.focus.shown && !Shown.dialog.open && !Shown.entry.open,
+        area: Shown.focus.area,
+        index: Shown.focus.index,
+    };
+
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        source: Native.ground(Shown.ground, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial);
+    }
+    // At the end of Setup the game's art comes up under it, at once when the desktop asks for less
+    // motion. Slint knows that by itself on Windows only.
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        visible: self.opacity > 0 && Shown.page == Page.setup;
+        opacity: Shown.ground == GroundKind.neutral ? 1 : 0;
+        source: self.visible ? Native.ground(GroundKind.neutral, Theme.count(root.width), Theme.count(root.height), Theme.k, Theme.stacked, Native.serial) : @image-url("");
+        animate opacity { duration: Shown.page == Page.setup && !Shown.less-motion ? 250ms : 0ms; }
+    }
+    Hit { }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            Logic.key(e.text, e.modifiers.control, e.modifiers.shift, e.repeat) ? accept : reject
+        }
+
+        home := HomePage {
+            visible: Shown.page == Page.home;
+            view: Shown.home;
+            focus-on: Shown.focus;
+            pad: Shown.pad;
+        }
+        setup := SetupPage {
+            visible: Shown.page == Page.setup;
+            view: Shown.setup;
+            focus-on: Shown.focus;
+            covered: Shown.dialog.open || Shown.entry.open;
+        }
+        mods := ModsPage {
+            visible: Shown.page == Page.mods;
+            view: Shown.mods;
+            focus-on: root.page-focus;
+            pad: Shown.pad;
+            shadow: Shown.ground != GroundKind.neutral;
+        }
+        settings := SettingsPage {
+            visible: Shown.page == Page.settings;
+            view: Shown.settings;
+            focus-on: root.page-focus;
+            pad: Shown.pad;
+            shadow: Shown.ground != GroundKind.neutral;
+        }
+        news := NewsPage {
+            visible: Shown.page == Page.news;
+            view: Shown.news;
+            focus-on: root.page-focus;
+            pad: Shown.pad;
+            shadow: Shown.ground != GroundKind.neutral;
+        }
+        if Shown.entry.open: TextDialog {
+            view: Shown.entry;
+            focus-shown: Shown.focus.shown;
+            focus-area: Shown.focus.area;
+            focus-index: Shown.focus.index;
+            left => { keys.focus(); }
+        }
+        if Shown.dialog.open: Dialog {
+            view: Shown.dialog;
+            focus-at: Shown.focus.shown && Shown.focus.area == Area.dialog ? Shown.focus.index : -1;
+        }
+
+        version := Line {
+            x: Theme.stacked ? (root.width - self.width) / 2 : root.width - Theme.px(40) - self.width;
+            y: root.height - (Theme.stacked ? Theme.px(16) : Theme.px(24)) - self.height / 2;
+            width: self.preferred-width;
+            height: Theme.px(20);
+            text: Shown.version;
+            size: 14;
+            color: Theme.muted;
+        }
+        if !Theme.stacked: HintRow {
+            x: Theme.px(40);
+            y: root.height - Theme.px(24) - self.height / 2;
+            width: version.x - self.x - Theme.px(24);
+            hints: Shown.hints;
+        }
+    }
+}

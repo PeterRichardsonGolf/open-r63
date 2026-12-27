@@ -6,6 +6,299 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ue_package::PackageSummary;
+
+use crate::launcher::staging::has_mark;
+
+/// What tells a file from another version of it: its size and, for a package, the GUID in its
+/// header.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileId {
+    pub(crate) size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guid: Option<String>,
+}
+
+impl FileId {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut head = Vec::new();
+        file.take(0x2000).read_to_end(&mut head)?;
+        let guid = PackageSummary::parse_head(&head).ok().map(|s| s.guid.iter().map(|b| format!("{b:02x}")).collect());
+        Ok(Self { size, guid })
+    }
+}
+
+/// Reads a finished copy back: an error when it is not the file the source was (`want`).
+pub(crate) fn check_copy(copy: &Path, want: &FileId) -> io::Result<()> {
+    let got = FileId::read(copy)?;
+    if got == *want {
+        return Ok(());
+    }
+    Err(io::Error::other(if got.size == want.size {
+        "the copy is not the same package as the source".to_string()
+    } else {
+        format!("the copy has {} bytes, the source {}", got.size, want.size)
+    }))
+}
+
+/// How far the copy of the mod files is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Progress<'a> {
+    /// The mod layer that is being copied.
+    pub layer: &'a str,
+    pub files_done: usize,
+    /// All that this run is known to copy. It grows when a pack folder's files come after those
+    /// of the game folder.
+    pub files: usize,
+    pub bytes_done: u64,
+    pub bytes: u64,
+}
+
+/// How much is copied or compared before the player's Cancel is looked at again.
+const PIECE: u64 = 4 << 20;
+
+pub(crate) fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the copy was stopped")
+}
+
+/// Asked before each file and each [`PIECE`] of one; an error ends the work.
+pub(crate) type GoOn<'a> = dyn FnMut() -> io::Result<()> + 'a;
+
+/// Copies mod files piece by piece, tells how far it is, and stops when it is told to. It also
+/// remembers what went wrong, for a caller that has more to say about it than the error's text.
+pub(crate) struct Meter<'a> {
+    /// Says how far the copy is; `false` stops it.
+    tell: &'a mut dyn FnMut(Progress<'_>) -> bool,
+    layer: String,
+    files_done: usize,
+    files: usize,
+    bytes_done: u64,
+    bytes: u64,
+    /// The copy was told to stop.
+    pub(crate) stopped: bool,
+    /// It is too late to stop.
+    pub(crate) to_the_end: bool,
+    /// The drive of the copies is full.
+    pub(crate) full: bool,
+    /// The source files that could not be read.
+    pub(crate) unread: Vec<PathBuf>,
+}
+
+impl<'a> Meter<'a> {
+    pub(crate) fn new(tell: &'a mut dyn FnMut(Progress<'_>) -> bool) -> Self {
+        Self {
+            tell,
+            layer: String::new(),
+            files_done: 0,
+            files: 0,
+            bytes_done: 0,
+            bytes: 0,
+            stopped: false,
+            to_the_end: false,
+            full: false,
+            unread: Vec::new(),
+        }
+    }
+
+    /// These files are going to be copied too.
+    pub(crate) fn expect(&mut self, files: usize, bytes: u64) {
+        self.files += files;
+        self.bytes += bytes;
+    }
+
+    /// The next files are this layer's.
+    pub(crate) fn layer(&mut self, name: &str) {
+        self.layer = name.to_string();
+    }
+
+    /// The layer the copy is at, or was at when it failed.
+    pub(crate) fn at(&self) -> &str {
+        &self.layer
+    }
+
+    /// Says how far the copy is, also while files are only compared. An error when it is to stop.
+    pub(crate) fn tell(&mut self) -> io::Result<()> {
+        let now = Progress {
+            layer: &self.layer,
+            files_done: self.files_done,
+            files: self.files,
+            bytes_done: self.bytes_done,
+            bytes: self.bytes,
+        };
+        if self.stopped || !(self.tell)(now) && !self.to_the_end {
+            self.stopped = true;
+            return Err(stopped());
+        }
+        Ok(())
+    }
+
+    /// A file that needs no copy, of this size, counts as done.
+    pub(crate) fn skip(&mut self, bytes: u64) {
+        self.files_done += 1;
+        self.bytes_done += bytes;
+    }
+
+    /// Copies `src` over `dst`.
+    pub(crate) fn copy(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
+        self.tell()?;
+        let from = std::fs::File::open(src).inspect_err(|_| self.not_read(src))?;
+        let mut to = std::fs::File::create(dst).inspect_err(|e| self.write_failed(e))?;
+        loop {
+            use std::io::Read;
+            match io::copy(&mut (&from).take(PIECE), &mut to) {
+                Ok(0) => break,
+                Ok(n) => {
+                    self.bytes_done += n;
+                    self.tell()?;
+                }
+                Err(e) => {
+                    self.write_failed(&e);
+                    // Which side it was, the error does not say.
+                    if !self.full && !readable(src) {
+                        self.not_read(src);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        self.files_done += 1;
+        self.tell()
+    }
+
+    /// Something could not be written.
+    pub(crate) fn write_failed(&mut self, e: &io::Error) {
+        self.full |= matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
+    }
+
+    fn not_read(&mut self, src: &Path) {
+        if !self.unread.iter().any(|p| p == src) {
+            self.unread.push(src.to_path_buf());
+        }
+    }
+
+    /// After a failure: which of these files cannot be opened, so that the player sees all of them
+    /// at once.
+    pub(crate) fn look_at<'p>(&mut self, files: impl Iterator<Item = &'p Path>) {
+        if self.stopped || self.full {
+            return;
+        }
+        for f in files {
+            if std::fs::File::open(f).is_err() {
+                self.not_read(f);
+            }
+        }
+    }
+}
+
+/// The whole file can be read.
+pub(crate) fn readable(p: &Path) -> bool {
+    std::fs::File::open(p).and_then(|mut f| io::copy(&mut f, &mut io::sink())).is_ok()
+}
+
+/// The free space of the drive that holds `dir`, or that will hold it: `None` when it cannot be
+/// told.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let dir = std::path::absolute(dir).ok()?;
+    let there = dir.ancestors().find(|p| p.is_dir())?;
+    space_at(there)
+}
+
+#[cfg(unix)]
+fn space_at(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: the path ends with a zero byte and `s` is a statvfs to fill in.
+    if unsafe { libc::statvfs(path.as_ptr(), s.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs filled it in.
+    let s = unsafe { s.assume_init() };
+    #[allow(clippy::unnecessary_cast)] // The fields are narrower on some systems.
+    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn space_at(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all: *mut u64) -> i32;
+    }
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    let none = std::ptr::null_mut();
+    // SAFETY: the path ends with a zero, `free` takes the answer, and null asks for nothing.
+    (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, none, none) } != 0).then_some(free)
+}
+
+/// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
+/// The new one can be read and written by the same people as the old one.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.writing"));
+    std::fs::File::create(&part)
+        .and_then(|mut f| {
+            // Before anything is in it. Some drives have no permissions.
+            #[cfg(unix)]
+            if let Ok(old) = std::fs::metadata(path) {
+                let _ = f.set_permissions(old.permissions());
+            }
+            f.write_all(bytes).and_then(|()| f.sync_all())
+        })
+        .and_then(|()| std::fs::rename(&part, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+}
+
+/// Writes a new file whole, and never over one that is there: whoever finds the file finds all of
+/// it, also after a power cut. Returns whether it wrote.
+pub(crate) fn write_new_whole(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.writing"));
+    std::fs::File::create(&part)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+    let wrote = publish(&part, path)?;
+    if let Some(dir) = path.parent() {
+        sync_names(dir);
+    }
+    Ok(wrote)
+}
+
+/// The drive has all of these files, which are under `dir`, before anything is written that counts
+/// on them. One request for all of them where there is such a thing.
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_files(dir: &Path, _: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let dir = std::fs::File::open(dir)?;
+    // SAFETY: the descriptor is open until the end of the function.
+    match unsafe { libc::syncfs(dir.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sync_files(_: &Path, mut files: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    files.try_for_each(|f| std::fs::File::options().write(true).open(f)?.sync_all())
+}
+
+/// The same for the names in a folder, where that can be asked for.
+pub(crate) fn sync_names(dir: &Path) {
+    if cfg!(unix) {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+}
+
 /// What one or more copies did. Paths are the destination files.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CopyReport {
@@ -18,7 +311,9 @@ pub struct CopyReport {
 }
 
 impl CopyReport {
-    pub fn extend(&mut self, other: CopyReport) {
+    pub fn extend(&mut self, mut other: CopyReport) {
+        // The file of an earlier folder won, in the same run: nothing of the player's was kept there.
+        other.skipped_existing.retain(|p| !self.copied.contains(p));
         self.copied.extend(other.copied);
         self.skipped_existing.extend(other.skipped_existing);
         self.already_there.extend(other.already_there);
@@ -27,7 +322,7 @@ impl CopyReport {
 
 /// The entry of `dir` named `name` in any case (the game reads its files in any case): the exact
 /// name first, else the first entry whose name matches ignoring ASCII case.
-pub(crate) fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
+pub fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
     let name = name.as_ref();
     let exact = dir.join(name);
     if exact.symlink_metadata().is_ok() {
@@ -52,6 +347,16 @@ pub(crate) fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
 /// writes into, such as the data folder), where a link is left as it is and listed as skipped.
 /// A missing `from` copies nothing.
 pub fn copy_missing(from: &Path, to: &Path, base: &Path) -> io::Result<CopyReport> {
+    copy_missing_while(from, to, base, &mut || Ok(()))
+}
+
+/// [`copy_missing`] that can be stopped. What it copied before that stays.
+pub(crate) fn copy_missing_while(
+    from: &Path,
+    to: &Path,
+    base: &Path,
+    go_on: &mut GoOn<'_>,
+) -> io::Result<CopyReport> {
     let mut report = CopyReport::default();
     if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
         return Ok(report);
@@ -74,17 +379,26 @@ pub fn copy_missing(from: &Path, to: &Path, base: &Path) -> io::Result<CopyRepor
         report.skipped_existing.push(to.to_path_buf());
         return Ok(report);
     }
-    copy_dir(from, to, &mut report)?;
+    copy_dir(from, to, &mut report, go_on)?;
     Ok(report)
 }
 
-fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
+fn copy_dir(
+    from: &Path,
+    to: &Path,
+    report: &mut CopyReport,
+    go_on: &mut GoOn<'_>,
+) -> io::Result<()> {
     let mut items = std::fs::read_dir(from)?.collect::<io::Result<Vec<_>>>()?;
     items.sort_by_key(|e| e.file_name());
     for item in items {
         let src = item.path();
         let meta = std::fs::symlink_metadata(&src)?;
         let name = item.file_name();
+        if meta.is_file() && has_mark(Path::new(&name)) {
+            // The launcher's own, nobody's save.
+            continue;
+        }
         let dst = child_ci(to, &name).unwrap_or_else(|| to.join(&name));
         let there = std::fs::symlink_metadata(&dst).ok();
         if meta.is_dir() {
@@ -93,10 +407,10 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
                 report.skipped_existing.push(dst);
                 continue;
             }
-            copy_dir(&src, &dst, report)?;
+            copy_dir(&src, &dst, report, go_on)?;
         } else if meta.is_file() {
             if let Some(m) = there {
-                if m.is_file() && same_bytes(&src, &dst) {
+                if m.is_file() && same_bytes(&src, &dst, go_on)? {
                     report.already_there.push(dst);
                 } else {
                     report.skipped_existing.push(dst);
@@ -104,7 +418,9 @@ fn copy_dir(from: &Path, to: &Path, report: &mut CopyReport) -> io::Result<()> {
                 continue;
             }
             std::fs::create_dir_all(to)?;
-            if copy_new(&src, to, &name, &dst)? {
+            let copied = copy_new(&src, to, &name, &dst, go_on)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+            if copied {
                 report.copied.push(dst);
             } else {
                 report.skipped_existing.push(dst);
@@ -122,8 +438,12 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e),
     };
-    match std::fs::File::open(part).and_then(|mut p| io::copy(&mut p, &mut f)) {
-        Ok(_) => Ok(true),
+    let copied = std::fs::File::open(part)
+        .and_then(|mut p| io::copy(&mut p, &mut f))
+        .and_then(|_| f.sync_all())
+        .and_then(|_| check_copy(dst, &FileId::read(part)?));
+    match copied {
+        Ok(()) => Ok(true),
         Err(e) => {
             drop(f);
             let _ = std::fs::remove_file(dst);
@@ -132,19 +452,59 @@ fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
-/// Both files hold the same bytes (an unreadable one counts as different).
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) if x.len() == y.len() => {}
-        _ => return false,
+/// Both files hold the same bytes. It reads them piece by piece. An error, with the path, when one
+/// cannot be read: that says nothing about its bytes. Also one when `go_on` says so.
+pub(crate) fn same_bytes(a: &Path, b: &Path, go_on: &mut GoOn<'_>) -> io::Result<bool> {
+    use std::io::Read;
+    go_on()?;
+    let open = |p: &Path| {
+        let file = std::fs::File::open(p)?;
+        let size = file.metadata()?.len();
+        Ok((file, size))
+    };
+    let (file_a, size) = open(a).map_err(|e| in_file(a, e))?;
+    let (file_b, other) = open(b).map_err(|e| in_file(b, e))?;
+    if size != other {
+        return Ok(false);
     }
-    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    loop {
+        x.clear();
+        y.clear();
+        (&file_a)
+            .take(PIECE)
+            .read_to_end(&mut x)
+            .map_err(|e| in_file(a, e))?;
+        (&file_b)
+            .take(PIECE)
+            .read_to_end(&mut y)
+            .map_err(|e| in_file(b, e))?;
+        if x != y {
+            return Ok(false);
+        }
+        if x.is_empty() {
+            return Ok(true);
+        }
+        go_on()?;
+    }
+}
+
+/// The error with the file that it is about.
+pub(crate) fn in_file(p: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
 /// temporary file of its own first (so a copy cut short never looks like a finished file), which
-/// is then published without replacing anything. Returns whether it copied.
-fn copy_new(src: &Path, to: &Path, name: &OsStr, dst: &Path) -> io::Result<bool> {
+/// is then read back ([`check_copy`]) and published without replacing anything. Returns whether it
+/// copied.
+fn copy_new(
+    src: &Path,
+    to: &Path,
+    name: &OsStr,
+    dst: &Path,
+    go_on: &mut GoOn<'_>,
+) -> io::Result<bool> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let (part, mut file) = loop {
@@ -156,9 +516,19 @@ fn copy_new(src: &Path, to: &Path, name: &OsStr, dst: &Path) -> io::Result<bool>
             Err(e) => return Err(e),
         }
     };
-    let filled = std::fs::File::open(src).and_then(|mut s| io::copy(&mut s, &mut file)).and_then(|_| file.sync_all());
+    let want = FileId::read(src);
+    let mut fill = || {
+        use std::io::Read;
+        let from = std::fs::File::open(src)?;
+        go_on()?;
+        while io::copy(&mut (&from).take(PIECE), &mut file)? > 0 {
+            go_on()?;
+        }
+        file.sync_all()
+    };
+    let filled = fill();
     drop(file);
-    if let Err(e) = filled {
+    if let Err(e) = filled.and_then(|()| check_copy(&part, &want?)) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -182,6 +552,72 @@ fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_drive_is_told_from_a_file_that_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.u");
+        std::fs::write(&src, "a mod").unwrap();
+        let mut on = |_: Progress<'_>| true;
+        let mut m = Meter::new(&mut on);
+        // The device that says "no space left" to every write.
+        assert!(m.copy(&src, Path::new("/dev/full")).is_err());
+        m.look_at([d.path().join("none").as_path()].into_iter());
+        assert!(m.full && m.unread.is_empty() && !m.stopped);
+        let mut m = Meter::new(&mut on);
+        let none = d.path().join("none");
+        assert!(m.copy(&none, &d.path().join("b.u")).is_err());
+        assert!(m.copy(d.path(), &d.path().join("b.u")).is_err(), "a folder opens but cannot be read");
+        assert!(!m.full && m.unread == [none, d.path().to_path_buf()], "{:?}", m.unread);
+    }
+
+    #[test]
+    fn a_large_file_can_be_stopped_in_the_middle() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("a.utx"), d.path().join("b.utx"));
+        std::fs::write(&src, vec![7; 3 * PIECE as usize + 5]).unwrap();
+        let mut heard = Vec::new();
+        let mut stop = |p: Progress<'_>| {
+            heard.push(p.bytes_done);
+            p.bytes_done < 2 * PIECE
+        };
+        let mut m = Meter::new(&mut stop);
+        assert!(m.copy(&src, &dst).is_err() && m.stopped && m.unread.is_empty());
+        assert!(m.copy(&src, &dst).is_err(), "it stays stopped");
+        assert_eq!(heard, [0, PIECE, 2 * PIECE]);
+        let mut on = |_: Progress<'_>| true;
+        Meter::new(&mut on).copy(&src, &dst).unwrap();
+        assert!(same_bytes(&src, &dst, &mut || Ok(())).unwrap());
+    }
+
+    /// A folder opens like a file with a bad block: the size is known, and reading ends with an error.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_error_is_not_a_difference() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("bad");
+        std::fs::create_dir(&bad).unwrap();
+        let good = d.path().join("good");
+        let size = std::fs::metadata(&bad).unwrap().len();
+        std::fs::write(&good, vec![7; size as usize]).unwrap();
+        for (a, b, which) in [
+            (&good, &bad, &bad),
+            (&bad, &good, &bad),
+            (&d.path().join("none"), &good, &d.path().join("none")),
+        ] {
+            let e = same_bytes(a, b, &mut || Ok(())).unwrap_err();
+            assert!(e.to_string().contains(&*which.to_string_lossy()), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_free_space_is_that_of_the_drive_a_folder_will_be_on() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(free_space(d.path()).unwrap() > 0);
+        assert!(free_space(&d.path().join("not/yet/there")).unwrap() > 0);
+    }
+
     use std::fs;
 
     fn put(root: &Path, rel: &str, body: &str) {
@@ -211,9 +647,11 @@ mod tests {
         put(&from, "Profiles/user.ini", "theirs");
         put(&to, "profiles/USER.ini", "mine");
         let r = copy_missing(&from, &to, dir.path()).unwrap();
-        assert_eq!(r.skipped_existing, [to.join("profiles/USER.ini")]);
+        // Windows finds it under either name.
+        let there = if cfg!(windows) { "Profiles/user.ini" } else { "profiles/USER.ini" };
+        assert_eq!(r.skipped_existing, [to.join(there)]);
         assert!(r.copied.is_empty());
-        assert!(!to.join("Profiles").exists(), "no second folder in another case");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "no second folder in another case");
     }
 
     #[test]
@@ -264,6 +702,22 @@ mod tests {
         assert!(!part.exists());
     }
 
+    #[test]
+    fn a_copy_that_differs_from_its_source_is_an_error() {
+        use crate::setup::check::tests::package;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&a, package(1, 5, 412, 300)).unwrap();
+        let want = FileId::read(&a).unwrap();
+        assert_eq!((want.size, want.guid.as_deref()), (300, Some("01".repeat(16).as_str())));
+        assert!(check_copy(&a, &want).is_ok());
+        for wrong in [package(2, 5, 412, 300), package(1, 5, 412, 299), Vec::new()] {
+            fs::write(&b, wrong).unwrap();
+            assert!(check_copy(&b, &want).is_err());
+        }
+        assert!(check_copy(&dir.path().join("none"), &want).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_linked_destination_is_not_followed() {
@@ -285,6 +739,22 @@ mod tests {
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert_eq!(r.skipped_existing, [data.join("overlay/Save/Profiles")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        for want in [0o600, 0o664] {
+            fs::write(&file, "old").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(want)).unwrap();
+            write_whole(&file, b"new").unwrap();
+            assert_eq!(format!("{:o}", mode()), format!("{want:o}"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        }
     }
 
     #[test]

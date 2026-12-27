@@ -1,6 +1,6 @@
 //=============================================================================
 // SmartTargetDecide: team names and a team's condition, decided in one place. Pure functions, so
-// the team chips, the captions, the log and the headless tests read the same answer. (Its order
+// the captions, the log and the headless tests read the same answer. (Its order
 // wheel parts went with the LB order wheel, retired 2026-12-02 for the 8-way command wheels.)
 //=============================================================================
 class SmartTargetDecide extends Object abstract;
@@ -49,22 +49,6 @@ static function string ConditionName(int iCond)
         case 4: return "down";
     }
     return "none";
-}
-
-static function Color ConditionColor(int iCond)
-{
-    local Color C;
-
-    C.A = 190;
-    switch (iCond)
-    {
-        case 1: C.R = 60;  C.G = 170; C.B = 70;  break;
-        case 2: C.R = 205; C.G = 195; C.B = 50;  break;
-        case 3: C.R = 230; C.G = 125; C.B = 30;  break;
-        case 4: C.R = 200; C.G = 40;  C.B = 40;  break;
-        default: C.R = 95; C.G = 95;  C.B = 95;  break;
-    }
-    return C;
 }
 
 //-----------------------------------------------------------------------------

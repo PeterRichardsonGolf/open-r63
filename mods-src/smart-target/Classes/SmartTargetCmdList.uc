@@ -1,5 +1,5 @@
 //=============================================================================
-// SmartTargetCmdList: the LB command cascade (FR:TE style) on the team key (SmartTeamRose: F7, the pad's
+// SmartTargetCmdList: the LB command cascade (FR:TE style) on the team key (SmartTeamRose, and the pad's
 // LB hold), until the modern radial lands. SmartTargetCA opens it for what
 // the crosshair is on (CmdTarget); the columns come from SmartTargetCascadeRows over SmartTargetCmdCtx.
 // It stays open after the key goes up (a toggle).
@@ -132,7 +132,11 @@ function int KindOf(Actor T, R6IORotatingDoor D)
     if (R6Rainbow(T) != None)
         return 11;
     if (T.IsA('R6Hostage'))
+    {
+        if (class'SmartTargetCA'.static.WontFollow(T))
+            return 13;
         return 5;
+    }
     if (T.IsA('R6LadderVolume'))
         return 4;
     if (T.IsA('R6IOBomb'))
@@ -160,6 +164,7 @@ function FillCtx()
     if (CA != None)
         X.bDynOps = CA.DynOpsOn();
     X.iCtx = KindOf(m_Target, m_Door);
+    X.bWontFollow = m_Door == None && class'SmartTargetCA'.static.WontFollow(m_Target);
     if (X.bDynOps && (X.iCtx == 6 || X.iCtx == 13))
         X.sComplyWhy = CA.ComplyWhy();
     if (m_Door != None)
@@ -225,7 +230,7 @@ function string Signature()
     if (m_bTeamPage)
         return m_X.TeamSignature();
     s = class'SmartTargetCascadeRows'.static.CtxName(m_X) $ "|" $ int(m_X.bLocked) $ int(m_X.bTrap) $ int(m_X.bDynOps)
-        $ m_X.sComplyWhy $ int(m_X.bSelected) $ "|" $ m_X.iMemberSlot $ m_X.iPlayerSlot $ "|" $ m_X.iBreach;
+        $ m_X.sComplyWhy $ int(m_X.bSelected) $ int(m_X.bWontFollow) $ "|" $ m_X.iMemberSlot $ m_X.iPlayerSlot $ "|" $ m_X.iBreach;
     for (i = 0; i < 4; i++)
         s = s $ "," $ m_X.SlotId[i] $ ":" $ m_X.SlotOn[i];
     return s;

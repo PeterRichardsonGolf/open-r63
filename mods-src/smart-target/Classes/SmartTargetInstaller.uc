@@ -30,6 +30,12 @@ var bool  m_bLoggedFailure;
 var bool  m_bSelfTest;
 var int   m_iDiag;
 
+// A mission's camera shot (FilmHud): what the crosshair and the name under it go back to.
+var bool      m_bFilm;
+var bool      m_bFilmHideReticule;
+var R6Reticule m_FilmReticule;
+var bool      m_bFilmNames;
+
 function UpdateMask()
 {
     local int i, m;
@@ -104,11 +110,65 @@ function Ack(int iBit)
     m_fAckUntil = PC.Level.TimeSeconds + 0.15;
 }
 
+// Community Edition's mission editor plays camera shots through a CECamera view target. Its script
+// hides the gun but not the crosshair or the name under it, which the weapon draws in any
+// first-person view. Both are hidden for the length of the shot, then put back.
+function FilmHud()
+{
+    local R6PlayerController PC;
+    local R6Weapons W;
+    local bool bFilm;
+
+    if (ViewportOwner != None)
+        PC = R6PlayerController(ViewportOwner.Actor);
+    if (PC == None)
+    {
+        m_bFilm = false;
+        m_FilmReticule = None;
+        return;
+    }
+    // By class name: no compile dependency on the mod, which may not be installed.
+    bFilm = PC.ViewTarget != None && PC.ViewTarget.IsA('CECamera');
+    if (bFilm)
+    {
+        // A weapon still being raised shows the crosshair during the shot: that is what to go back to.
+        if (!m_bFilm || !PC.m_bHideReticule)
+            m_bFilmHideReticule = PC.m_bHideReticule;
+        PC.m_bHideReticule = true;
+        if (PC.Pawn != None)
+            W = R6Weapons(PC.Pawn.EngineWeapon);
+        if (W != None && W.m_ReticuleInstance != None && W.m_ReticuleInstance != m_FilmReticule)
+        {
+            RestoreNames();
+            m_FilmReticule = W.m_ReticuleInstance;
+            m_bFilmNames = m_FilmReticule.m_bShowNames;
+            m_FilmReticule.m_bShowNames = false;
+        }
+        if (!m_bFilm)
+            log("[SmartTarget] camera shot: crosshair hidden");
+    }
+    else if (m_bFilm)
+    {
+        PC.m_bHideReticule = m_bFilmHideReticule;
+        RestoreNames();
+        log("[SmartTarget] camera shot over: crosshair hidden=" $ PC.m_bHideReticule);
+    }
+    m_bFilm = bFilm;
+}
+
+function RestoreNames()
+{
+    if (m_FilmReticule != None && !m_FilmReticule.bDeleteMe)
+        m_FilmReticule.m_bShowNames = m_bFilmNames;
+    m_FilmReticule = None;
+}
+
 function Tick(float Delta)
 {
     local SmartTargetCA CA;
 
     UpdateMask();
+    FilmHud();
     // The CA's deferred work (Dynamic Ops' Comply, sent once the menus are down): the CA is not ticked.
     if (ViewportOwner != None && R6PlayerController(ViewportOwner.Actor) != None)
     {

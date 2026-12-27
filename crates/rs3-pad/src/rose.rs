@@ -213,6 +213,10 @@ impl Rose {
                 self.spec.outer,
             )
             .changed;
+        // The D-pad has no centre to go back to, so pressing the picked direction again is a new
+        // pick: a submenu can have its entry on the side that opened it.
+        let again = inp.dpad_pressed != 0 && self.latch.is_some() && self.spec.key.is_some();
+        let changed = changed || again;
         if changed {
             self.acted = false;
             acts.push(Act::Haptic(Haptic::Tick));
@@ -445,6 +449,31 @@ mod tests {
         r.step(0.4, &east(), 40.0, 0.2);
         r.step(0.5, &Inputs::default(), 40.0, 0.2);
         assert_eq!(r.highlight(), None);
+    }
+
+    /// The gear rose: right opens "Equipment >", and the second gadget is on the right there too.
+    #[test]
+    fn the_same_dpad_direction_picks_again_in_a_submenu() {
+        let press = Inputs {
+            dpad_held: DP_RIGHT,
+            dpad_pressed: DP_RIGHT,
+            ..Inputs::default()
+        };
+        let held = Inputs {
+            dpad_held: DP_RIGHT,
+            ..Inputs::default()
+        };
+        let (mut r, _) = Rose::open(spec(false, Some(F8)), 0.0, RegionCfg::default());
+        assert!(r.step(0.1, &press, 40.0, 0.2).contains(&Act::Delta(40, 0)));
+        // Held or let go, it is one flick.
+        assert!(r.step(0.2, &held, 40.0, 0.2).is_empty());
+        assert!(r.step(0.3, &Inputs::default(), 40.0, 0.2).is_empty());
+        r.confirm(0.4);
+        // The submenu opened with nothing picked: right again is a new pick, and the release fires it.
+        let a = r.step(0.5, &press, 40.0, 0.2);
+        assert!(a.contains(&Act::Delta(40, 0)) && a.contains(&Act::Haptic(Haptic::Tick)), "{a:?}");
+        let a = r.release();
+        assert_eq!(a, vec![Act::Key(F8, false), Act::Haptic(Haptic::Fire)]);
     }
 
     #[test]

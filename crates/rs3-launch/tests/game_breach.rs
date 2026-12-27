@@ -207,6 +207,7 @@ fn selftest_the_breach_table_gate_and_geometry() {
             "ack-test Stack & Check: sent 3",
             "ack-test Not Breach Charge & Clear: refused 0",
             "ack-test Clear selection: refused 0",
+            "ack-test Civilian: refused 0",
         ],
     );
 }

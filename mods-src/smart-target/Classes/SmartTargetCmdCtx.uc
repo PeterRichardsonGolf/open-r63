@@ -41,6 +41,7 @@ const CTX_CIVILIAN = 13;
 var int    iCtx;
 var bool   bTrap;          // a trap was found on this door (the trapped-door memory)
 var bool   bDynOps;        // Dynamic Ops is running (its HUD is up): Comply and Restrain rows
+var bool   bWontFollow;    // an ordinary civilian: the game drops every order given to him
 var string sComplyWhy;     // why Comply cannot go out ("" when it can): no key bound, the rule off
 var bool   bSelected;      // the aimed operative is in the player's selection
 var int    iPlayerSlot;    // the team slot the player leads (0 red, 1 green, 2 gold)

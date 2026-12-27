@@ -24,6 +24,14 @@ impl GyroMode {
             _ => None,
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Always => "always",
+            Self::OnlyZoomed => "zoomed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

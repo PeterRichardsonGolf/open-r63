@@ -33,6 +33,29 @@ pub fn msaa_taken() -> u32 {
     MSAA_TAKEN.load(Ordering::Relaxed)
 }
 
+static VSYNC: AtomicBool = AtomicBool::new(true);
+static PRESENT_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether frames wait for the screen's refresh. Read when the window's surface is made.
+pub fn set_vsync(on: bool) {
+    VSYNC.store(on, Ordering::Relaxed);
+}
+
+/// What [`set_vsync`] asked for.
+pub fn vsync() -> bool {
+    VSYNC.load(Ordering::Relaxed)
+}
+
+/// The renderer shows its frames this way.
+pub(crate) fn set_present_mode(mode: wgpu::PresentMode) {
+    let _ = PRESENT_MODE.set(format!("{mode:?}").to_lowercase());
+}
+
+/// How frames get to the screen (`fifo`, `mailbox`, `immediate`); none without a window.
+pub fn present_mode() -> Option<&'static str> {
+    PRESENT_MODE.get().map(String::as_str)
+}
+
 /// Forces anisotropic filtering at this level (0 or 1: not forced; the game's own request
 /// still counts).
 pub fn set_anisotropy(level: u32) {

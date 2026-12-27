@@ -18,6 +18,7 @@ pub(crate) const FUNCTIONS: &[Entry] = &[
     (U, "MessageBoxW", message_box_w),
     (U, "MessageBoxA", message_box_a),
     (U, "CharUpperW", char_upper_w),
+    (U, "CharUpperBuffW", char_upper_buff_w),
     (U, "OpenClipboard", true1),
     (U, "CloseClipboard", true0),
     (U, "EmptyClipboard", true0),
@@ -79,22 +80,23 @@ fn message_box_a(m: &mut Machine) -> Result<HostRet, ExecError> {
     message_box(m, false)
 }
 
+fn upper(u: u16) -> u16 {
+    char::from_u32(u32::from(u))
+        .and_then(|c| {
+            let mut it = c.to_uppercase();
+            match (it.next(), it.next()) {
+                (Some(d), None) if (d as u32) < 0x1_0000 => Some(d as u16),
+                _ => None,
+            }
+        })
+        .unwrap_or(u)
+}
+
 /// `LPWSTR CharUpperW(LPWSTR)`: a character when the high word is zero, else in place.
 fn char_upper_w(m: &mut Machine) -> Result<HostRet, ExecError> {
     let p = m.arg(0)?;
-    let up = |u: u16| -> u16 {
-        char::from_u32(u32::from(u))
-            .and_then(|c| {
-                let mut it = c.to_uppercase();
-                match (it.next(), it.next()) {
-                    (Some(d), None) if (d as u32) < 0x1_0000 => Some(d as u16),
-                    _ => None,
-                }
-            })
-            .unwrap_or(u)
-    };
     if p >> 16 == 0 {
-        return ret(m, u32::from(up(p as u16)), 1);
+        return ret(m, u32::from(upper(p as u16)), 1);
     }
     let mut at = p;
     loop {
@@ -102,10 +104,20 @@ fn char_upper_w(m: &mut Machine) -> Result<HostRet, ExecError> {
         if u == 0 {
             break;
         }
-        m.mem_mut().write_u16(at, up(u))?;
+        m.mem_mut().write_u16(at, upper(u))?;
         at += 2;
     }
     ret(m, p, 1)
+}
+
+/// `DWORD CharUpperBuffW(LPWSTR, DWORD count)`: in place, terminators included; returns the count.
+fn char_upper_buff_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (p, n) = (m.arg(0)?, m.arg(1)?);
+    for i in 0..n {
+        let u = m.mem().read_u16(p + 2 * i)?;
+        m.mem_mut().write_u16(p + 2 * i, upper(u))?;
+    }
+    ret(m, n, 2)
 }
 
 fn true0(m: &mut Machine) -> Result<HostRet, ExecError> {
@@ -127,15 +139,26 @@ fn set_clipboard_data(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret(m, h, 2)
 }
 
+/// Whether a path names the game program: `RavenShield.exe`, or the engine's own name for it,
+/// which its `RELAUNCH` command starts.
+fn is_game_program(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    ["unrealtournament.exe", "ravenshield.exe"].iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
 fn shell_execute(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let op = opt_str(m, m.arg(1)?, wide)?;
     let file = opt_str(m, m.arg(2)?, wide)?;
     eprintln!("[win-api] ShellExecute({op}, {file}) not performed");
+    if is_game_program(&file) {
+        state_mut(m).restart_requested = true;
+    }
     ret(m, 33, 6)
 }
 
 /// `HINSTANCE ShellExecuteA(HWND, LPCSTR op, LPCSTR file, LPCSTR, LPCSTR, INT)`: logged, not
-/// run; returns a success value (> 32).
+/// run (starting the game program again is noted, see [`crate::restart_requested`]); returns a
+/// success value (> 32).
 fn shell_execute_a(m: &mut Machine) -> Result<HostRet, ExecError> {
     shell_execute(m, false)
 }

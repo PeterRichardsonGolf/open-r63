@@ -270,9 +270,17 @@ fn lighting_wgsl(key: &StateKey, l: &FvfLayout) -> String {
     w
 }
 
-/// The 2D coordinate stage `s` samples at: its interpolated coordinate, divided by the last
-/// component when `D3DTTFF_PROJECTED` asks for it.
+/// Whether stage `s` holds a cube texture.
+fn is_cube(key: &StateKey, s: usize) -> bool {
+    key.bound & key.cube & (1 << s) != 0
+}
+
+/// The coordinate stage `s` samples at: a cube texture's direction, or the interpolated 2D
+/// coordinate, divided by the last component when `D3DTTFF_PROJECTED` asks for it.
 fn sample_coord(key: &StateKey, s: usize) -> String {
+    if is_cube(key, s) {
+        return format!("i.st{s}.xyz");
+    }
     let ttf = stage(key, s, 24);
     let count = (ttf & 0xFF) as usize;
     if ttf & 0x100 != 0 && (2..=4).contains(&count) {
@@ -403,8 +411,11 @@ fn translate_ps(key: &StateKey, tokens: &[u32]) -> Option<PsCode> {
                     _ => None,
                 };
                 let tc = match divide {
+                    _ if is_cube(key, d) => format!("({c}).xyz"),
                     Some(k) => format!("({c}).xy / ({c}).{k}"),
-                    None if reg_type(s) == 3 => sample_coord(key, (s & 0x7FF) as usize),
+                    None if reg_type(s) == 3 && !is_cube(key, (s & 0x7FF) as usize) => {
+                        sample_coord(key, (s & 0x7FF) as usize)
+                    }
                     None => format!("({c}).xy"),
                 };
                 stages = stages.max(d + 1);
@@ -488,7 +499,8 @@ pub fn generate_wgsl(key: &StateKey) -> String {
         if key.bound & (1 << s) != 0 {
             let _ = writeln!(
                 w,
-                "@group(1) @binding({s}) var t{s}: texture_2d<f32>;\n@group(1) @binding({}) var s{s}: sampler;",
+                "@group(1) @binding({s}) var t{s}: {};\n@group(1) @binding({}) var s{s}: sampler;",
+                if is_cube(key, s) { "texture_cube<f32>" } else { "texture_2d<f32>" },
                 8 + s
             );
         }

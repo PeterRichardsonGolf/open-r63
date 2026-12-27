@@ -1,0 +1,7 @@
+# Banking House: the team is ordered onto a test device 110 units up (F5 = CmdDeviceRaised_EX), then onto one with no
+# floor in reach under it (F6 = CmdDeviceFarUp_EX).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1530 key 0x74 down
+1531 key 0x74 up
+2300 key 0x75 down
+2301 key 0x75 up

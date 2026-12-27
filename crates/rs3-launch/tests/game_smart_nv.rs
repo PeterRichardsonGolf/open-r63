@@ -1,6 +1,7 @@
 //! Night vision with the smart-target layer installed (play bug in mix16: the pad's D-pad up sent key 5
 //! and the game did not toggle night vision). A one-frame tap of key 5, as the pad sends it, must turn night
-//! vision on and off in Banking House, also with the pad hint key and the shift key held. GPU- and game-gated.
+//! vision on and off in Banking House, also with the pad hint key held, and with
+//! NumPad2 held in an older profile that still binds it to `SmartShiftHeld` (gone: it kept the team chips up). GPU- and game-gated.
 
 mod common;
 
@@ -40,5 +41,5 @@ fn a_one_frame_tap_of_key_5_toggles_night_vision_with_the_smart_target_layer() {
     assert!(!nv(&c) && changed(&b, &c) > 0.3, "and off again: b->c changed {:.2}, mean {:?}", changed(&b, &c), mean(&c));
     assert!(nv(&d), "with the pad hint key held (NumPad3): mean {:?}", mean(&d));
     assert!(!nv(&c2), "off again with it held: mean {:?}", mean(&c2));
-    assert!(nv(&e), "with the shift key held too (NumPad2): mean {:?}", mean(&e));
+    assert!(nv(&e), "with an old profile's SmartShiftHeld key held too (NumPad2): mean {:?}", mean(&e));
 }

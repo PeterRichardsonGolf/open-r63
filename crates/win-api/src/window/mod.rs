@@ -49,15 +49,53 @@ pub enum HostEvent {
     Close,
 }
 
+/// The size of the first of these screens that has one: a screen can say 0x0 for a moment, while it
+/// wakes up or is plugged in.
+pub fn screen_size(screens: impl IntoIterator<Item = (u32, u32)>) -> Option<(u32, u32)> {
+    screens.into_iter().find(|s| s.0 > 0 && s.1 > 0)
+}
+
 /// The host window's default size: 4:3 at 85% of the monitor's height (even sizes), or
 /// 1280x960 when the monitor is unknown. The game's own client area (640x480 menus, the
 /// chosen resolution in missions) is scaled into it.
 pub fn default_host_size(monitor: Option<(u32, u32)>) -> (u32, u32) {
-    let Some((mw, mh)) = monitor else {
+    let Some((mw, mh)) = screen_size(monitor) else {
         return (1280, 960);
     };
-    let h = ((mh as f32 * 0.85) as u32).min(mw * 3 / 4) & !1;
+    let h = (((mh as f32 * 0.85) as u32).min(mw * 3 / 4) & !1).max(2);
     ((h * 4 / 3) & !1, h)
+}
+
+/// The size of a mission's picture, as far as it is known before the window is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Picture {
+    /// The one that is set in the game.
+    #[default]
+    Game,
+    /// The size of the screen.
+    Screen,
+    Size(u32, u32),
+}
+
+impl Picture {
+    /// The size of a window for this picture on this screen, title bar included.
+    pub fn window(self, monitor: Option<(u32, u32)>) -> (u32, u32) {
+        let monitor = screen_size(monitor);
+        match (self, monitor) {
+            (Picture::Size(w, h), _) => chosen_host_size((w, h), monitor),
+            (Picture::Screen, Some(whole)) => chosen_host_size(whole, monitor),
+            _ => default_host_size(monitor),
+        }
+    }
+}
+
+/// What the host window covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covers {
+    /// A part of the screen: [`WindowBackend::host_size`].
+    Part,
+    /// The whole screen, with its size once the window system has said it.
+    Screen(Option<(u32, u32)>),
 }
 
 /// The host's fullscreen toggle: F11, or Enter with Alt held, on the press (not on repeats,
@@ -66,6 +104,22 @@ pub fn is_fullscreen_toggle(vk: u8, alt: bool) -> bool {
     const VK_F11: u8 = 0x7A;
     const VK_RETURN: u8 = 0x0D;
     vk == VK_F11 || (vk == VK_RETURN && alt)
+}
+
+/// The size of a window for a picture of the size `chosen`: that size, or smaller in the same shape
+/// when it does not fit on the screen with its title bar.
+pub fn chosen_host_size(chosen: (u32, u32), monitor: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((mw, mh)) = screen_size(monitor) else {
+        return chosen;
+    };
+    let (w, h) = (f64::from(chosen.0), f64::from(chosen.1));
+    let (mw, mh) = (f64::from(mw), f64::from(mh));
+    if w <= mw && h <= mh * 0.95 {
+        return chosen;
+    }
+    let s = (mw * 0.9 / w).min(mh * 0.85 / h);
+    let even = |v: f64| ((v + 0.001) as u32 & !1).max(2);
+    (even(w * s), even(h * s))
 }
 
 /// Where `content` is drawn inside `area`, aspect preserved and centred: (x, y, w, h).
@@ -102,6 +156,10 @@ pub trait WindowBackend {
     fn host_size(&self) -> (u32, u32) {
         self.client_size()
     }
+    /// What the host window covers now; none without a window on a real screen.
+    fn covers(&self) -> Option<Covers> {
+        None
+    }
     fn set_size(&mut self, w: u32, h: u32);
     fn set_title(&mut self, title: &str);
     fn window_handle(&self) -> Option<raw_window_handle::RawWindowHandle>;
@@ -126,6 +184,10 @@ pub trait WindowBackend {
     /// The multiplier on physical pointer motion (raw motion while grabbed). Only physical motion
     /// is scaled: scripted and pad events never pass through the backend.
     fn set_mouse_gain(&mut self, _gain: f64) {}
+    /// See [`take_raw_motion`].
+    fn take_raw_motion(&mut self) -> f64 {
+        0.0
+    }
 }
 
 /// Whether the pointer is grabbed: the game wants it and the window has focus, and, when not
@@ -544,7 +606,9 @@ impl WindowSys {
     /// (the game is asking) that finds no screen changes nothing. One log line and a report for
     /// the telemetry are made at start and whenever the answer changes.
     pub(crate) fn read_screens(&mut self, wait: bool, late: bool) {
-        let screens = self.backend.screens(wait);
+        let mut screens = self.backend.screens(wait);
+        // One that says 0x0 is waking up: as good as none.
+        screens.retain(|s| screen_size([s.size]).is_some());
         if late {
             self.late_reads += 1;
             if screens.is_empty() {
@@ -822,12 +886,17 @@ pub fn window_list(m: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// Whether the host window is minimized.
 /// The host window's real size (presents scale the back buffer into it).
 pub fn host_size(m: &Machine) -> (u32, u32) {
     crate::state(m).window.backend.host_size()
 }
 
+/// What the host window covers (see [`WindowBackend::covers`]).
+pub fn covers(m: &Machine) -> Option<Covers> {
+    crate::state(m).window.backend.covers()
+}
+
+/// Whether the host window is minimized.
 pub fn is_minimized(m: &Machine) -> bool {
     crate::state(m).window.minimized
 }
@@ -845,6 +914,12 @@ pub fn client_size(m: &Machine) -> (u32, u32) {
 /// guest posted WM_QUIT.
 pub fn dispatch_pending(m: &mut Machine) -> Result<bool, x86_jit::ExecError> {
     crate::user32::pump_and_dispatch(m)
+}
+
+/// How far the mouse itself moved since the last call, in its own counts (both ways added up,
+/// before the gain). The pad's look, which reaches the game as mouse motion too, is not in it.
+pub fn take_raw_motion(m: &mut Machine) -> f64 {
+    crate::state_mut(m).window.backend.take_raw_motion()
 }
 
 const VK_F12: u8 = 0x7B;

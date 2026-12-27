@@ -2,6 +2,7 @@
 //! game executables translated.
 
 mod conformance;
+mod features_cmd;
 mod glibc_compat;
 mod inspect;
 mod natives_cmd;
@@ -15,7 +16,7 @@ mod testrun_cmd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 /// `rs3 --version`: the version and the commit it was built from (`unknown` outside git).
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), ")");
@@ -23,8 +24,9 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), 
 #[derive(Parser)]
 #[command(name = "rs3", about = "Raven Shield 1.60 engine tools", version = VERSION)]
 struct Cli {
+    /// Without a command, `rs3` starts the launcher.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -51,6 +53,9 @@ enum Command {
         #[arg(required = true)]
         dlls: Vec<PathBuf>,
     },
+    /// Print `dll function` for every function the hosted DLLs offer (see `tools/missing-imports.py`).
+    #[command(hide = true)]
+    HostExports,
     /// Parse every package under a directory; exit non-zero on any failure.
     Conformance {
         #[arg(long, default_value = "game")]
@@ -100,20 +105,23 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         screenshot_after_frames: Vec<u64>,
         /// Steam Controller: `auto` (use one if found), `on` (also say when none is), or `off`.
-        /// Needs a build with `--features steam-controller`.
-        #[arg(long, default_value = "auto")]
-        pad: String,
-        /// Gyro aiming with the Steam Controller: `off` (default), `zoomed` or `always`.
-        #[arg(long, default_value = "off")]
-        gyro: String,
-        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) set in the profile
-        /// when a pad is in use: raised to this level, never lowered. 0 leaves the profile alone.
-        #[arg(long, default_value_t = 1)]
-        aim_assist: u8,
-        /// Wait for the display's refresh at each frame: `on` (default) or `off` (uncapped,
-        /// for measuring frame rate; may tear).
-        #[arg(long, default_value = "on")]
-        vsync: String,
+        /// Needs a build with `--features steam-controller`. Without the flag, `pad` in
+        /// `settings.toml` counts (`auto` when it has none).
+        #[arg(long)]
+        pad: Option<String>,
+        /// Gyro aiming with the Steam Controller: `off`, `zoomed` or `always`. Without the flag,
+        /// `gyro` in `settings.toml` counts (`off` when it has none).
+        #[arg(long)]
+        gyro: Option<String>,
+        /// The game's own auto-aim level (0 off, 1 low, 2 medium, 3 high) while the pad aims.
+        /// The player's own level in the game stays as it is.
+        /// Without the flag, `aim_assist` in `settings.toml` counts (1 when it has none).
+        #[arg(long)]
+        aim_assist: Option<u8>,
+        /// Wait for the display's refresh at each frame: `on` or `off` (uncapped; may tear).
+        /// Without the flag, `vsync` in `settings.toml` counts (on when it has none).
+        #[arg(long)]
+        vsync: Option<String>,
         /// Run under `samply` (CPU profile, translated code named by guest address); the
         /// profile goes to the player folder's `profiles/`.
         #[arg(long)]
@@ -170,6 +178,15 @@ enum Command {
         /// The game folder (default: the one `rs3 setup` remembered, else `./game`).
         #[arg(long)]
         game: Option<PathBuf>,
+    },
+    /// Print which of a mod pack's listed features the player used: seen, not seen or problem.
+    /// See "Feature log" in `docs/devenv.md`.
+    Features {
+        /// Session names or folders, joined into one table (default: the newest session).
+        sessions: Vec<String>,
+        /// Everything as one JSON object, also the missing functions that were never called.
+        #[arg(long)]
+        json: bool,
     },
     /// Launch profiles (mod layers + mod keyword + private overlay).
     Mods {
@@ -275,7 +292,8 @@ enum ModsCommand {
         as_name: Option<String>,
     },
     /// Copy a Community Edition pack (and optionally ECT) into mod layers and write one
-    /// launch profile per mod.
+    /// launch profile per mod. Your profiles stay as they are: a mod that you have with other
+    /// files gets a second profile, such as `zombies (pack)`.
     Import {
         /// The extracted pack folder.
         pack: PathBuf,
@@ -286,11 +304,67 @@ enum ModsCommand {
         /// `rs3 setup` remembered, else `./game`).
         #[arg(long)]
         game: Option<PathBuf>,
+        /// Put the pack's copy of a mod in the place of yours when the files differ. Yours is kept
+        /// under Removed profiles for 30 days, and its plans and key binds go into the new one. Its
+        /// campaign saves stay with the removed copy and are deleted with it.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
+/// Starts the launcher, which is beside `rs3` in the download. Where it is not, prints the help,
+/// as for a wrong command.
+fn start_launcher() -> ExitCode {
+    let file = format!("open-r63{}", std::env::consts::EXE_SUFFIX);
+    let launcher = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(file)))
+        .filter(|p| p.is_file());
+    let Some(launcher) = launcher else {
+        eprintln!("{}", Cli::command().render_help());
+        return ExitCode::from(2);
+    };
+    match std::process::Command::new(&launcher).spawn() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rs3: {}: {e}", launcher.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn host_exports() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    for (dll, name) in rs3_launch::host_exports()? {
+        println!("{dll} {name}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let Some(command) = Cli::parse().command else {
+        return start_launcher();
+    };
+    let in_data_dir = matches!(
+        command,
+        Command::Play { .. }
+            | Command::Testrun { .. }
+            | Command::Features { .. }
+            | Command::Mods { .. }
+            | Command::Overlay { .. }
+            | Command::Setup { command: None, .. }
+    );
+    if in_data_dir && let Some(absent) = rs3_launch::devenv::absent_data_dir() {
+        eprintln!("rs3: {absent}");
+        return ExitCode::FAILURE;
+    }
+    // The lock and the run's files go there before anything else is known.
+    if in_data_dir
+        && let Err(e) = rs3_launch::setup::run::guard_data_place(&rs3_launch::devenv::data_dir())
+    {
+        eprintln!("rs3: {e}");
+        return ExitCode::FAILURE;
+    }
+    let result = match command {
         Command::Plan { command } => return plan_cmd::run(command),
         Command::Inspect {
             file,
@@ -310,6 +384,7 @@ fn main() -> ExitCode {
             },
         ),
         Command::Natives { dlls } => natives_cmd::run(&dlls),
+        Command::HostExports => host_exports(),
         Command::Conformance { game, json } => conformance::run(&game, json),
         Command::OracleLog { log } => oracle_cmd::run(&log),
         Command::Play {
@@ -370,6 +445,7 @@ fn main() -> ExitCode {
         Command::Testrun { args, pending, profile, window, game } => {
             testrun_cmd::run(testrun_cmd::Options { args, pending, profile, window, game }).map_err(Into::into)
         }
+        Command::Features { sessions, json } => features_cmd::run(&sessions, json).map_err(Into::into),
         Command::Mods { command: ModsCommand::List } => play_cmd::mods_list().map_err(Into::into),
         Command::Mods { command: ModsCommand::EctFix { profile, package, as_name } } => {
             play_cmd::mods_ect_fix(&profile, &package, as_name.as_deref()).map_err(Into::into)
@@ -377,8 +453,8 @@ fn main() -> ExitCode {
         Command::Mods { command: ModsCommand::SmartTarget { profile, package, as_name } } => {
             play_cmd::mods_smart_target(&profile, &package, as_name.as_deref()).map_err(Into::into)
         }
-        Command::Mods { command: ModsCommand::Import { pack, ect, game } } => {
-            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref()).map_err(Into::into)
+        Command::Mods { command: ModsCommand::Import { pack, ect, game, replace } } => {
+            play_cmd::mods_import(&pack, game.as_deref(), ect.as_deref(), replace).map_err(Into::into)
         }
         Command::Overlay {
             command: OverlayCommand::ReseedIni { profile, game, overlay, apply },

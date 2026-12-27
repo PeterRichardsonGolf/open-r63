@@ -205,3 +205,91 @@ fn swap16(m: &mut Machine) -> Result<HostRet, ExecError> {
     let v = u32::from((m.arg(0)? as u16).swap_bytes());
     ret(m, v, 1)
 }
+
+/// Address text and name lookup (`ws2_32.dll` only). No socket is involved.
+pub(crate) const ADDRESS_FUNCTIONS: &[Entry] = &[
+    ("ws2_32.dll", "inet_pton", inet_pton),
+    ("ws2_32.dll", "inet_ntop", inet_ntop),
+    ("ws2_32.dll", "getaddrinfo", getaddrinfo),
+    ("ws2_32.dll", "freeaddrinfo", freeaddrinfo),
+];
+
+const AF_INET: u32 = 2;
+const AF_INET6: u32 = 23;
+const WSAEAFNOSUPPORT: u32 = 10047;
+const ERROR_INVALID_PARAMETER: u32 = 87;
+
+/// `INT inet_pton(INT family, PCSTR text, PVOID address)`: 1, 0 for text that is no address of the
+/// family, or -1 for an unknown family.
+fn inet_pton(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (family, out) = (m.arg(0)?, m.arg(2)?);
+    let text = read_cstr(m, m.arg(1)?)?;
+    let bytes = match family {
+        AF_INET => text
+            .parse::<std::net::Ipv4Addr>()
+            .ok()
+            .map(|a| a.octets().to_vec()),
+        AF_INET6 => text
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|a| a.octets().to_vec()),
+        _ => {
+            state_mut(m).wsa_error = WSAEAFNOSUPPORT;
+            return ret(m, u32::MAX, 3);
+        }
+    };
+    if let Some(b) = &bytes {
+        m.mem_mut().write_bytes(out, b)?;
+    }
+    ret(m, u32::from(bytes.is_some()), 3)
+}
+
+/// `PCSTR inet_ntop(INT family, const VOID* address, PSTR buffer, size_t size)`: the buffer, or null.
+fn inet_ntop(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (family, at, buf, size) = (m.arg(0)?, m.arg(1)?, m.arg(2)?, m.arg(3)?);
+    let text = match family {
+        AF_INET => {
+            let mut b = [0u8; 4];
+            m.mem().read_bytes(at, &mut b)?;
+            std::net::Ipv4Addr::from(b).to_string()
+        }
+        AF_INET6 => {
+            let mut b = [0u8; 16];
+            m.mem().read_bytes(at, &mut b)?;
+            std::net::Ipv6Addr::from(b).to_string()
+        }
+        _ => {
+            state_mut(m).wsa_error = WSAEAFNOSUPPORT;
+            return ret(m, 0, 4);
+        }
+    };
+    if text.len() >= size as usize {
+        state_mut(m).wsa_error = ERROR_INVALID_PARAMETER;
+        return ret(m, 0, 4);
+    }
+    m.mem_mut()
+        .write_bytes(buf, format!("{text}\0").as_bytes())?;
+    ret(m, buf, 4)
+}
+
+/// `INT getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA*, PADDRINFOA*)`: networking is off, so
+/// no name is known; returns `WSAHOST_NOT_FOUND` and leaves no result.
+fn getaddrinfo(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (node, out) = (m.arg(0)?, m.arg(3)?);
+    let name = if node == 0 {
+        String::new()
+    } else {
+        read_cstr(m, node)?
+    };
+    eprintln!("[win-api] getaddrinfo({name}): no networking yet, WSAHOST_NOT_FOUND");
+    if out != 0 {
+        m.mem_mut().write_u32(out, 0)?;
+    }
+    state_mut(m).wsa_error = WSAHOST_NOT_FOUND;
+    ret(m, WSAHOST_NOT_FOUND, 4)
+}
+
+/// `void freeaddrinfo(PADDRINFOA)`: [`getaddrinfo`] never hands anything out.
+fn freeaddrinfo(m: &mut Machine) -> Result<HostRet, ExecError> {
+    ret(m, 0, 1)
+}

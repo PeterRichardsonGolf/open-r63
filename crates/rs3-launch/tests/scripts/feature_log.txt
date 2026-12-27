@@ -1,0 +1,10 @@
+# Training > Room Clearing 1 (armed with the MP5A4; the menu path is reticle_training.txt's): two
+# taps of the fire button once the map is up. Frames are counted at the run's fixed rate.
+100 click 548 288     # TRAINING
+170 click 40 154      # ROOM CLEARING 1
+210 click 590 464     # START
+1500 button 0 down
+1510 button 0 up
+1560 button 0 down
+1570 button 0 up
+1750 quit

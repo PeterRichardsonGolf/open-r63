@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Size and modified time (seconds since the epoch, 0 when unreadable) of every file of the game
 /// folder, by its path relative to the folder with `/`, in the case it has on disk.
@@ -39,10 +40,29 @@ pub struct SetupState {
     /// replaces and keeps the rest (layers the player added).
     #[serde(default)]
     pub setup_layers: std::collections::BTreeSet<String>,
+    /// The mod's own layer of each profile setup made (lowercase). A profile that is not there
+    /// any more was renamed or removed by the player, and setup does not make it again.
+    #[serde(default)]
+    pub made_layers: std::collections::BTreeSet<String>,
+    /// The first setup of this folder was stopped or failed on the way.
+    #[serde(default)]
+    pub unfinished: bool,
+    /// The profile the player last played from the launcher.
+    #[serde(default)]
+    pub last_profile: Option<String>,
+    /// What a later release wrote there. It is kept, so that going back one release loses nothing.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 fn yes() -> bool {
     true
+}
+
+/// One change of the file at a time. Several threads of the launcher make them.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SetupState {
@@ -58,6 +78,10 @@ impl SetupState {
             declined_packs: Vec::new(),
             save_sources: BTreeMap::new(),
             setup_layers: Default::default(),
+            made_layers: Default::default(),
+            unfinished: false,
+            last_profile: None,
+            other: Default::default(),
         }
     }
 
@@ -73,12 +97,38 @@ impl SetupState {
     }
 
     /// Writes the state (under a temporary name first, so a cut-short write leaves the old one).
+    /// It replaces all of it: a change of a state that is there goes through [`Self::update`].
     pub fn save(&self, data: &Path) -> io::Result<()> {
+        let _one = one_at_a_time();
+        self.write(data)
+    }
+
+    /// [`Self::save`] at the end of long work, with what the player set in the launcher meanwhile.
+    pub(crate) fn save_after_work(&mut self, data: &Path) -> io::Result<()> {
+        let _one = one_at_a_time();
+        if let Some(now) = Self::load(data) {
+            self.update_check = now.update_check;
+        }
+        self.write(data)
+    }
+
+    fn write(&self, data: &Path) -> io::Result<()> {
         std::fs::create_dir_all(data)?;
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let part = data.join(".setup.json.writing");
-        std::fs::write(&part, text)?;
-        std::fs::rename(&part, Self::path(data))
+        super::copy::write_whole(&Self::path(data), text.as_bytes())
+    }
+
+    /// Changes the state on the disk. No other change of this program can come between, so `change`
+    /// has no slow work to do.
+    pub fn update(data: &Path, change: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let _one = one_at_a_time();
+        let mut s = Self::load(data).ok_or("Setup is not finished.")?;
+        let before = s.clone();
+        change(&mut s);
+        if s == before {
+            return Ok(());
+        }
+        s.write(data).map_err(|e| format!("{}: {e}", Self::path(data).display()))
     }
 
     /// The game folder's files differ from the last scan (a file added, removed, or with another
@@ -153,6 +203,7 @@ mod tests {
         s.hidden_game_paths = vec!["system/d3d8.dll".into()];
         s.scan.insert("System/Core.u".into(), (300, 1_700_000_000));
         s.vanilla_ready = true;
+        s.last_profile = Some("overhaul".into());
         s.save(dir.path()).unwrap();
         assert_eq!(SetupState::load(dir.path()), Some(s));
         assert!(SetupState::new(PathBuf::new()).update_check);
@@ -166,6 +217,16 @@ mod tests {
         let s = SetupState::load(dir.path()).unwrap();
         assert_eq!(s.game_dir, PathBuf::from("/g"));
         assert!(s.update_check && !s.vanilla_ready && !s.verify_confirmed);
+        assert_eq!(s.last_profile, None);
+        // What a later release wrote there stays, also when this one writes the file.
+        SetupState::update(dir.path(), |s| s.last_profile = Some("zombies".into())).unwrap();
+        let text = fs::read_to_string(SetupState::path(dir.path())).unwrap();
+        let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (&now["a_later_field"], &now["last_profile"]),
+            (&3.into(), &"zombies".into()),
+            "{text}"
+        );
         fs::write(SetupState::path(dir.path()), "not json").unwrap();
         assert_eq!(SetupState::load(dir.path()), None);
     }
@@ -200,5 +261,25 @@ mod tests {
     fn hidden_paths_are_normalised() {
         assert_eq!(normalise_game_path(r"\System\D3D8.dll"), "system/d3d8.dll");
         assert_eq!(normalise_game_path("Mods/Zombies/"), "mods/zombies");
+    }
+
+    /// Several threads of the launcher write the state: nobody's change is lost.
+    #[test]
+    fn changes_of_the_state_at_the_same_time_are_all_kept() {
+        let d = tempfile::tempdir().unwrap();
+        SetupState::new("/game".into()).save(d.path()).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let data = d.path();
+                s.spawn(move || {
+                    for i in 0..25 {
+                        let _ = SetupState::update(data, |s| s.declined_packs.push(format!("/{t}/{i}").into()));
+                    }
+                });
+            }
+        });
+        assert_eq!(SetupState::load(d.path()).unwrap().declined_packs.len(), 100);
+        assert!(SetupState::update(&d.path().join("none"), |_| panic!("there is no state")).is_err());
+        assert!(!d.path().join("none").exists());
     }
 }

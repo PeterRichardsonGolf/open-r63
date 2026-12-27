@@ -196,7 +196,7 @@ Grouped by area, not by priority.
 | Heat vision through the Reap-IR | telemetry only | `vision_state`; Proton oracle of the same view not done |
 | Planning screen blank on a custom map | done | `Clear` honours viewport and rects |
 | Fog | not started | `d3d8/src/gpu/shader.rs` (M) |
-| Cube maps | created, not rendered | (M) |
+| Cube maps | done 2026-12-21: reflections on scope glass and gun metal | |
 | Programmable vertex shaders, state blocks | not started | declarations done (M each, when used) |
 | ps.1.4 | partial | terrain translator; coverage unverified (M) |
 | EAX, 3D cones, Doppler | EAX 3 reverb (listener, room, per-voice send bus) done; cones and Doppler not started | (L) |

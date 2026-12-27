@@ -155,6 +155,21 @@ fn cube_textures_lock_describe_and_release() {
     let bits = e.m.mem().read_u32(lr + 4).unwrap();
     e.m.mem_mut().write_bytes(bits, &[0xAB; 64 * 16]).unwrap();
     assert_eq!(call(&mut e.m, CUBE, "UnlockRect", &[cube, 2, 0]), 0);
+    {
+        let log = e.log.borrow();
+        let id = log.cubes[0].0;
+        let up = log.uploads.back().expect("unlocking uploads the face");
+        assert_eq!((up.id, up.level), (id, d3d8::renderer::face_level(2, 0)));
+        assert_eq!(up.bytes, [0xAB; 64 * 16]);
+    }
+    // Bound on stage 1, it is a cube stage of the draw.
+    assert_eq!(call(&mut e.m, DEV, "SetTexture", &[dev, 1, cube]), 0);
+    let tri = scratch(&mut e.m, &[0u8; 3 * 16]);
+    call(&mut e.m, DEV, "SetVertexShader", &[dev, 0x004]);
+    assert_eq!(call(&mut e.m, DEV, "DrawPrimitiveUP", &[dev, 4, 1, tri, 16]), 0);
+    let state = e.log.borrow().draws.back().unwrap().state.clone();
+    assert_eq!((state.bound, state.cube), (0b10, 0b10));
+    assert_eq!(call(&mut e.m, DEV, "SetTexture", &[dev, 1, 0]), 0);
     assert_eq!(
         call(&mut e.m, CUBE, "GetCubeMapSurface", &[cube, 2, 0, p]),
         0
@@ -167,6 +182,8 @@ fn cube_textures_lock_describe_and_release() {
         base,
         "the cube and its face views are gone"
     );
+    let log = e.log.borrow();
+    assert!(log.destroyed.contains(&log.cubes[0].0), "and the renderer's copy");
 }
 
 #[test]

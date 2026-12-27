@@ -44,3 +44,23 @@ headless Training run.
   planning view and the weapon, and it breaks the game's own zoom arithmetic.
 - Not done: auto FOV from the aspect ratio (`FieldOfView = 1`). Our window is a 4:3 viewport, so
   auto is 90 here; it makes sense once there is a real 16:9 display mode.
+
+## With Community Edition 2.6 (checked in the game, `game_ce26_fov.rs`)
+The pack's controller, its gun and optics classes and OpenRVS all write field-of-view values. They
+work from the class default, which holds our number, so the setting counts. The view in degrees:
+
+| | `fov = 75` | `fov = 120` |
+|---|---|---|
+| At the hip, after a zoom, after a change of gun, after a run | 75 | 120 |
+| The rifle's holographic sight (1.25) | 60 | 96 |
+| The pistol's sights (1.5) | 50 | 80 |
+| In the pack's sprint (the run key twice): up to 10 more | 85 | 130 |
+| The next mission | 75 | 120 |
+
+- OpenRVS writes 106 into the class default when a level starts and when one is left. We put ours back
+  on the next tick, and nothing writes it while a mission runs.
+- The gun has the same size on the screen at both.
+- The pack's in-game menu of a network game writes 106 again at each paint, by its script. The log has
+  the first three such writes for a class and `live.json` `fov.patches` counts them all. Not run.
+- By the script, the pack's kill and death cameras have an angle of their own (90) and put the old one
+  back. Not run.

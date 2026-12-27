@@ -137,6 +137,9 @@ pub struct PawnCount {
     names: HashMap<u32, (String, String)>,
     /// What the last scan cost, ms.
     pub scan_ms: f64,
+    /// Classes found for others in the same scan, and what it found of them.
+    extra: Vec<String>,
+    found: Vec<(usize, u32, u32)>,
 }
 
 /// `team_trace` is written this often, and the level's doors read again this often.
@@ -150,7 +153,26 @@ impl PawnCount {
     }
 
     pub fn with_reflect(reflect: Reflect) -> PawnCount {
-        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), scan_ms: 0.0 }
+        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), scan_ms: 0.0, extra: Vec::new(), found: Vec::new() }
+    }
+
+    /// Has the scan look for these classes too (subclasses included; `Default__X` finds the class
+    /// object X, see [`Reflect::objects_of_classes`]). It neither starts a scan nor changes how
+    /// often one runs, so an object that lives less than the scan's interval can be missed.
+    pub fn also_find(&mut self, classes: Vec<String>) {
+        self.extra = classes;
+        self.found.clear();
+    }
+
+    /// What the last scan found of them: (class number, object, its class). Objects may have
+    /// gone since: check each with [`Reflect::is_alive`] before reading it.
+    pub fn found(&self) -> &[(usize, u32, u32)] {
+        &self.found
+    }
+
+    /// The reader, for what [`PawnCount::found`] gives.
+    pub fn reflect(&self) -> &Reflect {
+        &self.reflect
     }
 
     /// The counts now: rescans the object table when due, then reads each pawn's health.
@@ -453,7 +475,13 @@ impl PawnCount {
         // Names and classes may have been freed and reused since the last scan.
         self.reflect.forget();
         let mut pawns = Vec::new();
-        for (side, obj, class) in self.reflect.objects_of_classes(m, &CLASSES) {
+        self.found.clear();
+        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).collect();
+        for (side, obj, class) in self.reflect.objects_of_classes(m, &names) {
+            if let Some(k) = side.checked_sub(CLASSES.len()) {
+                self.found.push((k, obj, class));
+                continue;
+            }
             if let Some(health) = self.reflect.find_property(m, class, "m_eHealth").filter(|p| p.kind == PropKind::Byte) {
                 pawns.push(Pawn { side, obj, class, health });
             }
@@ -557,6 +585,30 @@ mod tests {
         assert_eq!(counts.sides[1].healthy, 1, "one operative");
         assert_eq!(counts.sides[2].total(), 0, "no hostages");
         assert_eq!(counts.to_json()["terrorists"]["alive"], 2);
+    }
+
+    #[test]
+    fn extra_classes_share_one_scan() {
+        let mut p = pawns();
+        let (t, base) = (p.terrorist, p.w.base);
+        p.w.object("T0", t);
+        let (a, b, derived) = (p.w.a, p.w.b, p.w.derived);
+        let now = Instant::now();
+        let plain = counter(&mut p).counts(&mut p.w.m, now);
+        let mut c = counter(&mut p);
+        c.also_find(vec!["Base".into(), "R6Terrorist".into()]);
+        assert_eq!(c.counts(&mut p.w.m, now), plain, "the same pawns");
+        assert_eq!(c.reflect().scans.get(), 1);
+        let found = c.found().to_vec();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.contains(&(0, a, derived)) && found.contains(&(0, b, base)), "{found:?}");
+        assert!(found.iter().any(|&(k, _, class)| (k, class) == (1, t)), "a pawn class can be asked for too");
+        // Between scans nothing is looked for.
+        p.w.object("Base1", base);
+        c.counts(&mut p.w.m, now + Duration::from_secs(5));
+        assert_eq!((c.reflect().scans.get(), c.found().len()), (1, 3));
+        c.counts(&mut p.w.m, now + Duration::from_secs(10));
+        assert_eq!((c.reflect().scans.get(), c.found().len()), (2, 4));
     }
 
     #[test]

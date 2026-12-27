@@ -156,6 +156,42 @@ pub(crate) fn get_file_attributes_w(m: &mut Machine) -> Result<HostRet, ExecErro
     get_file_attributes(m, true)
 }
 
+/// `BOOL GetFileAttributesExW(LPCWSTR, GET_FILEEX_INFO_LEVELS, WIN32_FILE_ATTRIBUTE_DATA*)`: the
+/// modification time stands for all three times.
+pub(crate) fn get_file_attributes_ex_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    const GET_FILE_EX_INFO_STANDARD: u32 = 0;
+    let p = path_arg(m, 0, true)?;
+    let (level, out) = (m.arg(1)?, m.arg(2)?);
+    let vfs = &state(m).vfs;
+    let r = if level != GET_FILE_EX_INFO_STANDARD {
+        Err(Win32Error::INVALID_PARAMETER)
+    } else {
+        vfs.resolve_read(&p)
+            .and_then(|h| std::fs::metadata(h).ok())
+            .ok_or_else(|| vfs.missing_error(&p))
+    };
+    let r = match r {
+        Ok(meta) => {
+            let (kind, size) = if meta.is_dir() {
+                (FILE_ATTRIBUTE_DIRECTORY, 0)
+            } else {
+                (FILE_ATTRIBUTE_ARCHIVE, meta.len())
+            };
+            let time = file_time(&meta);
+            let mem = m.mem_mut();
+            mem.write_u32(out, kind)?;
+            for i in 0..3 {
+                mem.write_u64(out + 4 + 8 * i, time)?;
+            }
+            mem.write_u32(out + 28, (size >> 32) as u32)?;
+            mem.write_u32(out + 32, size as u32)?;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
+    bool_ret(m, r, 3)
+}
+
 fn set_file_attributes(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let p = path_arg(m, 0, wide)?;
     let vfs = &state(m).vfs;
@@ -284,16 +320,17 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let r = (|| {
         let vfs = &state(m).vfs;
         let list = vfs.read_dir(&dir).ok_or(Win32Error::PATH_NOT_FOUND)?;
-        let dots = [".", ".."].map(|n| FindEntry {
+        let dots = [".", ".."].into_iter().filter(|n| wildcard(&pattern, n)).map(|n| FindEntry {
             name: n.to_owned(),
             is_dir: true,
             size: 0,
             mtime: 0,
         });
         let entries: Vec<FindEntry> = dots
-            .into_iter()
-            .chain(list.into_iter().map(|e| {
-                let meta = std::fs::metadata(&e.host_path).ok();
+            .chain(list.into_iter().filter(|e| wildcard(&pattern, &e.name)).map(|e| {
+                // Only for what is asked for: the game looks for one name after another in folders of
+                // hundreds.
+                let meta = e.metadata();
                 FindEntry {
                     size: meta.as_ref().filter(|m| m.is_file()).map_or(0, |m| m.len()),
                     mtime: meta.as_ref().map_or(0, file_time),
@@ -301,7 +338,6 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
                     is_dir: e.is_dir,
                 }
             }))
-            .filter(|e| wildcard(&pattern, &e.name))
             .collect();
         if entries.is_empty() {
             return Err(Win32Error::FILE_NOT_FOUND);

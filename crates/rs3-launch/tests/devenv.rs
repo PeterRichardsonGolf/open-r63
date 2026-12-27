@@ -13,6 +13,12 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
+/// The captured panic is the process's, and `play` empties it: one test at a time.
+fn panic_slot() -> std::sync::MutexGuard<'static, ()> {
+    static SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SLOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
     let m: HashMap<String, OsString> = pairs
         .iter()
@@ -334,6 +340,7 @@ fn boot_failure_writes_crash_bundle() {
     cfg.backend = rs3_launch::Backend::Headless(640, 480);
     cfg.audio = false;
     cfg.data_dir = Some(root.join("data"));
+    let _slot = panic_slot();
     let out = rs3_launch::play(cfg);
     assert!(out.exit.is_err());
     let crash = out.crash.expect("a crash bundle");
@@ -493,6 +500,7 @@ fn input_recorder_flushes_on_drop() {
 
 #[test]
 fn panic_capture_keeps_location_and_backtrace() {
+    let _slot = panic_slot();
     devenv::crash::install_panic_capture();
     let r = std::panic::catch_unwind(|| panic!("boom here"));
     assert!(r.is_err());

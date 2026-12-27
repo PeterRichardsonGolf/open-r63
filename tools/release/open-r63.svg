@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Open-R63</title>
+  <!-- Our own drawing: an open door, with light in the room behind it. -->
+  <rect width="64" height="64" rx="12" fill="#10151b"/>
+  <path d="M4 53h56" stroke="#3b4957" stroke-width="3"/>
+  <path d="M27 53V11h23v42z" fill="#f0b85c"/>
+  <path d="M27 53h23l8 6H15z" fill="#f0b85c" opacity=".35"/>
+  <path d="M24.500 53V8.500h28V53" fill="none" stroke="#8fa3b5" stroke-width="5"/>
+  <path d="M27 11L10 5v54l17-6z" fill="#51677b"/>
+  <path d="M21 31v6" stroke="#f0b85c" stroke-width="3.500" stroke-linecap="round"/>
+</svg>

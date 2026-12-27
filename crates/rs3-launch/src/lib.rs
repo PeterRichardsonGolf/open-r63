@@ -5,6 +5,7 @@
 pub mod devenv;
 pub mod backend;
 pub mod aim;
+pub mod aimdevice;
 pub mod crouchtest;
 pub mod interactions;
 pub mod pickadjust;
@@ -16,13 +17,17 @@ pub mod mapstart;
 mod modstate;
 mod obscam;
 mod media;
+pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
+pub mod names;
 mod pad;
 mod parity;
+mod pack_ini;
 mod profile_ini;
 pub mod smarttarget;
 pub mod ectfix;
+pub mod builtin_layers;
 pub mod script;
 pub mod fov;
 pub mod hudfit;
@@ -46,13 +51,14 @@ pub mod keynames;
 pub mod sparks;
 pub mod setup;
 
-pub use media::{HIDDEN, HidingSource, install_media_stubs};
+pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};
 pub use script::Script;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use devenv::features::recorder::Recorder;
 use x86_jit::{DirSource, ExecError, Machine, ModuleSource};
 
 pub use d3d8::Image;
@@ -87,6 +93,12 @@ pub struct PlayConfig {
     /// Weapon attachment descriptions the gear menus must not offer (class names, see
     /// [`gadget_hide`]): the profile's `hidden_gadgets`; `RS3_HIDE_GADGETS` replaces them.
     pub hidden_gadgets: Vec<String>,
+    /// The feature list the session records the use of (see `devenv::features`): the profile's
+    /// `features`. `RS3_FEATURES=0` turns it off, and it needs [`PlayConfig::data_dir`].
+    pub features: Option<String>,
+    /// The data folder the profile came from, whose `features/` can hold the list. None:
+    /// [`PlayConfig::data_dir`].
+    pub features_from: Option<PathBuf>,
     pub backend: Backend,
     pub renderer: RendererKind,
     /// Stop after this many frames (None: until the game exits).
@@ -124,8 +136,7 @@ pub struct PlayConfig {
     /// `RS3_PAD_SCRIPT` environment variable sets it when this is `None`.
     pub pad_script: Option<PathBuf>,
     pub pad_gyro: rs3_pad::gyro::GyroMode,
-    /// The game's auto-aim level (`AutoTargetSlider`, 0 to 3) the profile is raised to when a
-    /// pad is in use. 0 leaves the profile alone.
+    /// The game's auto-aim level (0 to 3) while the player looks around with the pad.
     pub pad_aim_assist: u8,
     /// The player's data folder: each run gets a session there (telemetry, marks, crash
     /// bundles, recorded input). None: no session (tests).
@@ -224,6 +235,8 @@ impl PlayConfig {
             layers: Vec::new(),
             start_mod: None,
             hidden_gadgets: Vec::new(),
+            features: None,
+            features_from: None,
             backend: Backend::Winit,
             renderer: RendererKind::Null,
             max_frames: None,
@@ -298,6 +311,11 @@ pub struct PlayOutcome {
     pub crash: Option<PathBuf>,
     /// What the TEST RUN did (with `PlayConfig::test_run`).
     pub test_run: Option<testrun::drive::TestRunOutcome>,
+    /// The game asked the system to start it again (a mod's Save & Restart). Nothing was started.
+    pub restart: bool,
+    /// The main menu came up, in the profile's mod (only looked for with `data_dir`, or when the
+    /// run reads the menu signal for something else).
+    pub reached_menu: bool,
 }
 
 /// Makes the game start in the profile's mod. Stock 1.60 ignores `[Core.System] CurrentMod` at
@@ -449,7 +467,7 @@ fn ini_in(layer: &Path, name: &str) -> Option<Vec<u8>> {
 /// warning.
 fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     if !smarttarget::enabled(&cfg.layers) {
-        return Ok(());
+        return unseed_smart_target(cfg);
     }
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
@@ -458,14 +476,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         .and_then(|f| vfs.resolve_read(&format!(r"C:\RS3\Mods\{f}")))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let defines = mod_text
-        .lines()
-        .find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            k.trim().eq_ignore_ascii_case("m_szMenuDefinesFile").then(|| v.trim().to_string())
-        })
-        .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.contains(".."))
-        .unwrap_or_else(|| "R6ClassDefines".into());
+    let defines = menu_defines_name(&mod_text);
     let system = win_api::run::system_dir(&cfg.game_dir);
     let dir = system.file_name().map_or_else(|| "system".into(), |n| n.to_string_lossy());
     // Preferred route: OpenRVS spawns the active mod's `ServerActors` in single player (its
@@ -560,14 +571,21 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         smarttarget::GO_ROSE_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::TEAM_ROSE_KEY.ini_name(),
-        smarttarget::TEAM_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+    // The team and gun menus: each on its key, or on its old one when the player uses the new one. A
+    // profile that already has the menu on any key is left as it is: an old default of ours there
+    // reads the same as the player's own choice.
+    {
+        use rs3_pad::layout::{GUN_ROSE_KEY, OLD_GUN_ROSE_KEY, OLD_TEAM_ROSE_KEY, TEAM_ROSE_KEY};
+        for (keys, alias) in [
+            ([TEAM_ROSE_KEY, OLD_TEAM_ROSE_KEY], smarttarget::TEAM_ROSE_ALIAS),
+            ([GUN_ROSE_KEY, OLD_GUN_ROSE_KEY], smarttarget::GUN_ROSE_ALIAS),
+        ] {
+            for key in keys {
+                profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), alias)
+                    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+            }
+        }
+    }
     profile_ini::seed_bindings(
         &cfg.game_dir,
         &cfg.layers,
@@ -584,15 +602,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.overlay_dir,
         rs3_pad::layout::AIM_KEY.ini_name(),
         smarttarget::AIM_ALIAS,
-        &["DrawingTool"],
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::GUN_ROSE_KEY.ini_name(),
-        smarttarget::GUN_ROSE_ALIAS,
+        &[smarttarget::AIM_KEY_STOCK],
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
     profile_ini::seed_bindings(
@@ -617,14 +627,6 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         &cfg.overlay_dir,
         rs3_pad::layout::POINT_AIM_KEY.ini_name(),
         smarttarget::POINT_AIM_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::SHIFT_HELD_KEY.ini_name(),
-        smarttarget::SHIFT_HELD_ALIAS,
     )
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
     profile_ini::seed_bindings(
@@ -667,6 +669,64 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
     if moved {
         eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
+    }
+    Ok(())
+}
+
+/// The menu defines file a `.mod` names (`m_szMenuDefinesFile`, default `R6ClassDefines`), without
+/// its extension.
+fn menu_defines_name(mod_text: &str) -> String {
+    ini_value(mod_text, "m_szMenuDefinesFile")
+        .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.contains(".."))
+        .unwrap_or_else(|| "R6ClassDefines".into())
+}
+
+/// Whether the game can load a SmartTarget package: our layer's, or one that a pack or the game
+/// folder has.
+fn has_smart_target(cfg: &PlayConfig) -> bool {
+    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some();
+    smarttarget::enabled(&cfg.layers) || cfg.layers.iter().any(package) || package(&cfg.game_dir)
+}
+
+/// The smart-target layer is off: an earlier start with it left its entries in the overlay's copies
+/// of the `.mod` and the menu defines file, and those name classes that are no longer on the path
+/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only.
+fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
+    if has_smart_target(cfg) {
+        return Ok(());
+    }
+    let aim_key = rs3_pad::layout::AIM_KEY.ini_name();
+    if profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
+        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?
+    {
+        eprintln!("launch: smart-target layer is off: {aim_key} is {} again", smarttarget::AIM_KEY_STOCK);
+    }
+    let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
+    let undo = |guest: &str, without: fn(&str) -> Option<String>| -> Result<(), ExecError> {
+        let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) else { return Ok(()) };
+        let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
+        let old = String::from_utf8_lossy(&std::fs::read(&file).map_err(io)?).into_owned();
+        if let Some(new) = without(&old) {
+            std::fs::write(&file, new).map_err(io)?;
+            eprintln!("launch: smart-target layer is off: its entries are out of the overlay's {guest}");
+        }
+        Ok(())
+    };
+    let Some(file) = mod_file_name(&vfs, kw) else { return Ok(()) };
+    let mod_guest = format!(r"C:\RS3\Mods\{file}");
+    undo(&mod_guest, smarttarget::without_mod_entries)?;
+    let mod_text = vfs
+        .resolve_read(&mod_guest)
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let system = win_api::run::system_dir(&cfg.game_dir);
+    let dir = system.file_name().map_or_else(|| "system".into(), |n| n.to_string_lossy());
+    let defines = menu_defines_name(&mod_text);
+    for d in mod_ini_dirs(&mod_text, &dir) {
+        undo(&format!(r"C:\RS3\{d}\{defines}.ini"), smarttarget::without_root)?;
     }
     Ok(())
 }
@@ -840,6 +900,11 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
+    if !has_smart_target(cfg) {
+        // The profile keeps the mod's keys for the next start with it, but nothing listens to them
+        // now, so the pad's holds stay the game's own.
+        layout.clear_smart_target();
+    }
     if advanced {
         layout.use_advanced_member_swap();
     } else {
@@ -1067,6 +1132,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let mut times = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let mut windows = Vec::new();
     let mut test_out = None;
+    let mut reached_menu = false;
     let started = Instant::now();
     let session = cfg
         .data_dir
@@ -1093,12 +1159,16 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     // The renderer reads these as it draws; set before it exists.
     d3d8::tuning::set_anisotropy(cfg.settings.anisotropy);
     d3d8::tuning::set_smaa(cfg.settings.smaa);
+    d3d8::tuning::set_vsync(cfg.settings.vsync);
     d3d8::tuning::set_msaa(u32::from(cfg.settings.msaa));
     d3d8::tuning::set_grade(d3d8::tuning::Grade {
         brightness: cfg.settings.brightness,
         contrast: cfg.settings.contrast,
         saturation: cfg.settings.saturation,
     });
+    // Owned here, so an error or a panic in `run` leaves what was recorded.
+    let lists = cfg.features_from.as_deref().or(cfg.data_dir.as_deref());
+    let mut feature_log = Recorder::open(cfg.features.as_deref(), lists, session.as_ref());
     devenv::crash::install_panic_capture();
     let _ = devenv::crash::take_panic_info();
     let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1111,6 +1181,8 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             &mut times,
             &mut windows,
             &mut test_out,
+            &mut reached_menu,
+            &mut feature_log,
         )
     }))
     .unwrap_or_else(|p| {
@@ -1124,6 +1196,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     });
     // What the engine's log writer still buffers (a crash, a panic, a close on a busy game never
     // gives it the chance to flush) goes into the file first, so every reader sees the true end.
+    if let Some(log) = &feature_log {
+        features_guard("the last log lines", || log.log_tail(&m));
+    }
     let flushed = win_api::flush_unflushed(&mut m);
     if flushed > 0 {
         eprintln!("[rs3] flushed {flushed} bytes the game's log writer had not written");
@@ -1153,6 +1228,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
                 s.write_atomic("maps.txt", &maps);
             }
         }
+        if exit.is_ok() {
+            finish_features(&mut m, &mut feature_log, None, s, frames);
+        }
         s.event(
             "exit",
             serde_json::json!({
@@ -1175,6 +1253,8 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 write_crash(&mut m, &cfg, s, &e.to_string(), &host_calls, frames)
             }));
+            // After the bundle: a failed write turns the session's writing off.
+            finish_features(&mut m, &mut feature_log, Some(e), s, frames);
             Some(r.unwrap_or_else(|_| s.path("crash.txt")))
         }
         _ => None,
@@ -1208,7 +1288,29 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         session: session.map(|s| s.dir),
         crash,
         test_run: test_out,
+        restart: win_api::restart_requested(&m),
+        reached_menu,
     }
+}
+
+/// Runs a step of the feature log after the run. A panic in it must not escape `play`, which
+/// still has the crash bundle to write.
+fn features_guard(what: &str, f: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        eprintln!("[features] {what}: failed");
+    }
+}
+
+/// Ends the feature log.
+fn finish_features(
+    m: &mut Machine,
+    log: &mut Option<Recorder>,
+    error: Option<&ExecError>,
+    s: &devenv::Session,
+    frame: u64,
+) {
+    let Some(log) = log else { return };
+    features_guard("the end", || log.finish(m, error, s, frame));
 }
 
 /// Engine.dll's base, `UObject::StaticFindObject` and `UFont`'s class: how the HUD hooks find a
@@ -1312,6 +1414,7 @@ fn live_now(
     host: &devenv::hostmem::Second,
     pawns: Option<&devenv::pawn_count::Counts>,
     objects: Option<&serde_json::Value>,
+    features: Option<(usize, usize)>,
 ) -> serde_json::Value {
     let mut v = devenv::live::snapshot(
         frame,
@@ -1600,10 +1703,19 @@ fn live_now(
             "reticle_ticks": ticks, "reticle_held": held,
             "hostile_lock": lock, "hostile_lock_ticks": locked_ticks,
         });
+        if let Some((device, level)) = aim::level_stats(m) {
+            v["aim"]["device"] = device.name().into();
+            v["aim"]["level"] = level.map(|l| l.0).into();
+            v["aim"]["own_level"] = level.map(|l| l.1).into();
+        }
     }
     // The weapon-name fit: whether it runs, its draws, those drawn in 12pt, and too-wide
     // names left in 14pt because the 12pt font was missing.
     v["input"] = ers3::input_json(m);
+    // The pad's own: its speed, the game's mouse speed (null: not known) and what takes it out.
+    let game_speed = aim::game_speed_now();
+    v["input"]["game_mouse_speed"] = game_speed.into();
+    v["input"]["pad_factor"] = rs3_pad::mapper::slider_factor(game_speed).into();
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
     v["hit_test"] = hitbatch::json(m);
@@ -1615,6 +1727,10 @@ fn live_now(
         "set_res_calls": ns.map_or(0, |s| s.calls),
         "asked": ns.map(|s| [s.asked.0, s.asked.1]),
         "given": ns.map(|s| [s.given.0, s.given.1]),
+        "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
+        "followed": ns.map_or(0, |s| s.followed),
+        "vsync": d3d8::tuning::vsync(),
+        "present_mode": d3d8::tuning::present_mode(),
     });
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
@@ -1631,6 +1747,9 @@ fn live_now(
         v["zoom"] = serde_json::json!({
             "ramp": z.state, "rate": z.rate, "fov_angle": z.fov_angle, "desired_fov": z.desired_fov,
         });
+    }
+    if let Some((seen, listed)) = features {
+        v["features"] = serde_json::json!({"seen": seen, "listed": listed});
     }
     let (missing, cleared) = reticle_watch::counters();
     v["hud"]["reticle_watch"] = serde_json::json!({"missing_episodes": missing, "guard_clears": cleared});
@@ -1826,7 +1945,8 @@ fn write_crash(
             unresolved.join("\n")
         ));
     }
-    s.write_atomic("crash.txt", text.as_bytes());
+    // Players send it in.
+    s.write_anyway("crash.txt", launcher::log::without_names(&text).as_bytes());
     // Input delivered since the loop's last flush (the frame that crashed).
     let mut rec = devenv::InputRecorder::new(Some(s));
     for e in win_api::window::take_input_log(m) {
@@ -1866,6 +1986,8 @@ fn run(
     times: &mut (std::time::Duration, std::time::Duration),
     windows: &mut Vec<String>,
     test_out: &mut Option<testrun::drive::TestRunOutcome>,
+    reached_menu: &mut bool,
+    feature_log: &mut Option<Recorder>,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
     if let Some(s) = session {
@@ -1884,6 +2006,11 @@ fn run(
             "[ini] the overlay's RavenShield.ini named Twi's console; the smart-target layer has its own squad commands, so PlayerConsole is the game's own now (old copy: {})",
             backup.display()
         );
+    }
+    if ini_seed::restore_twi_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?
+    {
+        eprintln!("[ini] the smart-target layer is off: PlayerConsole is Twi's again");
     }
     seed_start_mod(cfg)?;
     seed_smart_target(cfg)?;
@@ -1929,22 +2056,6 @@ fn run(
                 .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
         }
     }
-    // With a pad, the game's own auto-aim is on (its level lives in the profile, and the game
-    // copies it to the player each HUD update, so setting it here is the whole switch).
-    if cfg.pad != PadMode::Off
-        && cfg.pad_aim_assist > 0
-        && matches!(rs3_pad::detect::detect(), rs3_pad::detect::Presence::Ready(_))
-    {
-        profile_ini::seed_option_at_least(
-            &cfg.game_dir,
-            &cfg.layers,
-            &cfg.overlay_dir,
-            "Engine.R6GameOptions",
-            "AutoTargetSlider",
-            cfg.pad_aim_assist,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    }
     let system = win_api::run::system_dir(&cfg.game_dir);
     let source = DirSource::new(&system);
     let ucc = source
@@ -1967,6 +2078,9 @@ fn run(
     devenv::logtap::install();
     let _tap = LogTapGuard;
     win_api::install(m, pc);
+    if let Some(log) = feature_log.as_mut() {
+        log.start(m, &cfg.layers, &cfg.overlay_dir);
+    }
     // Host ports turn on after their first calls matched the original; the ports verified on
     // this machine are kept in the player's cache (`RS3_HLE_VERIFIED=<file>` names another
     // store; without a data folder, this run only).
@@ -1983,6 +2097,11 @@ fn run(
             win_api::window::WinitBackend::with_options(
                 cfg.window_size,
                 cfg.settings.display_mode == settings::DisplayMode::Windowed,
+                match cfg.settings.render_size {
+                    settings::RenderSize::Size(w, h) => win_api::window::Picture::Size(w, h),
+                    settings::RenderSize::Native => win_api::window::Picture::Screen,
+                    settings::RenderSize::Game => win_api::window::Picture::Game,
+                },
             )
                 .map_err(ExecError::Host)?,
         ),
@@ -2126,14 +2245,17 @@ fn run(
     let layout = pad_layout(cfg);
     let wheel_labels = devenv::wheel::Labels::of(&layout);
     let mut wheel_shown: Option<rs3_pad::mapper::WheelView> = None;
+    let pad_look = cfg.settings.pad_look_sensitivity() as f32;
     let mut scripted = match cfg.pad_script.clone().or_else(|| std::env::var_os("RS3_PAD_SCRIPT").map(PathBuf::from)) {
-        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist) {
+        Some(p) => match pad::ScriptedDriver::load(&p, layout.clone(), cfg.pad_aim_assist, pad_look) {
             Ok(d) => Some(d),
             Err(e) => return Err(ExecError::Host(format!("pad script: {e}"))),
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist);
+    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist, pad_look);
+    aim::set_levels(m, aim::Levels { pad: cfg.pad_aim_assist, mouse: cfg.settings.mouse_aim_snap });
+    let mut aim_device = aimdevice::AimDevice::default();
     let mut last = Instant::now();
     let mut frame_log = devenv::frames::FrameLog::new(std::time::Duration::from_secs(10));
     // `fps_limit = auto`: the monitor's refresh rate less 3 (EnhancedRS3's -1).
@@ -2233,9 +2355,18 @@ fn run(
     let mut zoom_error_seen = false;
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
-    // `render_size = native`: the game renders at the host window's size.
-    let mut native_tried = cfg.settings.render_size != settings::RenderSize::Native;
-    let mut native_resized = native_tried;
+    // `render_size` as `native` or a size: a mission is rendered at the host window's size, or at that one.
+    let render_at = match cfg.settings.render_size {
+        settings::RenderSize::Game => None,
+        settings::RenderSize::Native
+            if cfg.settings.display_mode == settings::DisplayMode::Borderless =>
+        {
+            Some(nativesize::RenderAt::Screen)
+        }
+        settings::RenderSize::Native => Some(nativesize::RenderAt::Window),
+        settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
+    };
+    let mut native_tried = render_at.is_none();
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
@@ -2495,9 +2626,21 @@ fn run(
         {
             reticle_tried = true;
             let centre = std::env::var("RS3_RETICLE_SLIDE").as_deref() != Ok("1");
-            // The per-tick hook also carries the FOV setting, so it goes in for that alone.
-            if centre || fov::is_on(m) {
-                match aim::hook_controller(m, base, centre) {
+            // The per-tick hook also carries the FOV setting and the auto-aim levels, so it goes
+            // in for one of them alone.
+            let wanted = centre
+                || fov::is_on(m)
+                || cfg.settings.mouse_aim_snap.is_some()
+                || cfg.pad != PadMode::Off
+                || scripted.is_some();
+            if wanted || feature_log.is_some() {
+                let hooked = if wanted { aim::hook_controller(m, base, centre) } else { aim::hook_watch_only(m, base) };
+                if !matches!(hooked, Ok(true))
+                    && let Some(log) = feature_log.as_ref()
+                {
+                    log.no_player(session, *frames);
+                }
+                match hooked {
                     Ok(true) if centre => eprintln!("[aim] the reticle stays centred under auto-aim"),
                     Ok(true) => eprintln!("[aim] controller hook installed (reticle slides)"),
                     Ok(false) => eprintln!("[aim] R6Engine.dll is not 1.60 build 412: controller hook skipped"),
@@ -2687,16 +2830,6 @@ fn run(
                 Err(e) => eprintln!("[menu] key names failed: {e}"),
             }
         }
-        // The start size came from the ini before the hook: resize once a viewport exists.
-        if native_tried && !native_resized && (*frames).is_multiple_of(30) {
-            match nativesize::resize_once(m) {
-                Ok(done) => native_resized = done,
-                Err(e) => {
-                    native_resized = true;
-                    eprintln!("[display] native resize failed: {e}");
-                }
-            }
-        }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             sparks_tried = true;
             match sparks::install(m, engine) {
@@ -2705,14 +2838,20 @@ fn run(
                 Err(e) => eprintln!("[sparks] spark timer reset failed: {e}"),
             }
         }
-        if !native_tried && let Some(d3ddrv) = m.module_handle(Some("d3ddrv.dll")) {
+        if !native_tried
+            && let (Some(d3ddrv), Some(at)) = (m.module_handle(Some("d3ddrv.dll")), render_at)
+        {
             native_tried = true;
-            match nativesize::install(m, d3ddrv, cfg.settings.display_mode == settings::DisplayMode::Borderless) {
-                Ok(true) => eprintln!("[display] render size: native (the host window's)"),
-                Ok(false) => eprintln!("[display] D3DDrv.dll is not 1.60 build 412: native render size skipped"),
-                Err(e) => eprintln!("[display] native render size failed: {e}"),
+            let name = cfg.settings.render_size.name();
+            match nativesize::install(m, d3ddrv, at) {
+                Ok(true) => eprintln!("[display] render size: {name}"),
+                Ok(false) => eprintln!(
+                    "[display] D3DDrv.dll or Engine.dll is not 1.60 build 412: render size {name} skipped"
+                ),
+                Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
+        nativesize::follow_window(m)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
             let (size, detail) = (cfg.settings.shadow_resolution, cfg.settings.shadow_detail);
@@ -2814,6 +2953,21 @@ fn run(
                 win_api::window::push_event(m, e);
             }
         }
+        // What the player looks around with, for the auto-aim level. A script's mouse is one too.
+        let scripted_mouse: f64 = cfg
+            .events
+            .iter()
+            .filter(|(f, _)| *f == *frames)
+            .map(|(_, e)| match e {
+                win_api::window::HostEvent::MouseDelta { dx, dy } => f64::from(dx.unsigned_abs() + dy.unsigned_abs()),
+                _ => 0.0,
+            })
+            .sum();
+        let mouse = win_api::window::take_raw_motion(m) + scripted_mouse;
+        let pad_look = scripted.as_ref().map(|d| d.look()).or_else(|| pad.look());
+        // As with the mouse's gain, unknown counts as a menu.
+        let device = aim_device.frame(pad_look, mouse as f32, pad::menu_up_now() != Some(false), dt);
+        aim::set_device(m, device);
         // A silence from the pad over 50 ms is logged, to tell a stalling pad from a hitching game.
         for ms in pad.take_gaps() {
             if let Some(s) = session {
@@ -3027,6 +3181,17 @@ fn run(
             let up = menu_debounce.step(r.up);
             pad::set_menu_up(up);
             ers3::input_frame(m, up);
+            // The first menu, once a profile's mod switch (which rebuilds the menus) is behind it.
+            // The start-up movies are over by then: they play inside the first frame.
+            if !*reached_menu
+                && up == Some(true)
+                && menu_return.as_ref().is_none_or(|mr| mr.returned_at().is_some_and(|at| f > at) || f > modstate::WINDOW)
+            {
+                *reached_menu = true;
+                if let Some(s) = &session {
+                    s.event("reached_menu", serde_json::json!({"frame": f}));
+                }
+            }
             let cap = devenv::limiter::effective_limit(fps_limit, menu_cap, up.unwrap_or(false));
             if cap != cap_now {
                 cap_now = cap;
@@ -3144,6 +3309,9 @@ fn run(
                 }
             }
         }
+        if let (Some(log), Some(s)) = (feature_log.as_mut(), session) {
+            log.step(m, pawn_count.as_ref(), s, *frames);
+        }
         let t1 = Instant::now();
         if input.is_on() {
             for e in win_api::window::take_input_log(m) {
@@ -3252,6 +3420,9 @@ fn run(
                     pawn_count = devenv::pawn_count::PawnCount::new(m);
                     if let Some(pc) = pawn_count.as_mut() {
                         pc.casualty_on = devenv::casualty::enabled(headless_run);
+                        if let Some(log) = feature_log.as_ref() {
+                            pc.also_find(log.scan_classes());
+                        }
                     }
                 }
                 if object_watch.is_none() {
@@ -3288,7 +3459,7 @@ fn run(
                     }
                 }
                 let stats = stats_on.then(|| stats_second.last());
-                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
@@ -3386,7 +3557,7 @@ fn run(
             if let Some(s) = session {
                 marks += 1;
                 let stats = stats_on.then(|| stats_second.last());
-                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
                 let log = game_log_live(m, &cfg.overlay_dir).unwrap_or_default();
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = lines[lines.len().saturating_sub(200)..].join("\n");
@@ -3449,6 +3620,9 @@ fn run(
             }
             lines.extend(script_prof.lines(12));
             lines.extend(pawns_last.iter().map(devenv::pawn_count::PawnCount::line));
+            if let Some((seen, listed)) = feature_log.as_ref().map(Recorder::counts) {
+                lines.push(format!("features {seen}/{listed}"));
+            }
             if let Some(st) = devenv::logtap::search_state().filter(|st| st["teams"].as_i64().unwrap_or(0) > 0) {
                 lines.push(devenv::logtap::search_overlay_line(&st));
             }
@@ -3495,7 +3669,7 @@ fn run(
             s.event(&kind, fields);
         }
         let stats = stats_on.then(|| stats_second.last());
-        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()));
+        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
         s.write_atomic("live.json", live.to_string().as_bytes());
         // The script profile: the last part-second, then every level's tables.
         for (kind, ev) in script_prof.set_on(m, false, *frames) {
@@ -3618,11 +3792,79 @@ pub fn save_screenshot(dir: &Path, img: &Image) -> Result<PathBuf, String> {
 /// Writes `img` as a PNG.
 pub fn save_png(path: &Path, img: &Image) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.w, img.h);
+    write_png(std::io::BufWriter::new(file), img)
+}
+
+fn write_png(mut to: impl std::io::Write, img: &Image) -> Result<(), String> {
+    let mut enc = png::Encoder::new(&mut to, img.w, img.h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    w.write_image_data(&img.rgba).map_err(|e| e.to_string())
+    w.write_image_data(&img.rgba).map_err(|e| e.to_string())?;
+    // Dropped instead, the writer and the buffer below it would lose the errors of their last bytes.
+    w.finish().map_err(|e| e.to_string())?;
+    to.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod session_file_tests {
+    use super::*;
+
+    /// A disk with room for this many more bytes.
+    struct Full(usize);
+
+    impl std::io::Write for Full {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let n = b.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_png_cut_short_at_any_byte_is_an_error() {
+        let img = Image { w: 2, h: 2, rgba: vec![7; 16] };
+        let mut whole = Vec::new();
+        write_png(&mut whole, &img).unwrap();
+        for room in 0..whole.len() {
+            assert!(write_png(Full(room), &img).is_err(), "{room} of {} bytes", whole.len());
+            // The bytes still buffered at the end count too.
+            let buffered = std::io::BufWriter::new(Full(room));
+            assert!(write_png(buffered, &img).is_err(), "buffered, {room} bytes");
+        }
+        assert!(write_png(Full(whole.len()), &img).is_ok());
+    }
+
+    #[test]
+    fn a_failed_feature_write_does_not_stop_the_crash_report() {
+        let d = tempfile::tempdir().unwrap();
+        let session = devenv::Session::create(d.path(), 5);
+        // A folder in its place: the rename onto it fails.
+        std::fs::create_dir_all(session.path("features.json/x")).unwrap();
+        devenv::features::Features::new(Vec::new()).write(&session);
+        assert!(session.is_off());
+        let mut m = Machine::new(guest_mem::GuestMemory::new().unwrap()).unwrap();
+        let cfg = PlayConfig::new(d.path(), d.path().join("overlay"));
+        // Players send it in: it does not name them.
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok())
+            .expect("a home folder");
+        let error = format!("guest fault in {home}/Games/Maps/Peaks.rsm");
+        let crash = write_crash(&mut m, &cfg, &session, &error, &[], 7);
+        let text = std::fs::read_to_string(crash).expect("crash.txt");
+        assert!(text.contains("guest fault"), "{text}");
+        assert!(
+            !text.contains(&home) && text.contains("<home>/Games/Maps/Peaks.rsm"),
+            "{text}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3841,6 +4083,55 @@ mod start_mod_tests {
         assert!(fs::read_to_string(o2.join("Save/Profiles/user.ini")).unwrap().contains("NumPad8=\r\n"));
     }
 
+    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_smart_target`] leaves in
+    /// a profile with `input` as its `[Engine.Input]`, and the ones the pad then sends.
+    fn menu_keys(tag: &str, input: &str) -> (String, [Option<rs3_pad::layout::Target>; 2]) {
+        let (game, overlay) = dirs(tag);
+        let st = game.parent().unwrap().join("st");
+        fs::create_dir_all(&st).unwrap();
+        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let file = overlay.join("Save/Profiles/user.ini");
+        fs::write(&file, format!("[Engine.Input]\r\n{input}")).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![st];
+        seed_smart_target(&cfg).unwrap();
+        let text = fs::read_to_string(file).unwrap();
+        let l = rs3_pad::layout::Layout::default_rs3().with_mods(&text);
+        (text, [l.team_rose, l.gun_rose].map(|b| b.map(|b| b.target)))
+    }
+
+    fn key(name: &str) -> Option<rs3_pad::layout::Target> {
+        rs3_pad::Key::from_ini_name(name).map(rs3_pad::layout::Target::Key)
+    }
+
+    /// F7 and F8 open the Community Edition 2.6 pack's own editors, so a new profile gets other keys.
+    #[test]
+    fn a_new_profile_gets_menu_keys_the_pack_does_not_read() {
+        let (text, pad) = menu_keys("menu-new", "F7=\r\nF8=\r\nSingleQuote=\r\nGreyStar=\r\n");
+        assert_eq!(text, "[Engine.Input]\r\nF7=\r\nF8=\r\nSingleQuote=SmartTeamRose\r\nGreyStar=SmartGunRose\r\n");
+        assert!(pad.iter().all(Option::is_some));
+        assert_eq!(pad, [key("SingleQuote"), key("GreyStar")]);
+    }
+
+    /// A profile that has the menus on F7 and F8, from an earlier version or by the player's hand,
+    /// stays as it is.
+    #[test]
+    fn a_profile_with_the_menus_on_f7_and_f8_keeps_them() {
+        let old = "F7=SmartTeamRose\r\nF8=SmartGunRose\r\nSingleQuote=\r\nGreyStar=\r\n";
+        let (text, pad) = menu_keys("menu-old", old);
+        assert_eq!(text, format!("[Engine.Input]\r\n{old}"));
+        assert_eq!(pad, [key("F7"), key("F8")]);
+    }
+
+    /// The player's own bindings on the new keys stay, and the menus still get a key.
+    #[test]
+    fn a_taken_menu_key_falls_back_to_the_old_one() {
+        let (text, pad) = menu_keys("menu-taken", "F7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=\r\n");
+        assert_eq!(text, "[Engine.Input]\r\nF7=SmartTeamRose\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
+        assert_eq!(pad, [key("F7"), key("GreyStar")]);
+    }
+
     /// Pre-Recorded Messages moves off V only when V still holds it and I is free; the player's own
     /// binds stay.
     #[test]
@@ -3874,6 +4165,87 @@ mod start_mod_tests {
         fs::remove_file(overlay.join("System/SDDefines.ini")).unwrap();
         seed_smart_target(&PlayConfig::new(&game, &overlay)).unwrap();
         assert!(!overlay.join("System/SDDefines.ini").exists());
+    }
+
+    /// `squad_orders = off` after a start with it on: nothing in the overlay names our classes.
+    #[test]
+    fn turning_the_smart_target_layer_off_takes_its_entries_out_of_the_overlay() {
+        for openrvs in [false, true] {
+            let (game, overlay) = dirs(if openrvs { "smart-off-rvs" } else { "smart-off" });
+            let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_szMenuDefinesFile=SDDefines\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n";
+            fs::write(game.join("Mods/SupplyDrop.mod"), m).unwrap();
+            let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n";
+            fs::write(game.join("System/SDDefines.ini"), defs).unwrap();
+            fs::write(game.join("System/openrvs.ini"), format!("bUseMPModsInSinglePlayer={openrvs}\r\n")).unwrap();
+            let layer = game.parent().unwrap().join("layer");
+            fs::create_dir_all(&layer).unwrap();
+            fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+            let mut cfg = PlayConfig::new(&game, &overlay);
+            cfg.start_mod = Some("SupplyDrop".into());
+            // Off from the start: nothing is written.
+            seed_smart_target(&cfg).unwrap();
+            assert!(!overlay.join("Mods").exists() && !overlay.join("System").exists());
+            cfg.layers = vec![layer];
+            seed_smart_target(&cfg).unwrap();
+            assert!(fs::read_to_string(overlay.join("Mods/SupplyDrop.mod")).unwrap().contains("=SmartTarget"));
+            assert_eq!(overlay.join("System/SDDefines.ini").exists(), !openrvs);
+            cfg.layers.clear();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read_to_string(overlay.join("Mods/SupplyDrop.mod")).unwrap(), m);
+            if !openrvs {
+                assert_eq!(fs::read_to_string(overlay.join("System/SDDefines.ini")).unwrap(), defs);
+            }
+        }
+    }
+
+    #[test]
+    fn turning_the_smart_target_layer_off_gives_f4_back_to_the_drawing_tool() {
+        let (game, overlay) = dirs("smart-off-f4");
+        fs::write(game.join("Mods/RavenShield.mod"), "[Engine.R6Mod]\r\nm_szKeyword=RavenShield\r\n[Engine.GameEngine]\r\n").unwrap();
+        fs::write(game.join("System/R6ClassDefines.ini"), "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n").unwrap();
+        fs::create_dir_all(game.join("Save/Profiles")).unwrap();
+        fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nF4=DrawingTool\r\nF5=\r\n").unwrap();
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        let user = overlay.join("Save/Profiles/user.ini");
+        seed_smart_target(&cfg).unwrap();
+        assert!(!user.exists(), "off from the start writes nothing");
+        cfg.layers = vec![layer];
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"));
+        let on = std::mem::take(&mut cfg.layers);
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"));
+        cfg.layers = on;
+        seed_smart_target(&cfg).unwrap();
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "on again");
+        cfg.layers.clear();
+        fs::write(&user, "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read_to_string(&user).unwrap(), "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n", "the player's");
+    }
+
+    /// Without the mod its keys in the profile do nothing, so the pad must not send them.
+    #[test]
+    fn the_pad_sends_no_smart_target_key_while_the_layer_is_off() {
+        let (game, overlay) = dirs("pad-off");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        fs::write(
+            overlay.join("Save/Profiles/user.ini"),
+            "[Engine.Input]\r\nF6=SmartGoRose\r\nGreyStar=SmartGunRose\r\nF5=SmartCommand\r\n",
+        )
+        .unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        let l = pad_layout(&cfg);
+        assert!(l.rose.is_none() && l.gun_rose.is_none() && l.smart_command.is_none());
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        cfg.layers = vec![layer];
+        let l = pad_layout(&cfg);
+        assert!(l.rose.is_some() && l.gun_rose.is_some() && l.smart_command.is_some());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Media hosting. Bink video runs the game's own `binkw32.dll` translated like every other
-//! game DLL, so nothing here hosts it. `eax.dll` is the one DLL still hidden: its
-//! `EAXDirectSoundCreate8` is hosted by the `dsound` crate.
+//! game DLL, so nothing here hosts it. Two DLLs are hidden: `eax.dll`, whose
+//! `EAXDirectSoundCreate8` the `dsound` crate hosts, and `steam_api.dll`, which `win-api` hosts
+//! (a mod pack copied into the game folder brings its own).
 
 use std::path::Path;
 
@@ -8,7 +9,7 @@ use win_api::{GUEST_ROOT, Origin, Vfs};
 use x86_jit::{Machine, ModuleSource};
 
 /// The DLLs hosted instead of loaded from the game.
-pub const HIDDEN: &[&str] = &["eax.dll"];
+pub const HIDDEN: &[&str] = &["eax.dll", "steam_api.dll"];
 
 /// A module source that hides some DLLs (case-insensitive), so their imports bind to hosted
 /// functions instead.
@@ -76,6 +77,20 @@ impl ModuleSource for LayeredSource {
         }
         self.inner.bytes(dll)
     }
+}
+
+/// Every function a hosted DLL offers, as `(dll, name)`: what a mod's DLL can import without
+/// bringing the DLL along. For `rs3 host-exports`.
+pub fn host_exports() -> Result<Vec<(String, String)>, x86_jit::ExecError> {
+    let mem = guest_mem::GuestMemory::new().map_err(|e| x86_jit::ExecError::Host(e.to_string()))?;
+    let mut m = Machine::new(mem)?;
+    win_api::install(&mut m, win_api::ProcessConfig::new(".", "."));
+    d3d8::install(&mut m, Box::new(d3d8::NullRenderer::new().0), None);
+    dsound::install(&mut m, Box::new(dsound::NullSink::default()));
+    let mut all = m.host_functions();
+    // Our own hooks and helpers are not importable DLLs.
+    all.retain(|(dll, _)| dll != "rs3");
+    Ok(all)
 }
 
 /// Registers hosted media DLLs. None are left (Bink runs from the game's own DLL).

@@ -6,7 +6,7 @@ use win_api::com::{self, add_ref, no_interface, release};
 use x86_jit::{ExecError, HostFn, HostRet, Machine};
 
 use crate::caps;
-use crate::renderer::{DrawCall, Light, Lighting, Material, Rect, TexDesc};
+use crate::renderer::{DrawCall, Light, Lighting, Material, Rect, TexDesc, face_level};
 use crate::state::{StateKey, fvf_stride, vertex_count};
 use crate::{D3dState, st};
 
@@ -79,7 +79,7 @@ pub(crate) enum Resource {
         len: u32,
         fvf_or_format: u32,
     },
-    /// A cube texture: six faces (D3DCUBEMAP_FACES order) of levels. Not rendered yet.
+    /// A cube texture: six faces (D3DCUBEMAP_FACES order) of levels.
     Cube {
         desc: TexDesc,
         faces: Vec<Vec<Level>>,
@@ -1219,6 +1219,12 @@ fn submit_with(
         .iter()
         .enumerate()
         .fold(0u8, |b, (i, t)| if t.is_some() { b | (1 << i) } else { b });
+    let cube = d
+        .textures
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_some_and(|id| matches!(d.resources.get(&id), Some(Resource::Cube { .. }))))
+        .fold(0u8, |b, (i, _)| b | (1 << i));
     let lighting = lighting_of(d);
     let mut call = DrawCall {
         state: StateKey::from_state(&d.rs, &d.tss, d.fvf, bound),
@@ -1236,6 +1242,7 @@ fn submit_with(
         alpha_ref: d.rs[24],
     };
     // Set in place (as `with_lights` and `with_ps` would): no copy of the key.
+    call.state.cube = cube;
     call.state.lights = StateKey::light_bits(call.lighting.lights.iter().map(|l| l.kind));
     call.state.ps = d.pixel_shaders.get(&d.pixel_shader).cloned();
     let note = d.trace.is_some().then(|| {
@@ -2859,6 +2866,7 @@ fn free_resource(m: &mut Machine, id: u32) -> Result<(), ExecError> {
                 win_api::free_guest(m, l.ptr)?;
             }
             let d = st(m);
+            d.renderer.destroy(id);
             let keys: Vec<(u32, u32)> = d
                 .level_surfaces
                 .keys()
@@ -2929,8 +2937,7 @@ pub(crate) const CUBE_TEXTURE: &[Method] = &[
 ];
 
 /// `CreateCubeTexture(this, EdgeLength, Levels, Usage, Format, Pool, IDirect3DCubeTexture8**)`:
-/// six faces of guest-memory levels. The renderer does not sample cube maps yet (they bind as
-/// white).
+/// six faces of guest-memory levels.
 fn create_cube_texture(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (edge, levels, format, out) = (m.arg(1)?, m.arg(2)?, m.arg(4)?, m.arg(6)?);
     if edge == 0 || !FORMATS.contains(&format) {
@@ -2962,6 +2969,7 @@ fn create_cube_texture(m: &mut Machine) -> Result<HostRet, ExecError> {
         format,
     };
     let id = alloc_resource(m, Resource::Cube { desc, faces });
+    st(m).renderer.create_cube_texture(id, desc);
     let obj = com::new_object(m, "IDirect3DCubeTexture8", CUBE_TEXTURE, 4)?;
     m.mem_mut().write_u32(com::object_data(obj), id)?;
     m.mem_mut().write_u32(out, obj)?;
@@ -3010,11 +3018,11 @@ fn cube_map_surface(m: &mut Machine) -> Result<HostRet, ExecError> {
     else {
         return ret(m, D3DERR_INVALIDCALL, 4);
     };
-    let key = (id, (face << 16) | level);
+    let key = (id, face_level(face, level));
     let sid = match st(m).level_surfaces.get(&key) {
         Some(&sid) => sid,
         None => {
-            let view = Some((id, level, l.ptr, l.pitch));
+            let view = Some((id, key.1, l.ptr, l.pitch));
             let sid = new_surface(m, desc.format, l.w, l.h, true, view)?;
             st(m).level_surfaces.insert(key, sid);
             sid
@@ -3027,7 +3035,7 @@ fn cube_map_surface(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// `LockRect(this, Face, Level, D3DLOCKED_RECT*, const RECT*, Flags)`
 fn cube_lock_rect(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (obj, face, level, out, prect) = (m.arg(0)?, m.arg(1)?, m.arg(2)?, m.arg(3)?, m.arg(4)?);
-    let (_, desc, faces) = cube(m, obj)?;
+    let (id, desc, faces) = cube(m, obj)?;
     let Some(l) = faces
         .get(face as usize)
         .and_then(|f| f.get(level as usize))
@@ -3039,18 +3047,27 @@ fn cube_lock_rect(m: &mut Machine) -> Result<HostRet, ExecError> {
     m.mem_mut().write_u32(out, l.pitch)?;
     m.mem_mut()
         .write_u32(out + 4, texel_addr(desc.format, l.ptr, l.pitch, r.x, r.y))?;
+    if let Some(Resource::Cube { faces, .. }) = st(m).resources.get_mut(&id) {
+        faces[face as usize][level as usize].lock = Some(r);
+    }
     ret(m, D3D_OK, 6)
 }
 
-/// `UnlockRect(this, Face, Level)`: nothing to upload (cube maps are not rendered yet).
+/// `UnlockRect(this, Face, Level)`: uploads the locked rectangle of that face.
 fn cube_unlock_rect(m: &mut Machine) -> Result<HostRet, ExecError> {
     let (obj, face, level) = (m.arg(0)?, m.arg(1)?, m.arg(2)?);
-    let (_, _, faces) = cube(m, obj)?;
-    let ok = faces
-        .get(face as usize)
-        .and_then(|f| f.get(level as usize))
-        .is_some();
-    ret(m, if ok { D3D_OK } else { D3DERR_INVALIDCALL }, 3)
+    let (id, desc, faces) = cube(m, obj)?;
+    let Some(l) = faces.get(face as usize).and_then(|f| f.get(level as usize)).cloned() else {
+        return ret(m, D3DERR_INVALIDCALL, 3);
+    };
+    let Some(rect) = l.lock else {
+        return ret(m, D3DERR_INVALIDCALL, 3);
+    };
+    upload_rect(m, id, face_level(face, level), desc.format, l.ptr, l.pitch, rect)?;
+    if let Some(Resource::Cube { faces, .. }) = st(m).resources.get_mut(&id) {
+        faces[face as usize][level as usize].lock = None;
+    }
+    ret(m, D3D_OK, 3)
 }
 
 #[cfg(test)]

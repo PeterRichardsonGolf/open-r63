@@ -9,8 +9,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::modprofile::{ModProfile, valid_name};
+use crate::builtin_layers::is_built_in;
+use crate::launcher::profiles::{SourceRecord, check_name, same_name};
+use crate::launcher::staging::{Staging, has_mark, take_back};
+use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
+use crate::setup::copy::{
+    CopyReport, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, stopped,
+    sync_files, sync_names, write_whole,
+};
 use crate::setup::stocklist::{StockList, is_player_written_path};
 
 /// What an import produced.
@@ -24,12 +31,42 @@ pub struct ImportReport {
     /// The game's ini files whose mod keys (package paths, mods) differ from the stock ones: a
     /// mod changed them, so they went into `ce-base`.
     pub changed_ini: Vec<PathBuf>,
-    /// Layers already in `<data>/mods/` that were left as they were (`replace_existing: false`).
+    /// Layers already in `<data>/mods/` that were left as they were.
     pub kept: Vec<String>,
-    /// Profiles that already existed and were left as they were (`replace_existing: false`).
+    /// Profiles that already existed and were left as they were.
     pub kept_profiles: Vec<String>,
+    /// The mods of which no profile was made, and why.
+    pub not_made: Vec<NotMade>,
     /// Bytes copied into `<data>/mods/` (the layers copied or replaced).
     pub bytes_copied: u64,
+    /// The saves and key binds that the new profiles got.
+    pub saves: CopyReport,
+    /// See [`ImportPlan::renamed`].
+    pub renamed: Vec<Renamed>,
+}
+
+/// A mod of a pack of which no profile was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotMade {
+    pub name: String,
+    /// See [`ModProfile::title`].
+    pub title: Option<String>,
+    pub why: String,
+}
+
+/// A mod of a pack that is named like one of our own layers, and the layer it gets instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub from: String,
+    pub to: String,
+}
+
+/// The line for the player.
+impl std::fmt::Display for Renamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { from, to } = self;
+        write!(f, "The files of the mod {from} are in the layer {to}, because {from} is the name of one of our own mods.")
+    }
 }
 
 /// One file to copy: `src` into the layer at the layer-relative path `rel`.
@@ -74,6 +111,11 @@ impl PlannedLayer {
         }
         self.files.push(PlanFile { src: src.to_path_buf(), rel: out });
     }
+
+    /// The size of its files, as far as they can be read.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum()
+    }
 }
 
 #[derive(Debug)]
@@ -84,6 +126,54 @@ pub struct ImportPlan {
     pub vanilla_dropped: usize,
     /// See [`ImportReport::changed_ini`].
     pub changed_ini: Vec<PathBuf>,
+    /// The `Save/` folders that a new profile gets its saves and key binds from, the first one
+    /// first: that of the folder the mods are in.
+    pub saves: Vec<PathBuf>,
+    /// The layer `ect` and its profile are from a folder of their own.
+    pub(crate) with_ect: bool,
+    /// The mods whose layer has another name than the mod.
+    pub renamed: Vec<Renamed>,
+}
+
+impl ImportPlan {
+    /// The [`ImportPlan::saves`] for a profile of the plan. They are not the ones of ECT's own.
+    pub(crate) fn saves_of(&self, p: &ModProfile) -> &[PathBuf] {
+        if self.with_ect && p.layers == ["ect"] { &[] } else { &self.saves }
+    }
+
+    /// The plan of a pack, with another name (`-2`, else `-3` and so on) for each layer that is
+    /// named like one of our own ([`is_built_in`]): that folder is ours, or holds a build that the
+    /// player put in. The new name depends on the plan alone, never on what is on the disk, so a
+    /// pack gets the same names every time.
+    pub(crate) fn without_built_in_names(mut self) -> Self {
+        for i in 0..self.layers.len() {
+            let from = self.layers[i].name.clone();
+            if !is_built_in(&from) {
+                continue;
+            }
+            let taken = |n: &str| is_built_in(n) || self.layers.iter().any(|l| l.name.eq_ignore_ascii_case(n));
+            let to = (2..).map(|n| format!("{from}-{n}")).find(|n| !taken(n)).expect("a name is free");
+            self.layers[i].name.clone_from(&to);
+            for l in self.profiles.iter_mut().flat_map(|p| &mut p.layers).filter(|l| **l == from) {
+                l.clone_from(&to);
+            }
+            self.renamed.push(Renamed { from, to });
+        }
+        self
+    }
+}
+
+/// Copies what is missing in the profile's overlay from a `Save/` folder.
+pub(crate) fn copy_save(
+    from: &Path,
+    overlay: &Path,
+    data: &Path,
+    meter: &mut Meter<'_>,
+) -> Result<CopyReport, String> {
+    let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
+    copy_missing_while(from, &to, data, &mut || meter.tell())
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
 
 /// The profile of the pack's `SupplyDrop.mod`: blueq's guide calls the pack "the Overhaul
@@ -100,22 +190,21 @@ const DARE_CHAIN: [&str; 3] = ["snddsound3ddll_ret", "r6menusong_dare", "r6death
 const PACKAGE_EXTS: [&str; 5] = ["u", "utx", "uax", "usx", "ukx"];
 const NEVER_COPIED: [&str; 4] = ["asi", "exe", "bak", "log"];
 
-/// Both files have the same contents (an unreadable one counts as different).
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    match (len(a), len(b)) {
-        (Some(x), Some(y)) if x == y => {}
-        _ => return false,
-    }
-    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn lower_ext(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
 fn lower_stem(p: &Path) -> String {
     p.file_stem().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The name that a mod gets from its `.mod` file, for its layer and its profile. A dot in front
+/// would hide its folder, and Windows drops dots and spaces at the end.
+fn mod_name(stem: &str) -> String {
+    stem.to_ascii_lowercase()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_string()
 }
 
 fn lower_components(rel: &Path) -> Vec<String> {
@@ -136,10 +225,13 @@ fn system_package(key: &str) -> Option<String> {
     (dir == "system" && !name.contains('/')).then(|| name.to_string())
 }
 
-/// A file an import never copies: programs, ASI plugins, backups, logs and proxy DLLs.
+/// A file an import never copies: programs, ASI plugins, backups, logs and proxy DLLs, and one with
+/// the name of the launcher's own file.
 pub(crate) fn ext_skipped(rel: &Path) -> bool {
     let ext = lower_ext(rel);
-    NEVER_COPIED.contains(&ext.as_str()) || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
+    has_mark(rel)
+        || NEVER_COPIED.contains(&ext.as_str())
+        || (ext == "dll" && PROXY_DLLS.contains(&lower_stem(rel).as_str()))
 }
 
 /// A game ini (`key`, a player-written path) at `abs` whose mod keys (package paths, mods) differ
@@ -228,8 +320,15 @@ fn parse_mod(path: &Path) -> Result<ModInfo, String> {
 pub trait StockRef {
     /// A stock file exists at this path.
     fn has(&self, rel_key: &str) -> bool;
-    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one.
-    fn same(&self, rel_key: &str, rel: &Path, abs: &Path) -> bool;
+    /// The pack's file `abs` (at `rel`, as spelled in the pack) equals the stock one. An error when
+    /// the stock one cannot be read, or once `go_on` says no.
+    fn same(
+        &self,
+        rel_key: &str,
+        rel: &Path,
+        abs: &Path,
+        go_on: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool>;
     /// The lowercase stems of the stock `system/*.u` script packages.
     fn system_packages(&self) -> Vec<String>;
     /// Whether `pack` can be imported against this reference.
@@ -277,8 +376,25 @@ impl StockRef for GameFolderRef {
     fn has(&self, rel_key: &str) -> bool {
         self.files.contains_key(rel_key)
     }
-    fn same(&self, rel_key: &str, _rel: &Path, abs: &Path) -> bool {
-        self.files.get(rel_key).is_some_and(|orig| same_bytes(abs, orig))
+    fn same(
+        &self,
+        rel_key: &str,
+        _rel: &Path,
+        abs: &Path,
+        go_on: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool> {
+        let Some(orig) = self.files.get(rel_key) else {
+            return Ok(false);
+        };
+        let mut on = || if go_on() { Ok(()) } else { Err(stopped()) };
+        same_bytes(abs, orig, &mut on).or_else(|e| {
+            // A file of the pack that cannot be read is planned: the copy then names all of them.
+            if go_on() && !readable(abs) {
+                Ok(false)
+            } else {
+                Err(e)
+            }
+        })
     }
     fn system_packages(&self) -> Vec<String> {
         self.files.keys().filter_map(|k| system_package(k)).collect()
@@ -303,9 +419,22 @@ impl StockRef for StockListRef<'_> {
     fn has(&self, rel_key: &str) -> bool {
         self.list.get(rel_key).is_some() || is_player_written_path(rel_key) || rel_key.ends_with(".log")
     }
-    fn same(&self, _rel_key: &str, rel: &Path, _abs: &Path) -> bool {
-        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        proven_stock_or_player(self.folder, &rel.join("/"), self.list)
+    fn same(
+        &self,
+        _rel_key: &str,
+        rel: &Path,
+        _abs: &Path,
+        _: &dyn Fn() -> bool,
+    ) -> std::io::Result<bool> {
+        let rel: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        Ok(proven_stock_or_player(
+            self.folder,
+            &rel.join("/"),
+            self.list,
+        ))
     }
     /// The stock list's `system/*.u` (the folder's own are the pack's, which the planner adds).
     fn system_packages(&self) -> Vec<String> {
@@ -331,7 +460,7 @@ impl StockRef for StockListRef<'_> {
 /// (and, for files at a stock path, their bytes) only.
 pub fn plan_import(pack: &Path, game: &Path, ect: Option<&Path>) -> Result<ImportPlan, String> {
     pack_guard(pack, game)?;
-    plan_checked(pack, &GameFolderRef::new(game)?, ect)
+    plan_checked(pack, &GameFolderRef::new(game)?, ect, &|| true)
 }
 
 /// [`plan_import`] against any stock reference.
@@ -341,11 +470,17 @@ pub fn plan_import_with(
     ect: Option<&Path>,
 ) -> Result<ImportPlan, String> {
     stock.check_pack(pack)?;
-    plan_checked(pack, stock, ect)
+    plan_checked(pack, stock, ect, &|| true)
 }
 
-/// [`plan_import_with`] once the pack is known to suit the reference.
-pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>) -> Result<ImportPlan, String> {
+/// [`plan_import_with`] once the pack is known to suit the reference. It ends with an error when
+/// `go_on` says no: comparing a large pack with the game takes long.
+pub(crate) fn plan_checked(
+    pack: &Path,
+    stock: &dyn StockRef,
+    ect: Option<&Path>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<ImportPlan, String> {
     let in_place = stock.in_place();
     let mut vanilla_dropped = 0;
     let mut changed_ini = Vec::new();
@@ -374,16 +509,21 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                     base: &mut PlannedLayer,
                     skipped: &mut Vec<PathBuf>,
                     dropped: &mut usize,
-                    changed_ini: &mut Vec<PathBuf>| {
+                    changed_ini: &mut Vec<PathBuf>|
+     -> Result<(), String> {
         let key = rel_key(rel);
         // A file equal to stock is left out (counted), whatever its type.
-        if stock.has(&key) && stock.same(&key, rel, abs) {
+        if stock.has(&key)
+            && stock
+                .same(&key, rel, abs, go_on)
+                .map_err(|e| e.to_string())?
+        {
             *dropped += 1;
-            return;
+            return Ok(());
         }
         if ext_skipped(rel) {
             skipped.push(abs.clone());
-            return;
+            return Ok(());
         }
         // A changed file at a vanilla path is the pack's own version (textures, sounds,
         // scripts, R6ClassDefines.ini) and goes in, except a changed DLL, which is listed
@@ -394,7 +534,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
             && DARE_CHAIN.contains(&lower_stem(rel).as_str());
         if dare {
             base.add(abs, rel, skipped);
-            return;
+            return Ok(());
         }
         if stock.has(&key) {
             if lower_ext(rel) == "dll" {
@@ -405,29 +545,47 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                 }
                 base.add(abs, rel, skipped);
             }
-            return;
+            return Ok(());
         }
         if lower_ext(rel) == "dll" && !paired.contains(&lower_stem(rel)) {
             skipped.push(abs.clone());
-            return;
+            return Ok(());
         }
         base.add(abs, rel, skipped);
+        Ok(())
     };
 
     for (rel, abs) in &files {
+        if !go_on() {
+            return Err(stopped().to_string());
+        }
         let top = rel.components().next().unwrap().as_os_str().to_string_lossy().to_ascii_lowercase();
         let depth = rel.components().count();
         match top.as_str() {
             // A separate pack's plans are content; its profiles (user.ini) would replace the
             // player's. In the game folder itself, all of `Save/` is the player's.
             "save" if !in_place && depth > 2 && lower_components(rel)[1] == "plan" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
+                add_base(
+                    rel,
+                    abs,
+                    &mut base,
+                    &mut skipped,
+                    &mut vanilla_dropped,
+                    &mut changed_ini,
+                )?;
             }
             "save" | "song-tool" => {}
             "mods" if depth == 1 => skipped.push(abs.clone()),
             // Custom operatives: base files, new to vanilla only (like any other base path).
             "mods" if depth > 2 && lower_components(rel)[1] == "newoperative" => {
-                add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini);
+                add_base(
+                    rel,
+                    abs,
+                    &mut base,
+                    &mut skipped,
+                    &mut vanilla_dropped,
+                    &mut changed_ini,
+                )?;
             }
             "mods" if depth == 2 => {
                 let name = rel.file_name().unwrap().to_string_lossy().to_ascii_lowercase();
@@ -441,7 +599,11 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                     // longer ships.
                     if name == "ravenshield.mod" {
                         let key = rel_key(rel);
-                        if stock.has(&key) && stock.same(&key, rel, abs) {
+                        if stock.has(&key)
+                            && stock
+                                .same(&key, rel, abs, go_on)
+                                .map_err(|e| e.to_string())?
+                        {
                             vanilla_dropped += 1;
                         } else {
                             skipped.push(abs.clone());
@@ -449,7 +611,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                         continue;
                     }
                     let info = parse_mod(abs)?;
-                    let stem = lower_stem(rel);
+                    let stem = mod_name(&lower_stem(rel));
                     if stem.is_empty() || stem == "vanilla" {
                         if stem == "vanilla" {
                             return Err(format!("{} would shadow the vanilla profile", abs.display()));
@@ -465,16 +627,32 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
                 }
             }
             "mods" => mod_dir_files.push((rel.clone(), abs.clone())),
-            _ => add_base(rel, abs, &mut base, &mut skipped, &mut vanilla_dropped, &mut changed_ini),
+            _ => add_base(
+                rel,
+                abs,
+                &mut base,
+                &mut skipped,
+                &mut vanilla_dropped,
+                &mut changed_ini,
+            )?,
         }
     }
 
+    // Also in the last file.
+    if !go_on() {
+        return Err(stopped().to_string());
+    }
     let mut layers = vec![base];
     let mut profiles = Vec::new();
     let mut claimed: HashSet<String> = HashSet::new();
     for (stem, mod_abs, mod_rel, info) in &mods {
         let kw = &info.keyword;
-        valid_name(stem)?;
+        check_name(stem).map_err(|e| {
+            format!(
+                "{} cannot be imported under this name. {e}",
+                mod_abs.display()
+            )
+        })?;
         if layers.iter().any(|l| &l.name == stem) {
             return Err(format!("two mods map to layer {stem}"));
         }
@@ -521,7 +699,7 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         layers.push(layer);
         let mut chain = vec!["ce-base".to_string()];
         for want in &info.extra_mod_maps {
-            let w = want.to_ascii_lowercase();
+            let w = mod_name(want);
             let hit = mods.iter().find(|(st, _, _, i)| *st == w && i.keyword.eq_ignore_ascii_case(want));
             match hit {
                 Some((st, ..)) if st != stem => chain.push(st.clone()),
@@ -539,7 +717,17 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         if profiles.iter().any(|p: &ModProfile| p.name == name) {
             return Err(format!("two mods map to profile {name}"));
         }
-        profiles.push(ModProfile { name, mod_keyword: kw.clone(), layers: chain, hidden_gadgets: Vec::new(), made_by_setup: false });
+        // Community Edition 2.6 (the first with the HD menu package): its main mod has a feature list.
+        let features = (name == OVERHAUL && sys_pkgs.contains("r6cemenuhd")).then(|| "ce-2.6".to_string());
+        profiles.push(ModProfile {
+            name,
+            mod_keyword: kw.clone(),
+            layers: chain,
+            hidden_gadgets: Vec::new(),
+            features,
+            made_by_setup: false,
+            title: None,
+        });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
     // original install has them and enabled mods read them at run time (Supply Drops' PMC
@@ -554,6 +742,13 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
         } else {
             layers[0].add(abs, rel, &mut skipped);
         }
+    }
+
+    for p in profiles
+        .iter_mut()
+        .filter(|p| !crate::names::is_known(&p.name))
+    {
+        p.title = own_name(&layers, p);
     }
 
     if let Some(ect) = ect {
@@ -575,15 +770,88 @@ pub(crate) fn plan_checked(pack: &Path, stock: &dyn StockRef, ect: Option<&Path>
             mod_keyword: "RavenShield".into(),
             layers: vec!["ect".into()],
             hidden_gadgets: Vec::new(),
+            features: None,
             made_by_setup: false,
+            title: None,
         });
     }
-    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini })
+    let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
+    Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
+}
+
+/// What the mod of this profile calls itself in the game's menus: `ModName` in the section of its
+/// keyword, in the layer that wins first. Each has it in `R6Mod.int`; the mod's own may have it in
+/// any other `.int` file.
+fn own_name(layers: &[PlannedLayer], p: &ModProfile) -> Option<String> {
+    let chain = p.layers.iter().rev();
+    let chain = chain.filter_map(|n| layers.iter().find(|l| l.name == *n));
+    chain.enumerate().find_map(|(i, layer)| {
+        let ints = layer.files.iter().filter(|f| lower_ext(&f.rel) == "int");
+        let (first, mut rest): (Vec<_>, Vec<_>) = ints.partition(|f| lower_stem(&f.rel) == "r6mod");
+        if i > 0 {
+            rest.clear();
+        }
+        first.into_iter().chain(rest).find_map(|f| {
+            // A text of a few lines. What is much larger is none.
+            let small = std::fs::metadata(&f.src).is_ok_and(|m| m.len() < 1 << 20);
+            let bytes = small.then(|| std::fs::read(&f.src).ok())??;
+            mod_name_in(&int_text(&bytes), &p.mod_keyword)
+        })
+    })
+}
+
+/// UTF-16 or UTF-8 with its mark, UTF-8 without one, or else what Windows had before those.
+fn int_text(bytes: &[u8]) -> String {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.into(),
+            Err(_) => bytes.iter().map(|b| windows_1252(*b)).collect(),
+        },
+    }
+}
+
+/// The letter of a byte in the code page of Western Windows. Five bytes have none.
+fn windows_1252(byte: u8) -> char {
+    const FROM_80: [char; 32] = [
+        '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}',
+        '\u{fffd}', '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}',
+        '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}',
+        '\u{fffd}', '\u{17e}', '\u{178}',
+    ];
+    match byte {
+        0x80..=0x9f => FROM_80[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
+fn mod_name_in(text: &str, keyword: &str) -> Option<String> {
+    let mut ours = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            ours = section.eq_ignore_ascii_case(keyword);
+        } else if ours
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("ModName")
+        {
+            let name = crate::names::clean(value.trim().trim_matches('"'));
+            // It has to fit in a list.
+            return name.filter(|n| n.chars().count() <= 40);
+        }
+    }
+    None
 }
 
 /// The folder of layer `name` in `mods_dir`, its name in any case (Windows and macOS file
 /// systems ignore case); `None` when there is none.
-fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = mods_dir.join(name);
     if exact.is_dir() {
         return Some(exact);
@@ -599,129 +867,159 @@ fn layer_dir(mods_dir: &Path, name: &str) -> Option<PathBuf> {
     hits.into_iter().next()
 }
 
-/// Puts back a layer whose swap was cut short: its backup `.<name>.old` is there and the layer
-/// itself is not.
-fn restore_interrupted(mods_dir: &Path, name: &str) -> Result<(), String> {
-    let old = mods_dir.join(format!(".{name}.old"));
-    if old.is_dir() && layer_dir(mods_dir, name).is_none() {
-        let dest = mods_dir.join(name);
-        std::fs::rename(&old, &dest).map_err(|e| format!("restoring {}: {e}", dest.display()))?;
+/// Copies the layer into `mods_dir`, where it is not there yet, with its source record. Every copied
+/// file is read back.
+pub(crate) fn copy_layer(layer: &PlannedLayer, mods_dir: &Path, meter: &mut Meter<'_>) -> Result<(), String> {
+    meter.layer(&layer.name);
+    copy_layer_with(layer, mods_dir, meter, &mut |meter, src, dst| meter.copy(src, dst))
+        .inspect_err(|_| meter.look_at(layer.files.iter().map(|f| f.src.as_path())))
+}
+
+/// [`copy_layer`], copying each file with `copy`.
+fn copy_layer_with<'a>(
+    layer: &PlannedLayer,
+    mods_dir: &Path,
+    meter: &mut Meter<'a>,
+    copy: &mut dyn FnMut(&mut Meter<'a>, &Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let record = SourceRecord::of(layer, meter)?;
+    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let tmp = Staging::make(mods_dir, &format!(".{}.importing", layer.name))
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| io(mods_dir, e))?;
+    for (f, id) in layer.files.iter().zip(record.ids()) {
+        let dst = tmp.path().join(&f.rel);
+        if let Some(d) = dst.parent() {
+            make_dir(d, meter)?;
+        }
+        copy(meter, &f.src, &dst).map_err(|e| io(&f.src, e))?;
+        check_copy(&dst, id).map_err(|e| io(&f.src, e))?;
     }
+    sync_files(
+        tmp.path(),
+        layer.files.iter().map(|f| tmp.path().join(&f.rel)),
+    )
+    .inspect_err(|e| meter.write_failed(e))
+    .map_err(|e| io(tmp.path(), e))?;
+    // A record without its layer may be there. None is better than that one beside the new layer,
+    // should this stop here.
+    let dest = mods_dir.join(&layer.name);
+    let record_file = SourceRecord::path(mods_dir, &layer.name);
+    let old_record = std::fs::read(&record_file).ok();
+    let _ = std::fs::remove_file(&record_file);
+    if let Err(e) = tmp.publish(&dest) {
+        if let Some(bytes) = old_record {
+            let _ = write_whole(&record_file, &bytes);
+        }
+        return Err(io(&dest, e));
+    }
+    record
+        .write(mods_dir, &layer.name)
+        .inspect_err(|e| {
+            meter.write_failed(e);
+            take_back(&dest);
+        })
+        .map_err(|e| io(&record_file, e))?;
+    sync_names(mods_dir);
     Ok(())
 }
 
-fn copy_layer(layer: &PlannedLayer, mods_dir: &Path) -> Result<(), String> {
-    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let tmp = mods_dir.join(format!(".{}.importing", layer.name));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let filled = (|| {
-        std::fs::create_dir_all(&tmp).map_err(|e| io(&tmp, e))?;
-        for f in &layer.files {
-            let dst = tmp.join(&f.rel);
-            if let Some(d) = dst.parent() {
-                std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
-            }
-            std::fs::copy(&f.src, &dst).map_err(|e| io(&f.src, e))?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = filled {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(e);
-    }
-    // The layer as it is spelled on disk; the backup stays until the new copy is in place.
-    let dest = layer_dir(mods_dir, &layer.name).unwrap_or_else(|| mods_dir.join(&layer.name));
-    let old = mods_dir.join(format!(".{}.old", layer.name));
-    let had_old = dest.exists();
-    if had_old {
-        // A backup left beside a layer that is in place belongs to a finished swap.
-        let _ = std::fs::remove_dir_all(&old);
-    } else if old.exists() {
-        return Err(format!("{}: a backup of the layer is there but not the layer", old.display()));
-    }
-    if had_old {
-        std::fs::rename(&dest, &old).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&tmp);
-            io(&dest, e)
-        })?;
-    }
-    if let Err(e) = std::fs::rename(&tmp, &dest) {
-        if had_old {
-            let _ = std::fs::rename(&old, &dest);
-        }
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(io(&dest, e));
-    }
-    let _ = std::fs::remove_dir_all(&old);
-    Ok(())
+/// Makes the folder and those above it; `meter` hears of a full drive.
+fn make_dir(dir: &Path, meter: &mut Meter<'_>) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// Copies the planned layers into `<data>/mods/` and writes the profiles, against a clean
-/// game folder. An existing layer is replaced only after its new copy is complete.
+/// game folder.
 pub fn import_pack(
     pack: &Path,
     game: &Path,
     data: &Path,
     ect: Option<&Path>,
 ) -> Result<ImportReport, String> {
-    import_plan(plan_import(pack, game, ect)?, data, &|_| true, &|_| true)
+    import_plan(plan_import(pack, game, ect)?, data)
 }
 
-/// [`import_pack`] against any stock reference. With `replace_existing: false` a layer that is
-/// already in `<data>/mods/` and a profile that already exists are left as they are and listed
-/// in [`ImportReport::kept`] and [`ImportReport::kept_profiles`]; with `true` a layer is replaced
-/// once its new copy is complete and a profile is written again.
+/// [`import_pack`] against any stock reference.
 pub fn import_with(
     pack: &Path,
     stock: &dyn StockRef,
     data: &Path,
     ect: Option<&Path>,
-    replace_existing: bool,
 ) -> Result<ImportReport, String> {
-    let plan = plan_import_with(pack, stock, ect)?;
-    import_plan(plan, data, &|_| replace_existing, &|_| replace_existing)
+    import_plan(plan_import_with(pack, stock, ect)?, data)
 }
 
-/// Executes a plan: a layer that is not yet in `<data>/mods/` is copied, one that is there is
-/// replaced only when `replace_layer(name)` says so; a profile that does not exist is written,
-/// one that does is written again only when `replace_profile(name)` says so. What is left as it
-/// was is listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
-pub fn import_plan(
+/// Executes a plan. A layer that is in `<data>/mods/` already and a profile that exists are left as
+/// they are, and are listed in [`ImportReport::kept`] and [`ImportReport::kept_profiles`].
+pub fn import_plan(plan: ImportPlan, data: &Path) -> Result<ImportReport, String> {
+    let mut always = |_: crate::setup::copy::Progress<'_>| true;
+    let mut meter = Meter::new(&mut always);
+    import_metered(plan, data, &mut meter, &mut |_| Ok(()))
+}
+
+/// [`import_plan`], copying with `meter`, which can stop it. A profile is written as soon as its
+/// layers and, for a new one, its saves and key binds are there. So a profile that exists is whole,
+/// whenever the copy ends: one without key binds would get vanilla's when it is played. `made` hears
+/// of each new profile once its file is there.
+pub(crate) fn import_metered(
     plan: ImportPlan,
     data: &Path,
-    replace_layer: &dyn Fn(&str) -> bool,
-    replace_profile: &dyn Fn(&str) -> bool,
+    meter: &mut Meter<'_>,
+    made: &mut dyn FnMut(&ModProfile) -> std::io::Result<()>,
 ) -> Result<ImportReport, String> {
     let mods_dir = data.join("mods");
-    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
-    let mut kept = Vec::new();
-    let mut bytes_copied = 0;
-    for l in &plan.layers {
-        restore_interrupted(&mods_dir, &l.name)?;
-        if layer_dir(&mods_dir, &l.name).is_some() && !replace_layer(&l.name) {
-            kept.push(l.name.clone());
-            continue;
-        }
-        copy_layer(l, &mods_dir)?;
-        bytes_copied +=
-            l.files.iter().filter_map(|f| std::fs::metadata(&f.src).ok()).map(|m| m.len()).sum::<u64>();
-    }
+    make_dir(&mods_dir, meter)?;
     let existing = ModProfile::list(data);
     let mut kept_profiles = Vec::new();
-    for p in &plan.profiles {
-        // Names in any case: Windows and macOS file systems ignore it.
-        let there = existing.iter().any(|n| n.eq_ignore_ascii_case(&p.name));
-        if there && !replace_profile(&p.name) {
+    let mut saves = CopyReport::default();
+    let mut write = |p: &ModProfile, meter: &mut Meter<'_>| -> Result<(), String> {
+        // Windows and macOS file systems take some names for one.
+        if existing.iter().any(|n| same_name(n, &p.name)) {
             kept_profiles.push(p.name.clone());
-            continue;
+            return Ok(());
         }
-        if there {
-            p.save(data).map_err(|e| format!("profile {}: {e}", p.name))?;
-        } else if !p.save_new(data).map_err(|e| format!("profile {}: {e}", p.name))? {
+        for from in plan.saves_of(p) {
+            saves.extend(copy_save(from, &p.overlay_dir(data), data, meter)?);
+        }
+        crate::pack_ini::keep_own_settings(data, p, plan.saves_of(p), meter)?;
+        // The last time that a stop is heard before the profile is there.
+        meter.tell().map_err(|e| e.to_string())?;
+        let mut failed = |e: std::io::Error| {
+            meter.write_failed(&e);
+            format!("profile {}: {e}", p.name)
+        };
+        if p.save_new(data).map_err(&mut failed)? {
+            made(p).map_err(failed)?;
+        } else {
             // Made by someone else since the list was read: theirs.
             kept_profiles.push(p.name.clone());
         }
+        Ok(())
+    };
+    // The profiles still to write, each after the last of its layers.
+    let mut waiting: Vec<&ModProfile> = plan.profiles.iter().collect();
+    let mut write_ready = |to_come: &[PlannedLayer], meter: &mut Meter<'_>| -> Result<(), String> {
+        let (wait, ready): (Vec<_>, Vec<_>) = std::mem::take(&mut waiting)
+            .into_iter()
+            .partition(|p| to_come.iter().any(|l| p.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name))));
+        waiting = wait;
+        ready.into_iter().try_for_each(|p| write(p, meter))
+    };
+    let mut kept = Vec::new();
+    let mut bytes_copied = 0;
+    for (i, l) in plan.layers.iter().enumerate() {
+        if layer_dir(&mods_dir, &l.name).is_some() {
+            kept.push(l.name.clone());
+        } else {
+            copy_layer(l, &mods_dir, meter)?;
+            bytes_copied += l.bytes();
+        }
+        write_ready(&plan.layers[i + 1..], meter)?;
     }
+    write_ready(&[], meter)?;
     Ok(ImportReport {
         layers: plan.layers.iter().map(|l| l.name.clone()).collect(),
         profiles: plan.profiles.iter().map(|p| p.name.clone()).collect(),
@@ -730,7 +1028,10 @@ pub fn import_plan(
         changed_ini: plan.changed_ini,
         kept,
         kept_profiles,
+        not_made: Vec::new(),
         bytes_copied,
+        saves,
+        renamed: plan.renamed,
     })
 }
 
@@ -790,6 +1091,138 @@ mod tests {
         assert!(!base.join("Save/Profiles").exists() && !base.join("Song-Tool").exists());
     }
 
+    /// Planning compares a pack with the game, which can take long.
+    #[test]
+    fn planning_can_be_stopped_also_inside_a_large_file() {
+        let (pack, game) = (tmp("st-pack"), game_dir("st-game"));
+        for root in [&pack, &game] {
+            put(root, "Textures/Long.utx", &"x".repeat(9 << 20));
+        }
+        let stock = GameFolderRef::new(&game).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let count = || {
+            calls.set(calls.get() + 1);
+            true
+        };
+        assert_eq!(
+            plan_checked(&pack, &stock, None, &count)
+                .unwrap()
+                .vanilla_dropped,
+            1
+        );
+        let all = calls.get();
+        assert!(all > 3, "{all}");
+        for n in 0..all {
+            calls.set(0);
+            let go_on = || {
+                calls.set(calls.get() + 1);
+                calls.get() <= n
+            };
+            assert!(
+                plan_checked(&pack, &stock, None, &go_on).is_err(),
+                "{n} of {all}"
+            );
+        }
+    }
+
+    /// The name of the `.mod` file becomes the name of a layer and of a profile.
+    #[test]
+    fn layers_get_names_that_every_system_can_hold() {
+        let (pack, game) = (tmp("n-pack"), game_dir("n-game"));
+        put(&pack, "System/Core.u", "core");
+        put(
+            &pack,
+            "Mods/ Zombies. .mod",
+            "m_szKeyword=Zombies\nm_aExtraModMaps=.Refreshing\n",
+        );
+        put(&pack, "Mods/..mod", "m_szKeyword=Nothing\n");
+        // A map list names another mod by its file and its keyword.
+        put(&pack, "Mods/.Refreshing.mod", "m_szKeyword=.Refreshing\n");
+        let plan = plan_import(&pack, &game, None).unwrap();
+        let mut names: Vec<_> = plan.profiles.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, [" zombies", "refreshing"]);
+        assert_eq!(
+            plan.profiles
+                .iter()
+                .find(|p| p.name == " zombies")
+                .unwrap()
+                .layers,
+            ["ce-base", "refreshing", " zombies"]
+        );
+        put(&pack, "Mods/Con.mod", "m_szKeyword=Con\n");
+        let e = plan_import(&pack, &game, None).unwrap_err();
+        assert!(
+            e.contains("Con.mod") && e.contains("Windows keeps this name"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_new_profile_gets_the_packs_saves_and_one_that_is_there_keeps_its_own() {
+        let (pack, game, data, ect) = (tmp("sv-pack"), game_dir("sv-game"), tmp("sv-data"), tmp("sv-ect"));
+        put(&pack, "System/Core.u", "core");
+        for name in ["Merc", "Zombies"] {
+            put(&pack, &format!("Mods/{name}.mod"), &format!("m_szKeyword={name}\n"));
+            put(&pack, &format!("Mods/{name}/System/{name}.u"), name);
+        }
+        put(&pack, "Save/Profiles/user.ini", "the pack's");
+        put(&ect, "StandaloneFiles/VanillaVersion/Textures/ECT_Main.utx", "e");
+        put(&data, "mod-profiles/merc.json", r#"{"name": "merc", "mod_keyword": "X", "layers": []}"#);
+        put(&data, "overlay/Save/Profiles/user.ini", "vanilla's");
+        let r = import_pack(&pack, &game, &data, Some(&ect)).unwrap();
+        assert_eq!(r.profiles, ["merc", "zombies", "ect"]);
+        assert_eq!(r.saves.copied, [data.join("overlays/zombies/Save/Profiles/user.ini")]);
+        let binds = |name: &str| {
+            let r = ModProfile::load(&data, name).unwrap().resolve(&data).unwrap();
+            fs::read_to_string(r.overlay.join("Save/Profiles/user.ini")).unwrap()
+        };
+        assert_eq!(binds("zombies"), "the pack's");
+        assert_eq!(binds("merc"), "vanilla's", "it was there");
+        assert_eq!(binds("ect"), "vanilla's", "its files are not the pack's");
+    }
+
+    #[test]
+    fn a_short_copy_is_not_checked() {
+        use crate::setup::check::tests::package;
+        let (pack, data) = (tmp("sc-pack"), tmp("sc-data"));
+        put(&pack, "Sounds/a.uax", "sound");
+        put_bytes(&pack, "System/B.u", &package(1, 5, 412, 300));
+        let mut l = PlannedLayer::new("x");
+        for rel in ["Sounds/a.uax", "System/B.u"] {
+            l.add(&pack.join(rel), Path::new(rel), &mut Vec::new());
+        }
+        copy_layer(&l, &data, &mut Meter::new(&mut |_| true)).unwrap();
+        put(&data, "x/mine.txt", "mine");
+        let record = fs::read(data.join("x.source.json")).unwrap();
+        // Cut short, and as long as it should be but another package.
+        for (file, bytes) in [("a.uax", b"sou".to_vec()), ("B.u", package(2, 5, 412, 300))] {
+            let mut copy = |_: &mut Meter<'_>, src: &Path, dst: &Path| {
+                if src.ends_with(file) { fs::write(dst, &bytes) } else { fs::copy(src, dst).map(drop) }
+            };
+            let e = copy_layer_with(&l, &data, &mut Meter::new(&mut |_| true), &mut copy).unwrap_err();
+            assert!(e.contains(file), "{e}");
+            assert!(data.join("x/mine.txt").is_file(), "the old layer is still there");
+            assert_eq!(fs::read(data.join("x.source.json")).unwrap(), record);
+            assert_eq!(fs::read_dir(&data).unwrap().count(), 2, "nothing half-copied is left");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drive_that_is_full_at_the_end_of_a_layer_is_noticed() {
+        let (pack, data) = (tmp("full-pack"), tmp("full-data"));
+        put(&pack, "Sounds/a.uax", "sound");
+        let mut l = PlannedLayer::new("x");
+        l.add(&pack.join("Sounds/a.uax"), Path::new("Sounds/a.uax"), &mut Vec::new());
+        // What is written there meets a full device.
+        std::os::unix::fs::symlink("/dev/full", data.join(".x.source.json.writing")).unwrap();
+        let mut always = |_: crate::setup::copy::Progress<'_>| true;
+        let mut meter = Meter::new(&mut always);
+        let e = copy_layer(&l, &data, &mut meter).unwrap_err();
+        assert!(meter.full && e.contains("x.source.json"), "{e}");
+    }
+
     #[test]
     fn pack_plans_go_to_ce_base_but_its_profiles_do_not() {
         // The pack ships 409 planning files (custom maps, DLC); the player's own plans and
@@ -818,6 +1251,127 @@ mod tests {
         assert_eq!(names, ["overhaul"]);
         assert_eq!(plan.profiles[0].layers, ["ce-base", "supplydrop"]);
         assert_eq!(plan.profiles[0].mod_keyword, "SupplyDrop");
+    }
+
+    /// The game shows `ModName` of the section that has the mod's keyword.
+    #[test]
+    fn a_mod_that_we_do_not_know_brings_its_own_name() {
+        let (pack, game, data) = (tmp("mn-pack"), game_dir("mn-game"), tmp("mn-data"));
+        let wide = |text: &str| -> Vec<u8> {
+            let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+            [0xff, 0xfe].into_iter().chain(units).collect()
+        };
+        for name in [
+            "RandomOps",
+            "Budget",
+            "Latin",
+            "Plain",
+            "Empty",
+            "Zombies",
+            "Mark",
+            "Big",
+            "Quote",
+            "Turned",
+            "Base",
+        ] {
+            put(
+                &pack,
+                &format!("Mods/{name}.mod"),
+                &format!("m_szKeyword={name}\n"),
+            );
+            put(&pack, &format!("Mods/{name}/System/a.u"), "a");
+        }
+        let int = |rel: &str, bytes: &[u8]| {
+            put(&pack, rel, "");
+            fs::write(pack.join(rel), bytes).unwrap();
+        };
+        int(
+            "Mods/RandomOps/System/A.int",
+            b"[RandomOps]\nModName=Not this\n",
+        );
+        int(
+            "Mods/RandomOps/System/R6Mod.INT",
+            &wide("[Other]\r\nModName=No\r\n[randomops]\r\nmodname = Random Ops\r\n"),
+        );
+        int(
+            "Mods/Budget/System/Loc.int",
+            b"[Budget]\nModInfo=x\nModName=\"Budget Ops\"\n",
+        );
+        int(
+            "Mods/Latin/System/R6Mod.int",
+            b"[Latin]\nModName=Op\xe9ration\n",
+        );
+        int(
+            "Mods/Empty/System/R6Mod.int",
+            b"[Empty]\nModName= \n[X]\nModName=X\n",
+        );
+        int(
+            "Mods/Zombies/System/R6Mod.int",
+            b"[Zombies]\nModName=ZOMBIES!\n",
+        );
+        int(
+            "Mods/Mark/System/R6Mod.int",
+            b"\xef\xbb\xbf[Mark]\nModName=With a mark\n",
+        );
+        let big = "[Big]\r\nModName=Big first\r\n".encode_utf16();
+        let big: Vec<u8> = big.flat_map(u16::to_be_bytes).collect();
+        int(
+            "Mods/Big/System/R6Mod.int",
+            &[&[0xfe, 0xff][..], &big].concat(),
+        );
+        // Windows' own apostrophe, dash and euro sign.
+        int(
+            "Mods/Quote/System/R6Mod.int",
+            b"[Quote]\nModName=Ding\x92s \x96 5 \x80\n",
+        );
+        int(
+            "Mods/Turned/System/R6Mod.int",
+            &wide("[Turned]\r\nModName=\u{202e}Turned\u{2028}round\u{200f}\r\n"),
+        );
+        // In the pack's own file for all of its mods.
+        int(
+            "System/R6Mod.int",
+            b"[Base]\nModName=From the base\n[Budget]\nModName=No\n",
+        );
+        import_pack(&pack, &game, &data, None).unwrap();
+        for (name, want) in [
+            ("randomops", "Random Ops"),
+            ("budget", "Budget Ops"),
+            ("latin", "Op\u{e9}ration"),
+            ("plain", "plain"),
+            ("empty", "empty"),
+            ("zombies", "Zombies"),
+            ("mark", "With a mark"),
+            ("big", "Big first"),
+            ("quote", "Ding\u{2019}s \u{2013} 5 \u{20ac}"),
+            ("turned", "Turned round"),
+            ("base", "From the base"),
+        ] {
+            let p = ModProfile::load(&data, name).unwrap();
+            assert_eq!(
+                p.title.as_deref().unwrap_or(want),
+                want,
+                "clean in the file"
+            );
+            assert_eq!(p.shown(), want);
+        }
+    }
+
+    #[test]
+    fn a_26_import_names_its_feature_list() {
+        for (tag, hd) in [("f26", true), ("f25", false)] {
+            let (pack, game, data) = (tmp(&format!("{tag}-pack")), game_dir(&format!("{tag}-game")), tmp(&format!("{tag}-data")));
+            put(&pack, "Mods/SupplyDrop.mod", "m_szKeyword=SupplyDrop\n");
+            put(&pack, "Mods/SupplyDrop/System/a.u", "a");
+            put(&pack, "Mods/Merc2.mod", "m_szKeyword=Merc2\n");
+            if hd {
+                put(&pack, "system/R6CEMenuHD.u", "hd");
+            }
+            import_pack(&pack, &game, &data, None).unwrap();
+            let features = |name: &str| ModProfile::load(&data, name).unwrap().features;
+            assert_eq!(features("overhaul").as_deref(), hd.then_some("ce-2.6"));
+            assert_eq!(features("merc2"), None, "the list is the main mod's");
+        }
     }
 
     #[test]
@@ -966,7 +1520,9 @@ mod tests {
     fn new_operative_files_follow_the_base_rule() {
         let (pack, game) = (tmp("no-pack"), game_dir("no-game"));
         put(&game, "Mods/NewOperative/vanilla.u", "v");
-        put(&pack, "Mods/newoperative/Vanilla.u", "v");
+        // Windows has no two folders whose names differ only in case.
+        let other = if cfg!(windows) { "NewOperative" } else { "newoperative" };
+        put(&pack, &format!("Mods/{other}/Vanilla.u"), "v");
         put(&pack, "Mods/NewOperative/custom.u", "c");
         let plan = plan_import(&pack, &game, None).unwrap();
         assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/NewOperative/custom.u"]);
@@ -996,6 +1552,8 @@ mod tests {
         assert_eq!((p.mod_keyword.as_str(), p.layers), ("RavenShield", vec!["ect".to_string()]));
     }
 
+    // Windows has no two folders whose names differ only in case.
+    #[cfg(not(windows))]
     #[test]
     fn case_only_duplicate_dirs_merge_into_one() {
         let (pack, game) = (tmp("d-pack"), game_dir("d-game"));
@@ -1006,16 +1564,6 @@ mod tests {
         assert_eq!(rels(layer(&plan, "ce-base")), ["Textures/a.utx", "Textures/b.utx"]);
         assert_eq!(plan.skipped.len(), 1);
         assert!(plan.skipped[0].ends_with("textures/A.utx"));
-    }
-
-    #[test]
-    fn reimport_replaces_a_layer() {
-        let (pack, game, data) = (tmp("r-pack"), game_dir("r-game"), tmp("r-data"));
-        put(&pack, "system/New.u", "n");
-        put(&data, "mods/ce-base/stale.txt", "old");
-        import_pack(&pack, &game, &data, None).unwrap();
-        assert!(!data.join("mods/ce-base/stale.txt").exists());
-        assert!(data.join("mods/ce-base/system/New.u").is_file());
     }
 
     #[test]
@@ -1051,7 +1599,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_copy_leaves_the_old_layer_and_no_temp_dir() {
+    fn a_failed_copy_leaves_no_layer_and_no_temp_dir() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
             return;
@@ -1059,14 +1607,11 @@ mod tests {
         let (pack, game, data) = (tmp("f-pack"), game_dir("f-game"), tmp("f-data"));
         put(&pack, "system/A.u", "a");
         put(&pack, "system/B.u", "b");
-        put(&data, "mods/ce-base/old.txt", "old");
         fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o000)).unwrap();
         let e = import_pack(&pack, &game, &data, None);
         fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o644)).unwrap();
         assert!(e.is_err());
-        assert!(data.join("mods/ce-base/old.txt").is_file());
-        assert!(!data.join("mods/.ce-base.importing").exists());
-        assert!(!data.join("mods/.ce-base.old").exists());
+        assert_eq!(fs::read_dir(data.join("mods")).unwrap().count(), 0);
     }
 
     #[test]
@@ -1217,7 +1762,16 @@ mod tests {
         for (p, b) in mods {
             put(&dir, p, b);
         }
-        let r = import_with(&dir, &StockListRef { list: &list, folder: &dir }, &data, None, true).unwrap();
+        let r = import_with(
+            &dir,
+            &StockListRef {
+                list: &list,
+                folder: &dir,
+            },
+            &data,
+            None,
+        )
+        .unwrap();
         assert_eq!(r.profiles, ["overhaul", "zombies"]);
         assert_eq!(r.vanilla_dropped, STEAM_FILES);
         assert!(!data.join("mods/ce-base/System").exists(), "no stock file is copied");
@@ -1321,18 +1875,26 @@ mod tests {
         let theirs = r#"{"name": "Zombies", "mod_keyword": "Zombies", "layers": ["Zombies"]}"#;
         put(&data, "mod-profiles/Zombies.json", theirs);
         put(&data, "mods/Zombies/mine.txt", "mine");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None).unwrap();
         assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
         assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
         assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
-        assert!(!data.join("mod-profiles/zombies.json").exists());
+        assert_eq!(fs::read_dir(data.join("mod-profiles")).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(data.join("mods/Zombies/mine.txt")).unwrap(), "mine");
     }
 
     #[test]
     fn a_new_profile_never_replaces_a_file_made_meanwhile() {
         let data = tmp("cn-data");
-        let p = ModProfile { name: "x".into(), mod_keyword: "X".into(), layers: vec![], hidden_gadgets: vec![], made_by_setup: true };
+        let p = ModProfile {
+            name: "x".into(),
+            mod_keyword: "X".into(),
+            layers: vec![],
+            hidden_gadgets: vec![],
+            features: None,
+            made_by_setup: true,
+            title: None,
+        };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");
         assert!(!p.save_new(&data).unwrap());
@@ -1340,33 +1902,13 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_layer_swap_is_put_back_first() {
-        let (pack, game, data) = (tmp("sw-pack"), game_dir("sw-game"), tmp("sw-data"));
-        put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
-        put(&pack, "Mods/X/System/a.u", "new");
-        // As if a refresh stopped after moving the layer aside.
-        put(&data, "mods/.x.old/Mods/X/System/a.u", "old");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
-        assert!(r.kept.contains(&"x".to_string()), "the restored layer counts as there: {:?}", r.kept);
-        assert_eq!(fs::read_to_string(data.join("mods/x/Mods/X/System/a.u")).unwrap(), "old");
-        assert!(!data.join("mods/.x.old").exists());
-        // A replacement that fails keeps the old layer in place.
-        put(&data, "mods/.x.old/stale.txt", "s");
-        fs::remove_dir_all(data.join("mods/x")).unwrap();
-        let plan = plan_import_with(&pack, &GameFolderRef::new(&game).unwrap(), None).unwrap();
-        fs::remove_file(pack.join("Mods/X/System/a.u")).unwrap();
-        assert!(import_plan(plan, &data, &|_| true, &|_| true).is_err());
-        assert!(data.join("mods/x/stale.txt").is_file(), "the backup became the layer again");
-    }
-
-    #[test]
-    fn without_replace_an_existing_layer_is_kept_and_reported() {
+    fn an_existing_layer_is_kept_and_reported() {
         let (pack, game, data) = (tmp("k2-pack"), game_dir("k2-game"), tmp("k2-data"));
         put(&pack, "system/New.u", "n");
         put(&data, "mods/ce-base/stale.txt", "old");
         put(&pack, "Mods/X.mod", "m_szKeyword=X\n");
         put(&data, "mod-profiles/x.json", "the player's edit");
-        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None, false).unwrap();
+        let r = import_with(&pack, &GameFolderRef::new(&game).unwrap(), &data, None).unwrap();
         assert_eq!(r.kept, ["ce-base"]);
         assert!(data.join("mods/ce-base/stale.txt").is_file());
         assert!(!data.join("mods/ce-base/system/New.u").exists());
@@ -1387,10 +1929,15 @@ mod tests {
         put(&dir, "sounds/High/x.SB0", "bbbb");
         put(&dir, "System/R6Ammo.int", "x=2");
         let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
-        assert_eq!(
-            rels(layer(&plan, "ce-base")),
-            ["System/R6Ammo.int", "maps/Untouched.tga", "sounds/High/x.SB0"]
-        );
+        // On Windows a folder keeps the spelling it was first made with.
+        let mut found = rels(layer(&plan, "ce-base"));
+        let mut want = ["maps/Untouched.tga", "sounds/High/x.SB0", "System/R6Ammo.int"].map(str::to_string);
+        if cfg!(windows) {
+            found.iter_mut().chain(&mut want).for_each(|r| r.make_ascii_lowercase());
+        }
+        found.sort();
+        want.sort();
+        assert_eq!(found, want);
         assert_eq!(plan.vanilla_dropped, STEAM_FILES);
     }
 
