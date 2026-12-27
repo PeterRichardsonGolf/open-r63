@@ -41,6 +41,8 @@ enum Held {
     Here,
     /// Held since before the window got the focus: it is no press until it was released.
     Before,
+    /// The window's own: pressed for the full screen, or with Alt and Enter. The game sees nothing of it.
+    Taken,
 }
 
 /// What becomes of a key event of the window system.
@@ -88,21 +90,30 @@ impl FreshKeys {
         if !is_enter && !is_fullscreen && !is(self.keys.screenshot) && !is(self.keys.panel) {
             return Fate::Pass;
         }
+        let is_own = is_fullscreen || (is_enter && alt);
         let held = self.held.entry(key).or_default();
-        let is_press = down && *held == Held::No && !made_up && !repeat;
-        let was = if down {
-            if *held == Held::No {
-                *held = if is_press { Held::Here } else { Held::Before };
+        if down && *held == Held::No {
+            let is_press = !made_up && !repeat;
+            *held = if is_own {
+                Held::Taken
+            } else if is_press || is_enter {
+                // Enter alone is the game's, so it is held there as every other key.
+                Held::Here
+            } else {
+                Held::Before
+            };
+            if is_own && is_press {
+                return Fate::Fullscreen;
             }
-            *held
-        } else {
-            std::mem::take(held)
-        };
-        if is_fullscreen || (is_enter && alt) {
-            return if is_press { Fate::Fullscreen } else { Fate::Drop };
         }
-        let counts = if down { was == Held::Here && !made_up } else { was != Held::Before };
-        if is_enter || counts { Fate::Pass } else { Fate::Drop }
+        // What follows a press goes where the press went, whatever Alt does meanwhile.
+        let was = if down { *held } else { std::mem::take(held) };
+        let counts = match was {
+            Held::Here => is_enter || !made_up,
+            Held::Before | Held::Taken => false,
+            Held::No => !is_enter && !is_own,
+        };
+        if counts { Fate::Pass } else { Fate::Drop }
     }
 }
 
@@ -156,6 +167,34 @@ mod tests {
         let mut f = FreshKeys::new(none);
         for key in [F11, (0x7B, 0x58), (0x79, 0x44)] {
             assert_eq!(press(&mut f, key, true), Fate::Pass);
+        }
+    }
+
+    /// The release of Enter goes where its press went, whatever Alt does meanwhile.
+    #[test]
+    fn the_release_of_enter_follows_its_press() {
+        for fullscreen in [Some(F11), Some(F9), None] {
+            let new = || FreshKeys::new(WindowKeys { fullscreen, ..WindowKeys::default() });
+            // Enter, then Alt.
+            let mut f = new();
+            assert_eq!(press(&mut f, ENTER, false), Fate::Pass);
+            assert_eq!(f.key(ENTER, true, true, false, true), Fate::Pass, "a repeat");
+            assert_eq!(f.key(ENTER, false, true, false, false), Fate::Pass);
+            // Alt and Enter, and Alt is up first.
+            assert_eq!(press(&mut f, ENTER, true), Fate::Fullscreen);
+            assert_eq!(f.key(ENTER, true, false, false, true), Fate::Drop, "a repeat");
+            assert_eq!(f.key(ENTER, false, false, false, false), Fate::Drop);
+            assert_eq!(press(&mut f, ENTER, false), Fate::Pass, "the next press is a new one");
+            // Both held when the focus comes back.
+            let mut f = new();
+            assert_eq!(f.key(ENTER, true, true, true, false), Fate::Drop);
+            assert_eq!(f.key(ENTER, true, true, false, false), Fate::Drop, "the first repeat of X11");
+            assert_eq!(f.key(ENTER, false, false, false, false), Fate::Drop);
+            // Enter alone held then: the game gets the press, as of every key of its own.
+            assert_eq!(f.key(ENTER, true, false, true, false), Fate::Pass);
+            assert_eq!(f.key(ENTER, false, true, false, false), Fate::Pass);
+            // Pressed while another window had the focus, and nothing told of it.
+            assert_eq!(f.key(ENTER, false, false, false, false), Fate::Drop);
         }
     }
 
