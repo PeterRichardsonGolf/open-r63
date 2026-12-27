@@ -189,6 +189,24 @@ mod tests {
     }
 
     #[test]
+    fn the_table_in_the_document_is_this_one() {
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/re/keys-in-use.md")).unwrap();
+        let table = doc.replace('\r', "");
+        let table = table.split("| Keys | Who reads them | When | Amber |\n|---|---|---|---|\n").nth(1).expect("the table");
+        let ours = READERS.iter().map(|r| {
+            let by = match r.by {
+                By::Pack(p) => p.join(", "),
+                By::Orders => "our squad orders".into(),
+                By::TestRun => "our test run".into(),
+                By::Game => "the game".into(),
+            };
+            let amber = if r.amber { "yes" } else { "no" };
+            format!("| {} | {by} | {} | {amber} |", r.keys.join(", "), r.when)
+        });
+        assert_eq!(table.trim_end().lines().collect::<Vec<_>>(), ours.collect::<Vec<_>>());
+    }
+
+    #[test]
     fn our_own_lists_are_no_second_use() {
         assert!(!packs("0", true) && !packs("0", false));
         assert!(of(Input::from_ini_name("0").unwrap()).any(|r| r.by == By::Orders && !r.amber));

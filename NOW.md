@@ -8,8 +8,8 @@ Updated: 2026-12-26. The short current state. Every open item is in the plan of 
 - **The native backend** is the default on Linux x86-64: the game's own 32-bit code runs directly. `RS3_EXEC=jit` runs the
   translator instead, which Windows uses and macOS will.
 - **The launcher** (`open-r63`): a window for mouse, keyboard and pad that finds the game and sets it up, keeps the mod
-  profiles (import, rename, remove, restore, repair), changes the settings, starts the game and tells of a new release.
-  Setup, importing and starting the game also work with `rs3` in a terminal; the other changes of a profile and the
+  profiles (import, rename, remove, restore, repair), changes the settings and the keys of our
+  menus and orders, starts the game and tells of a new release. Setup, importing and starting the game also work with `rs3` in a terminal; the other changes of a profile and the
   release check do not. It is not in a release yet.
 - **Mod profiles**, the widescreen HUD, most of EnhancedRS3's fixes, controllers (the Steam Controller, and Xbox-style
   pads through SDL3, not tried with every pad), and our two script mods,

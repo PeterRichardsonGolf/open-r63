@@ -4,7 +4,7 @@ The short version is in the [README](../README.md#build-and-run). This page has 
 
 ## The launcher
 
-`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, its Original HUD switch, and the check for a new release, are only in the launcher.
+`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and the keys of our own menus and orders, and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, its Original HUD switch, the keys, and the check for a new release, are only in the launcher.
 
 While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod.
 

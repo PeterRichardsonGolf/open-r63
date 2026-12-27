@@ -129,9 +129,9 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 
 ### Squad command
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
-- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
-- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
-- **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. To move them, make the same change in that file: empty `F7=SmartTeamRose` and `F8=SmartGunRose`, and write the two names after the `=` of other keys, such as `SingleQuote` and `GreyStar`.
+- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, keypad `/` point aiming, `F9` closes an open menu. A key you already use is left alone.
+- **Change any of these keys in the launcher**, under Settings, Keyboard & Mouse, Menus & orders: for all profiles or for one. It tells you when a key is in use, and by what. With the game closed; the change counts the next time a profile starts.
+- **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. The launcher shows such a key in amber; give the menu another one there.
 - **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
@@ -151,7 +151,7 @@ These come from **SmartTarget**, our script mod, with mouse and keyboard or a pa
 ### For players and modders
 - **Start a mission directly** from the command line, without the menus.
 - **`rs3 plan`** reads, checks and writes planning files.
-- **Every session keeps a log** and a recording of your input, with screenshots on F12 and a crash report if something goes wrong. It all stays on your computer.
+- **Every session keeps a log** and a recording of your input, with screenshots on F12 (the launcher can change that key) and a crash report if something goes wrong. It all stays on your computer.
 
 Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](docs/devenv.md) lists them all.
 

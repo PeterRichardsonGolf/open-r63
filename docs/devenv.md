@@ -150,6 +150,20 @@ driver.
 
 ## Keys
 
+These three are the standard keys. The player can change them, and those of our menus and orders, in the
+launcher's Settings under Keyboard & Mouse. Where they are kept:
+
+- `keys.json` in the player folder: the keys for all profiles (`all`), vanilla's own (`vanilla`) and the window's
+  (`window`). A mod profile's own keys are in `keys` of its `mod-profiles/<name>.json`. Each choice has a number
+  `n`; the higher one is the newer.
+- `user.ini.rs3-keys` beside a profile's `user.ini`: the note of what stood under each of our lines, so that it
+  comes back when our function goes. Only the start writes it. `user.ini.rs3-wait` marks a profile that could not
+  read vanilla's file at its first start, and `user.ini.rs3-keys.broken` is a note that made no sense.
+- `RS3_KEYS=standard` starts with the standard window keys and leaves `user.ini` as it is, for a player who
+  cannot play with the keys that were chosen.
+- `live.json` `keys` and the event `keys` tell what became of each function: its key, where that came from, and
+  who has the one it wanted.
+
 - **F12**: a screenshot to `overlay/ScreenShots/rs3-NNNN.png` and a mark. Press it the moment
   something sounds or looks wrong, then say "mark 3" or similar. The game also sees F12 and
   writes its own BMP; that one is still black.
