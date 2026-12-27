@@ -177,12 +177,19 @@ fn skip(name: &str) -> bool {
     why.is_some()
 }
 
+/// One test, because the game's clock and the settings that it reads belong to the whole program.
+#[test]
+fn the_players_keys_in_the_game() {
+    regroup_works_on_the_key_of_team_hold_in_vanilla();
+    every_function_works_on_another_key_in_community_edition();
+    the_launcher_and_the_games_options_take_turns();
+}
+
 const REGROUP: &str = "RegroupOnMe";
 const HOLD: &str = "ToggleTeamHold";
 const BANK: &str = "Bank plan Banking House/Mission/BNK_MISSION.pln";
 
 /// Vanilla has one of our functions, and no pad button for it. R loses Team Hold to it.
-#[test]
 fn regroup_works_on_the_key_of_team_hold_in_vanilla() {
     if skip("game_keys") {
         return;
@@ -203,7 +210,6 @@ fn regroup_works_on_the_key_of_team_hold_in_vanilla() {
 
 /// All functions of the pack's profile on other keys, a held menu on a mouse button, then the same from
 /// the pad. After Restore the pack's own key stays the pack's.
-#[test]
 fn every_function_works_on_another_key_in_community_edition() {
     const NAME: &str = "game_keys";
     if skip(NAME) {
@@ -281,7 +287,6 @@ fn every_function_works_on_another_key_in_community_edition() {
 
 /// The launcher's word and the one of the game's Options (its `bind` gives the engine the same words), one
 /// after the other: the newer one counts, and nothing of the game is lost.
-#[test]
 fn the_launcher_and_the_games_options_take_turns() {
     if skip("game_keys") {
         return;
