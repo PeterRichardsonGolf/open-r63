@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use rs3_launch::keys::choices::{Change, OwnKeys, Scope, Want, save};
 use rs3_launch::keys::functions::{FUNCTIONS, Function};
 use rs3_launch::keys::ini::{binds, decoded, encoded};
+use rs3_launch::keys::note::{Note, Write, writes};
 use rs3_launch::keys::plan::Has;
 use rs3_launch::keys::start::{Outcome, Parts, Place, apply, for_window};
 use rs3_launch::keys::{Keys, NOTE};
@@ -67,8 +68,9 @@ impl Folders {
 
     fn start_with(&self, name: &str, parts: Parts, keys: &Keys) -> Outcome {
         let data = self.path("data");
-        let r = ModProfile::load(&data, name).unwrap().resolve(&data).unwrap();
-        let place = Place { game: &self.path("game"), layers: &r.layers, overlay: &r.overlay, vanilla: None };
+        let (p, game) = (ModProfile::load(&data, name).unwrap(), self.path("game"));
+        let r = p.resolve_with(&data, p.resolve_layers(&data).unwrap(), &game).unwrap();
+        let place = Place { game: &game, layers: &r.layers, overlay: &r.overlay, vanilla: None };
         apply(&place, keys, parts)
     }
 
@@ -192,23 +194,122 @@ fn a_start_that_was_cut_off_is_finished_by_the_next() {
     fs::create_dir(&part).unwrap();
     let done = f.start("pack", ALL);
     assert_eq!(done.errors.len(), 1);
-    assert!(done.message().is_some() && done.rows.is_empty());
-    assert_eq!(fs::read(&ini_path).unwrap(), before.0, "the old keys");
-    let half = fs::read(&note_path).unwrap();
-    assert_ne!(half, before.1);
+    assert!(done.message().is_some() && done.rows.is_empty() && done.untouched);
+    let now = (fs::read(&ini_path).unwrap(), fs::read(&note_path).unwrap());
+    assert_eq!(now, before, "the old keys, and the note of them");
     fs::remove_dir(&part).unwrap();
     f.start("pack", ALL);
     let after = tree(&f.path(PACK));
     assert_eq!((f.on(PACK, "R"), f.on(PACK, "K")), ("ToggleTeamHold".into(), "SmartGunRose".into()));
-    // Cut off before the last write of the note.
-    fs::write(&note_path, half).unwrap();
-    f.start("pack", ALL);
-    assert_eq!(tree(&f.path(PACK)), after);
+    // A power cut before `user.ini` was written, and one before the last write of the note.
+    let new = (fs::read(&ini_path).unwrap(), fs::read(&note_path).unwrap());
+    let state = Note::read(&new.1).unwrap().state(&new.0).unwrap().clone();
+    let first = writes(&before.0, Some(&Note::read(&before.1).unwrap()), new.0.clone(), state).remove(0);
+    let Write::Note(half) = first else { panic!("the note comes first") };
+    for ini in [&before.0, &new.0] {
+        fs::write(&ini_path, ini).unwrap();
+        fs::write(&note_path, half.bytes()).unwrap();
+        f.start("pack", ALL);
+        assert_eq!(tree(&f.path(PACK)), after);
+    }
     // And without a cut it is the same.
     fs::write(&ini_path, before.0).unwrap();
     fs::write(&note_path, before.1).unwrap();
     f.start("pack", ALL);
     assert_eq!(tree(&f.path(PACK)), after);
+}
+
+/// The game goes on after a failed start, and writes its `user.ini` with whatever the player does there.
+#[test]
+fn a_failed_start_and_then_a_game_that_writes_the_file_lose_no_bind() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
+    let part = f.file(PACK).with_file_name(".user.ini.writing");
+    fs::create_dir(&part).unwrap();
+    f.start("pack", ALL);
+    fs::remove_dir(&part).unwrap();
+    let text = fs::read_to_string(f.file(PACK)).unwrap();
+    assert!(text.contains("R=SmartGunRose\r\n"), "{text}");
+    f.put(PACK, text.replace("0=RegroupOnMe\r\n", "0=RegroupOnMe\r\nJ=Talk\r\n"));
+    f.start("pack", ALL);
+    let on = |k| f.on(PACK, k);
+    assert_eq!([on("R"), on("K"), on("J")], ["ToggleTeamHold", "SmartGunRose", "Talk"]);
+    f.start("pack", VANILLA);
+    assert_eq!([on("R"), on("K")], ["ToggleTeamHold", "GoCodeAlpha"]);
+}
+
+#[test]
+fn a_note_that_cannot_be_read_is_not_none() {
+    let f = Folders::new();
+    f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
+    f.start("pack", ALL);
+    let note = f.file(PACK).with_file_name(NOTE);
+    let kept = fs::read(&note).unwrap();
+    // Reading a folder is an error on every system.
+    fs::remove_file(&note).unwrap();
+    fs::create_dir(&note).unwrap();
+    f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
+    let before = fs::read(f.file(PACK)).unwrap();
+    let done = f.start("pack", ALL);
+    assert!(done.untouched && done.errors.len() == 1 && done.message().is_some(), "{done:?}");
+    assert_eq!(fs::read(f.file(PACK)).unwrap(), before);
+    fs::remove_dir(&note).unwrap();
+    fs::write(&note, kept).unwrap();
+    f.start("pack", ALL);
+    assert_eq!([f.on(PACK, "R"), f.on(PACK, "K")], ["ToggleTeamHold", "SmartGunRose"]);
+}
+
+/// The first start of a profile while vanilla's keys cannot be read: the game still starts, and when they
+/// can be read again the profile gets them, also when the game made a `user.ini` of its own meanwhile.
+#[test]
+fn a_new_profile_waits_for_vanillas_keys() {
+    for what in ["user.ini", NOTE, "newer"] {
+        for game_writes in [false, true] {
+            let f = Folders::new();
+            f.save(Scope::Profile("vanilla".into()), "RegroupOnMe", "K", &["GoCodeAlpha"]);
+            f.put("data/overlay", ini("R=Crouch K=GoCodeAlpha 0="));
+            f.start("vanilla", VANILLA);
+            let file = f.file("data/overlay").with_file_name(if what == "newer" { NOTE } else { what });
+            let kept = fs::read(&file).unwrap();
+            fs::remove_file(&file).unwrap();
+            if what == "newer" {
+                fs::write(&file, r#"{"version": 9}"#).unwrap();
+            } else {
+                fs::create_dir(&file).unwrap();
+            }
+            for keys in [Keys::read(&f.path("data"), "pack").0, as_is()] {
+                let done = f.start_with("pack", ALL, &keys);
+                assert!(done.untouched && done.errors.len() == 1, "{what}: {done:?}");
+                assert!(done.message().unwrap().contains("Vanilla"), "{what}");
+                assert!(!f.file(PACK).exists(), "{what}");
+            }
+            if game_writes {
+                // The game starts from its own file, and the player gives two keys something else.
+                f.put(PACK, ini("R=ToggleTeamHold K=Talk 0= J=Jump"));
+                let before = fs::read(f.file(PACK)).unwrap();
+                assert!(f.start("pack", ALL).untouched);
+                assert_eq!(fs::read(f.file(PACK)).unwrap(), before, "{what}");
+                // The pack is updated meanwhile: that is no change of the player's.
+                f.put("data/mods/pack", ini("R=Prone K=GoCodeAlpha 0="));
+            }
+            if what != "newer" {
+                fs::remove_dir(&file).unwrap();
+            }
+            fs::write(&file, kept).unwrap();
+            let done = f.start("pack", ALL);
+            assert!(done.message().is_none(), "{what}: {done:?}");
+            let on = |k| f.on(PACK, k);
+            let (k, j) = if game_writes { ("Talk", "Jump") } else { ("GoCodeAlpha", "") };
+            assert_eq!([on("R"), on("K"), on("J")], ["Crouch", k, j], "{what}, {game_writes}");
+            assert_eq!([on("0"), on("F6")], ["RegroupOnMe", "SmartGoRose"]);
+            let after = tree(&f.path(PACK));
+            assert_eq!(after.len(), 2, "only the file and its note: {:?}", after.keys());
+            f.start("pack", ALL);
+            assert_eq!(tree(&f.path(PACK)), after);
+        }
+    }
 }
 
 #[test]
@@ -315,6 +416,8 @@ fn the_telemetry_says_where_each_key_came_from() {
     assert_eq!(v["window"], serde_json::json!({ "fullscreen": "F11", "screenshot": "F12", "panel": "F9" }));
     assert!(done.lines().contains(&"weapon menu: GreyStar (standard); K has GoCodeAlpha".to_string()), "{:?}", done.lines());
     assert!(done.message().is_none());
+    let later = Outcome { errors: vec!["full".into()], ..done };
+    assert!(later.message().unwrap().contains("controller"), "the player's own keys are set");
 }
 
 #[test]
@@ -338,5 +441,7 @@ fn a_window_key_that_types_or_that_the_card_uses_is_none() {
     for vk in rs3_launch::testrun::runner::CLAIMED {
         assert_eq!(of(Key::from_vk(vk).unwrap()), (None, full), "{vk:#x}");
     }
+    // The panel's text, the telemetry and the recording say the same.
+    assert_eq!(Keys::AsIs([("panel", Some(Key::N))].into()).of_window()[2].1, None);
     assert_eq!(for_window(&Keys::Standard.of_window()), win_api::window::WindowKeys::default());
 }

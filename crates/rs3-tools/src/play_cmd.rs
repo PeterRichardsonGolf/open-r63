@@ -554,7 +554,7 @@ fn resolve_overlay(
             if headless_run_dir.is_some() {
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
-            let r = p.resolve_with(data, layers)?;
+            let r = p.resolve_with(data, layers, game.0)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
         (None, o) => Ok((o.unwrap_or_else(fallback), Vec::new(), None)),
@@ -971,6 +971,10 @@ mod tests {
         let window = [("panel".into(), Some("F9".into())), ("screenshot".into(), None), ("zoom".into(), None)].into();
         let want = [("panel", Some(rs3_pad::Key::F9)), ("screenshot", None)].into();
         assert_eq!(of(Some(Some(&window)), false, true), (Keys::AsIs(want), None));
+        // A key that types, and one that this version does not know: none, and not the standard one.
+        let window = [("panel".into(), Some("N".into())), ("fullscreen".into(), Some("Strange".into()))].into();
+        let got: Vec<_> = of(Some(Some(&window)), false, true).0.of_window().into_iter().map(|(_, k)| k).collect();
+        assert_eq!(got, [None, Some(rs3_pad::Key::F12), None]);
         assert_eq!(of(Some(None), false, true), (Keys::Standard, None));
         // The way out for a player who chose keys that do not work has the standard ones in the window too.
         std::fs::write(d.path().join("keys.json"), r#"{"version": 1, "window": {"fullscreen": "F9"}}"#).unwrap();

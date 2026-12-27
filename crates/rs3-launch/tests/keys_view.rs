@@ -79,9 +79,9 @@ impl Folders {
         let overlay = p.overlay_dir(&data);
         let around = Around { overlay: &overlay, game: Some((&game, &self.hidden)) };
         let layers = play_layers_in(&p, &data, squad_orders, around).unwrap();
-        let r = p.resolve_with(&data, layers).unwrap();
+        let r = p.resolve_with(&data, layers, &game).unwrap();
         let place = Place { game: &game, layers: &r.layers, overlay: &r.overlay, vanilla: None };
-        let done = apply(&place, &Keys::read(&data, name).0, Parts::of(&game, &r.layers));
+        let done = apply(&place, &Keys::read(&data, name).0, Parts::of(&game, &self.hidden, &r.layers));
         assert_eq!(done.errors, Vec::<String>::new());
         done.rows
     }
@@ -130,6 +130,51 @@ fn a_view_shows_what_the_next_start_does_and_writes_nothing() {
             }
         }
     }
+}
+
+/// A note whose `user.ini` was deleted says nothing about the new one, which vanilla's file makes here.
+#[test]
+fn a_note_that_was_left_over_counts_in_neither() {
+    let me = Folders::new();
+    me.start("vanilla", true);
+    let own = |n: &str| me.data().join("overlays/plain/Save/Profiles").join(n);
+    me.start("plain", true);
+    let fresh = tree(&me.data().join("overlays/plain"));
+    // It has the weapon menu on R, and the player moved the team menu to J in the game.
+    me.save(Scope::Profile("plain".into()), "SmartGunRose", Want::Key { key: key("R"), over: vec!["ToggleTeamHold".into()] });
+    let text = fs::read_to_string(own("user.ini")).unwrap();
+    fs::write(own("user.ini"), text.replace("SingleQuote=SmartTeamRose", "J=SmartTeamRose")).unwrap();
+    me.start("plain", true);
+    fs::remove_file(own("user.ini")).unwrap();
+    me.save(Scope::Profile("plain".into()), "SmartGunRose", Want::AsForAll);
+    let seen = rows(&me.view(true), "plain");
+    assert_eq!(seen, me.start("plain", true));
+    assert_eq!(fs::read(own("user.ini")).unwrap(), fresh[&own("user.ini")]);
+}
+
+/// Setup hides what a mod pack put into the game folder: the game does not load it for any profile.
+#[test]
+fn files_of_the_game_folder_that_are_hidden_do_not_count() {
+    let mut me = Folders::new();
+    me.put("game/System/R6ModernHandling.u", "");
+    me.put("game/System/SmartTarget.u", "");
+    me.put("game/Mods/Plain/System/R6SupplyHub.u", "");
+    let packages = |me: &Folders, name: &str| {
+        let v = me.view(false);
+        let p = v.profiles.iter().find(|p| p.name == name).unwrap();
+        let k = p.keys.as_ref().unwrap().clone();
+        let exists = k.rows.iter().any(|r| r.function.action == "SmartTeamRose" && r.exists);
+        (k.packages, exists)
+    };
+    me.put("data/overlays/plain/Save/Profiles/user.ini", "[Engine.Input]\r\nJ=SmartTeamRose\r\n");
+    assert_eq!(packages(&me, "vanilla").0, ["R6ModernHandling"]);
+    let (all, menu) = packages(&me, "plain");
+    assert!(all.len() == 2 && menu, "{all:?}");
+    me.hidden = ["system/r6modernhandling.u", "system/smarttarget.u", "mods/plain"].map(String::from).into();
+    assert_eq!(packages(&me, "vanilla").0, Vec::<&str>::new());
+    assert_eq!(packages(&me, "plain"), (vec![], false));
+    assert_eq!(packages(&me, "overhaul").0, ["R6ModernHandling"], "the pack has its own");
+    assert_eq!(rows(&me.view(false), "plain"), me.start("plain", false));
 }
 
 #[test]
@@ -192,6 +237,16 @@ fn a_key_is_looked_up_in_the_scope() {
     assert_eq!(u.readers.len(), 1);
     assert_eq!((u.readers[0].0.amber, &u.readers[0].1), (true, &vec![shown("overhaul")]));
     assert!(v.uses(&one("plain"), gun, key("F7")).readers.is_empty());
+    // Only of the profiles that have the function: vanilla has no weapon menu, and the plain mod no radio
+    // silence.
+    me.put("data/mods/plain/System/R6ModernHandling.u", "");
+    let v = me.view(true);
+    assert_eq!(v.uses(&Scope::All, gun, key("F7")).readers[0].1, [shown("overhaul"), shown("plain")]);
+    assert_eq!(v.uses(&Scope::All, f("ToggleRadioSilence"), key("F7")).readers[0].1, [shown("overhaul")]);
+    assert_eq!(v.uses(&Scope::All, f("RegroupOnMe"), key("GreyStar")).readers.len(), 1, "the game's own");
+    let everyone: Vec<_> = v.profiles.iter().map(|p| p.shown.clone()).collect();
+    assert_eq!(v.uses(&Scope::All, f("RegroupOnMe"), key("GreyStar")).readers[0].1, everyone);
+    assert_eq!(v.uses(&Scope::All, gun, key("GreyStar")).readers[0].1, [shown("overhaul"), shown("plain")]);
 }
 
 #[test]
@@ -202,11 +257,20 @@ fn the_key_it_has_is_a_new_choice_only_where_something_is_in_the_way() {
     let gear = f("SmartGearRose");
     assert!(v.uses(&Scope::All, f("SmartGoRose"), key("F6")).current);
     assert!(v.uses(&one("plain"), gear, key("NumPad0")).current);
-    assert!(v.uses(&one("overhaul"), gear, key("GreyPlus")).current);
+    assert!(!v.uses(&one("overhaul"), gear, key("GreyPlus")).current, "it is there because Keypad 0 is in use");
     let u = v.uses(&Scope::All, gear, key("NumPad0"));
     assert!(!u.current, "Overhaul has another use for it");
     assert_eq!(u.over(), ["fov"]);
     assert_eq!(v.for_all(gear), Some(key("NumPad0")));
+    // The weapon menu cannot have R there, so it has its standard key. That key again is a new choice.
+    me.save(Scope::Profile("plain".into()), "SmartGunRose", Want::Key { key: key("R"), over: vec![] });
+    let v = me.view(true);
+    let row = rows(&v, "plain").into_iter().find(|r| r.function.action == "SmartGunRose").unwrap();
+    assert!(row.key == Some(key("GreyStar").into()) && row.wanted.is_some(), "{row:?}");
+    assert!(!v.uses(&one("plain"), f("SmartGunRose"), key("GreyStar")).current);
+    me.save(Scope::Profile("plain".into()), "SmartGunRose", Want::Key { key: key("GreyStar"), over: vec![] });
+    let v = me.view(true);
+    assert!(v.uses(&one("plain"), f("SmartGunRose"), key("GreyStar")).current);
 }
 
 #[test]

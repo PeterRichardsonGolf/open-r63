@@ -49,8 +49,9 @@ mod tests {
     fn every_key_the_window_sends_is_found_by_its_place() {
         for (vk, scan) in win_api::window::sendable_keys() {
             assert_eq!(key_at(vk, scan), Key::from_vk(vk), "{vk:#x} {scan:#x}");
+            // 0x5D and 0xE2 have no name in the game.
+            assert_eq!(key_at(vk, scan).is_some(), !matches!(vk, 0x5D | 0xE2), "{vk:#x} {scan:#x}");
         }
-        // 0x5D and 0xE2 have no name in the game.
         assert_eq!((key_at(0x5D, 0x15D), key_at(0xE2, 0x56)), (None, None));
     }
 

@@ -105,7 +105,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Target::Key(k) => k.ini_name(),
-            Target::Mouse(n) => MOUSE_NAMES[usize::from(n)],
+            Target::Mouse(n) => crate::keys::of_mouse(&MOUSE_NAMES, n),
             Target::Wheel(up) => WHEEL_NAMES[usize::from(up)],
         }
     }

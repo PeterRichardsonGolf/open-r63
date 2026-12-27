@@ -193,6 +193,11 @@ const MOUSE_SHOWN: [&str; 5] = [
 pub const WHEEL_NAMES: [&str; 2] = ["MouseWheelDown", "MouseWheelUp"];
 const WHEEL_SHOWN: [&str; 2] = ["Mouse Wheel Down", "Mouse Wheel Up"];
 
+/// The name of a mouse button in one of the lists. A number above the last button counts as that one.
+pub(crate) fn of_mouse(names: &[&'static str; 5], n: u8) -> &'static str {
+    names[usize::from(n).min(names.len() - 1)]
+}
+
 impl Input {
     /// Every key, mouse button and wheel direction.
     pub fn all() -> impl Iterator<Item = Input> {
@@ -207,7 +212,7 @@ impl Input {
     pub fn ini_name(self) -> &'static str {
         match self {
             Input::Key(k) => k.ini_name(),
-            Input::Mouse(n) => MOUSE_NAMES[usize::from(n)],
+            Input::Mouse(n) => of_mouse(&MOUSE_NAMES, n),
             Input::Wheel(up) => WHEEL_NAMES[usize::from(up)],
         }
     }
@@ -216,7 +221,7 @@ impl Input {
     pub fn shown(self) -> &'static str {
         match self {
             Input::Key(k) => k.shown(),
-            Input::Mouse(n) => MOUSE_SHOWN[usize::from(n)],
+            Input::Mouse(n) => of_mouse(&MOUSE_SHOWN, n),
             Input::Wheel(up) => WHEEL_SHOWN[usize::from(up)],
         }
     }
@@ -230,6 +235,14 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mouse_button_that_no_mouse_has_is_the_last_one() {
+        for n in [4, 5, 255] {
+            assert_eq!((Input::Mouse(n).ini_name(), Input::Mouse(n).shown()), ("Unknown06", "Mouse Button 5"));
+            assert_eq!(crate::layout::Target::Mouse(n).name(), "Unknown06");
+        }
+    }
 
     #[test]
     fn letter_scan_codes_match_the_set_1_layout() {

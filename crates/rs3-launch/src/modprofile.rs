@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::keys::{self, choices::OwnKeys};
+use crate::keys::{self, choices::OwnKeys, start::Place};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModProfile {
@@ -186,12 +186,12 @@ impl ModProfile {
     }
 
     pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
-        self.resolve_with(data, self.resolve_layers(data)?)
+        self.resolve_with(data, self.resolve_layers(data)?, &data.join("no game folder"))
     }
 
     /// [`ModProfile::resolve`] with the layers the caller worked out (see
-    /// [`crate::builtin_layers::play_layers`]).
-    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>) -> Result<Resolved, String> {
+    /// [`crate::builtin_layers::play_layers`]) and the game folder.
+    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>, game: &Path) -> Result<Resolved, String> {
         valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
         if let Some(f) = &self.features {
             valid_name(f).map_err(|e| format!("profile {}: features {e}", self.name))?;
@@ -201,15 +201,8 @@ impl ModProfile {
             vanilla_overlay
         } else {
             let own = data.join("overlays").join(&self.name);
-            let ini = keys::start::user_ini(&own);
-            let io = |e: std::io::Error| format!("seeding {}: {e}", ini.display());
-            if ini.symlink_metadata().is_err()
-                && let Some(binds) = keys::start::from_vanilla(&vanilla_overlay).map_err(io)?
-            {
-                std::fs::create_dir_all(ini.parent().unwrap()).map_err(io)?;
-                // Whole or not at all: the next start takes a file that is there for the player's.
-                crate::setup::copy::write_new_whole(&ini, &binds).map_err(io)?;
-            }
+            let place = Place { game, layers: &layers, overlay: &own, vanilla: Some(&vanilla_overlay) };
+            place.copy_vanillas().map_err(|e| format!("seeding {}: {e}", keys::start::user_ini(&own).display()))?;
             own
         };
         Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone(), features: self.features.clone() })

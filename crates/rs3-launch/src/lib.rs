@@ -629,7 +629,7 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
 fn seed_keys(cfg: &PlayConfig) -> keys::start::Outcome {
     let place =
         keys::start::Place { game: &cfg.game_dir, layers: &cfg.layers, overlay: &cfg.overlay_dir, vanilla: None };
-    let parts = keys::start::Parts::of(&cfg.game_dir, &cfg.layers);
+    let parts = keys::start::Parts::of(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers);
     let mut done = keys::start::apply(&place, &cfg.keys, parts);
     if !done.untouched
         && let Err(e) = seed_internal_keys(cfg)
@@ -664,7 +664,7 @@ fn seed_internal_keys(cfg: &PlayConfig) -> std::io::Result<()> {
         )? {
             eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
         }
-    } else if !smarttarget::in_pack(&cfg.game_dir, &cfg.layers)
+    } else if !smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers)
         && profile_ini::seed_give_back(&cfg.overlay_dir, aim, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)?
     {
         eprintln!("launch: smart-target layer is off: {aim} is {} again", smarttarget::AIM_KEY_STOCK);
@@ -748,7 +748,7 @@ fn menu_defines_name(mod_text: &str) -> String {
 /// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only. A pack that has
 /// the package itself keeps what its own files name.
 fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
-    let theirs = smarttarget::in_pack(&cfg.game_dir, &cfg.layers);
+    let theirs = smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers);
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
         .with_hidden_game(cfg.hidden_game_paths.clone());
@@ -954,7 +954,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
-    if !(smarttarget::enabled(&cfg.layers) || smarttarget::in_pack(&cfg.game_dir, &cfg.layers)) {
+    if !(smarttarget::enabled(&cfg.layers) || smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers)) {
         // The profile keeps the mod's keys for the next start with it, but nothing listens to them
         // now, so the pad's holds stay the game's own.
         layout.clear_smart_target();
@@ -1523,6 +1523,7 @@ fn live_now(
     pawns: Option<&devenv::pawn_count::Counts>,
     objects: Option<&serde_json::Value>,
     features: Option<(usize, usize)>,
+    keys: &serde_json::Value,
 ) -> serde_json::Value {
     let mut v = devenv::live::snapshot(
         frame,
@@ -1533,6 +1534,7 @@ fn live_now(
         &pad.status(),
         pad.input_stats(),
     );
+    v["keys"] = keys.clone();
     v["audio"]["waveout"] = devenv::live::waveout(&win_api::wave_stats(m));
     let eax = dsound::eax_status(m);
     v["audio"]["eax"] = serde_json::json!({
@@ -3653,11 +3655,10 @@ fn run(
                     }
                 }
                 let stats = stats_on.then(|| stats_second.last());
-                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
-                live["keys"] = keys_json.clone();
                 s.write_atomic("live.json", live.to_string().as_bytes());
                 input.flush();
                 dt_log.flush();
@@ -3752,7 +3753,7 @@ fn run(
             if let Some(s) = session {
                 marks += 1;
                 let stats = stats_on.then(|| stats_second.last());
-                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 let log = game_log_live(m, &cfg.overlay_dir).unwrap_or_default();
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = lines[lines.len().saturating_sub(200)..].join("\n");
@@ -3890,7 +3891,7 @@ fn run(
             s.event(&kind, fields);
         }
         let stats = stats_on.then(|| stats_second.last());
-        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
         s.write_atomic("live.json", live.to_string().as_bytes());
         // The script profile: the last part-second, then every level's tables.
         for (kind, ev) in script_prof.set_on(m, false, *frames) {
@@ -4759,6 +4760,13 @@ mod start_mod_tests {
         seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "on again");
         cfg.layers.clear();
+        // A pack's own package in the game folder uses the key too, but not one that the folder does not show.
+        fs::write(game.join("System/SmartTarget.u"), "").unwrap();
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "the pack's");
+        cfg.hidden_game_paths = ["system/smarttarget.u".to_string()].into();
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"), "hidden");
         fs::write(&user, "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n").unwrap();
         seed_keys(&cfg);
         let text = fs::read_to_string(&user).unwrap();
@@ -4823,6 +4831,24 @@ mod start_mod_tests {
         let first = fs::read(&user).unwrap();
         seed_keys(&cfg);
         assert_eq!(fs::read(&user).unwrap(), first, "a second start changes nothing");
+    }
+
+    /// The keys of the program itself are not set either: the game's keys are as they were.
+    #[test]
+    fn a_start_that_cannot_write_the_note_changes_no_key() {
+        let (game, overlay) = dirs("keys-no-note");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        let user = overlay.join("Save/Profiles/user.ini");
+        fs::create_dir_all(user.with_file_name(format!(".{}.writing", keys::NOTE))).unwrap();
+        let old = "[Engine.Input]\r\nF4=DrawingTool\r\nI=\r\nV=PreRecMessages\r\n";
+        fs::write(&user, old).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        let done = seed_keys(&cfg);
+        assert!(done.errors.len() == 1 && done.message().is_some(), "{done:?}");
+        assert_eq!(fs::read_to_string(&user).unwrap(), old);
     }
 
     /// The keys are set after the copy of the overlay, so they are copied once more.

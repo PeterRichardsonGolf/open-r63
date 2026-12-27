@@ -50,6 +50,8 @@ fn headless_play_writes_live_json_and_events() {
     let live: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("live.json")).unwrap()).unwrap();
     assert!(live["frame"].as_u64().unwrap() > 0, "{live}");
+    // Also at the end of a session.
+    assert_eq!(live["keys"]["window"]["fullscreen"], "F11", "{}", live["keys"]);
     let kinds: Vec<String> = events(&dir)
         .iter()
         .map(|e| e["kind"].as_str().unwrap().to_owned())

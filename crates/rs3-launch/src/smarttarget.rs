@@ -12,6 +12,7 @@
 //!
 //! Either way it binds the roses' keys.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::modprofile::{ModProfile, valid_name};
@@ -52,10 +53,13 @@ pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
 
-/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer.
-pub fn in_pack(game: &Path, layers: &[PathBuf]) -> bool {
-    let package = |d: &Path| crate::ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some_and(|p| p.is_file());
-    layers.iter().any(|l| package(l)) || package(game)
+/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer. One that the game
+/// folder does not show (`hidden`) is not loaded, so it does not count.
+pub fn in_pack(game: &Path, hidden: &HashSet<String>, layers: &[PathBuf]) -> bool {
+    const PACKAGE: [&str; 2] = ["system", "SmartTarget.u"];
+    let package = |d: &Path| crate::ini_seed::find_ci(d, &PACKAGE).is_some_and(|p| p.is_file());
+    let shown = || !win_api::Vfs::new(game, game).with_hidden_game(hidden.clone()).hides_game(&PACKAGE.join("/"));
+    layers.iter().any(|l| package(l)) || (package(game) && shown())
 }
 
 /// Dynamic Ops' Compliance key in our overlay (ruling 4, 2026-12-03): V, so H stays All Teams

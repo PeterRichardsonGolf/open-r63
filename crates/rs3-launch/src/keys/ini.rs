@@ -114,7 +114,7 @@ impl Binds {
 fn number(key: &Name) -> u16 {
     match Input::from_ini_name(&key.0) {
         Some(Input::Key(k)) => u16::from(k.codes().0),
-        Some(Input::Mouse(n)) => [1, 2, 4, 5, 6][usize::from(n)],
+        Some(Input::Mouse(n)) => [1, 2, 4, 5, 6][usize::from(n).min(4)],
         Some(Input::Wheel(up)) => if up { 0xEC } else { 0xED },
         None => u16::MAX,
     }
@@ -150,6 +150,12 @@ pub fn binds(text: &str) -> Binds {
         }
     }
     out
+}
+
+/// The keys that do something else in `now` than in `then`, with what they do now.
+pub fn changed_since(then: &Binds, now: &Binds) -> Vec<(Name, Option<Name>)> {
+    let keys: std::collections::BTreeSet<&Name> = then.0.keys().chain(now.0.keys()).collect();
+    keys.into_iter().filter(|k| then.get(k) != now.get(k)).map(|k| (k.clone(), now.get(k).cloned())).collect()
 }
 
 /// `text` with the binds `new`. Only the lines of keys that change are other ones; a key without a line

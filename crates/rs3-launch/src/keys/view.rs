@@ -120,27 +120,28 @@ fn load(
     let p = ModProfile::load(data, name)?;
     let overlay = p.overlay_dir(data);
     let with = preview_layers(&p, data, squad_orders, Around { overlay: &overlay, game })?;
-    let nowhere = overlay.join("no game folder");
-    let game = game.map_or(nowhere.as_path(), |g| g.0);
+    let (nowhere, nothing) = (overlay.join("no game folder"), HashSet::new());
+    let (game, hidden) = game.unwrap_or((&nowhere, &nothing));
     let own = if name == "vanilla" { choices.vanilla.clone() } else { p.keys.words(&mut Vec::new())? };
     let keys = Keys::Player { own, all: choices.all.clone(), window: choices.window.clone() };
     let vanilla = ModProfile::vanilla().overlay_dir(data);
     let vanilla = (name != "vanilla").then_some(vanilla.as_path());
     let place = Place { game, layers: &with.layers, overlay: &overlay, vanilla };
-    let parts = Parts::new(game, &with.layers, with.smart_target, with.ect_fix);
+    let parts = Parts::new(game, hidden, &with.layers, with.smart_target, with.ect_fix);
     let Some(preview) = place.preview(&keys, parts)? else { return Ok(Loaded::default()) };
-    let packages = packages(game, &with.layers, &p.mod_keyword);
+    let packages = packages(game, hidden, &with.layers, &p.mod_keyword);
     Ok(Loaded { rows: preview.planned.rows, base: preview.planned.base, packages })
 }
 
 /// The packages in the table of readers that a profile plays with: in the folder that all mods share, or in
-/// the one of its own mod.
-fn packages(game: &Path, layers: &[PathBuf], keyword: &str) -> Vec<&'static str> {
+/// the one of its own mod. What the game folder does not show (`hidden`) is not loaded.
+fn packages(game: &Path, hidden: &HashSet<String>, layers: &[PathBuf], keyword: &str) -> Vec<&'static str> {
+    let vfs = win_api::Vfs::new(game, game).with_hidden_game(hidden.clone());
     let is_there = |package: &str| {
         let file = format!("{package}.u");
-        layers.iter().map(PathBuf::as_path).chain([game]).any(|root| {
-            find_ci(root, &["system", &file]).is_some_and(|p| p.is_file())
-                || find_ci(root, &["Mods", keyword, "System", &file]).is_some_and(|p| p.is_file())
+        [&["system", file.as_str()][..], &["Mods", keyword, "System", &file]].into_iter().any(|rel| {
+            let has = |root: &Path| find_ci(root, rel).is_some_and(|p| p.is_file());
+            layers.iter().any(|l| has(l)) || (has(game) && !vfs.hides_game(&rel.join("/")))
         })
     };
     let mut out: Vec<&'static str> = Vec::new();
@@ -205,7 +206,8 @@ impl KeysView {
             Scope::All => self.for_all(f) == Some(key) && !self.in_scope(scope).any(|(_, k)| wanted_elsewhere(k)),
             Scope::Profile(_) => {
                 let mut rows = self.in_scope(scope).filter_map(|(_, k)| k.row(f));
-                rows.any(|r| r.key == Some(key.into()))
+                // With another key wanted, this one is only what it got instead: that it is wanted is new.
+                rows.any(|r| r.key == Some(key.into()) && r.wanted.is_none())
             }
         }
     }
@@ -223,12 +225,10 @@ impl KeysView {
         // The window's keys are the same in every profile.
         let everywhere = Scope::All;
         let scope = if f.section == Section::Window { &everywhere } else { scope };
-        let profiles: Vec<_> = self.in_scope(scope).collect();
+        // Without the function, whatever the key does there goes on.
+        let exists = |k: &Loaded| f.section == Section::Window || k.row(f).is_some_and(|r| r.exists);
+        let profiles: Vec<_> = self.in_scope(scope).filter(|(_, k)| exists(k)).collect();
         for (p, k) in &profiles {
-            let exists = f.section == Section::Window || k.row(f).is_some_and(|r| r.exists);
-            if !exists {
-                continue; // whatever the key does there, it goes on
-            }
             for r in k.rows.iter().filter(|r| r.function != f && r.key.as_ref() == Some(&name)) {
                 out.ours.push((p.shown.clone(), r.function));
             }

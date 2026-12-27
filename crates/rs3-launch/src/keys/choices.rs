@@ -132,9 +132,12 @@ fn object<'a>(v: &'a Value, name: &str) -> Result<Option<&'a Map<String, Value>>
     }
 }
 
-/// The number of a choice. One that was typed in by hand can be anything; it must leave room to count on.
+/// All numbers are below this one, which leaves room to count on.
+const TOO_HIGH: u64 = 1 << 53;
+
+/// The number of a choice. One that was typed in by hand can be anything.
 fn number(v: &Value) -> u64 {
-    v.as_u64().filter(|n| *n < 1 << 53).unwrap_or(0)
+    v.as_u64().filter(|n| *n < TOO_HIGH).unwrap_or(0)
 }
 
 /// One set of keys: `{ "input": { "SmartGunRose": { "key": "R", "over": ["Reload"], "n": 7 } } }`.
@@ -192,9 +195,14 @@ fn window(set: &Value, skipped: &mut Vec<String>) -> Result<Window, String> {
     Ok(out)
 }
 
-/// The window's keys of a recording. What this version does not know is left out.
-pub fn recorded_window(names: &std::collections::BTreeMap<String, Option<String>>) -> Window {
-    window(&json!(names), &mut Vec::new()).unwrap_or_default()
+/// The window's keys of a recording. A key that this version does not know or that the function cannot have is
+/// none: the standard one was the game's then.
+pub fn recorded_window(names: &BTreeMap<String, Option<String>>) -> Window {
+    let mut out = window(&json!(names), &mut Vec::new()).unwrap_or_default();
+    for f in functions::of(Section::Window).filter(|f| names.contains_key(f.action)) {
+        out.entry(f.action).or_insert(None);
+    }
+    out
 }
 
 /// The highest number of a choice anywhere in a file of ours.
@@ -211,8 +219,9 @@ fn highest(v: &Value) -> u64 {
 }
 
 /// The number for the next save: two more than the highest in the player's files and notes. The gap is
-/// for a change in the game that no start has seen yet.
-fn next_number(data: &Path, keys: &Value) -> u64 {
+/// for a change in the game that no start has seen yet. An error: nothing could be newer, which only a number
+/// typed in by hand can do.
+fn next_number(data: &Path, keys: &Value) -> Result<u64, String> {
     let mut top = highest(keys);
     let read = |p: PathBuf| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok();
     for name in ModProfile::list(data) {
@@ -220,7 +229,8 @@ fn next_number(data: &Path, keys: &Value) -> u64 {
         let note = crate::ini_seed::find_ci(&p.overlay_dir(data), &["Save", "Profiles", super::NOTE]);
         top = top.max(highest(&p.keys.0)).max(note.and_then(read).map_or(0, |n| highest(&n)));
     }
-    top + 2
+    let next = top + 2;
+    if next < TOO_HIGH { Ok(next) } else { Err(format!("a choice of keys has the number {top}, which leaves none for a newer one")) }
 }
 
 /// Makes the change in one set of keys.
@@ -283,7 +293,7 @@ pub fn save(data: &Path, changes: &[Change]) -> Result<(), String> {
     let _lock = profiles::begin(data)?;
     let old = read_file(data)?;
     choices(&old)?;
-    let n = next_number(data, &old);
+    let n = next_number(data, &old)?;
     let mut file = old.clone();
     let mut mods: BTreeMap<&str, ModProfile> = BTreeMap::new();
     for c in changes {
@@ -399,6 +409,28 @@ mod tests {
         fs::write(&note, r#"{"cur":{"seen":40,"game":{"SmartRoe":{"key":"K","n":40}}}}"#).unwrap();
         save(for_all("SmartRoe", r()));
         assert_eq!(read(d.path()).unwrap().all["SmartRoe"].n, 42);
+    }
+
+    /// Only a number typed in by hand is ever that high.
+    #[test]
+    fn no_choice_is_saved_that_could_not_be_the_newest() {
+        let d = data();
+        let typed = |n: u64| {
+            let text = json!({ "version": 1, "all": { "input": { "SmartRoe": { "key": "K", "n": n } } } }).to_string();
+            fs::write(file(d.path()), &text).unwrap();
+            text
+        };
+        let save = || save(d.path(), &[for_all("SmartGunRose", key("R", &[]))]);
+        for n in [TOO_HIGH - 2, TOO_HIGH - 1] {
+            let text = typed(n);
+            assert!(save().unwrap_err().contains(&n.to_string()));
+            assert_eq!(fs::read_to_string(file(d.path())).unwrap(), text);
+        }
+        for (n, next) in [(TOO_HIGH - 3, TOO_HIGH - 1), (TOO_HIGH, 2), (u64::MAX, 2)] {
+            typed(n);
+            save().unwrap();
+            assert_eq!(read(d.path()).unwrap().all["SmartGunRose"].n, next);
+        }
     }
 
     #[test]
