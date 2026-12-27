@@ -965,8 +965,9 @@ impl WindowSys {
                 self.post(msg, mk, p);
                 // The game knows no side button. It has names for their key codes though (5 and 6), so
                 // they come as keys too, and as held ones: it lets go of a key that is not.
-                if b >= 3 {
-                    let vk = b + 2; // VK_XBUTTON1, VK_XBUTTON2
+                let vk = b + 2; // VK_XBUTTON1, VK_XBUTTON2
+                // One that was released when the focus went does not come up a second time.
+                if b >= 3 && (down || self.input.vk[vk]) {
                     self.input.vk[vk] = down;
                     let (msg, l) = if down { (0x100, 1) } else { (0x101, 0xC000_0001) };
                     self.post(msg, vk as u32, l);

@@ -1442,6 +1442,44 @@ fn keys_held_when_the_focus_goes_are_released_for_the_game() {
     );
 }
 
+/// A side button is a key to the game: held when the focus goes it comes up as one, and the release
+/// that some window systems still tell of later is not a second one.
+#[test]
+fn a_side_button_held_when_the_focus_goes_comes_up_once() {
+    let (_d, mut m, class) = setup();
+    let typed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    win_api::install_window(
+        &mut m,
+        Box::new(Typed(typed.clone(), HeadlessBackend::new(800, 600))),
+    );
+    create(&mut m, class);
+    let button = |button, down| HostEvent::MouseButton { button, down };
+    let mut keys_after = |evs: &[HostEvent]| {
+        typed.borrow_mut().extend(evs.iter().cloned());
+        win_api::window::pump_input(&mut m);
+        let got: Vec<(u32, u32)> = std::iter::from_fn(|| peek(&mut m))
+            .map(|g| (g.1, g.2))
+            .filter(|g| g.0 == 0x100 || g.0 == 0x101)
+            .collect();
+        let held = [5, 6].map(|vk| u32c(&mut m, "GetKeyState", &[vk]) & 0x8000 != 0);
+        (got, held)
+    };
+    let (down, up) = (0x100, 0x101);
+    assert_eq!(
+        keys_after(&[button(3, true), button(4, true)]),
+        (vec![(down, 5), (down, 6)], [true, true])
+    );
+    assert_eq!(keys_after(&[HostEvent::Focus(false)]), (vec![(up, 5), (up, 6)], [false, false]));
+    assert_eq!(
+        keys_after(&[button(3, false), HostEvent::Focus(true), button(4, false)]),
+        (vec![], [false, false])
+    );
+    assert_eq!(
+        keys_after(&[button(3, true), button(3, false)]),
+        (vec![(down, 5), (up, 5)], [false, false])
+    );
+}
+
 /// A key the host took is released for the host when the focus goes, and stays unknown to the game.
 #[test]
 fn claimed_keys_held_when_the_focus_goes_are_released_for_the_host() {
