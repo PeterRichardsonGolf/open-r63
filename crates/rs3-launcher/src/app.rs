@@ -10,11 +10,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use rs3_launch::devenv::{choose_data_dir, native_marker};
+use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
+use rs3_launch::settings;
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::releases::{LastCheck, fetch_releases};
-use rs3_launch::setup::run::{SetupError, check_again};
+use rs3_launch::setup::run::{SetupError, check_again, resolve_game};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
 use slint::winit_030::WinitWindowAccessor as _;
@@ -209,6 +211,7 @@ struct Work {
     mods: fn(&mods_work::Worker, mods::Job, &mut dyn FnMut(mods::Did)),
     /// The one request that the launcher makes.
     releases: fn(Duration) -> Result<String, String>,
+    keys: fn(&Path) -> KeysView,
     /// On the window's thread, as SDL needs it.
     pads: fn() -> Option<Box<dyn PadReader>>,
 }
@@ -226,6 +229,7 @@ const WORK: Work = Work {
     setup: |worker, job, tell| worker.work(job, tell),
     mods: |worker, job, tell| worker.work(job, tell),
     releases: fetch_releases,
+    keys: read_keys,
     pads: input::open_pads,
 };
 
@@ -245,6 +249,17 @@ fn check_folder(data: &Path) -> Result<(), String> {
         return Ok(());
     }
     check_again(data, &StockList::load_builtin()).map(drop)
+}
+
+/// The keys of all profiles, as the next start of each gives them.
+fn read_keys(data: &Path) -> KeysView {
+    let text = settings_edit::read(data).unwrap_or_default();
+    let squad_orders = settings::parse(&text).0.squad_orders;
+    let game = resolve_game(None, data).ok();
+    let game = game
+        .as_ref()
+        .map(|g| (g.game_dir.as_path(), &g.hidden_game_paths));
+    view::all(data, game, squad_orders)
 }
 
 fn set_update_check(data: &Path, on: bool) -> Result<(), String> {
@@ -286,6 +301,8 @@ struct Launcher {
     tidying: RefCell<Option<JoinHandle<()>>>,
     /// The number of the newest read of the disk that is shown.
     read: Cell<u64>,
+    /// The same for the keys.
+    keys_read: Cell<u64>,
 }
 
 /// How often the pads are read, and how often it is looked for one when there is none.
@@ -347,6 +364,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         since: Instant::now(),
         tidying: RefCell::new(None),
         read: Cell::new(0),
+        keys_read: Cell::new(0),
     });
     LAUNCHER.set(Some(launcher.clone()));
     launcher.listen();
@@ -739,10 +757,13 @@ impl Launcher {
             Effect::Play(profile) => self.play(profile),
             Effect::Mods(turn, job) => self.mods_job(turn, job),
             // These are small files, and here one press cannot overtake another.
-            Effect::ReadSettings => self.change(|s| {
-                s.settings_read(settings_edit::read(&data));
-                s.speed_read(Speed::read(&data));
-            }),
+            Effect::ReadSettings => {
+                self.change(|s| {
+                    s.settings_read(settings_edit::read(&data));
+                    s.speed_read(Speed::read(&data));
+                });
+                show_keys(work, data);
+            }
             Effect::SaveSettings(changes) => {
                 let changes: Vec<_> = changes.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 let saved = settings_edit::change(&data, &changes);
@@ -757,6 +778,10 @@ impl Launcher {
                     s.settings_saved(saved);
                     s.speed_read(Speed::read(&data));
                 });
+                // Without squad orders the profiles have other functions.
+                if changes.iter().any(|(k, _)| *k == "squad_orders") {
+                    show_keys(work, data.clone());
+                }
             }
             Effect::SetUpdateCheck(on) => {
                 let saved = set_update_check(&data, on);
@@ -955,6 +980,22 @@ fn read_facts(work: Work, data: &Path) {
     }
 }
 
+/// Reads the keys on a thread of its own, and shows them when that is done.
+fn show_keys(work: Work, data: PathBuf) {
+    let at = next_read();
+    std::thread::spawn(move || {
+        let view = guarded(|| (work.keys)(&data)).unwrap_or_else(|| KeysView {
+            unreadable: Some(FAULT.trim_end_matches('.').into()),
+            ..KeysView::default()
+        });
+        on_window(move |l| {
+            if is_newest(&l.keys_read, at) {
+                l.change(|s| s.keys_read(view));
+            }
+        });
+    });
+}
+
 fn play_until_it_ends(mut play: impl FnMut() -> Ended) -> Ended {
     loop {
         match play() {
@@ -1029,6 +1070,7 @@ mod tests {
         setup: |_, _, _| panic!("setup"),
         mods: |_, _, _| panic!("mods"),
         releases: |_| panic!("a request"),
+        keys: |_| panic!("keys"),
         pads: || None,
     };
 
@@ -1065,6 +1107,7 @@ mod tests {
             since: Instant::now(),
             tidying: RefCell::new(None),
             read: Cell::new(0),
+            keys_read: Cell::new(0),
         });
         LAUNCHER.set(Some(l.clone()));
         l.view.app.show().unwrap();
@@ -1709,6 +1752,7 @@ mod tests {
 
         // A setting is in the file when the next key comes.
         act(&l, &[Act::Tab(2), Act::Right, Act::Activate]);
+        answer_of(events, "the keys");
         act(&l, &[Act::Down, Act::Activate]);
         let text = std::fs::read_to_string(d.path().join("settings.toml")).unwrap();
         assert!(text.contains("display_mode = windowed"), "{text}");

@@ -1,11 +1,14 @@
 //! The Settings page: the player's `settings.toml`, a few keys of it. A change is saved as it is
 //! made. No window and no files here.
 
+use rs3_launch::keys;
+use rs3_launch::keys::view::KeysView;
 use rs3_launch::settings::{self, Settings};
 use rs3_launch::setup::run::FIRST_SETTINGS as FIRST;
 use rs3_launch::setup::size_text;
 
 use crate::facts::Facts;
+use crate::keys_page::{KeyRow, KeysPage};
 use crate::page::{Lie, Out, pairs, sheet};
 use crate::setup_flow::listed;
 use crate::speed;
@@ -252,7 +255,14 @@ const LAUNCHER: [Item; 1] = [item(
 /// What stands over the rows, and the rows.
 struct Page {
     name: &'static str,
-    items: &'static [Item],
+    rows: Rows,
+}
+
+enum Rows {
+    /// Of `settings.toml`.
+    Settings(&'static [Item]),
+    /// The functions of a page of the keys.
+    Keys(keys::Page),
 }
 
 struct Section {
@@ -278,7 +288,7 @@ macro_rules! alone {
             name: $name,
             pages: &[Page {
                 name: $name,
-                items: $items,
+                rows: Rows::Settings($items),
             }],
         }
     };
@@ -289,10 +299,16 @@ const SECTIONS: [Section; 5] = [
     alone!("Gameplay", &GAMEPLAY),
     Section {
         name: "Keyboard & Mouse",
-        pages: &[Page {
-            name: "Mouse",
-            items: &MOUSE,
-        }],
+        pages: &[
+            Page {
+                name: "Mouse",
+                rows: Rows::Settings(&MOUSE),
+            },
+            Page {
+                name: "Menus & orders",
+                rows: Rows::Keys(keys::Page::Orders),
+            },
+        ],
     },
     alone!("Controller", &CONTROLLER),
     alone!("Launcher", &LAUNCHER),
@@ -567,12 +583,33 @@ pub struct SettingsPage {
     said: Option<Said>,
     /// How the last change is called, until it is saved.
     saving: Option<String>,
+    pub(crate) keys: KeysPage,
     pub(crate) out: Out,
 }
 
 impl SettingsPage {
     fn items(&self) -> &'static [Item] {
-        self.page().items
+        match &self.page().rows {
+            Rows::Settings(items) => items,
+            Rows::Keys(_) => &[],
+        }
+    }
+
+    /// The rows of a page of the keys.
+    fn key_rows(&self) -> Option<Vec<KeyRow>> {
+        match self.page().rows {
+            Rows::Settings(_) => None,
+            Rows::Keys(page) => Some(KeysPage::rows(page)),
+        }
+    }
+
+    fn key_row(&self, i: usize) -> Option<KeyRow> {
+        self.key_rows()?.get(i).copied()
+    }
+
+    /// How many rows the page has.
+    fn count(&self) -> usize {
+        self.key_rows().map_or(self.items().len(), |k| k.len())
     }
 
     fn page(&self) -> &'static Page {
@@ -620,13 +657,18 @@ impl SettingsPage {
         }
     }
 
-    /// The buttons that can have the focus below the rows.
+    /// What can have the focus below the rows.
     fn below(&self) -> Spot {
-        if self.section == LAST {
-            Spot::Folder
-        } else {
-            Spot::Restore
+        match self.key_rows() {
+            Some(_) => Spot::Return,
+            None if self.section == LAST => Spot::Folder,
+            None => Spot::Restore,
         }
+    }
+
+    /// The defaults of the page can be restored.
+    fn restores(&self) -> bool {
+        self.below() == Spot::Restore
     }
 
     /// A list is open: the page behind it gets no input.
@@ -652,11 +694,17 @@ impl SettingsPage {
             }
             return;
         }
-        let n = self.items().len();
+        let n = self.count();
+        if let Spot::Row(i) = self.spot
+            && let Some(row) = self.key_row(i)
+            && self.act_on_key(act, i, row, f)
+        {
+            return;
+        }
         match (act, self.spot) {
             (Act::Back, Spot::Section | Spot::Return) => self.out.leave = true,
             (Act::Back, _) => self.spot = Spot::Section,
-            (Act::Secondary, _) if self.section != LAST => self.run(Do::AskRestore, f),
+            (Act::Secondary, _) if self.restores() => self.run(Do::AskRestore, f),
             (Act::Activate | Act::Right, Spot::Section) => self.spot = Spot::Row(0),
             (Act::Activate, Spot::Return) => self.out.leave = true,
             (Act::Activate, Spot::Restore) => self.run(Do::AskRestore, f),
@@ -688,9 +736,13 @@ impl SettingsPage {
             }
             (Act::Up | Act::Activate, Spot::Text) => self.spot = self.below(),
             (Act::Left, Spot::Restore | Spot::Folder) if !stacked => self.spot = Spot::Section,
+            (Act::Up, Spot::Return) if self.below() == Spot::Return => {
+                self.spot = Spot::Row(n - 1);
+            }
             (Act::Up, Spot::Return) => self.spot = self.below(),
             (Act::NextArea | Act::PrevArea, _) => {
-                let areas = [Spot::Section, Spot::Row(0), self.below(), Spot::Return];
+                let mut areas = vec![Spot::Section, Spot::Row(0), self.below(), Spot::Return];
+                areas.dedup();
                 let here = match self.spot {
                     Spot::Row(_) => Spot::Row(0),
                     Spot::Text => self.below(),
@@ -703,6 +755,28 @@ impl SettingsPage {
         }
     }
 
+    /// What a button does on a row of the keys. Returns whether that is all.
+    fn act_on_key(&mut self, act: Act, i: usize, row: KeyRow, f: &Facts) -> bool {
+        match (act, row) {
+            (Act::Activate, KeyRow::For) => self.open(i, f),
+            (Act::Left | Act::Right, KeyRow::For) => {
+                let (all, at) = self.keys.scopes();
+                let to = if act == Act::Left {
+                    at.saturating_sub(1)
+                } else {
+                    at + 1
+                };
+                if to < all.len() {
+                    self.keys.set_scope(to);
+                }
+            }
+            (Act::Left, KeyRow::Of(_)) => self.spot = Spot::Section,
+            (Act::Activate | Act::Right, KeyRow::Of(_)) => {}
+            _ => return false,
+        }
+        true
+    }
+
     /// The layout has no text of its own to go to.
     pub(crate) fn leave_text(&mut self) {
         if self.spot == Spot::Text {
@@ -712,7 +786,7 @@ impl SettingsPage {
 
     /// R restores the defaults, as F2 does.
     pub(crate) fn letter(&mut self, letter: &str, f: &Facts) -> bool {
-        let used = letter.eq_ignore_ascii_case("r") && self.section != LAST && !self.is_open();
+        let used = letter.eq_ignore_ascii_case("r") && self.restores() && !self.is_open();
         if used {
             self.run(Do::AskRestore, f);
         }
@@ -734,7 +808,7 @@ impl SettingsPage {
             }
             return;
         }
-        let row = |s: &Self| i < s.items().len();
+        let row = |s: &Self| i < s.count();
         match area {
             ui::Area::List => {
                 if let Some(&(section, page)) = self.entries().get(i) {
@@ -743,6 +817,11 @@ impl SettingsPage {
                 }
             }
             ui::Area::Table if row(self) => self.spot = Spot::Row(i),
+            ui::Area::More if self.key_row(i) == Some(KeyRow::For) => {
+                self.spot = Spot::Row(i);
+                self.open(i, f);
+            }
+            ui::Area::Less | ui::Area::More if self.key_rows().is_some() => {}
             ui::Area::Less if row(self) => {
                 self.spot = Spot::Row(i);
                 self.change(i, false, false, f);
@@ -756,7 +835,7 @@ impl SettingsPage {
                 self.spot = Spot::Row(i);
                 self.change(i, true, self.items()[i].looks != Number, f);
             }
-            ui::Area::Add if self.section != LAST => {
+            ui::Area::Add if self.restores() => {
                 self.spot = Spot::Restore;
                 self.run(Do::AskRestore, f);
             }
@@ -781,6 +860,17 @@ impl SettingsPage {
 
     /// Opens the list of a choice.
     fn open(&mut self, row: usize, f: &Facts) {
+        if self.key_rows().is_some() {
+            let (all, at) = self.keys.scopes();
+            let all = all.into_iter().map(|t| (t.clone(), t)).collect();
+            self.list = Some(List {
+                row,
+                all,
+                chosen: at,
+                at,
+            });
+            return;
+        }
         if let Err(why) = &f.settings {
             return self.unreadable(why);
         }
@@ -803,6 +893,10 @@ impl SettingsPage {
         let Some(to) = list.all.get(i) else {
             return;
         };
+        if self.key_rows().is_some() {
+            self.keys.set_scope(i);
+            return;
+        }
         let item = &self.items()[list.row];
         let again = item.key == speed::KEY && to.0 == speed::AUTO && f.speed.can_choose_again();
         if i != list.chosen || again {
@@ -919,7 +1013,7 @@ impl SettingsPage {
                 if let Err(why) = &f.settings {
                     return self.unreadable(why);
                 }
-                let names: Vec<String> = page.items.iter().map(|i| i.name.into()).collect();
+                let names: Vec<String> = self.items().iter().map(|i| i.name.into()).collect();
                 let others: Vec<String> = SECTIONS
                     .iter()
                     .flat_map(|s| s.pages)
@@ -953,7 +1047,7 @@ impl SettingsPage {
                     page.name
                 ));
                 let first = |i: &Item| (i.key, first_value(i.key).map(String::from));
-                let keys = page.items.iter().map(first).collect();
+                let keys = self.items().iter().map(first).collect();
                 self.out.effects.push(Effect::SaveSettings(keys));
             }
         }
@@ -993,11 +1087,15 @@ impl SettingsPage {
         }
         let restore = || {
             let name = self.page().name;
-            (self.section != LAST).then(|| ('R', format!("Restore {name} defaults")))
+            self.restores()
+                .then(|| ('R', format!("Restore {name} defaults")))
         };
         if let Spot::Row(i) = self.spot
             && !pad
-            && self.items()[i].key == "look_sensitivity"
+            && self
+                .items()
+                .get(i)
+                .is_some_and(|i| i.key == "look_sensitivity")
         {
             let mut out = vec![('<', "Slower".into()), ('>', "Faster".into())];
             out.extend(restore());
@@ -1006,7 +1104,10 @@ impl SettingsPage {
         }
         let a = match self.spot {
             Spot::Section => "Open",
-            Spot::Row(i) if self.items()[i].looks == Choice => "Show choices",
+            Spot::Row(i) if self.key_row(i) == Some(KeyRow::For) => "Show choices",
+            Spot::Row(i) if self.items().get(i).is_some_and(|i| i.looks == Choice) => {
+                "Show choices"
+            }
             Spot::Row(_) => "Change",
             Spot::Text => "To the button",
             _ => "Select",
@@ -1045,13 +1146,36 @@ impl SettingsPage {
                 middle: percent(item.key, &all[at]).is_some(),
                 first: at == 0,
                 last: at + 1 == all.len(),
+                ..ui::SettingRow::default()
+            }
+        };
+        let key_row = |row: &KeyRow| match row {
+            KeyRow::For => {
+                let (all, at) = self.keys.scopes();
+                ui::SettingRow {
+                    label: "Keys for".into(),
+                    kind: ui::SettingKind::Choice,
+                    value: all[at].as_str().into(),
+                    ruled: true,
+                    ..ui::SettingRow::default()
+                }
+            }
+            KeyRow::Of(function) => {
+                let shown = self.keys.shown(function);
+                ui::SettingRow {
+                    label: function.label.into(),
+                    kind: ui::SettingKind::Key,
+                    value: shown.key.into(),
+                    key: shown.state,
+                    note: shown.note.into(),
+                    ..ui::SettingRow::default()
+                }
             }
         };
         let chosen = match self.spot {
             Spot::Row(i) => i,
             _ => 0,
         };
-        let item = &page.items[chosen];
         let entries = self.entries().into_iter().enumerate();
         let sections = entries.map(|(i, (section, page))| {
             let s = &SECTIONS[section];
@@ -1068,14 +1192,24 @@ impl SettingsPage {
             }
         });
         let is_last = self.section == LAST;
-        let head = match (&self.said, &f.settings) {
+        let restores = self.restores();
+        let trouble = match self.key_rows() {
+            Some(_) => self.keys.unreadable().map(|why| {
+                format!("Your keys cannot be read, so the standard keys are shown. {why}.")
+            }),
+            None => f.settings.as_ref().err().map(|why| {
+                format!("Your settings cannot be read, so the defaults are shown. {why}.")
+            }),
+        };
+        let head = match (&self.said, &trouble) {
             (Some(Said::Saved(t)), _) => t.clone(),
             (Some(Said::Failed(why)), _) => format!("Not saved. {why}."),
-            (None, Err(why)) => {
-                format!("Your settings cannot be read, so the defaults are shown. {why}.")
+            (None, Some(why)) => why.clone(),
+            (None, None) if self.key_rows().is_some() => {
+                "Saved at once. Counts the next time a profile starts.".into()
             }
-            (None, Ok(_)) if is_last => "What you change here is saved at once.".into(),
-            (None, Ok(_)) => "What you change here is saved at once. It counts for every profile \
+            (None, None) if is_last => "What you change here is saved at once.".into(),
+            (None, None) => "What you change here is saved at once. It counts for every profile \
                               the next time one starts."
                 .into(),
         };
@@ -1085,7 +1219,11 @@ impl SettingsPage {
             section: self.entry() as i32,
             pages: self.listed() as i32,
             title: page.name.to_uppercase().into(),
-            rows: model(page.items.iter().map(row).collect()),
+            rows: model(match self.key_rows() {
+                Some(rows) => rows.iter().map(key_row).collect(),
+                None => self.items().iter().map(row).collect(),
+            }),
+            keys: self.key_rows().is_some(),
             open: self.list.as_ref().map_or(-1, |l| l.row as i32),
             choices: model(match &self.list {
                 Some(l) => l.all.iter().map(|(_, text)| text.into()).collect(),
@@ -1093,10 +1231,10 @@ impl SettingsPage {
             }),
             chosen: self.list.as_ref().map_or(0, |l| l.chosen as i32),
             at: self.list.as_ref().map_or(0, |l| l.at as i32),
-            restore: if is_last {
-                "".into()
-            } else {
+            restore: if restores {
                 format!("RESTORE {} DEFAULTS", page.name.to_uppercase()).into()
+            } else {
+                "".into()
             },
             folder: if is_last {
                 shown_path(&f.data).into()
@@ -1118,16 +1256,48 @@ impl SettingsPage {
                 Some(b) => format!("{} on that drive", size_text(b)).into(),
                 None => "It cannot be told".into(),
             },
-            about: self.about(item, last_checked, f),
-            said: if self.said.is_some() || f.settings.is_err() {
+            about: match self.key_row(chosen) {
+                Some(row) => self.about_key(row),
+                None => self.about(&self.items()[chosen], last_checked, f),
+            },
+            said: if self.said.is_some() || trouble.is_some() {
                 head.as_str().into()
             } else {
                 "".into()
             },
             help: head.into(),
             amber: matches!(self.said, Some(Said::Failed(_)))
-                || (self.said.is_none() && f.settings.is_err()),
+                || (self.said.is_none() && trouble.is_some()),
         }
+    }
+
+    /// The description of a function that has a key.
+    fn about_key(&self, row: KeyRow) -> ui::SheetView {
+        let (title, text, more) = match row {
+            KeyRow::For => (
+                "KEYS FOR".to_string(),
+                "With All profiles, a key counts in every profile. Pick a profile to give it keys \
+                 of its own.",
+                Vec::new(),
+            ),
+            KeyRow::Of(f) => (f.label.to_uppercase(), f.help, self.keys.pairs(f)),
+        };
+        ui::SheetView {
+            text: text.into(),
+            text_size: 18.0,
+            pairs: pairs(more),
+            stacked: true,
+            ..sheet(&title, "")
+        }
+    }
+
+    /// The keys were read.
+    pub(crate) fn keys_read(&mut self, view: KeysView) {
+        // The open list may be of profiles that are not there any more.
+        if self.key_rows().is_some() {
+            self.list = None;
+        }
+        self.keys.read(view);
     }
 
     /// The description of a setting.

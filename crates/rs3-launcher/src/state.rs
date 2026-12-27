@@ -16,6 +16,7 @@ use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
 use crate::speed::Speed;
 use crate::ui;
 use rs3_launch::devenv::local_date;
+use rs3_launch::keys::view::KeysView;
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::{Newer, RepairError, RepairReport};
 use rs3_launch::setup::releases::{LastCheck, Look};
@@ -74,7 +75,7 @@ pub enum Effect {
     /// A part of the Mods page's work, for [`State::mods_did`] with this number.
     Mods(u64, mods::Job),
     /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it. And
-    /// how the last run ran, for [`State::speed_read`].
+    /// how the last run ran, for [`State::speed_read`], and the keys, for [`State::keys_read`].
     ReadSettings,
     /// Write these keys into it, or take them out, for [`State::settings_saved`]. Automatic for Game
     /// speed mode is also a new try of the fast mode after it crashed.
@@ -452,6 +453,11 @@ impl State {
 
     pub fn settings_read(&mut self, text: Result<String, String>) {
         self.facts.settings = text;
+    }
+
+    /// The keys of all profiles, as the next start of each gives them.
+    pub fn keys_read(&mut self, view: KeysView) {
+        self.settings.keys_read(view);
     }
 
     /// How the game's code runs, read at the same times as the file.

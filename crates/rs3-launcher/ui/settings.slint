@@ -8,7 +8,10 @@ import { Focus } from "home.slint";
 import { PageFrame, Panels, Sheet, SheetView } from "sheet.slint";
 import { Caps, Ends, Line, Para, Theme } from "theme.slint";
 
-export enum SettingKind { choice, number, check }
+export enum SettingKind { choice, number, check, key }
+/// How the box of a key looks: with a key, without one, with a word of warning, while it waits for a
+/// key, and when it cannot be changed.
+export enum KeyState { usual, none, amber, wait, off }
 export struct SettingRow {
     label: string,
     kind: SettingKind,
@@ -23,6 +26,11 @@ export struct SettingRow {
     middle: bool,
     first: bool,
     last: bool,
+    /// A line is under it.
+    ruled: bool,
+    key: KeyState,
+    /// Left of the box of a key.
+    note: string,
 }
 /// A section, or a page of the open one.
 export struct SectionRow {
@@ -42,6 +50,8 @@ export struct SettingsView {
     pages: int,
     title: string,
     rows: [SettingRow],
+    /// They are of a page of the keys, and stand closer.
+    keys: bool,
     /// The row with its list of choices open; -1 for none.
     open: int,
     choices: [string],
@@ -143,6 +153,8 @@ component Setting inherits Rectangle {
     in property <bool> focused;
     in property <bool> narrow;
     in property <int> again;
+    /// On a page of the keys.
+    in property <bool> close;
     /// The list of its choices is open.
     in property <bool> open;
     /// Where the control with the open list is, in the window.
@@ -160,7 +172,11 @@ component Setting inherits Rectangle {
     changed control-y => { root.tell(); }
     changed room => { root.tell(); }
     property <bool> check: root.entry.kind == SettingKind.check;
-    property <length> control-w: root.check ? Theme.px(18) : Theme.px(250);
+    property <bool> is-key: root.entry.kind == SettingKind.key;
+    property <length> control-w: Theme.px(root.check ? 18 : root.is-key && root.entry.key != KeyState.wait ? 156 : 250);
+    /// The line below, with its room.
+    property <length> under: root.entry.ruled ? Theme.px(6) : 0px;
+    property <length> high: root.height - root.under;
     property <length> x0: Theme.px(12);
     /// The control stands under the label.
     property <bool> below: root.narrow && !root.check;
@@ -179,7 +195,13 @@ component Setting inherits Rectangle {
     }
     changed focused => { root.show(); }
     changed again => { root.show(); }
-    height: root.below ? Theme.px(68) : max(Theme.px(36), label.preferred-height + Theme.px(14));
+    height: root.under + (root.below ? Theme.px(68)
+        : max(Theme.px(root.close ? 31 : 36), label.preferred-height + Theme.px(root.close ? 8 : 14)));
+    if root.is-key: Rectangle {
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.entry.label + ", " + root.entry.value + (root.entry.note != "" ? ", " + root.entry.note : "");
+        accessible-action-default => { Logic.click(Area.table, root.index); }
+    }
     if root.check: Rectangle {
         accessible-role: AccessibleRole.checkbox;
         accessible-label: root.entry.label;
@@ -203,14 +225,16 @@ component Setting inherits Rectangle {
         accessible-action-increment => { Logic.click(Area.more, root.index); }
         accessible-action-decrement => { Logic.click(Area.less, root.index); }
     }
-    FocusFrame { focused: root.focused; }
+    FocusFrame { height: root.high; focused: root.focused; }
+    if root.entry.ruled: Rectangle { x: root.x0; y: root.height - self.height; width: root.width - 2 * root.x0; height: Theme.line(1); background: Theme.rule; }
     hit := Hit {
         clicked => { Logic.click(root.check ? Area.more : Area.table, root.index); }
     }
     label := Para {
         x: root.x0;
-        y: root.below ? Theme.px(6) : Theme.snap((root.height - self.height) / 2);
+        y: root.below ? Theme.px(6) : Theme.snap((root.high - self.height) / 2);
         width: root.width - 2 * root.x0 - (root.below ? 0px : root.control-w + Theme.px(16))
+            - (root.entry.note != "" ? note-w.width + Theme.px(14) : 0px)
             - (root.entry.kind == SettingKind.number && root.entry.word ? Theme.px(172) : 0px);
         height: self.preferred-height;
         text: root.entry.label;
@@ -219,9 +243,19 @@ component Setting inherits Rectangle {
         max-lines: 2;
         color: root.focused || hit.has-hover ? Theme.cyan : Theme.label;
     }
+    note-w := Line {
+        visible: root.entry.note != "";
+        x: root.below ? root.width - root.x0 - self.width : control.x - Theme.px(14) - self.width;
+        y: root.below ? label.y : 0px;
+        width: self.preferred-width;
+        height: root.below ? label.height : root.high;
+        text: root.entry.note;
+        size: 16;
+        color: root.entry.key == KeyState.off ? Theme.muted : Theme.amber;
+    }
     control := Rectangle {
         x: root.below ? root.x0 : root.width - root.x0 - root.control-w;
-        y: root.below ? root.height - Theme.px(32) : Theme.snap((root.height - self.height) / 2);
+        y: root.below ? root.high - Theme.px(32) : Theme.snap((root.high - self.height) / 2);
         width: root.below ? root.width - 2 * root.x0 : root.control-w;
         height: root.check ? Theme.px(18) : Theme.px(26);
         if root.check: TickBox { on: root.entry.on; }
@@ -242,6 +276,25 @@ component Setting inherits Rectangle {
                 down: true;
                 clicked => { Logic.click(Area.more, root.index); }
             }
+        }
+        if root.is-key: box := Rectangle {
+            property <bool> waits: root.entry.key == KeyState.wait;
+            property <bool> without: root.entry.key == KeyState.none || root.entry.key == KeyState.off;
+            background: self.waits ? #81D1EF46 : #080C14E6;
+            border-width: Theme.line(self.waits ? 2 : 1);
+            border-color: self.waits ? Theme.cyan : root.entry.key == KeyState.amber ? Theme.amber : #A8B6CA;
+            Line {
+                x: Theme.px(6);
+                width: parent.width - 2 * Theme.px(6);
+                height: 100%;
+                horizontal-alignment: center;
+                text: root.entry.value;
+                // The name of a mouse button is a little too long for the box.
+                size: 16 * min(1, max(0.8, self.width / whole.preferred-width));
+                font-weight: 700;
+                color: root.entry.key == KeyState.amber ? Theme.amber : box.without ? Theme.muted : Theme.white;
+            }
+            whole := Line { visible: false; text: root.entry.value; size: 16; font-weight: 700; }
         }
         if root.entry.kind == SettingKind.number: number := Rectangle {
             property <length> value-w: Theme.px(62);
@@ -428,10 +481,13 @@ component Rows inherits Panel {
     title: root.view.title;
     notch: true;
     property <bool> has-strip: root.view.restore != "";
+    /// The player's folder is below the rows.
+    property <bool> has-place: root.view.folder != "";
+    property <length> below-rows: root.has-place ? place.preferred-height + root.pad : root.view.keys ? 0px : Theme.px(4);
     property <length> strip-h: root.has-strip ? Theme.px(32) : 0px;
     property <length> pad: Theme.px(20);
     out property <length> wanted: root.strip-height + Theme.px(6) + rows.preferred-height
-        + (root.has-strip ? Theme.px(8) + root.strip-h : place.preferred-height + root.pad);
+        + (root.has-place ? place.preferred-height + root.pad : Theme.px(8) + root.strip-h);
     /// Where a part is in the window. The rows move by whole ones, as in the other lists.
     function show(top: length, high: length) {
         if (top < rows.absolute-position.y + list.first * list.step) {
@@ -463,9 +519,8 @@ component Rows inherits Panel {
         width: root.width;
         height: max(0px, root.height - root.strip-height - root.strip-h - (root.has-strip ? 0px : Theme.line(1)));
         /// From one row to the next. In the one column the rows differ, but there the page scrolls.
-        property <length> step: Theme.px(36) + rows.spacing;
-        property <length> total: rows.pad + rows.preferred-height
-            + (root.has-strip ? Theme.px(4) : place.preferred-height + root.pad);
+        property <length> step: Theme.px(root.view.keys ? 31 : 36) + rows.spacing;
+        property <length> total: rows.pad + rows.preferred-height + root.below-rows;
         property <int> last: clamp(ceil((self.total - self.height) / self.step - 0.001), 0, max(0, root.view.rows.length - 1));
         property <int> first: clamp((-self.content-y / self.step).round(), 0, self.last);
         content-height: self.height + self.last * self.step;
@@ -484,6 +539,7 @@ component Rows inherits Panel {
             for row[i] in root.view.rows: Setting {
                 entry: row;
                 index: i;
+                close: root.view.keys;
                 // Whole rows only; the first one is there in any case.
                 visible: i == list.first
                     || (i > list.first && rows.y + self.y + self.height + list.content-y <= list.height);
@@ -496,7 +552,7 @@ component Rows inherits Panel {
             }
         }
         place := VerticalLayout {
-            visible: !root.has-strip;
+            visible: root.has-place;
             x: root.pad;
             y: rows.y + rows.preferred-height;
             width: root.width - 2 * root.pad;
@@ -525,7 +581,7 @@ component Rows inherits Panel {
                 padding-top: Theme.px(14);
                 alignment: start;
                 open := Button {
-                    property <bool> on: !root.has-strip && root.focus-on.shown && root.focus-on.area == Area.preview;
+                    property <bool> on: root.has-place && root.focus-on.shown && root.focus-on.area == Area.preview;
                     changed on => {
                         if (self.on) {
                             root.show(self.absolute-position.y, self.height);

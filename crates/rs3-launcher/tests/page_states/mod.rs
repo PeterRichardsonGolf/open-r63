@@ -8,6 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs3_launch::backend::Choice;
 use rs3_launch::devenv::native_marker::Deaths;
+use rs3_launch::keys::choices::{Change, Scope, Want, save};
+use rs3_launch::keys::functions::FUNCTIONS;
+use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{self, ModHave, PackLook, PackMod, Removed};
 use rs3_launch::modimport::{ImportReport, Renamed};
 use rs3_launch::modprofile::ModProfile;
@@ -270,6 +273,115 @@ pub fn facts() -> Facts {
     }
 }
 
+/// The name of the Community Edition's profile, of a plain mod's, and of one whose files are gone.
+pub const CE: &str = "overhaul";
+pub const PLAIN: &str = "ironwrath";
+pub const BROKEN: &str = "zombies";
+
+/// Made-up folders with a few profiles, and the keys that the launcher reads there.
+pub struct KeyFolders(tempfile::TempDir);
+
+impl Default for KeyFolders {
+    fn default() -> Self {
+        let me = Self(tempfile::tempdir().unwrap());
+        me.put("game/System/Core.u", "");
+        let stock = "[Engine.Input]\r\nR=ToggleTeamHold\r\nF12=Shot\r\nJ=Talk\r\n0=\r\n";
+        me.put("game/Save/Profiles/user.ini", stock);
+        let ect = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n\
+                   m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
+        me.put("data/mods/ce/Mods/SupplyDrop.mod", ect);
+        let pack = "[Engine.Input]\r\nR=rmr\r\nNumPad0=fov\r\nK=ToggleRadioSilence\r\n\
+                    J=ToggleTeamHold\r\nF7=\r\n";
+        me.put("data/mods/ce/Save/Profiles/user.ini", pack);
+        me.put("data/mods/ce/System/R6ModernHandling.u", "");
+        let plain = "[Engine.R6Mod]\r\nm_szKeyword=IronWrath\r\n";
+        me.put("data/mods/iw/Mods/IronWrath.mod", plain);
+        for (name, keyword, layer) in [
+            (CE, "SupplyDrop", "ce"),
+            (PLAIN, "IronWrath", "iw"),
+            (BROKEN, "Zombies", "gone"),
+        ] {
+            let p = ModProfile {
+                name: name.into(),
+                mod_keyword: keyword.into(),
+                layers: vec![layer.into()],
+                ..ModProfile::vanilla()
+            };
+            p.save(&me.data()).unwrap();
+        }
+        me
+    }
+}
+
+impl KeyFolders {
+    pub fn data(&self) -> PathBuf {
+        self.0.path().join("data")
+    }
+
+    pub fn put(&self, rel: &str, text: &str) {
+        let file = self.0.path().join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// A choice of the player's: `K over a,b`, `none`, or `as all`.
+    pub fn choose(&self, profile: Option<&str>, action: &str, what: &str) -> &Self {
+        let want = match what {
+            "none" => Want::NoKey,
+            "as all" => Want::AsForAll,
+            _ => {
+                let (key, over) = what.split_once(" over ").unwrap_or((what, ""));
+                Want::Key {
+                    key: rs3_pad::Input::from_ini_name(key).unwrap(),
+                    over: over
+                        .split(',')
+                        .filter(|o| !o.is_empty())
+                        .map(String::from)
+                        .collect(),
+                }
+            }
+        };
+        let scope = profile.map_or(Scope::All, |p| Scope::Profile(p.into()));
+        let function = FUNCTIONS.iter().find(|f| f.action == action).unwrap();
+        let change = Change {
+            scope,
+            function,
+            want: Some(want),
+        };
+        save(&self.data(), &[change]).unwrap();
+        self
+    }
+
+    pub fn view(&self) -> KeysView {
+        let game = self.0.path().join("game");
+        view::all(&self.data(), Some((&game, &Default::default())), true)
+    }
+}
+
+/// The page Menus & orders with these keys, at rest on its first function.
+pub fn keys_page(view: KeysView, from: Input) -> Desk {
+    let mut d = Desk::new(facts(), from);
+    d.page(Screen::Settings);
+    d.state.keys_read(view);
+    d.acts(&[Act::Down; 3]);
+    d.acts(&[Act::Right, Act::Down]);
+    d
+}
+
+/// The page Menus & orders for this profile.
+pub fn keys_for(view: KeysView, profile: &str, from: Input) -> Desk {
+    let i = view
+        .profiles
+        .iter()
+        .position(|p| p.name == profile)
+        .unwrap();
+    let mut d = keys_page(view, from);
+    d.act(Act::Up);
+    d.acts(&vec![Act::Right; i + 1]);
+    d.act(Act::Down);
+    d
+}
+
 /// The profiles that an import of the Community Edition pack makes, by the names of their files.
 pub fn pack_facts() -> Facts {
     let mut f = facts();
@@ -503,8 +615,89 @@ pub fn looked(d: &mut Desk, look: PackLook, free: u64) {
     d.state.input = d.from;
 }
 
+pub const KEYS: [&str; 11] = [
+    "keys-reading",
+    "keys-unreadable",
+    "keys",
+    "keys-mouse",
+    "keys-list",
+    "keys-amber",
+    "keys-for-one",
+    "keys-in-use",
+    "keys-none",
+    "keys-vanilla",
+    "keys-not-complete",
+];
+
+fn keys_state(name: &str, from: Input) -> Desk {
+    let folders = KeyFolders::default();
+    let from = if name.ends_with("mouse") {
+        Input::Mouse
+    } else {
+        from
+    };
+    let mut d = match name {
+        "keys-reading" => {
+            let mut d = Desk::new(facts(), from);
+            d.page(Screen::Settings);
+            d.acts(&[Act::Down; 3]);
+            d.acts(&[Act::Right, Act::Down, Act::Down]);
+            d
+        }
+        "keys-unreadable" => {
+            folders.put("data/keys.json", "{");
+            let mut view = folders.view();
+            view.unreadable = Some(format!("{DATA}/keys.json: it is not complete"));
+            keys_page(view, from)
+        }
+        "keys" | "keys-mouse" => {
+            let mut d = keys_page(folders.view(), from);
+            d.act(Act::Down);
+            d
+        }
+        "keys-list" => {
+            let mut d = keys_page(folders.view(), from);
+            d.acts(&[Act::Up, Act::Activate, Act::Down]);
+            d
+        }
+        // The gear menu's standard key has a use in the pack.
+        "keys-amber" => {
+            folders
+                .choose(None, "SmartGunRose", "F7")
+                .choose(Some(PLAIN), "SmartGunRose", "K");
+            let mut d = keys_page(folders.view(), from);
+            d.act(Act::Down);
+            d
+        }
+        "keys-for-one" => {
+            folders.choose(Some(CE), "SmartGunRose", "R over rmr");
+            let mut d = keys_for(folders.view(), CE, from);
+            d.act(Act::Down);
+            d
+        }
+        "keys-in-use" => {
+            folders.choose(None, "SmartGunRose", "J");
+            let mut d = keys_for(folders.view(), CE, from);
+            d.act(Act::Down);
+            d
+        }
+        "keys-none" => {
+            folders.choose(None, "SmartGunRose", "none");
+            let mut d = keys_page(folders.view(), from);
+            d.act(Act::Down);
+            d
+        }
+        "keys-vanilla" => keys_for(folders.view(), VANILLA, from),
+        "keys-not-complete" => keys_for(folders.view(), BROKEN, from),
+        _ => panic!("no state {name}"),
+    };
+    d.state.input = from;
+    d
+}
+
 pub fn page_state(name: &str, from: Input) -> Desk {
     match name {
+        _ if KEYS.contains(&name) => keys_state(name, from),
         _ if MODS.contains(&name) => mods_state(name, from),
         _ if SETTINGS.contains(&name) => settings_state(name, from),
         _ => news_state(name, from),
@@ -811,12 +1004,12 @@ fn settings_state(name: &str, from: Input) -> Desk {
         "settings-mouse-page" => d.acts(&[Act::Down, Act::Down, Act::Right]),
         "settings-snap" => d.acts(&[Act::Down, Act::Down, Act::Right, Act::Down]),
         "settings-controller" => {
-            d.acts(&[Act::Down; 3]);
+            d.acts(&[Act::Down; 4]);
             d.act(Act::Right);
             d.acts(&[Act::Down; 4]);
         }
         "settings-launcher" => {
-            d.acts(&[Act::Down; 4]);
+            d.acts(&[Act::Down; 5]);
             d.act(Act::Right);
         }
         "settings-restore" => d.act(Act::Secondary),

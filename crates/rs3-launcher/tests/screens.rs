@@ -24,7 +24,7 @@ use ue_package::Rgba;
 
 mod page_states;
 mod setup_states;
-use page_states::{MODS, NEWS, SETTINGS, page_state};
+use page_states::{KEYS, MODS, NEWS, SETTINGS, page_state};
 use setup_states::{SETUP, setup_state};
 
 struct NoDisplay(Rc<MinimalSoftwareWindow>);
@@ -79,7 +79,7 @@ fn setup_shot(name: &str, from: Input, w: u32, h: u32) -> Rgba {
 
 /// Every state of the Mods, Settings and News pages.
 fn pages() -> impl Iterator<Item = &'static str> {
-    MODS.into_iter().chain(SETTINGS).chain(NEWS)
+    MODS.into_iter().chain(SETTINGS).chain(KEYS).chain(NEWS)
 }
 
 fn page_shot(name: &str, w: u32, h: u32) -> Rgba {
@@ -1067,6 +1067,7 @@ fn write_the_pictures() {
             "settings-list-up",
             "settings-controller",
             "settings-mouse-page",
+            "keys-amber",
             "news-checking",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
@@ -1551,8 +1552,8 @@ fn the_list_of_a_setting_fits_every_window() {
         (0, 10),
         (0, 11),
         (1, 1),
-        (3, 0),
-        (3, 4),
+        (4, 0),
+        (4, 4),
     ];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
