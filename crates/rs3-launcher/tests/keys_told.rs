@@ -455,15 +455,17 @@ fn mixes() -> Vec<(&'static str, KeyFolders)> {
     f.choose(None, "SmartGunRose", "O over Cover_EX");
     f.choose(Some(CE), "SmartCommand", "J over ToggleTeamHold");
     out.push(("orders of the controller", f));
-    // `KEYS_TOLD_CHANCE=1-12` tries more. They still find faults, so they are not in every run yet.
-    if let Ok(more) = std::env::var("KEYS_TOLD_CHANCE") {
-        let (first, last) = more.split_once('-').unwrap();
-        for seed in first.parse().unwrap()..=last.parse().unwrap() {
-            out.push((format!("chance {seed}").leak(), by_chance(seed)));
-        }
+    // `KEYS_TOLD_CHANCE=100-400` tries others. The number is in the name of what is wrong.
+    let more = std::env::var("KEYS_TOLD_CHANCE").unwrap_or("1-12".into());
+    let (first, last) = more.split_once('-').unwrap();
+    for seed in first.parse().unwrap()..=last.parse().unwrap() {
+        out.push((format!("chance {seed}").leak(), by_chance(seed)));
     }
     out
 }
+
+/// More profiles of one mod.
+const MORE: [&str; 4] = ["Alpha", "Bravo", "Delta", "Echo"];
 
 /// Choices and key settings by chance, the same ones for the same number. Few keys and many wishes, so that
 /// they are in each other's way.
@@ -510,7 +512,21 @@ fn by_chance(seed: u64) -> KeyFolders {
         (state >> 16) as usize % n
     };
     let f = KeyFolders::default();
-    for p in ["vanilla", PLAIN, CE] {
+    let mut profiles = vec!["vanilla", PLAIN, CE];
+    // In every third set there are many.
+    if seed.is_multiple_of(3) {
+        profiles.extend(MORE);
+        for name in MORE {
+            let p = ModProfile {
+                name: name.into(),
+                mod_keyword: "IronWrath".into(),
+                layers: vec!["iw".into()],
+                ..ModProfile::vanilla()
+            };
+            p.save(&f.data()).unwrap();
+        }
+    }
+    for p in &profiles {
         if chance(3) > 0 {
             let mut binds = Vec::new();
             for k in KEYS {
@@ -539,7 +555,8 @@ fn by_chance(seed: u64) -> KeyFolders {
         .iter()
         .filter(|f| f.section == Section::Input)
         .collect();
-    for scope in [None, Some("vanilla"), Some(PLAIN), Some(CE)] {
+    let scopes = profiles.iter().map(|p| Some(*p));
+    for scope in [None].into_iter().chain(scopes) {
         // The later choice is before the earlier one.
         let turn = chance(orders.len());
         orders.rotate_left(turn);
@@ -913,8 +930,19 @@ fn check(s: &mut Scoped, f: &'static Function, key: rs3_pad::Input) -> Result<Do
         .map_err(|s| format!("unknown: {s}\n{text}"))?;
     same(&said).map_err(|e| format!("{text}\n{lines:?}\n{e}"))?;
     // The choices have leave for what was named, and for no more.
+    // A function that nothing is chosen for now can take a key by a choice from before, which has its leave.
+    let before = |p: &str, k: &str| {
+        let taken = complete(&is).find(|(q, _)| *q == p).and_then(|(_, l)| {
+            let row = l
+                .rows
+                .iter()
+                .find(|r| r.key.as_ref().is_some_and(|r| key_name(r) == k));
+            row.map(|r| r.function)
+        });
+        taken.is_some_and(|f| !changes.iter().any(|c| c.function == f))
+    };
     let lost = said.iter().filter_map(|f| match f {
-        Fact::Loses(_, _, u, false) => Some(u.clone()),
+        Fact::Loses(p, k, u, false) if !before(p, k) => Some(u.clone()),
         _ => None,
     });
     let named: BTreeSet<String> = lost.chain(under).collect();
@@ -986,13 +1014,73 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
         let f = FUNCTIONS.iter().find(|f| is_label(head, f))?;
         Some((f, head.to_string(), rest.to_string()))
     };
-    // The profiles that a line of its own names for this function.
-    let named = |f: &Function, p: &str| {
-        lines
-            .iter()
-            .filter_map(|l| line(l))
-            .any(|(o, head, _)| o == f && head.contains(p))
+    // `had, back to KEY` and `had, then KEY`.
+    let from_to = |rest: &str| {
+        let (from, to) = rest
+            .split_once(", back to ")
+            .or(rest.split_once(", then "))?;
+        Some((from.to_string(), to.split(", ").next()?.to_string()))
     };
+    let key = |k: &Loaded, f: &Function| {
+        let row = k.row(f).and_then(|r| r.key.as_ref());
+        row.map_or(NONE.into(), key_name)
+    };
+    let both: Vec<(&str, &Loaded, &Loaded)> = complete(s.view)
+        .zip(complete(&is))
+        .map(|((p, a), (_, b))| (p, a, b))
+        .collect();
+    // The line for all profiles is about those without a choice of their own, unless the box is ticked.
+    let of_all = |f: &Function, k: &Loaded| tick || !k.chose(f);
+    let general = |f: &Function| {
+        let all = lines.iter().filter_map(|l| line(l));
+        all.filter(|(o, head, _)| o == &f && head == f.label)
+            .find_map(|(_, _, rest)| from_to(&rest))
+            .filter(|_| s.scope.is_none())
+    };
+    // The profiles of each line that is about some only. `and N more` has to be the right number.
+    let mut some: Vec<(&str, &Function, Vec<&str>)> = Vec::new();
+    for l in &lines {
+        let Some((f, head, rest)) = line(l) else {
+            continue;
+        };
+        let Some((_, place)) = head.split_once(" in ") else {
+            continue;
+        };
+        let stays = ["stays ", "stay "]
+            .iter()
+            .find_map(|v| rest.strip_prefix(v));
+        let stays = stays.map(|k| if k == "without a key" { NONE } else { k });
+        let (from, to) = match stays {
+            Some(k) => (k.to_string(), k.to_string()),
+            None => from_to(&rest).ok_or(l.clone())?,
+        };
+        let fit = |(_, a, b): &&(&str, &Loaded, &Loaded)| {
+            exists(a, f) && key(a, f) == from && key(b, f) == to
+        };
+        // Those that the line for all profiles does not speak for already, or that are not as it says.
+        let all: Vec<&str> = both
+            .iter()
+            .filter(fit)
+            .filter(|(_, a, _)| match general(f) {
+                Some(g) if stays.is_some() => g.0 == from && of_all(f, a),
+                Some(g) => g != (from.clone(), to.clone()) || !of_all(f, a),
+                None => stays.is_none(),
+            })
+            .map(|(p, ..)| *p)
+            .collect();
+        let (names, more) = match place.rsplit_once(" and ") {
+            Some((names, n)) if n.ends_with(" more") => {
+                (names, n[..n.len() - 5].parse::<usize>().unwrap())
+            }
+            _ => (place, 0),
+        };
+        let names: Vec<&str> = names.split(", ").flat_map(|n| n.split(" and ")).collect();
+        if names.len() + more != all.len() || !names.iter().all(|n| all.contains(n)) {
+            return Err(format!("{l}: it is so in {all:?}"));
+        }
+        some.push((l, f, all));
+    }
+    let named = |f: &Function, p: &str| some.iter().any(|(_, o, all)| *o == f && all.contains(&p));
     let mut said = BTreeSet::new();
     for l in &lines {
         // Then nothing may move.
@@ -1004,11 +1092,17 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
             said.extend(more);
             continue;
         };
-        let (from, to) = rest
-            .split_once(", back to ")
-            .or(rest.split_once(", then "))
-            .ok_or(l.clone())?;
-        let to = to.split(", ").next().unwrap();
+        if head.contains(" in ") {
+            // They are right, and that they are all of them is seen below.
+            if let Some((_, to)) = from_to(&rest) {
+                let all = some.iter().find(|(line, ..)| line == l).unwrap();
+                let moves = |p: &&str| Fact::Moves(p.to_string(), f.action, to.clone());
+                said.extend(all.2.iter().map(moves));
+            }
+            continue;
+        }
+        let (from, to) = from_to(&rest).ok_or(l.clone())?;
+        let (from, to) = (from.as_str(), to.as_str());
         if f.section == Section::Window {
             let was = s.view.for_all(f).map_or(NONE, |k| k.shown());
             if was != from {
@@ -1017,7 +1111,7 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
             said.insert(Fact::Moves(String::new(), f.action, to.into()));
             continue;
         }
-        let general = s.scope.is_none() && head == f.label;
+        let general = s.scope.is_none();
         if general {
             // The page shows the choice, and the line says what comes of it.
             let was = s.view.for_all(f).map_or(NONE, |k| k.shown());
@@ -1038,8 +1132,7 @@ fn check_restore(s: &mut Scoped, page: Page, tick: bool) -> Result<Done, String>
             let its = match s.scope {
                 Some(one) => one == p,
                 // A profile with a key of its own is not one of all, unless the box is ticked.
-                None if general => had == from && !named(f, p) && (tick || !k.chose(f)),
-                None => head.contains(p),
+                None => had == from && !named(f, p) && of_all(f, k),
             };
             if its && had != from {
                 return Err(format!("{p} has {had}: {l}"));

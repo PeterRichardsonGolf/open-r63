@@ -1552,3 +1552,112 @@ fn a_window_function_without_a_key_names_the_profiles() {
     let help = view(&d).help;
     assert_eq!(help, format!("Saved: info panel has no key.{rest}"));
 }
+
+/// The row shows the key that is chosen. Where it is not to be had, pressing it once more asks for it.
+#[test]
+fn the_shown_key_is_asked_for_again_where_it_is_missing() {
+    // Another function has it.
+    let f = KeyFolders::default();
+    f.choose(None, "ToggleRadioSilence", "B");
+    f.choose(None, "SmartTeamRose", "B");
+    let (_, text, _) = asked(f.view(), "Radio silence", "B");
+    assert!(text.starts_with("B is the key of the team menu."), "{text}");
+
+    // A profile cannot have its own choice, and the game has a use on this one there.
+    let f = KeyFolders::default();
+    own_ini(&f, CE, "B=Talk\r\nF5=rmr");
+    f.choose(Some(CE), "SmartCommand", "B");
+    let (_, text, lines) = asked(f.view(), "Quick order", "F5");
+    assert!(
+        format!("{text}{lines:?}").contains("rmr"),
+        "{text} {lines:?}"
+    );
+
+    // Nothing would change: nothing is asked or saved.
+    let mut d = keys_page(KeyFolders::default().view(), Input::Keys);
+    d.asks();
+    give(&mut d, "Quick order", "F5");
+    assert!(!d.state.dialog_view().open);
+    assert_eq!(d.asks(), []);
+}
+
+#[test]
+fn a_restore_names_a_profile_with_a_choice_of_its_own_that_changes_too() {
+    let f = KeyFolders::default();
+    own_ini(&f, CE, "B=Talk");
+    f.choose(None, "SmartTeamRose", "none");
+    f.choose(Some(CE), "SmartTeamRose", "B");
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.act(Act::Secondary);
+    assert_eq!(
+        dialog(&d).2,
+        [
+            "Team menu: no key, back to '",
+            &format!("Team menu in {PACK}: no key, then '")
+        ]
+    );
+}
+
+#[test]
+fn a_restore_names_the_profiles_that_stay_as_they_are() {
+    let f = KeyFolders::default();
+    f.choose(None, "SmartRoe", "none");
+    let lines = |f: &KeyFolders| {
+        let mut d = keys_page(f.view(), Input::Keys);
+        d.act(Act::Secondary);
+        dialog(&d).2
+    };
+    let all = "Rules of engagement: no key, back to Keypad 4";
+    own_ini(&f, PLAIN, "NumPad4=Talk");
+    let one = "Rules of engagement in Iron Wrath: stay without a key";
+    assert_eq!(lines(&f), [all, one]);
+
+    // A line has room for two names.
+    for name in ["Alpha", "Bravo", "Delta"] {
+        let mut p = ModProfile::load(&f.data(), PLAIN).unwrap();
+        p.name = name.into();
+        p.save(&f.data()).unwrap();
+        own_ini(&f, name, "NumPad4=Talk");
+    }
+    let lines = lines(&f);
+    assert_eq!(lines[0], all);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].ends_with(" and 2 more: stay without a key"),
+        "{lines:?}"
+    );
+}
+
+/// The end of a line is cut when it is too long, and there is the key.
+#[test]
+fn a_line_of_a_restore_has_one_long_name() {
+    let f = KeyFolders::default();
+    f.choose(None, "SmartRoe", "none");
+    for name in ["A longer name of mine", "B longer name of mine"] {
+        let mut p = ModProfile::load(&f.data(), PLAIN).unwrap();
+        p.name = name.into();
+        p.save(&f.data()).unwrap();
+        own_ini(&f, name, "NumPad4=Talk");
+    }
+    let mut d = keys_page(f.view(), Input::Keys);
+    d.act(Act::Secondary);
+    let line = &dialog(&d).2[1];
+    assert!(line.ends_with(" and 1 more: stay without a key"), "{line}");
+    assert!(line.chars().count() <= 76, "{line}");
+}
+
+/// Another function of the window gets its key back, and the game sees that one.
+#[test]
+fn no_key_says_what_the_game_sees_then() {
+    let f = KeyFolders::default();
+    own_ini(&f, CE, "F12=Talk");
+    f.choose(None, "panel", "F12");
+    let mut d = window(&f);
+    to(&mut d, "Info panel");
+    d.act(Act::Delete);
+    save(&mut d, &f);
+    let help = view(&d).help;
+    let sees = "The game sees F12 too: each press takes a picture and does ";
+    assert!(help.contains("The screenshot then gets F12."), "{help}");
+    assert!(help.contains(sees), "{help}");
+}

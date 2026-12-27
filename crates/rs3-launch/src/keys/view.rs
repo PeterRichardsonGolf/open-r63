@@ -419,13 +419,21 @@ impl KeysView {
 
     /// The function has the key already: in the profile, or for all profiles in each that has no other of
     /// its own.
-    fn is_current(&self, scope: &Scope, f: &Function, key: Input) -> bool {
+    fn is_current(&self, scope: &Scope, f: &'static Function, key: Input) -> bool {
         let wanted_elsewhere = |k: &Loaded| {
             k.row(f).is_some_and(|r| r.exists && r.wanted.as_ref().is_some_and(|w| w.key == key.into()))
         };
         match scope {
             _ if f.section == Section::Window => self.for_all(f) == Some(key),
-            Scope::All => self.for_all(f) == Some(key) && !self.in_scope(scope).any(|(_, k)| wanted_elsewhere(k)),
+            Scope::All => {
+                let mut all = self.in_scope(scope).map(|(_, k)| k).chain([&self.for_all]);
+                // A profile whose own choice cannot be has this one, unless something is on the key there.
+                let changes = || {
+                    let (_, after) = self.give(scope, &[(f, Some(key))]);
+                    self.difference(&after) != Difference::default()
+                };
+                self.for_all(f) == Some(key) && !all.any(wanted_elsewhere) && !changes()
+            }
             Scope::Profile(_) => {
                 let mut rows = self.in_scope(scope).filter_map(|(_, k)| k.row(f));
                 // With another key wanted, this one is only what it got instead: that it is wanted is new.

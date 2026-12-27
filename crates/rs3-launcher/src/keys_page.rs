@@ -287,6 +287,25 @@ fn of_in((f, profiles): &(&'static Function, Vec<String>)) -> String {
     format!("of {} in {}", the(f), listed(profiles.iter().cloned()))
 }
 
+/// A line of a dialog about some profiles. It is cut at its end, where the key is: so it has two names at
+/// most, or one when they are long, and how many more there are.
+fn about(profiles: &[String], line: impl Fn(&str) -> String) -> String {
+    const ROOM: usize = 76;
+    let with = |n: usize| {
+        let mut names = profiles[..n].to_vec();
+        if profiles.len() > n {
+            names.push(format!("{} more", profiles.len() - n));
+        }
+        line(&crate::setup_flow::listed(&names))
+    };
+    let two = with(profiles.len().min(2));
+    if profiles.len() > 1 && two.chars().count() > ROOM {
+        with(1)
+    } else {
+        two
+    }
+}
+
 fn without_dot(s: String) -> String {
     s.strip_suffix('.').map(String::from).unwrap_or(s)
 }
@@ -841,7 +860,8 @@ impl KeysPage {
         // It needs no question: others can only get keys that they wanted.
         let moves = t.moves(does.moved.iter().filter(|m| m.function != f));
         let mut what = format!("{} has no key.", f.sentence_name);
-        for s in moves.iter().chain(&t.back(&does.back)) {
+        let others = t.others(&does, &Name::from(""));
+        for s in moves.iter().chain(&others).chain(&t.back(&does.back)) {
             what = format!("{what} {s}");
         }
         self.saving = Some(what);
@@ -992,11 +1012,21 @@ impl KeysPage {
             }
             // Where it is another way.
             let mut others: Vec<(&Moved, Vec<String>)> = Vec::new();
-            for m in moved
-                .iter()
-                .filter(|m| !told || (&m.from, &m.to) != (&from, &to))
-            {
+            // A profile with a choice of its own is not one of all, also when it goes the same way.
+            let is_own = |shown: &String| {
+                let p = view.profiles.iter().find(|p| p.shown == *shown);
+                p.is_some_and(|p| {
+                    let gone = changes
+                        .iter()
+                        .any(|c| c.function == f && c.scope == Scope::Profile(p.name.clone()));
+                    !gone && p.keys.as_ref().is_ok_and(|k| k.chose(f))
+                })
+            };
+            for m in moved {
                 let Some(p) = &m.profile else { continue };
+                if told && (&m.from, &m.to) == (&from, &to) && !is_own(p) {
+                    continue;
+                }
                 match others
                     .iter_mut()
                     .find(|(o, _)| (&o.from, &o.to) == (&m.from, &m.to))
@@ -1006,8 +1036,25 @@ impl KeysPage {
                 }
             }
             for (m, profiles) in others {
-                let head = format!("{} in {}", f.label, listed(profiles));
-                lines.push(line(head, &key(&m.from), &m.to, false));
+                let from = key(&m.from);
+                lines.push(about(&profiles, |who| {
+                    line(format!("{} in {who}", f.label), &from, &m.to, false)
+                }));
+            }
+            // Where it had the same key as for all, and does not go with it.
+            let stay = view.in_scope(&Scope::All).filter(|(p, k)| {
+                let now = t.after_in(&p.shown).and_then(|k| k.row(f));
+                told && !is_own(&p.shown)
+                    && k.row(f).is_some_and(|r| r.exists && r.key == from)
+                    && now.is_some_and(|r| r.key == from)
+            });
+            let stay: Vec<String> = stay.map(|(p, _)| p.shown.clone()).collect();
+            if !stay.is_empty() {
+                let what = from.as_ref().map_or("without a key".into(), key_name);
+                let verb = verb(f, "stays", "stay");
+                lines.push(about(&stay, |who| {
+                    format!("{} in {who}: {verb} {what}", f.label)
+                }));
             }
         }
         if one && lines.is_empty() {
