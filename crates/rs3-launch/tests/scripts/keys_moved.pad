@@ -1,0 +1,23 @@
+# The same functions from the pad (frames as keys_moved.txt, 30 fps). They are where they always are.
+2960 btn lb down     # LB held: the team menu
+2980 btn lb up
+3010 btn b down      # B: closed
+3013 btn b up
+3050 btn x down      # X held: the weapon menu
+3070 btn x up
+3110 btn y down      # Y held: the gear menu
+3130 btn y up
+3170 btn rb down     # RB held: the page of all teams
+3190 btn rb up
+3220 btn b down      # B: closed
+3223 btn b up
+3260 btn up down     # D-pad up: rules of engagement
+3262 btn up up
+3300 btn r3 down     # the right stick: point aiming
+3302 btn r3 up
+3350 btn lb down     # LB tapped: the quick order
+3352 btn lb up
+3460 btn lb down     # LB tapped twice: regroup
+3462 btn lb up
+3465 btn lb down
+3467 btn lb up

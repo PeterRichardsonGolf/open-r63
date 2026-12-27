@@ -1,0 +1,36 @@
+# Our functions on keys the player gave them (game_keys.rs). 30 fps; MAP is the map line, so that one text
+# serves vanilla and Community Edition.
+0 map MAP
+2400 key 0x61 down   # keypad 1: the team menu
+2403 key 0x61 up
+2430 key 0x67 down   # keypad 7: close it
+2433 key 0x67 up
+2460 button 3 down   # mouse button 4: the weapon menu, held
+2475 button 3 up
+2510 key 0x62 down   # keypad 2: the gear menu, held
+2525 key 0x62 up
+2560 key 0x65 down   # keypad 5: the page of all teams
+2563 key 0x65 up
+2590 key 0x65 down   # again: closed
+2593 key 0x65 up
+2620 key 0x69 down   # keypad 9: rules of engagement
+2623 key 0x69 up
+2650 key 0x6D down   # keypad -: point aiming
+2653 key 0x6D up
+2690 key 0x6D down   # and back
+2693 key 0x6D up
+2720 key 0x6E down   # keypad .: radio silence
+2723 key 0x6E up
+2780 key 0x6E down   # and back
+2783 key 0x6E up
+2810 key 0x66 down   # keypad 6: the quick order
+2813 key 0x66 up
+2850 key 0x48 down   # H: all teams hold
+2853 key 0x48 up
+2900 key 0x52 down   # R, which was Team Hold: regroup
+2903 key 0x52 up
+3390 key 0x48 down   # H: the other teams still hold, so all go on
+3393 key 0x48 up
+3420 key 0x48 down   # H: all teams hold, for the pad's regroup
+3423 key 0x48 up
+3530 quit
