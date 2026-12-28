@@ -259,6 +259,92 @@ fn a_reset_in_the_game_gives_our_functions_only_empty_keys() {
     assert_eq!((p.key(GUN), p.on("R"), p.on("F5")), (some("GreyStar"), "ToggleTeamHold".into(), "Talk".into()));
 }
 
+/// "Restore to default" in the game's Options.
+fn restore_in_game(p: &mut Play, first: &str) {
+    p.disk.ini = Play::new(first).disk.ini;
+}
+
+#[test]
+fn a_reset_in_the_game_ends_every_yes_that_was_given_before() {
+    let first = "R=ToggleTeamHold H=Talk";
+    let hold = || "ToggleTeamHold".to_string();
+    // For all profiles and for this one: only the second of them had the key.
+    let mut p = Play::new(first);
+    p.all(REGROUP, "R", &["ToggleTeamHold"]);
+    p.own(REGROUP, "R", &["ToggleTeamHold"]);
+    assert_eq!(p.key(REGROUP), some("R"));
+    restore_in_game(&mut p, first);
+    assert_eq!((p.key(REGROUP), p.on("R")), (some("0"), hold()));
+    // Pressed again in the launcher, it is a new yes.
+    p.all(REGROUP, "R", &["ToggleTeamHold"]);
+    let w = p.word(Want::AsForAll);
+    p.world.own.insert(REGROUP, w);
+    assert_eq!((p.key(REGROUP), p.on("R")), (some("R"), REGROUP.into()));
+
+    // The choice waited behind a key from the game when the reset came.
+    let mut p = Play::new(first);
+    p.all(REGROUP, "R", &["ToggleTeamHold"]);
+    p.start();
+    p.in_game(REGROUP, "H");
+    assert_eq!((p.key(REGROUP), p.on("R")), (some("H"), hold()));
+    restore_in_game(&mut p, first);
+    assert_eq!((p.key(REGROUP), p.on("R"), p.on("H")), (some("0"), hold(), "Talk".into()));
+    let w = p.word(Want::AsForAll);
+    p.world.own.insert(REGROUP, w);
+    assert_eq!((p.key(REGROUP), p.on("R")), (some("0"), hold()));
+}
+
+#[test]
+fn a_reset_in_the_game_leaves_a_choice_that_takes_nothing() {
+    let first = "R=ToggleTeamHold T=";
+    let mut p = Play::new(first);
+    p.own(GUN, "T", &[]);
+    p.start();
+    restore_in_game(&mut p, first);
+    assert_eq!((p.key(GUN), p.on("R")), (some("T"), "ToggleTeamHold".into()));
+    // A yes from after the reset counts, also when no start was in between.
+    restore_in_game(&mut p, first);
+    p.own(GUN, "R", &["ToggleTeamHold"]);
+    assert_eq!(p.key(GUN), some("R"));
+}
+
+#[test]
+fn a_packs_own_radio_silence_does_not_hide_a_reset() {
+    let first = "R=ToggleTeamHold K=ToggleRadioSilence";
+    let mut p = Play::new(first);
+    p.all(GUN, "R", &["ToggleTeamHold"]);
+    p.own(GUN, "R", &["ToggleTeamHold"]);
+    p.start();
+    restore_in_game(&mut p, first);
+    assert_eq!((p.key(GUN), p.on("R"), p.on("K")), (some("GreyStar"), "ToggleTeamHold".into(), RADIO.into()));
+}
+
+/// With squad orders off a profile has one function of ours, or two. To give its key away is no reset.
+#[test]
+fn the_only_key_given_away_in_the_game_ends_no_yes_of_another_function() {
+    let mut p = Play::new("R=ToggleTeamHold");
+    p.own(GUN, "R", &["ToggleTeamHold"]);
+    p.start();
+    for f in functions::of(Section::Input).filter(|f| f.action != REGROUP) {
+        p.world.has.insert(f.action, Has::No);
+    }
+    assert_eq!((p.key(REGROUP), p.on("R")), (some("0"), "ToggleTeamHold".into()));
+    p.in_game("Talk", "0");
+    assert_eq!((p.key(REGROUP), p.on("0")), (None, "Talk".into()));
+    p.world.has.insert(GUN, Has::Yes);
+    assert_eq!(p.key(GUN), some("R"));
+}
+
+#[test]
+fn a_key_given_away_in_the_game_ends_only_the_yes_for_that_key() {
+    let mut p = Play::new("R=ToggleTeamHold H=Talk");
+    p.all(GUN, "R", &["ToggleTeamHold"]);
+    p.own(GUN, "H", &["Talk"]);
+    assert_eq!(p.key(GUN), some("H"));
+    p.in_game("Talk", "H");
+    assert_eq!((p.key(GUN), p.on("H"), p.on("R")), (some("R"), "Talk".into(), GUN.into()));
+}
+
 #[test]
 fn a_function_that_the_profile_no_longer_has_gives_its_key_back() {
     let mut p = Play::new("R=ToggleTeamHold");
@@ -515,6 +601,13 @@ fn history(seed: u64) -> Result<(), String> {
         }
     }
     let (mut n, mut saved) = (0, false);
+    // After a reset in the game: its uses that keep their keys, the highest number from before it, and the
+    // function that it is about, when only one of ours was there.
+    let mut kept: Option<(Binds, u64, Option<Name>)> = None;
+    let other_than_radio = |a: &Name| is_ours(a) && *a != name(RADIO);
+    let had_ours = |s: &State| -> Vec<Name> {
+        s.lines.values().map(|l| l.function.clone()).filter(other_than_radio).collect()
+    };
     let give_up = |e: &mut BTreeMap<&'static str, &'static str>, f: Option<&str>, k: Option<&str>| {
         e.retain(|ef, ek| Some(*ef) != f && Some(*ek) != k);
     };
@@ -545,6 +638,10 @@ fn history(seed: u64) -> Result<(), String> {
                 let (a, k) = (r.pick(&USES), r.pick(&KEYS));
                 put(&mut now, a, k);
                 put(&mut must, a, k);
+                if let Some((b, ..)) = &mut kept {
+                    put(b, a, k);
+                    b.set(name(k), None);
+                }
                 give_up(&mut expect, None, Some(k));
                 pack = pack.filter(|p| *p != k);
             }
@@ -562,12 +659,24 @@ fn history(seed: u64) -> Result<(), String> {
                     must.set(name(k), None);
                 }
                 pack = pack.filter(|p| *p != k && f != RADIO);
+                // One of ours that is put back in the same session: the file does not show the reset.
+                if !now.iter().any(|(_, a)| other_than_radio(a)) {
+                    kept = None;
+                }
+                if let Some((b, ..)) = &mut kept {
+                    b.set(name(k), None);
+                }
                 put(&mut now, f, k);
                 give_up(&mut expect, Some(f), Some(k));
                 expect.insert(f, k);
                 moved.insert(f);
             }
             "reset" => {
+                kept = old.as_ref().and_then(|s| {
+                    let had = had_ours(s);
+                    let only = had.first().filter(|_| had.len() == 1).cloned();
+                    (!had.is_empty()).then(|| (others(&first), s.seen, only))
+                });
                 now = first.clone();
                 must = others(&now);
                 expect.clear();
@@ -649,6 +758,13 @@ fn history(seed: u64) -> Result<(), String> {
                     let noted = state.lines.get(&k).is_some_and(|l| l.under.as_ref() == was);
                     check!(is == was || noted, "{k} is neither in the file nor in the note");
                     check!(was.is_none() || is == was || is.is_some_and(is_ours), "{k} does something else");
+                    if let Some((b, seen, only)) = &kept
+                        && let (Some(a), Some(f)) = (b.get(&k), is.filter(|f| is_ours(f)))
+                        && only.as_ref().is_none_or(|o| o == f)
+                    {
+                        let newer = state.lines.get(&k).and_then(|l| l.n).is_some_and(|n| n > *seen);
+                        check!(newer, "{k} was given back to {a} by a reset, and an older yes took it again");
+                    }
                 }
                 for f in FN {
                     check!(now_new.keys_of(&name(f)).len() < 2, "{f} is on two keys");
@@ -668,6 +784,18 @@ fn history(seed: u64) -> Result<(), String> {
                     }
                     shows
                 });
+                // All of ours went from the file, one after the other: that counts as a reset. A choice from before
+                // it stands on nothing of the game any more.
+                if let Some(s) = &old
+                    && !now.iter().any(|(_, a)| other_than_radio(a))
+                {
+                    let had = had_ours(s);
+                    expect.retain(|f, k| {
+                        let about = had.len() > 1 || had.contains(&name(f));
+                        let older = world.own.get(f).is_none_or(|w| w.n <= s.seen);
+                        !(about && older && p.base.get(&name(k)).is_some())
+                    });
+                }
                 for (f, k) in &expect {
                     check!(!exists(f) || key_of(f) == Some(*k), "{f} does not get its newest key {k}");
                 }

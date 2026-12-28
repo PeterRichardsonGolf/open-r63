@@ -193,6 +193,19 @@ pub fn plan(g: &Given) -> Planned {
     Planned { binds, state, base, rows }
 }
 
+/// The functions whose choices lose their yes, because the player chose "Restore to default" in the game's
+/// Options since the last start. The game then puts in its own keys and takes all of ours out at once. Radio
+/// silence does not count: it can be among a pack's own keys. When only one of ours was in the file, the player
+/// may as well have given just that key to something else: then it is only about that one.
+fn restored(g: &Given) -> Vec<&'static Function> {
+    let ours = |a: &Name| functions::of_action(a.as_str()).filter(|f| f.action != functions::RADIO_SILENCE);
+    if g.binds.iter().any(|(_, a)| ours(a).is_some()) {
+        return Vec::new();
+    }
+    let had: Vec<_> = g.state.iter().flat_map(|s| s.lines.values()).filter_map(|l| ours(&l.function)).collect();
+    if had.len() > 1 { functions::of(Section::Input).collect() } else { had }
+}
+
 /// The binds without us, and the state with what the player changed in the game since the last start.
 fn without_us(g: &Given) -> (Binds, State) {
     let mut state = g.state.cloned().unwrap_or_default();
@@ -215,6 +228,15 @@ fn without_us(g: &Given) -> (Binds, State) {
             if let Some(w) = state.game.get_mut(&line.function).filter(|w| w.key == *k) {
                 w.over.clear();
             }
+        }
+    }
+    for f in restored(g) {
+        let action = Name::from(f.action);
+        // Only of what the last start knew. A choice that needs no yes stays.
+        let known = [g.own, g.all].into_iter().filter_map(|w| w.get(f.action)).filter(|w| w.n <= state.seen);
+        state.lost.entry(action.clone()).or_default().extend(known.map(|w| w.n));
+        if let Some(w) = state.game.get_mut(&action) {
+            w.over.clear();
         }
     }
     // Newer than all that the last start knew, and older than each save since.

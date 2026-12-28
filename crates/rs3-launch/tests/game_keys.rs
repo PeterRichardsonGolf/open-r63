@@ -48,10 +48,14 @@ impl Player {
 
     /// Gives functions a key for all profiles, as the launcher does.
     fn choose(&self, keys: &[(&str, &str, &[&str])]) {
+        self.choose_for(&Scope::All, keys);
+    }
+
+    fn choose_for(&self, scope: &Scope, keys: &[(&str, &str, &[&str])]) {
         let changes: Vec<Change> = keys
             .iter()
             .map(|(action, key, over)| Change {
-                scope: Scope::All,
+                scope: scope.clone(),
                 function: FUNCTIONS.iter().find(|f| f.action == *action).unwrap(),
                 want: Some(Want::Key {
                     key: Input::from_ini_name(key).unwrap(),
@@ -308,7 +312,9 @@ fn the_launcher_and_the_games_options_take_turns() {
     me.start("150 console bind R ToggleTeamHold\n300 quit", None, None);
     assert_eq!(me.on(HOLD), ["R"], "the game did not save the key");
     assert_eq!(start(), is("0", "R"), "set in the game");
+    // For all profiles and for vanilla: the reset ends both.
     me.choose(&[(REGROUP, "R", &[HOLD])]);
+    me.choose_for(&Scope::Profile("vanilla".into()), &[(REGROUP, "R", &[HOLD])]);
     assert_eq!(start(), is("R", ""), "chosen again");
 
     me.start(include_str!("scripts/keys_reset.txt"), None, None);

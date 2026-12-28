@@ -279,7 +279,7 @@ A function whose wishes are all taken has no key, and the row says who has it. N
 - The same files give the same keys, however often the game starts.
 - Every bind of the player or the pack is in the file, or in the note under a line of ours. Take our function away and it is back.
 - A key chosen for one profile in the launcher, with a yes in the dialog, is always given. So every state can be left again.
-- "Reset to default" in the game: our functions come back on keys that are empty. *Example:* the weapon menu goes to Keypad *, because R is Team Hold's again. An old bind under our line may come back too when its key is left empty: never lost is worth more than an exact reset.
+- "Restore to default" in the game's Options also ends the launcher's yes: no choice made before it, for the profile or for all profiles, stands on a use of the game any more, until the player chooses that key again. A choice that takes nothing from the game stays. The start knows such a restore by its result: all our functions are gone from the file at once. When the file had only one, the player may have given just that key away, so then only that function's yes ends. Our functions come back on keys that are empty. *Example:* the weapon menu goes to Keypad *, because R is Team Hold's again. An old bind under our line may come back too when its key is left empty: never lost is worth more than an exact reset.
 - **A function this profile no longer has** has no wishes, so its line goes out and the old use is back. *Example:* squad orders off: R is Team Hold's again. Radio silence is the pack's own function, so a profile also has it when we once found a key for it that we did not write. *Example:* a pack with K for Radio silence keeps K, with our layer and without it.
 
 ### The files
@@ -342,7 +342,7 @@ The game's own list is in 1.60 `R6MenuOptionsControls.uc:22-109`: about 40 funct
 | A key press runs the text bound to it in `[Engine.Input]` | Native: `UInput::Process`, Engine.dll, RVA 0xb5300 | the feature could not work; it does today |
 | `GetKey(action)` gives one key: the lowest number that holds the action; 0 for none | Native 2706, `UInput::GetKey`, Engine.dll, RVA 0xb4130 | so one key for each function. Our writer clears any second one |
 | The game's Options take a function off its old key and save `user.ini` at once | Native 2710, `UInput::SetKey`, Engine.dll, RVA 0xb41e0 | the note still shows the change at the next start |
-| "Reset to default" removes our binds and saves | Native 544, `ResetKeyboard`, Engine.dll, RVA 0x8f400 | the next start writes them again where the key is empty |
+| "Restore to default" removes our binds and saves | Native 544, `ResetKeyboard`, Engine.dll, RVA 0x8f400 | the next start writes them again where the key is empty |
 | The Options do not ask before they replace a function of ours | 1.60 script `R6MenuOptionsControls.uc:324-382`: only functions with a name in the game's text are asked about | the launcher shows "No key" and who has it |
 | `user.ini` is not written between our edit and the game's reading of it | Our code: the edit is before the game's code runs, and the game lock allows one game | game test |
 | Our menus follow the bound key | Our script: `SmartTargetCA.uc:4844-4990`, `SmartTargetRoseBase.uc:339`, `SmartTargetGunRose.uc:560` | a fixed key there is a bug to fix |
