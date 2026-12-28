@@ -702,6 +702,30 @@ fn a_profile_with_a_core_package_of_its_own_gets_its_keys() {
     assert_eq!(f.on(PACK, "0"), "RegroupOnMe");
 }
 
+/// The game looks for `DefUser.ini` in the profile's own folder first, in any letters. A `user.ini` of the game
+/// or of a mod still goes before it.
+#[test]
+fn the_first_start_takes_the_defaults_of_the_profiles_own_folder() {
+    for (name, root) in [("vanilla", "data/overlay"), ("pack", PACK)] {
+        for with_games in [false, true] {
+            let f = Folders::new();
+            if !with_games {
+                fs::remove_file(f.file("game")).unwrap();
+            }
+            for (dir, file, action) in [
+                ("game/system", "DefUser.ini", "GoCodeAlpha"),
+                ("data/mods/pack/System", "DefUser.ini", "Talk"),
+                (&*format!("{root}/System"), "defuser.INI", "Jump"),
+            ] {
+                fs::create_dir_all(f.path(dir)).unwrap();
+                fs::write(f.path(dir).join(file), ini(&format!("R=ToggleTeamHold K={action} 0="))).unwrap();
+            }
+            f.start(name, VANILLA);
+            assert_eq!(f.on(root, "K"), if with_games { "GoCodeAlpha" } else { "Jump" }, "{name} {with_games}");
+        }
+    }
+}
+
 #[test]
 fn a_run_with_no_user_ini_anywhere_writes_none() {
     let f = Folders::new();

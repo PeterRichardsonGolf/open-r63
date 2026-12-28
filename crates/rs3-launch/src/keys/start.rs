@@ -15,7 +15,7 @@ use super::ini::{Binds, binds, changed_since, decoded, encoded, with_binds};
 use super::note::{Note, State, Unusable, Write, writes};
 use super::plan::{By, From, Given, Has, Planned, Row, plan};
 use crate::builtin_layers::read_file;
-use crate::ini_seed::{merge_player_changes, seed_source};
+use crate::ini_seed::{find_ci, merge_player_changes, seed_source};
 use crate::setup::copy::{sync_names, write_new_whole};
 use crate::setup::run::refuse_game_file;
 
@@ -293,15 +293,18 @@ impl Place<'_> {
     }
 
     /// What the game begins with when the profile has no `user.ini`: the top layer's file, else the game's, else
-    /// the text of its `DefUser.ini`, of which it makes one (`docs/re/stock-install-facts.md`).
+    /// the text of `DefUser.ini`, of which it makes one (`docs/re/stock-install-facts.md`). That one it finds as any
+    /// file: in the profile's own folder first.
     fn the_games_first(&self) -> io::Result<Option<Vec<u8>>> {
         for root in self.layers.iter().rev().map(PathBuf::as_path).chain([self.game]) {
             if let Some(b) = read_there(&user_ini(root)?)? {
                 return Ok(Some(b));
             }
         }
-        let defaults = seed_source(self.game, self.layers, &["system", "DefUser.ini"]);
-        defaults.map(|(p, _)| read_file(&p).map_err(|e| named(&p, e))).transpose()
+        let rel = ["system", "DefUser.ini"];
+        let own = find_ci(self.overlay, &rel).filter(|p| p.is_file());
+        let defaults = own.or_else(|| seed_source(self.game, self.layers, &rel).map(|(p, _)| p));
+        defaults.map(|p| read_file(&p).map_err(|e| named(&p, e))).transpose()
     }
 
     /// [`Place::the_games_first`]. `None` also when nobody knows.
