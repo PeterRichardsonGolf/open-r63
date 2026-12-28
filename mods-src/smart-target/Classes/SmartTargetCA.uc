@@ -143,6 +143,7 @@ var vector  m_vGroupStack;        // its stack point
 var bool    m_bBreachPending;     // the front member has opened the door; the group goes in at m_fBreachAt
 var float   m_fBreachAt;
 var R6IORotatingDoor m_GroupCheckDoor; // the group checks this door once its front member stands there (GroupCheckTick)
+var R6IORotatingDoor m_GroupScanDoor; // the door this group has scanned for traps since it was sent there (GroupLook)
 var bool    m_bGroupCheckTraps;   // the trap scan alone
 var float   m_fGroupCheckAt;      // when that check was ordered
 var bool    m_bGroupSent;         // the group has had an order: the next new pick starts a fresh group
@@ -2231,6 +2232,7 @@ function GroupClear(string sWhy)
     log("[SmartTarget] group: cleared (" $ sWhy $ "), was" @ GroupText());
     m_Group.Length = 0;
     m_bGroupSent = false;
+    m_GroupScanDoor = None;
 }
 
 // Drop members that died or were swapped to the player. The group is the mod's own: nothing outside
@@ -2302,6 +2304,7 @@ function GroupToggle(R6Rainbow R)
         m_Group.Length = 0;
     }
     m_bGroupSent = false;
+    m_GroupScanDoor = None;
     m_Group[m_Group.Length] = AI;
     log("[SmartTarget] group: selected" @ R $ ", now" @ m_Group.Length @ "selected:" $ GroupText());
     ShowHud("Selected " $ m_Group.Length);
@@ -2453,6 +2456,7 @@ function GroupStackAt(R6IORotatingDoor D)
     local float fD, fBest;
 
     GroupCheckDrop("order");
+    m_GroupScanDoor = None;
     n = Min(m_Group.Length, 16);
     if (!StackPointFor(D, vPoint))
     {
@@ -2615,6 +2619,7 @@ function GroupLook(R6IORotatingDoor D)
     local string sMethod;
 
     F = GroupFront(m_vGroupStack);
+    m_GroupScanDoor = D;
     nTraps = class'SmartTargetDoorKit'.static.ScanTraps(D, TrapClasses);
     sMethod = "traps";
     if (nTraps == 0 && !m_bGroupCheckTraps)
@@ -2949,7 +2954,8 @@ function DoorTap(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bFast)
 }
 
 // The door tap of a selected group: its stack and the trap scan, or its breach once it stands there. It never goes in
-// at a trap it has found or before the scan: a tap that comes before it has it done at once.
+// at a trap it has found. A tap with no scan of this door by this group, because it is still to come or was given up
+// (GroupCheckDrop), does the scan and leaves the door shut; the next tap goes in.
 function GroupDoorTap(R6IORotatingDoor D)
 {
     if (m_bBreachPending && D == m_GroupDoor)
@@ -2957,10 +2963,13 @@ function GroupDoorTap(R6IORotatingDoor D)
     BreachCancel(m_Player.m_TeamManager, "order");
     if (GroupStackedAt(D))
     {
-        if (m_GroupCheckDoor == D)
+        if (m_GroupScanDoor != D || m_GroupCheckDoor == D)
         {
+            if (m_GroupCheckDoor != D)
+                m_bGroupCheckTraps = true;
             m_GroupCheckDoor = None;
             GroupLook(D);
+            return;
         }
         GroupCheckDrop("order");
         if (DoorHasTrap(D))

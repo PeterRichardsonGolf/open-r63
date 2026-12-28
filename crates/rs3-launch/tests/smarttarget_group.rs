@@ -249,14 +249,23 @@ fn a_second_tap_at_a_group_door_breaches_with_the_group_only() {
     assert!(st.contains("EaseClearOrder(") && !st.contains("CA_OpenAndClear"), "{st}");
 }
 
-/// A group's first tap stacks and scans the door for traps, as a team's does. A second tap that comes before the scan
-/// is done has it done first: nobody opens a door that was not looked at.
+/// A group's first tap stacks and scans the door for traps, as a team's does. A tap that finds no scan of this door
+/// by this group, because it is still to come or was dropped, does the scan and nothing else: nobody opens a door
+/// that was not looked at.
 #[test]
 fn a_group_never_goes_in_before_the_trap_scan() {
     let tap = body(CA, "GroupDoorTap");
-    let scan = tap.find("GroupLook(D)").expect("a scan that is still to come is done at the tap");
+    let asked = tap.find("m_GroupScanDoor != D").expect("the tap asks for a scan that is done");
+    let scan = tap.find("GroupLook(D)").expect("the tap does the scan");
     let trap = tap.find("DoorHasTrap(D)").expect("the trap check");
-    assert!(tap.contains("m_GroupCheckDoor == D") && scan < trap && trap < tap.find("GroupBreach(").unwrap(), "{tap}");
+    assert!(tap.contains("m_GroupCheckDoor == D") && asked < scan && scan < trap, "{tap}");
+    assert!(tap[scan..trap].contains("return;") && trap < tap.find("GroupBreach(").unwrap(), "{tap}");
+    // Only a scan that was done counts, for the group and the order it was done in.
+    assert!(body(CA, "GroupLook").contains("m_GroupScanDoor = D"));
+    assert!(!body(CA, "GroupCheckDrop").contains("m_GroupScanDoor"));
+    for name in ["GroupStackAt", "GroupToggle", "GroupClear"] {
+        assert!(body(CA, name).contains("m_GroupScanDoor = None"), "{name}");
+    }
 }
 
 /// Where the team cannot stand at a door, a stack or a check of it is refused. The game's default order for a shut

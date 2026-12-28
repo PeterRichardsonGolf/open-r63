@@ -598,12 +598,13 @@ fn check_for_traps_with_a_man_picked_never_opens_the_door() {
     assert_eq!(said(r, "no trap found"), 2, "{}", group_dump(r));
 }
 
-/// A trap he finds: he says so, and the tap that would send him in says it again instead.
+/// A trap he finds: he says so at the tap and at the list's check, and the tap that would send him in says it again
+/// instead. (With a trap known the list has Defuse Trap in place of Check for Traps.)
 #[test]
 fn a_picked_man_does_not_open_a_door_he_found_a_trap_on() {
     static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
-    let Some(r) = picked(&RUN, "group-trap", "3", true, &[(2000, "F4"), (2006, "F5"), (2060, "V"), (2120, "V")]) else { return };
-    let c = checked_from_outside(r, "Check for Traps");
+    let Some(r) = picked(&RUN, "group-trap", "1", true, &[(2000, "F4"), (2006, "F5"), (2060, "V"), (2120, "V")]) else { return };
+    let c = checked_from_outside(r, "Stack & Check");
     assert!(c.contains(" traps=1"), "{c}");
     assert_eq!(said(r, "trap on the door"), 3, "{}", group_dump(r));
 }
@@ -629,6 +630,27 @@ fn a_picked_man_checks_when_he_gets_to_the_door_and_a_tap_still_sends_him_in() {
     let deg = probed(r);
     assert!(deg[0] == 0 && deg[1] >= 60, "{deg:?}\n{}", group_dump(r));
     assert!(r.log.contains("[SmartTarget] group: enter "), "{}", group_dump(r));
+}
+
+/// He is kept away from the door until the check is given up, and gets there late, with no new order for it. The tap
+/// then does the scan and leaves the door shut; the next one sends him in.
+#[test]
+fn a_picked_man_who_comes_late_scans_the_door_before_he_opens_it() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let mut keys = vec![(1500, "F2"), (1530, "F6"), (1556, "U"), (1560, "F4"), (1566, "F5")];
+    // Put back from the door again and again, for more than the 30 s of the check.
+    keys.extend((1572..1980).step_by(8).map(|at| (at, "U")));
+    // Then he falls in on the player, who stands beside the door.
+    keys.extend([(1990, "R"), (2060, "V"), (2070, "F4"), (2076, "F5"), (2140, "V"), (2150, "F4"), (2156, "F5"), (2240, "V")]);
+    let Some(r) = play(&RUN, "group-late", false, || script(BANK, &keys, 2300)) else { return };
+    let dropped = at(r, "[Cmd] group_check dropped ", at(r, "[SmartTarget] group: send ", 0));
+    assert!(r.log[dropped..].lines().next().unwrap().contains("why=not_at_door"), "{}", group_dump(r));
+    let c = r.lines("[Cmd] group_check door=");
+    assert!(c.len() == 1 && c[0].contains(" method=traps ") && c[0].contains(" traps=0"), "{}", group_dump(r));
+    let scan = at(r, "[Cmd] group_check door=", dropped);
+    assert!(at(r, "[SmartTarget] group: breach ", 0) > scan, "{}", group_dump(r));
+    let deg = probed(r);
+    assert!(deg[..2] == [0, 0] && deg[2] >= 60, "{deg:?}\n{}", group_dump(r));
 }
 
 #[test]
