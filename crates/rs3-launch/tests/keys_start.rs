@@ -632,6 +632,23 @@ fn the_telemetry_says_where_each_key_came_from() {
     assert!(later.message().unwrap().contains("controller"), "the player's own keys are set");
 }
 
+/// A game folder that was never played: the game would make its `user.ini` of this text.
+#[test]
+fn the_first_start_from_the_games_defaults_has_the_players_keys() {
+    for (name, root) in [("vanilla", "data/overlay"), ("pack", PACK)] {
+        let f = Folders::new();
+        fs::remove_file(f.file("game")).unwrap();
+        fs::create_dir_all(f.path("game/system")).unwrap();
+        fs::write(f.path("game/system/DefUser.ini"), ini("R=ToggleTeamHold K=GoCodeAlpha 0=")).unwrap();
+        let game = tree(&f.path("game"));
+        f.save(Scope::All, "RegroupOnMe", "K", &["GoCodeAlpha"]);
+        let done = f.start(name, VANILLA);
+        assert!(done.message().is_none() && !done.untouched, "{done:?}");
+        assert_eq!([f.on(root, "K"), f.on(root, "R")], ["RegroupOnMe", "ToggleTeamHold"], "{name}");
+        assert_eq!(tree(&f.path("game")), game);
+    }
+}
+
 #[test]
 fn a_run_with_no_user_ini_anywhere_writes_none() {
     let f = Folders::new();

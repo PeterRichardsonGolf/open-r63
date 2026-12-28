@@ -277,7 +277,7 @@ fn with_session(vanillas: &[u8], began: &[u8], own: &[u8]) -> Vec<u8> {
 
 impl Place<'_> {
     /// The `user.ini` that the profile starts from, and whether it is its own already: that one, else
-    /// vanilla's, else the top layer's, else the game's. `None`: there is none anywhere.
+    /// vanilla's, else what the game begins with. `None`: there is nothing anywhere.
     pub fn first_file(&self) -> io::Result<Option<(Vec<u8>, bool)>> {
         let vanillas = self.vanillas_file().map_err(|e| match e {
             Failed::Vanilla(e) | Failed::Own(e) => e,
@@ -288,30 +288,24 @@ impl Place<'_> {
         if let Some(b) = read_there(&user_ini(self.overlay)?)? {
             return Ok(Some((b, true)));
         }
-        Ok(self.without_vanilla()?.map(|b| (b, false)))
+        Ok(self.the_games_first()?.map(|b| (b, false)))
     }
 
-    /// The top layer's file, else the game's.
-    fn without_vanilla(&self) -> io::Result<Option<Vec<u8>>> {
+    /// What the game begins with when the profile has no `user.ini`: the top layer's file, else the game's, else
+    /// the text of its `DefUser.ini`, of which it makes one (`docs/re/stock-install-facts.md`).
+    fn the_games_first(&self) -> io::Result<Option<Vec<u8>>> {
         for root in self.layers.iter().rev().map(PathBuf::as_path).chain([self.game]) {
             if let Some(b) = read_there(&user_ini(root)?)? {
                 return Ok(Some(b));
             }
         }
-        Ok(None)
+        let defaults = seed_source(self.game, self.layers, &["system", "DefUser.ini"]);
+        defaults.map(|(p, _)| read_file(&p).map_err(|e| named(&p, e))).transpose()
     }
 
-    /// What the game begins with when the profile has no `user.ini`. Without one anywhere it makes one from
-    /// its `DefUser.ini` (`docs/re/stock-install-facts.md`).
+    /// [`Place::the_games_first`]. `None` also when nobody knows.
     fn begins(&self) -> Option<Vec<u8>> {
-        let file = self.without_vanilla().and_then(|file| match file {
-            Some(b) => Ok(Some(b)),
-            None => {
-                let defaults = seed_source(self.game, self.layers, &["system", "DefUser.ini"]);
-                defaults.map(|(p, _)| read_file(&p).map_err(|e| named(&p, e))).transpose()
-            }
-        });
-        file.unwrap_or_else(|e| {
+        self.the_games_first().unwrap_or_else(|e| {
             eprintln!("[keys] {e}");
             None
         })
