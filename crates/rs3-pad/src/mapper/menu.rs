@@ -1282,7 +1282,7 @@ mod tests {
                 assert_eq!(gone[..2], [(close, true), (close, false)], "{opener:?} {by_b}: before the key goes up");
                 // A is still down after B, and it is the Action key.
                 let up = !by_b || opener == Btn::RShoulder;
-                assert_eq!(gone[2..].iter().any(|e| *e == (key, false)), up, "{opener:?} {by_b}: {gone:?}");
+                assert_eq!(gone[2..].contains(&(key, false)), up, "{opener:?} {by_b}: {gone:?}");
             }
         }
     }

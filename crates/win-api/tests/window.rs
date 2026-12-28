@@ -1474,7 +1474,7 @@ fn a_menu_is_cancelled_before_its_key_goes_up_with_the_focus() {
     typed.borrow_mut().push(HostEvent::Focus(false));
     win_api::window::pump_input(&mut m);
     let cancel = [key(0x87, 0x76, true), key(0x87, 0x76, false)];
-    let [a, b] = cancel.clone();
+    let [a, b] = cancel;
     assert_eq!(
         win_api::window::take_input_log(&mut m),
         [a, b, key(0x20, 0x39, false), HostEvent::Focus(false)]
