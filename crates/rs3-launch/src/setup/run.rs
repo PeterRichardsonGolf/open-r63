@@ -361,23 +361,52 @@ fn refuse_place(data: &Path, part: Option<&str>, what: &str, folder: &Path) -> S
 }
 
 /// Refuses an overlay that is the game folder, or in one: its files would be written there. The same
-/// for the folder of its key binds, which a start writes and which may be a link.
+/// for each link in it, to a folder or a file: the start and the game write through those.
 pub fn guard_overlay(overlay: &Path, game: &Path) -> Result<(), String> {
-    let binds = overlay.join("Save").join("Profiles");
-    for (what, at) in [("overlay", overlay), ("overlay's folder", &binds)] {
-        let inside = canonical_lenient(at).starts_with(canonical_lenient(game));
-        let around = inside
-            .then(|| game.to_path_buf())
-            .or_else(|| game_around(at));
-        if let Some(game) = around {
-            return Err(format!(
-                "The {what} {} is inside the game folder {}, and Open-R63 never writes there.",
-                at.display(),
-                game.display()
-            ));
+    let game = canonical_lenient(game);
+    let check = |what: &str, at: &Path, real: &Path| {
+        let around = if canonical_lenient(real).starts_with(&game) { Some(game.clone()) } else { led_into(real) };
+        around.map_or(Ok(()), |game| Err(refuse_write(what, at, &game)))
+    };
+    check("overlay", overlay, overlay)?;
+    let mut folders = vec![overlay.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        // What cannot be read holds no link that anything is written through.
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (at, kind) = (e.path(), e.file_type());
+            if kind.as_ref().is_ok_and(|k| k.is_symlink()) {
+                // A link to nothing has no real name yet, but the file would be made there.
+                let to = std::fs::read_link(&at).map_or_else(|_| at.clone(), |to| at.with_file_name("").join(to));
+                check("overlay's link", &at, if at.exists() { &at } else { &to })?;
+            } else if kind.is_ok_and(|k| k.is_dir()) {
+                folders.push(at);
+            }
         }
     }
     Ok(())
+}
+
+/// An error when `dir` is, or would be, in a game folder: for what writes in a folder that may be a link.
+pub(crate) fn refuse_game(what: &str, dir: &Path) -> std::io::Result<()> {
+    led_into(dir).map_or(Ok(()), |game| Err(std::io::Error::other(refuse_write(what, dir, &game))))
+}
+
+/// The game folder that writing in `dir` would write in. A folder of our own is none, whatever is in it: an
+/// overlay or a layer can have a `system/Core.u` of its own. A link counts as what it leads to.
+fn led_into(dir: &Path) -> Option<PathBuf> {
+    let parent = dir.parent().map(canonical_lenient);
+    match (parent, dir.file_name()) {
+        (Some(parent), Some(name)) if parent.join(name) == canonical_lenient(dir) => game_around(&parent),
+        _ => game_around(dir),
+    }
+}
+
+fn refuse_write(what: &str, at: &Path, game: &Path) -> String {
+    format!(
+        "The {what} {} is inside the game folder {}, and Open-R63 never writes there.",
+        at.display(),
+        game.display()
+    )
 }
 
 /// The game folder (stock, or a pack's) that `dir` is, or that it is or would be inside, whether
@@ -547,9 +576,10 @@ fn run_noting(
     };
     // Before anything is written.
     guard_data(data, &game_c, &packs)?;
+    let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
+    guard_overlay(&vanilla_overlay, &game_c)?;
     let _lock = begin(data)?;
     // Before any profile is made: a new one gets the player's own settings from vanilla's.
-    let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
     *old = migrate_legacy_while(legacy, &vanilla_overlay, &mut || meter.tell())
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
@@ -3038,6 +3068,69 @@ mod tests {
             "{e}"
         );
         assert_eq!(guard_place(&data), Err(e));
+    }
+
+    /// The saves of the plain game go there, and those of an older version are moved there.
+    #[test]
+    fn setup_does_not_write_through_a_linked_overlay_into_the_game() {
+        use crate::test_fs::{link_dir, unlink_dir};
+        let f = fixture();
+        write(&f.legacy, "Save/Plan/Peaks/Mission/Old.pln", b"old");
+        fs::create_dir_all(&f.data).unwrap();
+        let overlay = f.data.join("overlay");
+        let before = tree(&f.game, true);
+        link_dir(&f.game, &overlay);
+        let e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).expect_err("refused");
+        assert!(e.contains("inside the game folder") && e.contains("never writes there"), "{e}");
+        assert_eq!(tree(&f.game, true), before);
+        assert!(!f.data.join("game.lock").exists(), "before anything is written");
+        unlink_dir(&overlay);
+    }
+
+    /// In any letters, and by a link anywhere in the overlay: the game writes through it too.
+    #[test]
+    fn an_overlay_with_a_link_into_the_game_is_refused() {
+        use crate::test_fs::{link_dir, unlink_dir};
+        let f = fixture();
+        let other = folder_with(f._dir.path(), "elsewhere", &[]);
+        let overlay = f.data.join("overlay");
+        for (link, to) in [
+            ("save", f.game.join("Save")),
+            ("SAVE/profiles", f.game.join("Save/Profiles")),
+            ("Save/Plan", f.game.join("Save/Plan")),
+            ("system", other.join("System")),
+        ] {
+            let link = overlay.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            link_dir(&to, &link);
+            let e = guard_overlay(&overlay, &f.game).expect_err(&link.to_string_lossy());
+            assert!(e.contains("inside the game folder") && crate::test_fs::names(&e, &link), "{e}");
+            unlink_dir(&link);
+            fs::remove_dir_all(&overlay).unwrap();
+        }
+        // A link to somewhere else is the player's matter, and so is a package of his own.
+        fs::create_dir_all(overlay.join("Save")).unwrap();
+        write(&overlay, "system/Core.u", b"his");
+        let away = f._dir.path().join("big drive");
+        fs::create_dir(&away).unwrap();
+        link_dir(&away, &overlay.join("Save/Plan"));
+        assert_eq!(guard_overlay(&overlay, &f.game), Ok(()));
+    }
+
+    /// A linked file is written through too, also one that is not there yet.
+    #[cfg(unix)]
+    #[test]
+    fn an_overlay_with_a_file_linked_into_the_game_is_refused() {
+        let f = fixture();
+        let dir = f.data.join("overlay/Save/Profiles");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["user.ini", "not there.ini"] {
+            let link = dir.join(name);
+            std::os::unix::fs::symlink(f.game.join("Save/Profiles").join(name), &link).unwrap();
+            let e = guard_overlay(&f.data.join("overlay"), &f.game).expect_err(name);
+            assert!(e.contains("inside the game folder"), "{e}");
+            fs::remove_file(&link).unwrap();
+        }
     }
 
     /// ECT's folder is no game folder, but it is read and not written.

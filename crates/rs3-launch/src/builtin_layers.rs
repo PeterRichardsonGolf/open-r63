@@ -409,7 +409,13 @@ impl BuiltIn {
         {
             place(&dir, name)?;
         }
-        match self.due(&dir)? {
+        let due = self.due(&dir)?;
+        if due != Due::Nothing {
+            crate::setup::run::refuse_game("layer", &dir)?;
+            let system = place(&dir, self.package)?;
+            crate::setup::run::refuse_game("layer's folder", system.parent().unwrap_or(&dir))?;
+        }
+        match due {
             Due::Nothing => Ok(()),
             Due::All => {
                 std::fs::create_dir_all(&dir)?;
@@ -1037,6 +1043,37 @@ mod tests {
             fs::write(dir.join(STAMP_FILE), "version 0\n").unwrap();
             fs::write(&package, "half").unwrap();
             assert!(ours_after_ensure(), "{name}: our own write was cut short");
+        }
+    }
+
+    /// A layer that is due, whose folder or `system` leads into a game folder.
+    #[test]
+    fn a_layer_that_leads_into_a_game_folder_is_not_written() {
+        use crate::test_fs::{link_dir, unlink_dir};
+        for b in [&SMART_TARGET, &ECT_FIX] {
+            let d = tempfile::tempdir().unwrap();
+            let system = d.path().join("game/System");
+            fs::create_dir_all(&system).unwrap();
+            fs::write(system.join("Core.u"), "core").unwrap();
+            // A folder that holds anything is taken for a layer of the player's, and nothing is written there.
+            let empty = d.path().join("game/Mods/Empty");
+            fs::create_dir_all(&empty).unwrap();
+            let dir = older(b, d.path());
+            fs::remove_dir_all(dir.join("system")).unwrap();
+            link_dir(&system, &dir.join("system"));
+            let stamp = fs::read(dir.join(STAMP_FILE)).unwrap();
+            for whole in [false, true] {
+                let e = b.ensure(d.path()).expect_err(&format!("{} {whole}", b.layer)).to_string();
+                assert!(e.contains("inside the game folder") && e.contains("never writes there"), "{e}");
+                assert_eq!(fs::read_dir(&system).unwrap().count(), 1, "{}", b.layer);
+                assert_eq!(fs::read_dir(&empty).unwrap().count(), 0, "{}", b.layer);
+                if !whole {
+                    assert_eq!(fs::read(dir.join(STAMP_FILE)).unwrap(), stamp, "before the stamp");
+                    unlink_dir(&dir.join("system"));
+                    fs::remove_dir_all(&dir).unwrap();
+                    link_dir(&empty, &dir);
+                }
+            }
         }
     }
 
