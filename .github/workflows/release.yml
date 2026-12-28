@@ -322,7 +322,7 @@ jobs:
           NOTES: |
             Pre-release for testing. You need your own copy of Rainbow Six 3 Gold, version 1.60. Unpack the archive and read README.txt.
 
-            The Windows build has not been tested on real Windows PCs yet.
+            The Windows build is early: on one PC our test programs pass and the game starts, but nobody has played a whole mission there yet.
 
             Source code: this repository at this tag, commit ${{ needs.version.outputs.commit }}, with the build scripts. `cargo vendor --locked`, run in the source code, downloads the source of the libraries from crates.io. `SOURCES.txt` in each archive also names the exact source of the Rust standard library and of the parts of the C compiler and C library that are linked in.
         run: |

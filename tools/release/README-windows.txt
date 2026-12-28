@@ -3,9 +3,9 @@ Open-R63 for Windows (64-bit)
 
 Open-R63 runs your own copy of Rainbow Six 3: Raven Shield (Rainbow Six 3 Gold).
 
-This Windows build is a pre-release that has not been tested on real Windows PCs yet. It may not
-start, or may misbehave, on yours. Please tell us what happens, good or bad (see the end of this
-file).
+This Windows build is an early pre-release. On one PC our test programs pass and the game starts,
+but nobody has played a whole mission there yet. It may not start, or may misbehave, on yours.
+Please tell us what happens, good or bad (see the end of this file).
 
 You need
 --------
@@ -82,7 +82,9 @@ folder. If you do not want the saves, delete that folder and data-folder.txt too
 
 Controllers
 -----------
-Use the mouse and keyboard. The Steam Controller support works only on Linux today.
+Xbox-style pads, the DualSense and the Steam Controller play through SDL3, which is part of the
+program. We have hardly tried them on Windows yet, so keep a mouse and keyboard at hand, and tell us
+how yours does. Turn Steam Input off for the game.
 
 Source code
 -----------

@@ -80,16 +80,18 @@ written down in $HOME/.config/rs3/data-folder.txt (or $XDG_CONFIG_HOME/rs3/data-
 Keep that folder when you change to a newer Open-R63. To remove Open-R63, delete the unpacked
 folder. If you do not want the saves, delete that folder and data-folder.txt too.
 
-Steam Controller
-----------------
-Your user must be allowed to open the controller. Install the rule in this folder once:
+Controllers
+-----------
+Xbox-style pads, the DualSense and the Steam Controller play through SDL3, which is part of the
+program. We have not tried every pad, so tell us how yours does.
+
+Your user must be allowed to open a Steam Controller. For that, install the rule in this folder once:
 
     sudo cp 70-rs3-steam-controller.rules /etc/udev/rules.d/
     sudo udevadm control --reload
     sudo udevadm trigger
 
-Then unplug the controller and plug it in again. Turn Steam Input off for the game. Other
-controllers work in the launcher's window, but not in the game yet.
+Then unplug the controller and plug it in again. Turn Steam Input off for the game.
 
 Source code
 -----------
