@@ -1329,34 +1329,32 @@ function StackAt(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bTrapsO
     local SmartTargetBreach B;
     local string sKey, sWhy;
     local bool bThere;
+    local vector vPoint;
 
     T = m_Player.m_TeamManager;
-    DropTapNext(m_CheckTeam, m_CheckDoor, "order");
     bThere = StackedAt(D);
+    // No place to stand and check from: refused before anything of the team's ends.
+    if (!bThere && !StackPointFor(D, vPoint))
+    {
+        sKey = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.CheckByKey(CheckKey(bTrapsOnly)));
+        log("[Cmd] refused: no way to the door");
+        CaptionOrder(sKey $ ": no way to the door", "Not" @ sKey);
+        return;
+    }
+    DropTapNext(m_CheckTeam, m_CheckDoor, "order");
     BreachCancel(T, "order");
     if (!bThere)
     {
         m_StackedDoor = None;
         CmdStack(Q, D);
     }
+    sKey = CheckKey(bTrapsOnly);
     if (bTrapsOnly)
-    {
-        sKey = "TrapCheck";
         ShowHud("Stack & Check for Traps");
-    }
     else
-    {
-        sKey = "StackCheck";
         ShowHud("Stack & Check");
-    }
-    // No approach node: the game's default order went out, and there is nothing to check from.
-    if (m_StackedDoor != D)
-        sWhy = "no way to the door";
-    else
-    {
-        B = BreachRunner(T);
-        sWhy = B.Start(self, T, D, class'SmartTargetBreach'.static.CheckByKey(sKey), false);
-    }
+    B = BreachRunner(T);
+    sWhy = B.Start(self, T, D, class'SmartTargetBreach'.static.CheckByKey(sKey), false);
     if (sWhy != "")
     {
         sKey = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.CheckByKey(sKey));
@@ -1367,6 +1365,14 @@ function StackAt(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bTrapsO
     m_CheckDoor = D;
     m_CheckTeam = T;
     m_fCheckAt = m_Player.Level.TimeSeconds;
+}
+
+// A check's name among SmartTargetBreach's.
+static function string CheckKey(bool bTrapsOnly)
+{
+    if (bTrapsOnly)
+        return "TrapCheck";
+    return "StackCheck";
 }
 
 // The front man has come up to the stack point (the grenade entry, SmartTargetCQB).
@@ -2550,8 +2556,8 @@ function GroupBreach(R6IORotatingDoor D)
     m_fBreachAt = m_Player.Level.TimeSeconds + 1.5;
 }
 
-// The list's checks for a selected group: it stacks at door D, unless it stands there, and its front member scans the
-// door for traps; without bTrapsOnly a heartbeat sensor one of them carries then looks. The door is never touched, so
+// The list's checks for a selected group, and its first tap at a door (bTrapsOnly): it stacks at door D, unless it
+// stands there, and its front member scans the door for traps; without bTrapsOnly a heartbeat sensor one of them carries then looks. The door is never touched, so
 // without a sensor there is no look (the team's crack needs the steps of its breach runner).
 function GroupCheck(R6IORotatingDoor D, bool bTrapsOnly)
 {
@@ -2942,12 +2948,20 @@ function DoorTap(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bFast)
     StackAt(Q, D, true);
 }
 
-// The door tap of a selected group: its stack, or its breach once it stands there (not at a trap it has found).
+// The door tap of a selected group: its stack and the trap scan, or its breach once it stands there. It never goes in
+// at a trap it has found or before the scan: a tap that comes before it has it done at once.
 function GroupDoorTap(R6IORotatingDoor D)
 {
+    if (m_bBreachPending && D == m_GroupDoor)
+        return;   // they are going in
     BreachCancel(m_Player.m_TeamManager, "order");
     if (GroupStackedAt(D))
     {
+        if (m_GroupCheckDoor == D)
+        {
+            m_GroupCheckDoor = None;
+            GroupLook(D);
+        }
         GroupCheckDrop("order");
         if (DoorHasTrap(D))
             Caption(TeamCaptionFor(GroupFront(m_vGroupStack).m_TeamManager, "trap on the door"));
@@ -2955,7 +2969,7 @@ function GroupDoorTap(R6IORotatingDoor D)
             GroupBreach(D);
     }
     else
-        GroupStackAt(D);
+        GroupCheck(D, true);
 }
 
 // The command list's Stack & Check: the stack, the trap scan and a look, also when the team is stacked there already.
@@ -3239,6 +3253,8 @@ function DoorOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D, int iSecto
     if (iSector == 1)
     {
         CmdStack(Q, D);
+        if (m_StackedDoor != D)
+            return;
         log("[Cmd] order team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "order=Stack Up action=-1 sub=-1 zulu=False");
         CaptionOrder(sLabel);
         return;
@@ -4472,22 +4488,22 @@ function CqbStart(R6IORotatingDoor D, R6CircumstantialActionQuery Q, int iSub)
     Cqb().Start(self, D, Q, iSub);
 }
 
-// The wheel's Stack Up: the stack half of the door tap.
+// The wheel's Stack Up: the stack half of the door tap. It never sends another order: the game's default one for a shut
+// door opens it.
 function CmdStack(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
 {
     local vector vPoint;
 
+    if (!StackPointFor(D, vPoint))
+    {
+        m_StackedDoor = None;   // what the callers look at
+        log("[Cmd] refused: no stack point at" @ D);
+        ShowHud("No stack point");
+        return;
+    }
     BreachCancel(m_Player.m_TeamManager, "order");
     CloseJobCancel("stack");
     CancelCheck("stack");
-
-    if (!StackPointFor(D, vPoint))
-    {
-        // No approach node: the game's default door order instead.
-        Q.aQueryTarget = D;
-        m_Player.m_TeamManager.TeamActionRequest(Q);
-        return;
-    }
     m_StackedDoor = D;
     m_vStackPoint = vPoint;
     log("[SmartTarget] smart command: stack up at" @ D @ "point" @ vPoint);

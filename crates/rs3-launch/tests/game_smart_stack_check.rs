@@ -549,9 +549,10 @@ fn checked_from_outside(r: &common::Run, order: &str) -> String {
     assert!(!r.log.contains("group: breach") && !r.log.contains("group: enter"), "the check sent him in:\n{}", group_dump(r));
     assert_eq!(r.lines("[SmartTarget] group: send ").len(), 1, "{}", group_dump(r));
     let c = r.lines("[Cmd] group_check door=");
-    assert_eq!(c.len(), 1, "{}", group_dump(r));
-    assert_eq!(num(c[0], "door_deg"), 0, "{}", c[0]);
-    c[0].to_string()
+    assert_eq!(c.len(), 2, "the tap's scan and the list's check:\n{}", group_dump(r));
+    assert!(c[0].contains(" method=traps "), "{}", c[0]);
+    assert!(c.iter().all(|l| num(l, "door_deg") == 0), "{c:?}");
+    c[1].to_string()
 }
 
 #[test]
@@ -563,13 +564,38 @@ fn stack_and_check_with_a_man_picked_never_opens_the_door() {
     assert_eq!(said(r, "door clear") + said(r, "no trap found, no sensor"), 1, "{}", group_dump(r));
 }
 
+/// A tap at a trapped door: the man picked finds the trap by himself, and the second tap does not send him in.
+#[test]
+fn a_picked_man_checks_for_traps_with_the_first_tap() {
+    static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
+    let keys = [
+        (1500, "F2"),
+        (1510, "U"),
+        (1520, "F8"),
+        (1530, "F6"),
+        (1560, "F4"),
+        (1566, "F5"),
+        (1740, "V"),
+        (1800, "F4"),
+        (1806, "F5"),
+        (1860, "V"),
+        (1920, "V"),
+    ];
+    let Some(r) = play(&RUN, "group-tap-trap", false, || script(BANK, &keys, 1980)) else { return };
+    let c = r.lines("[Cmd] group_check door=");
+    assert!(c.len() == 1 && c[0].contains(" method=traps ") && c[0].contains(" traps=1"), "{}", group_dump(r));
+    assert_eq!(said(r, "trap on the door"), 2, "at the scan and at the second tap:\n{}", group_dump(r));
+    assert!(!r.log.contains("group: breach"), "{}", group_dump(r));
+    assert_eq!(probed(r), [0, 0, 0], "{}", group_dump(r));
+}
+
 #[test]
 fn check_for_traps_with_a_man_picked_never_opens_the_door() {
     static RUN: OnceLock<Option<common::Run>> = OnceLock::new();
     let Some(r) = picked(&RUN, "group-trap-check", "3", false, &[]) else { return };
     let c = checked_from_outside(r, "Check for Traps");
     assert!(c.contains(" method=traps ") && c.contains(" traps=0"), "{c}");
-    assert_eq!(said(r, "no trap found"), 1, "{}", group_dump(r));
+    assert_eq!(said(r, "no trap found"), 2, "{}", group_dump(r));
 }
 
 /// A trap he finds: he says so, and the tap that would send him in says it again instead.
@@ -579,7 +605,7 @@ fn a_picked_man_does_not_open_a_door_he_found_a_trap_on() {
     let Some(r) = picked(&RUN, "group-trap", "3", true, &[(2000, "F4"), (2006, "F5"), (2060, "V"), (2120, "V")]) else { return };
     let c = checked_from_outside(r, "Check for Traps");
     assert!(c.contains(" traps=1"), "{c}");
-    assert_eq!(said(r, "trap on the door"), 2, "{}", group_dump(r));
+    assert_eq!(said(r, "trap on the door"), 3, "{}", group_dump(r));
 }
 
 /// The check ordered before he stands there: he walks to the door and checks it then. The tap after it sends him in.

@@ -124,7 +124,7 @@ fn smart_command_routes_by_group_and_leaves_the_ungrouped_path_alone() {
     // The door branch is DoorTap (shared with the command list's Stack & Check since 2026-12-03).
     let tap = body(CA, "DoorTap");
     assert!(cmd.contains("DoorTap(Q, D, bFast)"), "the door tap:\n{cmd}");
-    assert!(tap.contains("GroupDoorTap(D)") && body(CA, "GroupDoorTap").contains("GroupStackAt("), "a door with a group goes to the group:\n{tap}");
+    assert!(tap.contains("GroupDoorTap(D)") && body(CA, "GroupDoorTap").contains("GroupCheck(D, true)"), "a door with a group goes to the group:\n{tap}");
     assert!(cmd.contains("GroupMoveTo("), "a floor with a group goes to the group:\n{cmd}");
     assert!(tap.contains("StackAt(Q, D, true)"), "no group: the team stacks and checks for traps:\n{tap}");
     assert!(cmd.contains("TeamActionRequest(Q)"), "{cmd}");
@@ -247,6 +247,28 @@ fn a_second_tap_at_a_group_door_breaches_with_the_group_only() {
     // The team's own second tap is Ease Open & Clear, never the stock Open & Clear.
     let st = body(CA, "DoorTap");
     assert!(st.contains("EaseClearOrder(") && !st.contains("CA_OpenAndClear"), "{st}");
+}
+
+/// A group's first tap stacks and scans the door for traps, as a team's does. A second tap that comes before the scan
+/// is done has it done first: nobody opens a door that was not looked at.
+#[test]
+fn a_group_never_goes_in_before_the_trap_scan() {
+    let tap = body(CA, "GroupDoorTap");
+    let scan = tap.find("GroupLook(D)").expect("a scan that is still to come is done at the tap");
+    let trap = tap.find("DoorHasTrap(D)").expect("the trap check");
+    assert!(tap.contains("m_GroupCheckDoor == D") && scan < trap && trap < tap.find("GroupBreach(").unwrap(), "{tap}");
+}
+
+/// Where the team cannot stand at a door, a stack or a check of it is refused. The game's default order for a shut
+/// door opens it.
+#[test]
+fn a_stack_or_a_check_never_becomes_a_door_order() {
+    let stack = body(CA, "CmdStack");
+    assert!(!stack.contains("TeamActionRequest(") && stack.contains("No stack point"), "{stack}");
+    let check = body(CA, "StackAt");
+    assert!(!check.contains("TeamActionRequest("), "{check}");
+    let refused = check.find("StackPointFor(").expect("asked before the order");
+    assert!(refused < check.find("BreachCancel(").unwrap() && refused < check.find("CmdStack(").unwrap(), "{check}");
 }
 
 /// The list's checks with operators picked must never open the door or send them in: that is the tap's second step.

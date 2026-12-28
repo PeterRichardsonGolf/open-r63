@@ -1361,7 +1361,7 @@ Game log lines:
 - `[Cmd] refused: <why>`;
 - `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg> traps=<n>`;
 - `[Cmd] group_check door=<D> by=<pawn> method=<hbs|traps|none> contacts=<n> door_deg=<deg> traps=<n>`: a check from
-  the order list with operators picked, which never touches the door (`traps`: the trap scan alone or a trap found;
+  the order list, or the first tap at the door, with operators picked, which never touches the door (`traps`: the trap scan alone or a trap found;
   `none`: nobody picked has a sensor); `[Cmd] group_check dropped door=<D> why=<order|hold|selection|door_open|not_at_door>`;
 - `[SmartTarget] hud: <caption>`.
 
