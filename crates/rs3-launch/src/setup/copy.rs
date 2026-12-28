@@ -561,28 +561,6 @@ pub(crate) fn dead_link(at: &Path, top: bool) -> Option<io::Error> {
     Some(io::Error::new(e.kind(), text))
 }
 
-/// Copies `part` to `dst`, created exclusively (never replacing a file); a copy that fails part
-/// way removes what it wrote. Returns whether it copied (false: `dst` was there).
-fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
-    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(dst) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let copied = std::fs::File::open(part)
-        .and_then(|mut p| io::copy(&mut p, &mut f))
-        .and_then(|_| f.sync_all())
-        .and_then(|_| check_copy(dst, &FileId::read(part)?));
-    match copied {
-        Ok(()) => Ok(true),
-        Err(e) => {
-            drop(f);
-            let _ = std::fs::remove_file(dst);
-            Err(e)
-        }
-    }
-}
-
 /// Both files hold the same bytes. It reads them piece by piece. An error, with the path, when one
 /// cannot be read: that says nothing about its bytes. Also one when `go_on` says so.
 pub(crate) fn same_bytes(a: &Path, b: &Path, go_on: &mut GoOn<'_>) -> io::Result<bool> {
@@ -686,15 +664,68 @@ fn copy_new(
     publish(&part, dst)
 }
 
+/// Renames `part` to `dst` unless something is there. Returns whether it did.
+fn rename_if_free(part: &Path, dst: &Path) -> io::Result<bool> {
+    match rename_new(part, dst) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // The drive or the system knows no such rename: we look first. Only this program writes there now.
+        Err(_) if dst.symlink_metadata().is_ok() => Ok(false),
+        Err(_) => std::fs::rename(part, dst).map(|()| true),
+    }
+}
+
+/// A rename that fails when `to` is there.
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (from, to) = (path(from)?, path(to)?);
+    let here = libc::AT_FDCWD;
+    // SAFETY: both paths end with a zero byte.
+    match unsafe {
+        libc::syscall(libc::SYS_renameat2, here, from.as_ptr(), here, to.as_ptr(), libc::RENAME_NOREPLACE)
+    } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let path = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    // SAFETY: both paths end with a zero. Without a flag it never replaces a file.
+    match unsafe { MoveFileExW(path(from).as_ptr(), path(to).as_ptr(), 0) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Gives the finished temporary file `part` the name `dst` without replacing a file that is
 /// already there, then removes `part`. Returns whether `dst` is the copy now.
 fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
-    let linked = std::fs::hard_link(part, dst);
+    publish_with(part, dst, |a, b| std::fs::hard_link(a, b))
+}
+
+/// [`publish`] with `link` in the place of [`std::fs::hard_link`].
+fn publish_with(part: &Path, dst: &Path, link: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<bool> {
+    let linked = link(part, dst);
     let r = match linked {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // A file system without hard links: write the new name itself, created exclusively.
-        Err(_) => write_new(part, dst),
+        // A file system without hard links. Never a copy into the final name: one that is cut short would
+        // pass for the player's file.
+        Err(_) => rename_if_free(part, dst),
     };
     let _ = std::fs::remove_file(part);
     r
@@ -1068,21 +1099,33 @@ mod tests {
         }
     }
 
+    /// As on exFAT. A copy into the final name could be cut short there, and the next try would take the half
+    /// file for the player's.
     #[test]
-    fn a_copy_without_hard_links_that_fails_leaves_no_file() {
+    fn without_hard_links_the_finished_file_gets_its_name_in_one_step() {
         let dir = tempfile::tempdir().unwrap();
-        // A folder as the source: opening works, reading fails.
-        let (part, dst) = (dir.path().join("part"), dir.path().join("dst"));
-        fs::create_dir(&part).unwrap();
-        assert!(write_new(&part, &dst).is_err());
-        assert!(!dst.exists(), "the half-written file is removed");
-        fs::write(&dst, "theirs").unwrap();
-        assert!(!write_new(&part, &dst).unwrap(), "an existing file is never replaced");
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs");
-        let ok = dir.path().join("ok");
-        fs::write(&ok, "bytes").unwrap();
-        let dst2 = dir.path().join("dst2");
-        assert!(write_new(&ok, &dst2).unwrap());
-        assert_eq!(fs::read_to_string(&dst2).unwrap(), "bytes");
+        let (part, dst) = (dir.path().join(".a.copying"), dir.path().join("a"));
+        let no_links = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::Unsupported));
+        fs::write(&part, "ours").unwrap();
+        #[cfg(unix)]
+        let id = |p: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
+        #[cfg(unix)]
+        let was = id(&part);
+        assert!(publish_with(&part, &dst, no_links).unwrap());
+        #[cfg(unix)]
+        assert_eq!(id(&dst), was, "the very file, not a copy of it");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "ours");
+        assert!(!part.exists());
+        fs::write(&part, "newer").unwrap();
+        for by_name in [false, true] {
+            let done = if by_name { publish_with(&part, &dst, no_links) } else { rename_if_free(&part, &dst) };
+            assert!(!done.unwrap(), "an existing file is never replaced");
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "ours");
+        }
+        assert!(!part.exists());
+        assert!(publish_with(&part, &dir.path().join("b"), no_links).is_err(), "nothing to give a name");
+        fs::write(&part, "b").unwrap();
+        assert!(rename_if_free(&part, &dir.path().join("b")).unwrap());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }
