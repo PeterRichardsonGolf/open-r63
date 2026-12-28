@@ -7,9 +7,13 @@ use std::ffi::c_void;
 use guest_mem::Prot;
 use iced_x86::IcedError;
 use iced_x86::code_asm::*;
-use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::SystemInformation::{
+    GetNativeSystemInfo, IMAGE_FILE_MACHINE_AMD64, PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO,
+};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessMitigationPolicy, IsProcessorFeaturePresent, IsWow64Process2,
+    GetCurrentProcess, GetProcessMitigationPolicy, IsProcessorFeaturePresent,
     PF_RDWRFSGSBASE_AVAILABLE, PROCESS_MITIGATION_POLICY, ProcessControlFlowGuardPolicy,
     ProcessDynamicCodePolicy, ProcessUserShadowStackPolicy,
 };
@@ -41,10 +45,33 @@ pub(crate) fn check_available() -> Result<(), NativeUnavailable> {
 
 /// The kind of processor this Windows really runs on: `cpuid` would show what a translator claims.
 fn native_processor() -> Option<u16> {
+    type IsWow64Process2 = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> i32;
+    // Windows 10 has it from version 1709 on. As an ordinary import it would keep the program from starting at all
+    // on an older one.
+    // SAFETY: kernel32 is in every process, and both names end in a zero.
+    let found = unsafe {
+        let kernel = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
+        GetProcAddress(kernel, c"IsWow64Process2".as_ptr().cast())
+    };
+    let Some(found) = found else { return processor_of_the_system() };
+    // SAFETY: the function with this name has this type.
+    let ask = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWow64Process2>(found) };
     let (mut of_process, mut native) = (0, 0);
     // SAFETY: both results are written before it returns.
-    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &mut of_process, &mut native) };
+    let ok = unsafe { ask(GetCurrentProcess(), &mut of_process, &mut native) };
     (ok != 0).then_some(native)
+}
+
+/// The same from the older question. A translator answers it with the processor that it plays; no Windows without
+/// `IsWow64Process2` translates x86-64 programs.
+fn processor_of_the_system() -> Option<u16> {
+    // SAFETY: the call fills the structure, which has no value that is not allowed.
+    let info = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetNativeSystemInfo(&mut info);
+        info.Anonymous.Anonymous.wProcessorArchitecture
+    };
+    (info == PROCESSOR_ARCHITECTURE_AMD64).then_some(IMAGE_FILE_MACHINE_AMD64)
 }
 
 /// The flags of the process rules that native mode cannot live with; bit 0 is "on" in each.
@@ -224,5 +251,6 @@ mod tests {
     #[test]
     fn this_windows_names_its_processor() {
         assert_eq!(native_processor(), Some(IMAGE_FILE_MACHINE_AMD64));
+        assert_eq!(processor_of_the_system(), Some(IMAGE_FILE_MACHINE_AMD64), "as on a Windows without IsWow64Process2");
     }
 }

@@ -256,6 +256,11 @@ class ReleasePackage(unittest.TestCase):
         self.assert_refused(self.package(OBJDUMP_P=LINUX + "  RUNPATH              /build/lib\n"), "search path")
         self.assert_refused(self.package(OBJDUMP_P="prog:     file format elf64-x86-64\n"), "lists no libraries")
 
+    def test_a_call_that_an_older_windows_lacks_is_refused(self):
+        late = "\t6f8d2c\t  905  IsWow64Process2\n"
+        self.assert_refused(self.windows(OBJDUMP_P=WINDOWS + late), "rs3.exe imports IsWow64Process2")
+        self.assert_refused(self.windows(OBJDUMP_WINDOW=WINDOW + late), "open-r63.exe imports IsWow64Process2")
+
     def test_the_glibc_limit(self):
         self.assert_refused(self.package(OBJDUMP_GLIBC="2.36"), "needs glibc newer than 2.35")
         code, text = self.package(OBJDUMP_GLIBC="2.36", RS3_MAX_GLIBC="2.36")
