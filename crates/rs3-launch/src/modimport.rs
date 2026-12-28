@@ -1357,18 +1357,16 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_drive_that_is_full_at_the_end_of_a_layer_is_noticed() {
         let (pack, data) = (tmp("full-pack"), tmp("full-data"));
         put(&pack, "Sounds/a.uax", "sound");
         let mut l = PlannedLayer::new("x");
         l.add(&pack.join("Sounds/a.uax"), Path::new("Sounds/a.uax"), &mut Vec::new());
-        // What is written there meets a full device.
-        std::os::unix::fs::symlink("/dev/full", data.join(".x.source.json.writing")).unwrap();
         let mut always = |_: crate::setup::copy::Progress<'_>| true;
         let mut meter = Meter::new(&mut always);
-        let e = copy_layer(&l, &data, &mut meter).unwrap_err();
+        let copy = || copy_layer(&l, &data, &mut meter).unwrap_err();
+        let e = crate::setup::copy::fail_writes_of("x.source.json", copy);
         assert!(meter.full && e.contains("x.source.json"), "{e}");
     }
 

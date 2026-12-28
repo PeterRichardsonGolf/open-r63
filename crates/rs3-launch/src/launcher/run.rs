@@ -120,13 +120,8 @@ impl LastRun {
 
     /// Writes it whole: a reader sees the old file or the new one.
     pub fn write(&self, data: &Path) -> io::Result<()> {
-        let part = data.join(".last-run.json.writing");
         let text = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        std::fs::write(&part, text)
-            .and_then(|()| std::fs::rename(&part, Self::path(data)))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&part);
-            })
+        crate::setup::copy::write_whole(&Self::path(data), &text)
     }
 
     /// Takes away what the last run wrote.

@@ -43,7 +43,7 @@ use crate::modprofile::{ModProfile, valid_name};
 use crate::names;
 use crate::setup::copy::{
     CopyReport, FileId, GoOn, Links, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
-    same_bytes, write_whole,
+    new_part, same_bytes, write_whole,
 };
 use crate::setup::run::{
     Amount, STEAM_PREFIX, SetupError, guard_place, layers_named, missing_from,
@@ -1770,12 +1770,16 @@ fn put_file(
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dir = dst.parent().unwrap_or(dst);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let [part, whole] = ["repairing", "repaired"].map(|s| dir.join(format!(".{}.{s}", file_name(dst))));
+    // Two files of our own, whatever is there.
+    let own = |end| new_part(dir, dst.file_name().unwrap_or_default(), end).map(|(p, _)| p).map_err(|e| io(dst, e));
+    let part = own("repairing")?;
+    let whole = own("repaired").inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
     let clean = || {
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&whole);
     };
-    clean();
     let mut put = || {
         meter.copy(src, &part).map_err(|e| io(src, e))?;
         check_copy(&part, id).map_err(|e| io(dst, e))?;
@@ -4816,6 +4820,24 @@ mod tests {
             read(data.join("kept/ce-base/System/New.int")),
             "longer text"
         );
+    }
+
+    /// Whatever the player called them.
+    #[test]
+    fn a_repair_leaves_files_with_names_like_its_own() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let dir = f.data.join(ZOMBIES_U).with_file_name("");
+        for end in ["repairing", "repaired"] {
+            fs::write(dir.join(format!(".Zombies.u.{end}")), "my backup").unwrap();
+        }
+        put(&f.data, ZOMBIES_U, "damaged");
+        let count = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(repair(&f.data, "zombies").unwrap().copied.len(), 1);
+        for end in ["repairing", "repaired"] {
+            assert_eq!(read(dir.join(format!(".Zombies.u.{end}"))), "my backup");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), count, "nothing of ours is left");
     }
 
     #[test]

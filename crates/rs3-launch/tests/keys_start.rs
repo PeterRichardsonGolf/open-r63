@@ -13,6 +13,7 @@ use rs3_launch::keys::plan::Has;
 use rs3_launch::keys::start::{Outcome, Parts, Place, apply, for_window};
 use rs3_launch::keys::{Keys, NOTE};
 use rs3_launch::modprofile::ModProfile;
+use rs3_launch::setup::copy::fail_writes_of;
 use rs3_pad::{Input, Key};
 
 const ALL: Parts = Parts { squad_orders: Has::Yes, ect_fixes: true };
@@ -189,15 +190,12 @@ fn a_start_that_was_cut_off_is_finished_by_the_next() {
     let (ini_path, note_path) = (f.file(PACK), f.file(PACK).with_file_name(NOTE));
     let before = (fs::read(&ini_path).unwrap(), fs::read(&note_path).unwrap());
     f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
-    // The place of the new `user.ini` is taken: the start stops after the note.
-    let part = ini_path.with_file_name(".user.ini.writing");
-    fs::create_dir(&part).unwrap();
-    let done = f.start("pack", ALL);
+    // The new `user.ini` cannot be written: the start stops after the note.
+    let done = fail_writes_of("user.ini", || f.start("pack", ALL));
     assert_eq!(done.errors.len(), 1);
     assert!(done.message().is_some() && done.rows.is_empty() && done.untouched);
     let now = (fs::read(&ini_path).unwrap(), fs::read(&note_path).unwrap());
     assert_eq!(now, before, "the old keys, and the note of them");
-    fs::remove_dir(&part).unwrap();
     f.start("pack", ALL);
     let after = tree(&f.path(PACK));
     assert_eq!((f.on(PACK, "R"), f.on(PACK, "K")), ("ToggleTeamHold".into(), "SmartGunRose".into()));
@@ -226,10 +224,7 @@ fn a_failed_start_and_then_a_game_that_writes_the_file_lose_no_bind() {
     f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
     f.start("pack", ALL);
     f.save(Scope::All, "SmartGunRose", "K", &["GoCodeAlpha"]);
-    let part = f.file(PACK).with_file_name(".user.ini.writing");
-    fs::create_dir(&part).unwrap();
-    f.start("pack", ALL);
-    fs::remove_dir(&part).unwrap();
+    fail_writes_of("user.ini", || f.start("pack", ALL));
     let text = fs::read_to_string(f.file(PACK)).unwrap();
     assert!(text.contains("R=SmartGunRose\r\n"), "{text}");
     f.put(PACK, text.replace("0=RegroupOnMe\r\n", "0=RegroupOnMe\r\nJ=Talk\r\n"));
@@ -508,7 +503,7 @@ fn a_broken_note_is_put_aside() {
 /// The start that sets the keys tells about it, also when one before could write nothing.
 #[test]
 fn a_start_that_fails_leaves_the_broken_note() {
-    for place in [".user.ini.writing", ".user.ini.rs3-keys.writing"] {
+    for place in ["user.ini", NOTE] {
         let f = Folders::new();
         f.save(Scope::All, "SmartGunRose", "R", &["ToggleTeamHold"]);
         f.start("pack", ALL);
@@ -517,12 +512,9 @@ fn a_start_that_fails_leaves_the_broken_note() {
         // So that this start has keys to set.
         let text = fs::read_to_string(f.file(PACK)).unwrap();
         f.put(PACK, text.replace("SmartGoRose", ""));
-        let part = f.file(PACK).with_file_name(place);
-        fs::create_dir(&part).unwrap();
-        let done = f.start("pack", ALL);
+        let done = fail_writes_of(place, || f.start("pack", ALL));
         assert!(done.untouched && done.errors.len() == 1, "{place}: {done:?}");
         assert_eq!(fs::read_to_string(&note).unwrap_or_default(), "{", "{place}");
-        fs::remove_dir(&part).unwrap();
         let done = f.start("pack", ALL);
         assert!(done.broken_note, "{place}: {done:?}");
         assert_eq!(fs::read(f.file(PACK).with_file_name("user.ini.rs3-keys.broken")).unwrap(), b"{");

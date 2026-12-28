@@ -144,10 +144,16 @@ pub(crate) fn place(layer: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// Writes `path` whole or not at all: another copy of the program may be reading it.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.new", std::process::id()));
-    let tmp = path.with_file_name(name);
-    std::fs::write(&tmp, bytes)
+    let name = path.file_name().unwrap_or_default();
+    let of = |n: u32| {
+        let mut tmp = name.to_os_string();
+        tmp.push(format!(".{n}.new"));
+        path.with_file_name(tmp)
+    };
+    let (tmp, mut file) = crate::setup::copy::first_free(name, (std::process::id()..).map(of))?;
+    let written = std::io::Write::write_all(&mut file, bytes);
+    drop(file);
+    written
         .and_then(|()| std::fs::rename(&tmp, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
@@ -156,8 +162,8 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// `name` without the ending [`replace_file`] gives its temporary files, when it has one.
 fn temp_of(name: &str) -> Option<&str> {
-    let (target, pid) = name.strip_suffix(".new")?.rsplit_once('.')?;
-    (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).then_some(target)
+    let (target, n) = name.strip_suffix(".new")?.rsplit_once('.')?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(target)
 }
 
 /// Whether `rel`, a path in a layer folder, is a file our program writes there or its temporary file.
@@ -783,6 +789,7 @@ fn sets_ect_ai(layers: &[PathBuf], kw: &str, around: Around) -> Result<bool, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup::copy::fail_writes_of;
     use std::fs;
 
     const ECT_MOD: &str = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
@@ -1362,13 +1369,9 @@ mod tests {
                 if healing {
                     fs::remove_file(dir.join(b.marker)).unwrap();
                 }
-                // The package cannot be written: a folder is in the way of its temporary file.
+                // The package cannot be written.
                 let package = dir.join("system").join(b.package);
-                let tmp = format!("{}.{}.new", b.package, std::process::id());
-                let tmp = dir.join("system").join(tmp);
-                fs::create_dir_all(&tmp).unwrap();
-                assert!(ensure_layers(d.path()).is_err());
-                fs::remove_dir(&tmp).unwrap();
+                assert!(fail_writes_of(b.package, || ensure_layers(d.path())).is_err());
 
                 let old = fs::read(&package).unwrap();
                 fs::write(&package, "my build").unwrap();
@@ -1599,11 +1602,8 @@ mod tests {
         ensure_layers(d.path()).unwrap();
         for b in [&SMART_TARGET, &ECT_FIX] {
             older(b, d.path());
-            // The temporary file of the stamp cannot be made: a folder is in its way.
-            let tmp = format!("{STAMP_FILE}.{}.new", std::process::id());
-            fs::create_dir_all(b.dir(d.path()).join(tmp)).unwrap();
         }
-        assert!(ensure_layers(d.path()).is_err());
+        assert!(fail_writes_of(STAMP_FILE, || ensure_layers(d.path())).is_err());
         let layers = play_layers(&profile("sd", "SupplyDrop", &["ect"]), d.path(), true).unwrap();
         assert_eq!(layers.len(), 3, "the older ones still play");
         assert_eq!(kept_notes(&layers, d.path()), Vec::<String>::new());
@@ -1640,6 +1640,22 @@ mod tests {
         // On would not add ECTFix here, so off leaves nothing of it out.
         let n = notes(&profile("z", "Zombies", &["plain"]));
         assert!(n.len() == 1 && n[0].contains("smart-target"), "{n:?}");
+    }
+
+    /// The name that our own temporary file would have is taken by a link to somebody's file.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_does_not_go_through_a_link_with_the_name_of_our_temporary_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (file, letter) = (d.path().join("a.u"), d.path().join("letter.txt"));
+        fs::write(&letter, "dear").unwrap();
+        let link = d.path().join(format!("a.u.{}.new", std::process::id()));
+        std::os::unix::fs::symlink(&letter, &link).unwrap();
+        replace_file(&file, b"package").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"package");
+        assert_eq!(fs::read_to_string(&letter).unwrap(), "dear");
+        assert!(link.is_symlink() && !file.is_symlink());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 3);
     }
 
     #[test]

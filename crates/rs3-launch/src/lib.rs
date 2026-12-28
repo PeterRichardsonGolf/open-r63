@@ -4828,12 +4828,12 @@ mod start_mod_tests {
         fs::create_dir_all(&layer).unwrap();
         layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let user = overlay.join("Save/Profiles/user.ini");
-        fs::create_dir_all(user.with_file_name(format!(".{}.writing", keys::NOTE))).unwrap();
+        fs::create_dir_all(user.parent().unwrap()).unwrap();
         let old = "[Engine.Input]\r\nF4=DrawingTool\r\nI=\r\nV=PreRecMessages\r\n";
         fs::write(&user, old).unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
-        let done = seed_keys(&cfg);
+        let done = setup::copy::fail_writes_of(keys::NOTE, || seed_keys(&cfg));
         assert!(done.errors.len() == 1 && done.message().is_some(), "{done:?}");
         assert_eq!(fs::read_to_string(&user).unwrap(), old);
     }

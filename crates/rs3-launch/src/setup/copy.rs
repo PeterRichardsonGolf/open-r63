@@ -238,23 +238,36 @@ fn space_at(dir: &Path) -> Option<u64> {
 
 /// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
 /// The new one can be read and written by the same people as the old one.
-pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.writing"));
-    std::fs::File::create(&part)
-        .and_then(|mut f| {
-            // Before anything is in it. Some drives have no permissions.
-            #[cfg(unix)]
-            if let Ok(old) = std::fs::metadata(path) {
-                let _ = f.set_permissions(old.permissions());
-            }
-            f.write_all(bytes).and_then(|()| f.sync_all())
-        })
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let (part, mut f) = new_part(dir, path.file_name().unwrap_or_default(), "writing")?;
+    // Before anything is in it. Some drives have no permissions.
+    #[cfg(unix)]
+    if let Ok(old) = std::fs::metadata(path) {
+        let _ = f.set_permissions(old.permissions());
+    }
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    written
         .and_then(|()| patiently(cfg!(windows), || std::fs::rename(&part, path)))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
         })
+}
+
+thread_local! {
+    static FAIL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests, also those outside the crate: `run` while files with this name cannot be written on this thread,
+/// as on a drive that is full.
+#[doc(hidden)]
+pub fn fail_writes_of<T>(name: &str, run: impl FnOnce() -> T) -> T {
+    FAIL.set(Some(name.into()));
+    let done = run();
+    FAIL.set(None);
+    done
 }
 
 /// How often [`patiently`] tries again, and how long it waits before each time: half a second in all.
@@ -614,18 +627,32 @@ pub(crate) fn in_file(p: &Path, e: io::Error) -> io::Error {
 
 /// Makes a temporary file in `dir` for the file `name`: always a new one, so nobody else writes to it
 /// and nothing that was there is touched.
-fn new_part(dir: &Path, name: &OsStr, end: &str) -> io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn new_part(dir: &Path, name: &OsStr, end: &str) -> io::Result<(PathBuf, std::fs::File)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    loop {
+    let of = |_| {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let part = dir.join(format!(".{}.{}-{n}.{end}", name.to_string_lossy(), std::process::id()));
+        dir.join(format!(".{}.{}-{n}.{end}", name.to_string_lossy(), std::process::id()))
+    };
+    first_free(name, (0..).map(of))
+}
+
+/// Makes the first of the files `names` that is not there, for the file `name`.
+pub(crate) fn first_free(
+    name: &OsStr,
+    names: impl Iterator<Item = PathBuf>,
+) -> io::Result<(PathBuf, std::fs::File)> {
+    if FAIL.with_borrow(|f| f.as_ref().is_some_and(|f| name == f.as_str())) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    for part in names {
         match std::fs::File::create_new(&part) {
             Ok(f) => return Ok((part, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
@@ -703,10 +730,9 @@ mod tests {
         let start = || {
             let d = tempfile::tempdir().unwrap();
             put(d.path(), "setup.json", "old");
-            put(d.path(), ".setup.json.writing", "left over");
             d
         };
-        for at in ["", "setup.json", ".setup.json.writing"] {
+        for at in ["", "setup.json"] {
             for block in blocks(&start().path().join(at)) {
                 let d = start();
                 let file = d.path().join("setup.json");
@@ -719,6 +745,29 @@ mod tests {
                 assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{block:?} at {at:?}");
             }
         }
+    }
+
+    /// What a player's own program left there, a link too, is not ours to write or to delete.
+    #[test]
+    fn a_file_with_a_name_like_ours_is_not_touched() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "user.ini", "old");
+        put(d.path(), ".user.ini.writing", "a backup");
+        write_whole(&d.path().join("user.ini"), b"new").unwrap();
+        assert_eq!(fs::read_to_string(d.path().join("user.ini")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(d.path().join(".user.ini.writing")).unwrap(), "a backup");
+        #[cfg(unix)]
+        {
+            let link = d.path().join(".keys.json.writing");
+            put(d.path(), "letter.txt", "dear");
+            std::os::unix::fs::symlink(d.path().join("letter.txt"), &link).unwrap();
+            write_whole(&d.path().join("keys.json"), b"{}").unwrap();
+            assert_eq!(fs::read_to_string(d.path().join("letter.txt")).unwrap(), "dear");
+            assert!(link.is_symlink());
+        }
+        let e = fail_writes_of("user.ini", || write_whole(&d.path().join("user.ini"), b"newer")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_to_string(d.path().join("user.ini")).unwrap(), "new");
     }
 
     #[test]

@@ -474,15 +474,12 @@ mod tests {
     fn a_count_that_cannot_be_kept_keeps_the_marker() {
         let (d, k) = (tempfile::tempdir().unwrap(), key("a"));
         die(d.path(), &k);
-        // Where the count is written before it gets its name.
-        let block = d.path().join(format!(".{DEATHS}.writing"));
-        std::fs::create_dir(&block).unwrap();
         for _ in 0..2 {
-            assert_eq!(check(d.path(), &k), Verdict::LastRunDied);
+            let verdict = crate::setup::copy::fail_writes_of(DEATHS, || check(d.path(), &k));
+            assert_eq!(verdict, Verdict::LastRunDied);
             assert_eq!(markers(d.path()).unwrap().len(), 1);
             assert!(!d.path().join(DEATHS).exists());
         }
-        std::fs::remove_dir(&block).unwrap();
         assert_eq!(check(d.path(), &k), Verdict::LastRunDied, "now it is counted");
         assert!(markers(d.path()).unwrap().is_empty());
         assert_eq!(check(d.path(), &k), Verdict::Go);

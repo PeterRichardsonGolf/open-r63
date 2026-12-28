@@ -519,9 +519,8 @@ mod tests {
         let d = data();
         save(d.path(), &[for_all("SmartRoe", key("K", &[]))]).unwrap();
         let old = fs::read(file(d.path())).unwrap();
-        // The place of the part file is taken by a folder.
-        fs::create_dir(d.path().join(".keys.json.writing")).unwrap();
-        assert!(save(d.path(), &[for_all("SmartRoe", key("J", &[]))]).unwrap_err().contains("keys.json"));
+        let again = || save(d.path(), &[for_all("SmartRoe", key("J", &[]))]);
+        assert!(crate::setup::copy::fail_writes_of("keys.json", again).unwrap_err().contains("keys.json"));
         assert_eq!(fs::read(file(d.path())).unwrap(), old);
     }
 
