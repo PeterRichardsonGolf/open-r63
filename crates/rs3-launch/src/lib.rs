@@ -667,7 +667,7 @@ fn seed_internal_keys(cfg: &PlayConfig) -> std::io::Result<()> {
             eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
         }
     } else if !smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers)
-        && profile_ini::seed_give_back(&cfg.overlay_dir, aim, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)?
+        && profile_ini::seed_give_back(&cfg.game_dir, &cfg.overlay_dir, aim, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)?
     {
         eprintln!("launch: smart-target layer is off: {aim} is {} again", smarttarget::AIM_KEY_STOCK);
     }

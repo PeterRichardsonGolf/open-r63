@@ -383,12 +383,29 @@ pub fn guard_overlay(overlay: &Path, game: &Path) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    // Links in a folder that is linked are not looked for, but the game always writes this file.
+    crate::keys::start::user_ini(overlay)
+        .map_or(Ok(()), |ini| refuse_game_file(overlay, &ini, &game).map_err(|e| e.to_string()))
 }
 
 /// An error when `dir` is, or would be, in a game folder: for what writes in a folder that may be a link.
 pub(crate) fn refuse_game(what: &str, dir: &Path) -> std::io::Result<()> {
     led_into(dir).map_or(Ok(()), |game| Err(std::io::Error::other(refuse_write(what, dir, &game))))
+}
+
+/// An error when writing `file`, which is below `root`, a folder of our own, would write in `game` or in another
+/// game folder. A link anywhere on the way can lead there, also one in a folder that is a link itself. What `root`
+/// has of a game counts for nothing, as in [`led_into`].
+pub(crate) fn refuse_game_file(root: &Path, file: &Path, game: &Path) -> std::io::Result<()> {
+    let (own, game) = (canonical_lenient(root), canonical_lenient(game));
+    // A link to nothing has no real name yet, but the file would be made there.
+    let to = std::fs::read_link(file).map_or_else(|_| file.to_path_buf(), |to| file.with_file_name("").join(to));
+    let around = |at: &Path| {
+        if canonical_lenient(at).starts_with(&game) { Some(game.clone()) } else { game_around(at).filter(|g| *g != own) }
+    };
+    let folder = file.parent().unwrap_or(root);
+    let found = [folder, file, &to].into_iter().find_map(around).or_else(|| led_into(root));
+    found.map_or(Ok(()), |game| Err(std::io::Error::other(refuse_write("file", file, &game))))
 }
 
 /// The game folder that writing in `dir` would write in. A folder of our own is none, whatever is in it: an
@@ -3108,6 +3125,16 @@ mod tests {
             unlink_dir(&link);
             fs::remove_dir_all(&overlay).unwrap();
         }
+        // The folder of the keys, by a link in a folder that is a link itself.
+        let shared = f._dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir_all(&overlay).unwrap();
+        link_dir(&f.game.join("Save/Profiles"), &shared.join("Profiles"));
+        link_dir(&shared, &overlay.join("Save"));
+        let e = guard_overlay(&overlay, &f.game).unwrap_err();
+        assert!(e.contains("inside the game folder"), "{e}");
+        unlink_dir(&overlay.join("Save"));
+        unlink_dir(&shared.join("Profiles"));
         // A link to somewhere else is the player's matter, and so is a package of his own.
         fs::create_dir_all(overlay.join("Save")).unwrap();
         write(&overlay, "system/Core.u", b"his");

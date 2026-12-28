@@ -17,6 +17,7 @@ use super::plan::{By, From, Given, Has, Planned, Row, plan};
 use crate::builtin_layers::read_file;
 use crate::ini_seed::{merge_player_changes, seed_source};
 use crate::setup::copy::{sync_names, write_new_whole};
+use crate::setup::run::refuse_game_file;
 
 const USER_INI: [&str; 3] = ["Save", "Profiles", "user.ini"];
 
@@ -337,6 +338,7 @@ impl Place<'_> {
     /// error: nothing can be written there.
     pub fn copy_vanillas(&self) -> io::Result<()> {
         let ini = user_ini(self.overlay)?;
+        refuse_game_file(self.overlay, &ini, self.game)?;
         let wait = ini.with_file_name(WAIT);
         match self.vanillas_file() {
             Ok(Some(bytes)) => put_first(&ini, &bytes),
@@ -497,7 +499,7 @@ pub fn apply(place: &Place, keys: &Keys, parts: Parts) -> Outcome {
     }
     match place.preview(keys, parts) {
         Ok(None) => Outcome { mode, untouched: true, ..Outcome::default() },
-        Ok(Some(p)) => match p.write() {
+        Ok(Some(p)) => match refuse_game_file(place.overlay, &p.ini, place.game).and_then(|()| p.write()) {
             Ok(()) => Outcome { mode, rows: p.planned.rows, broken_note: p.broken_note.is_some(), ..Outcome::default() },
             Err(e) => failed(named(&p.ini, e).to_string()),
         },

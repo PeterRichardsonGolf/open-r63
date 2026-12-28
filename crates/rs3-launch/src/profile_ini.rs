@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::builtin_layers::read_file;
 use crate::keys::ini::{decoded, encoded};
 use crate::keys::start::user_ini;
+use crate::setup::run::refuse_game_file;
 
 /// Binds `action` to `key` in the `[Engine.Input]` section, unless the action is already bound
 /// to some key or the key is already taken: the player's own choices win. Returns the new text,
@@ -93,6 +94,7 @@ fn seed(game: &Path, layers: &[PathBuf], overlay: &Path, change: impl Fn(&str) -
     let Some(bytes) = source.and_then(|p| read_file(&p).ok()) else { return Ok(false) };
     let (text, utf16) = decoded(&bytes);
     let Some(new) = change(&text) else { return Ok(false) };
+    refuse_game_file(overlay, &out, game)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -130,7 +132,7 @@ fn give_back(text: &str, key: &str, from: &str, to: &str) -> Option<String> {
 }
 
 /// [`give_back`] on the overlay's profile, when there is one. True when it changed.
-pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
+pub fn seed_give_back(game: &Path, overlay: &Path, key: &str, from: &str, to: &str) -> std::io::Result<bool> {
     let file = user_ini(overlay)?;
     let bytes = match read_file(&file) {
         Ok(b) => b,
@@ -139,6 +141,7 @@ pub fn seed_give_back(overlay: &Path, key: &str, from: &str, to: &str) -> std::i
     };
     let (text, utf16) = decoded(&bytes);
     let Some(new) = give_back(&text, key, from, to) else { return Ok(false) };
+    refuse_game_file(overlay, &file, game)?;
     crate::setup::copy::write_whole(&file, &encoded(&new, utf16))?;
     Ok(true)
 }
@@ -250,6 +253,30 @@ mod tests {
     fn a_profile_without_the_key_or_section_is_not_touched() {
         assert_eq!(bind_if_free("[Engine.Input]\r\nW=MoveForward\r\n", "0", "RegroupOnMe"), None);
         assert_eq!(bind_if_free("[A]\r\nx=1\r\n", "0", "RegroupOnMe"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_seeded_through_a_link_into_the_game() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let [game, overlay, shared] = ["game", "overlay", "shared"].map(|n| d.path().join(n));
+        for dir in [&game.join("Save/Profiles"), &overlay, &shared] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let ini = game.join("Save/Profiles/user.ini");
+        let text = INI.replace("9=\r\n", "9=Ours\r\n");
+        std::fs::write(&ini, &text).unwrap();
+        symlink(&shared, overlay.join("Save")).unwrap();
+        symlink(game.join("Save/Profiles"), shared.join("Profiles")).unwrap();
+        for done in [
+            seed_bindings(&game, &[], &overlay, "0", "RegroupOnMe", &[]).map(|()| true),
+            seed_move_binding(&game, &[], &overlay, "9", "0", "Ours"),
+            seed_give_back(&game, &overlay, "9", "Ours", "Theirs"),
+        ] {
+            assert!(done.unwrap_err().to_string().contains("never writes there"));
+        }
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
     }
 
     #[test]

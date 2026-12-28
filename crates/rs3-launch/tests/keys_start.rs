@@ -649,6 +649,59 @@ fn the_first_start_from_the_games_defaults_has_the_players_keys() {
     }
 }
 
+/// `Save` is a folder that several copies share, and in that one `Profiles` leads into the game.
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_through_a_link_inside_a_linked_folder() {
+    use std::os::unix::fs::symlink;
+    for (name, root) in [("vanilla", "data/overlay"), ("pack", PACK)] {
+        // The second time the link is on the file.
+        for on_the_file in [false, true] {
+            let f = Folders::new();
+            for d in ["shared", root] {
+                fs::create_dir_all(f.path(d)).unwrap();
+            }
+            symlink(f.path("shared"), f.path(root).join("Save")).unwrap();
+            if on_the_file {
+                fs::create_dir_all(f.path("shared/Profiles")).unwrap();
+                symlink(f.file("game"), f.path("shared/Profiles/user.ini")).unwrap();
+            } else {
+                symlink(f.path("game/Save/Profiles"), f.path("shared/Profiles")).unwrap();
+            }
+            let (game, data) = (tree(&f.path("game")), f.path("data"));
+            let place = Place { game: &f.path("game"), layers: &[], overlay: &f.path(root), vanilla: None };
+            let done = apply(&place, &Keys::Standard, VANILLA);
+            assert!(done.untouched && done.message().is_some(), "{name}: {done:?}");
+            assert!(done.errors[0].contains("never writes there"), "{:?}", done.errors);
+            if name == "pack" {
+                // Vanilla's file, or the mark that it could not be read.
+                for readable in [true, false] {
+                    f.put("data/overlay", ini("K=Talk"));
+                    if !readable {
+                        fs::remove_file(f.file("data/overlay")).unwrap();
+                        fs::create_dir(f.file("data/overlay")).unwrap();
+                    }
+                    let p = ModProfile::load(&data, name).unwrap();
+                    let e = p.resolve_with(&data, p.resolve_layers(&data).unwrap(), &f.path("game")).err().expect("refused");
+                    assert!(e.contains("never writes there"), "{e}");
+                }
+            }
+            assert_eq!(tree(&f.path("game")), game, "{name} {on_the_file}");
+        }
+    }
+}
+
+/// A folder of the player's own that has a package of his, as a game folder does, is none.
+#[test]
+fn a_profile_with_a_core_package_of_its_own_gets_its_keys() {
+    let f = Folders::new();
+    fs::create_dir_all(f.path(PACK).join("system")).unwrap();
+    fs::write(f.path(PACK).join("system/Core.u"), "his").unwrap();
+    let done = f.start("pack", ALL);
+    assert_eq!(done.errors, Vec::<String>::new());
+    assert_eq!(f.on(PACK, "0"), "RegroupOnMe");
+}
+
 #[test]
 fn a_run_with_no_user_ini_anywhere_writes_none() {
     let f = Folders::new();
