@@ -33,7 +33,7 @@ The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if 
 
 `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own mod profile. It never changes the profiles you have: a mod that is there with other files gets a second profile, such as Zombies (pack).
 
-With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one, except a `user.ini` that is a link to a file elsewhere: the new one then starts with the pack's keys, and the link stays with the old one. Your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it.
+With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one, except a `user.ini` that is a link to a file elsewhere: the link stays with the old one, and the new one starts from the `user.ini` of your vanilla profile when there is one, else from the pack's. Your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it.
 
 `rs3 mods list` shows the name of each, as the launcher does, and after `profile:` the word for `--profile`. The pack's main mod is RvS: Community Edition by blueq: `--profile overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 

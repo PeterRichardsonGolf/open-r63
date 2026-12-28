@@ -324,6 +324,8 @@ jobs:
 
             The Windows build is early: on one PC our test programs pass and the game starts, but nobody has played a whole mission there yet.
 
+            The game's menus are 4:3 and 640x480. Open-R63 shows the same picture as large as the screen allows, with black bars beside it on a wide screen.
+
             Source code: this repository at this tag, commit ${{ needs.version.outputs.commit }}, with the build scripts. `cargo vendor --locked`, run in the source code, downloads the source of the libraries from crates.io. `SOURCES.txt` in each archive also names the exact source of the Rust standard library and of the parts of the C compiler and C library that are linked in.
         run: |
           # The tag may have moved since the build. For an annotated tag, the ^{} line is its commit.
