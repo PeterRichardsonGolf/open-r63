@@ -307,6 +307,42 @@ fn a_profile_that_is_gone_is_not_chosen_any_more() {
     assert_eq!(row(&d, "Keys for").value, "All profiles");
 }
 
+/// The next key would go to all profiles.
+#[test]
+fn a_wait_ends_when_its_profile_is_gone() {
+    let f = KeyFolders::default();
+    let without = |f: &KeyFolders| {
+        let mut view = f.view();
+        view.profiles.retain(|p| p.name != CE);
+        view
+    };
+    let mut d = keys_for(f.view(), CE, Input::Keys);
+    to(&mut d, "Weapon menu");
+    d.act(Act::Activate);
+    d.state.keys_read(f.view());
+    assert!(d.state.waits_for_key(), "the profile is still there");
+    d.asks();
+    d.state.keys_read(without(&f));
+    assert!(!d.state.waits_for_key());
+    d.press("B");
+    assert_eq!(d.asks(), []);
+
+    // The question about a key in use, too: neither of its answers is for all profiles.
+    for button in [0, 1] {
+        let mut d = keys_for(f.view(), CE, Input::Keys);
+        give(&mut d, "Weapon menu", "R");
+        assert!(d.state.dialog_view().open);
+        d.asks();
+        d.state.keys_read(without(&f));
+        for _ in 0..button {
+            d.act(Act::Right);
+        }
+        d.act(Act::Activate);
+        assert!(!d.state.waits_for_key(), "{button}");
+        assert_eq!(d.asks(), [], "{button}");
+    }
+}
+
 #[test]
 fn the_ways_through_the_page() {
     let mut d = keys_page(KeyFolders::default().view(), Input::Keys);

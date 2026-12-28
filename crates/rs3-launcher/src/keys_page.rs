@@ -1173,10 +1173,11 @@ impl KeysPage {
     ) -> (Option<Result<String, String>>, Option<Answer>) {
         let what = self.saving.take().unwrap_or_default();
         let scope = self.scope.clone();
+        let asked = self.asked.take();
         if let Some(view) = view {
             self.read(view);
         }
-        match (how, self.asked.take()) {
+        match (how, asked) {
             (KeysSaved::Yes, asked) => {
                 let more = asked.map_or(String::new(), |a| self.two_things(&a.save.changes));
                 (Some(Ok(what + &more)), None)
@@ -1256,6 +1257,10 @@ impl KeysPage {
             && !view.profiles.iter().any(|p| p.name == *name)
         {
             self.scope = Scope::All;
+            // What was asked was for that profile alone, not for all of them.
+            self.stop();
+            self.asked = None;
+            self.restoring = Default::default();
         }
         self.view = Some(view);
     }
