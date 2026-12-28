@@ -3,6 +3,7 @@
 //! crosshairs and menus stay the mod's. Nothing is copied: the run's file lookup takes the game's
 //! file ahead of the layers' (`Vfs::with_game_first`), and one in the player's overlay still wins.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use win_api::{GUEST_ROOT, Vfs};
@@ -37,9 +38,15 @@ pub fn mod_has_own(data: &Path, p: &ModProfile) -> bool {
     p.layers.iter().any(|l| find(&mods.join(l)).is_some())
 }
 
+/// What the run's file lookup takes from the game folder ahead of the layers (`Vfs::with_game_first`): the file,
+/// when it is there.
+pub fn game_first(original_hud: bool, game: &Path) -> HashSet<String> {
+    (original_hud && find(game).is_some()).then(|| FILE.to_string()).into_iter().collect()
+}
+
 /// What a start with the original HUD on says about it. Without the game's file the lookup takes the mod's.
 pub fn said_at_the_start(game: &Path) -> String {
-    if find(game).is_some() {
+    if !game_first(true, game).is_empty() {
         format!("original HUD: {FILE} comes from the game folder")
     } else {
         format!("original HUD: the game folder has no {FILE}, so the mod's own HUD is used")
@@ -123,6 +130,25 @@ mod tests {
         );
         put(d.path(), "Textures/r6hud.utx", b"x");
         assert_eq!(said_at_the_start(d.path()), "original HUD: textures/R6HUD.utx comes from the game folder");
+    }
+
+    /// Without the game's file the mod's is found, as the start says.
+    #[test]
+    fn the_game_goes_first_only_when_it_has_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let [game, layer, overlay] = ["game", "layer", "overlay"].map(|n| d.path().join(n));
+        put(&layer, "Textures/R6HUD.utx", b"mod");
+        put(&game, "Textures/Other.utx", b"x");
+        std::fs::create_dir(&overlay).unwrap();
+        let read = || {
+            let first = game_first(true, &game);
+            let vfs = Vfs::with_layers(&game, std::slice::from_ref(&layer), &overlay).with_game_first(first.clone());
+            (first.len(), std::fs::read(vfs.resolve_read(&format!("{GUEST_ROOT}/{FILE}")).unwrap()).unwrap())
+        };
+        assert_eq!(read(), (0, b"mod".to_vec()));
+        put(&game, "Textures/r6hud.utx", b"game");
+        assert_eq!(read(), (1, b"game".to_vec()));
+        assert!(game_first(false, &game).is_empty());
     }
 
     #[test]

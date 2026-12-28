@@ -2219,7 +2219,7 @@ fn run(
     pc.skip_movies = cfg.skip_movies;
     pc.skip_startup_movies = cfg.skip_startup_movies;
     pc.hidden_game_paths = cfg.hidden_game_paths.clone();
-    pc.game_first = cfg.original_hud.then(|| original_hud::FILE.to_string()).into_iter().collect();
+    pc.game_first = original_hud::game_first(cfg.original_hud, &cfg.game_dir);
     // The game's log is scanned from its first line: the tap sees every `*.log` write.
     devenv::logtap::install();
     let _tap = LogTapGuard;
