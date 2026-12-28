@@ -1846,17 +1846,9 @@ fn live_now(
     v["hit_test"] = hitbatch::json(m);
     let host = win_api::window::host_size(m);
     let ns = nativesize::stats(m);
-    v["display"] = serde_json::json!({
-        "host": [host.0, host.1],
-        "native": ns.is_some(),
-        "set_res_calls": ns.map_or(0, |s| s.calls),
-        "asked": ns.map(|s| [s.asked.0, s.asked.1]),
-        "given": ns.map(|s| [s.given.0, s.given.1]),
-        "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
-        "followed": ns.map_or(0, |s| s.followed),
-        "vsync": d3d8::tuning::vsync(),
-        "present_mode": d3d8::tuning::present_mode(),
-    });
+    v["display"] = nativesize::json(host, ns);
+    v["display"]["vsync"] = d3d8::tuning::vsync().into();
+    v["display"]["present_mode"] = d3d8::tuning::present_mode().into();
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
             "size": r.size, "pairs": r.pairs, "materials": r.materials, "blurs": r.blurs,
@@ -2536,16 +2528,11 @@ fn run(
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
     // `render_size` as `native` or a size: a mission is rendered at the host window's size, or at that one.
-    let render_at = match cfg.settings.render_size {
-        settings::RenderSize::Game => None,
-        settings::RenderSize::Native
-            if cfg.settings.display_mode == settings::DisplayMode::Borderless =>
-        {
-            Some(nativesize::RenderAt::Screen)
-        }
-        settings::RenderSize::Native => Some(nativesize::RenderAt::Window),
-        settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
-    };
+    let render_at = nativesize::RenderAt::from_settings(
+        cfg.settings.render_size,
+        cfg.settings.display_mode,
+        cfg.window_size.filter(|_| headless_run),
+    );
     let mut native_tried = render_at.is_none();
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
@@ -3041,7 +3028,7 @@ fn run(
         {
             native_tried = true;
             let name = cfg.settings.render_size.name();
-            match nativesize::install(m, d3ddrv, at) {
+            match nativesize::install(m, d3ddrv, at, cfg.settings.render_size == settings::RenderSize::Native) {
                 Ok(true) => eprintln!("[display] render size: {name}"),
                 Ok(false) => eprintln!(
                     "[display] D3DDrv.dll or Engine.dll is not 1.60 build 412: render size {name} skipped"
@@ -3049,7 +3036,7 @@ fn run(
                 Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
-        nativesize::follow_window(m)?;
+        guarded(m, nativesize::follow_window)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
             let (size, detail) = (cfg.settings.shadow_resolution, cfg.settings.shadow_detail);

@@ -38,6 +38,8 @@ fn shots(
     cfg.desktop = Some(screen);
     cfg.renderer = RendererKind::Wgpu;
     cfg.audio = false;
+    // The debriefing needs some seconds to open, and the scripts count frames.
+    cfg.settings.fps_limit = 60;
     cfg.max_frames = Some(script.last_frame() + 5);
     cfg.add_script(&script);
     set(&mut cfg);
@@ -181,6 +183,35 @@ fn a_running_mission_follows_a_size_that_comes_late() {
             .filter(|&i| last.rgba[i..i + 3].iter().any(|&c| c > 16))
             .count();
         assert!(lit > 800 * 450 / 4, "the quarter at {x}, {y}: {lit}");
+    }
+}
+
+/// `--headless --window 1280x720`: a mission is drawn as a real window of that size would have it.
+#[test]
+fn a_run_without_a_window_draws_missions_at_the_size_given_for_one() {
+    let Some(game) = game() else { return };
+    let script = format!("300 shot menu\n400 map {HUNT}\n1200 shot mission\n1210 quit\n");
+    for (name, size, mission) in [
+        ("no-window-native", RenderSize::Native, (1280, 720)),
+        ("no-window-size", RenderSize::Size(800, 600), (800, 600)),
+    ] {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+        let shots = shots(&game, name, &script, (1920, 1080), |cfg| {
+            cfg.window_size = Some((1280, 720));
+            cfg.settings.render_size = size;
+            let told = told.clone();
+            cfg.frame_probe = Some(FrameProbe::new(move |frame, m| {
+                if frame == 1200 {
+                    let stats = rs3_launch::nativesize::stats(m);
+                    *told.lock().unwrap() = rs3_launch::nativesize::json((0, 0), stats);
+                }
+            }));
+        });
+        let sizes: Vec<Size> = shots.iter().map(|(_, i)| (i.w, i.h)).collect();
+        assert_eq!(sizes, [MENU, mission], "{name}");
+        let told = told.lock().unwrap();
+        assert_eq!(told["native"], size == RenderSize::Native, "{name}: {told}");
+        assert_eq!(told["given"], serde_json::json!([mission.0, mission.1]), "{name}: {told}");
     }
 }
 

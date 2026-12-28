@@ -744,6 +744,20 @@ fn a_window_is_as_large_as_the_missions_picture() {
     }
 }
 
+/// The window system says nothing to a window that keeps its size on the way to fullscreen.
+#[test]
+fn a_window_of_the_screens_size_covers_it_without_an_event() {
+    use win_api::window::covered_size;
+    let (deck, full_hd) = ((1280, 800), (1920, 1080));
+    assert_eq!(covered_size(false, deck, Some(deck)), Some(deck));
+    // The size is still the one from before.
+    assert_eq!(covered_size(false, deck, Some(full_hd)), None);
+    assert_eq!(covered_size(false, deck, None), None);
+    for screen in [None, Some(full_hd)] {
+        assert_eq!(covered_size(true, deck, screen), Some(deck), "the event counts");
+    }
+}
+
 /// A monitor that wakes up says 0x0 for a moment.
 #[test]
 fn a_screen_of_0x0_is_never_the_desktop() {

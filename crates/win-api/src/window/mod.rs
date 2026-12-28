@@ -102,6 +102,13 @@ pub enum Covers {
     Screen(Option<(u32, u32)>),
 }
 
+/// The size that a fullscreen window covers, as far as it is known. `host` counts when the window system
+/// `told` it after the change to fullscreen. It also counts when it is the screen's: then nothing changed, and
+/// the window system says nothing.
+pub fn covered_size(told: bool, host: (u32, u32), screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    (told || screen == Some(host)).then_some(host)
+}
+
 /// The size of a window for a picture of the size `chosen`: that size, or smaller in the same shape
 /// when it does not fit on the screen with its title bar.
 pub fn chosen_host_size(chosen: (u32, u32), monitor: Option<(u32, u32)>) -> (u32, u32) {
