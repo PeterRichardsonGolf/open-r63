@@ -348,8 +348,10 @@ fn stock_keys_are_no_change_of_the_players() {
         let done = f.start("pack", ALL);
         assert!(done.message().is_none(), "{done:?}");
         let on = |k| f.on(PACK, k);
-        assert_eq!([on("R"), on("K")], ["Crouch", "LeanRight"], "{defaults}");
-        assert_eq!(on("J"), if defaults { "Jump" } else { "" });
+        // When nobody knows, nothing of what the profile has is lost.
+        let (r, k) = if defaults { ("Crouch", "LeanRight") } else { ("ToggleTeamHold", "GoCodeAlpha") };
+        assert_eq!([on("R"), on("K"), on("J")], [r, k, "Jump"], "{defaults}");
+        assert!(!f.file(PACK).with_file_name("user.ini.rs3-wait").exists());
     }
 }
 

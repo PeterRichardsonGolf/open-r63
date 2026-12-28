@@ -318,7 +318,8 @@ impl Place<'_> {
     }
 
     /// Vanilla's file, when the profile is to start from it. If the game made a file in a start that could not
-    /// read vanilla's, what differs there from what the game began with is the player's, and newer.
+    /// read vanilla's, what differs there from what the game began with is the player's, and newer. When nobody
+    /// knows what it began with, the profile keeps that file.
     fn vanillas_file(&self) -> Result<Option<Vec<u8>>, Failed> {
         let ini = user_ini(self.overlay).map_err(Failed::Own)?;
         let own = is_there(&ini).map_err(Failed::Own)?;
@@ -333,7 +334,8 @@ impl Place<'_> {
         };
         let read = |p: &Path| read_file(p).map_err(|e| Failed::Own(named(p, e)));
         let (began, own) = (read(&wait)?, read(&ini)?);
-        Ok(Some(if began == NO_BASE { bytes } else { with_session(&bytes, &began, &own) }))
+        // Then what the player changed cannot be told from the rest, and none of it may be lost.
+        Ok((began != NO_BASE).then(|| with_session(&bytes, &began, &own)))
     }
 
     /// Gives a profile without a `user.ini` vanilla's, before anything else is done with the keys. When that one
