@@ -321,15 +321,27 @@ pub fn save(data: &Path, changes: &[Change]) -> Result<(), String> {
             }
         }
     }
-    if file != old {
+    let mut saved = file != old;
+    if saved {
         let text = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
         let path = self::file(data);
         crate::setup::copy::write_whole(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    // One that cannot be written does not keep the others from it, and is named.
+    let mut lost = Vec::new();
     for (name, p) in mods {
-        p.save(data).map_err(|e| format!("{name}: {e}"))?;
+        match p.save(data) {
+            Ok(()) => saved = true,
+            Err(e) => lost.push(format!("The keys of {name} are not saved: {e}.")),
+        }
     }
-    Ok(())
+    if lost.is_empty() {
+        return Ok(());
+    }
+    if saved {
+        lost.push("The other changes are saved.".into());
+    }
+    Err(lost.join(" "))
 }
 
 #[cfg(test)]
@@ -366,6 +378,20 @@ mod tests {
         let words = ModProfile::load(data, name).unwrap().keys.words(&mut skipped).unwrap();
         assert_eq!(skipped, Vec::<String>::new());
         words
+    }
+
+    #[test]
+    fn a_save_that_fails_for_one_profile_names_it_and_saves_the_rest() {
+        let d = data();
+        let k = |scope: &str| for_one(scope, "SmartRoe", key("K", &[]));
+        let changes = [for_all("SmartGunRose", key("R", &[])), k("merc"), k("zombies")];
+        let why = crate::setup::copy::fail_writes_of("merc.json", || save(d.path(), &changes)).unwrap_err();
+        assert!(why.starts_with("The keys of merc are not saved: ") && why.ends_with(" The other changes are saved."), "{why}");
+        assert!(read(d.path()).unwrap().all.contains_key("SmartGunRose"));
+        assert_eq!((own(d.path(), "merc").len(), own(d.path(), "zombies").len()), (0, 1));
+        // Nothing else was to be saved.
+        let why = crate::setup::copy::fail_writes_of("merc.json", || save(d.path(), &[k("merc")])).unwrap_err();
+        assert!(why.starts_with("The keys of merc are not saved: ") && !why.contains("other changes"), "{why}");
     }
 
     #[test]

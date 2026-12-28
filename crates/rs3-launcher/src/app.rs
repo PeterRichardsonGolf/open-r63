@@ -1058,7 +1058,7 @@ fn no_keys() -> KeysView {
 }
 
 /// Saves the keys, unless that would do something else than what the player was told. And the keys then:
-/// all profiles are read once.
+/// all profiles are read once, and once more after a save that failed.
 fn save_keys(work: Work, data: &Path, save: &KeySave) -> (KeysSaved, KeysView) {
     let read = || (work.keys)(data);
     let now = save.told.as_ref().map(|told| (told, read()));
@@ -1076,7 +1076,8 @@ fn save_keys(work: Work, data: &Path, save: &KeySave) -> (KeysSaved, KeysView) {
             let after = now.map(|v| v.after(&save.changes));
             (KeysSaved::Yes, after.unwrap_or_else(read))
         }
-        Err(why) => (KeysSaved::No(why), now.unwrap_or_else(read)),
+        // A part may be saved: what is on the disk now is shown.
+        Err(why) => (KeysSaved::No(why), read()),
     }
 }
 
@@ -1764,7 +1765,9 @@ mod tests {
             };
             READS.store(0, Relaxed);
             assert_eq!(save_keys(work, data, &save).0, how);
-            assert_eq!(READS.load(Relaxed), 1, "{how:?}");
+            // After a save that failed the disk is asked again: a part may be saved.
+            let failed = matches!(how, KeysSaved::No(_));
+            assert_eq!(READS.load(Relaxed), 1 + u64::from(failed), "{how:?}");
         }
     }
 
