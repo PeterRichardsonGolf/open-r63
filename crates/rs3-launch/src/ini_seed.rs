@@ -116,8 +116,8 @@ pub fn retire_twi_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io
     Ok(Some(backup))
 }
 
-/// The newest copy that [`backup_path`] named beside `file`, with its text.
-fn newest_backup(file: &Path) -> Option<String> {
+/// The newest copy that [`backup_path`] named beside `file`: its time in seconds, and its text.
+fn newest_backup(file: &Path) -> Option<(u64, String)> {
     let prefix = format!("{}.bak-", file.file_name()?.to_string_lossy());
     let mut found: Vec<((u64, u64), PathBuf)> = std::fs::read_dir(file.parent()?)
         .ok()?
@@ -130,14 +130,23 @@ fn newest_backup(file: &Path) -> Option<String> {
         })
         .collect();
     found.sort();
-    read_text(&found.pop()?.1).ok()
+    let ((secs, _), path) = found.pop()?;
+    Some((secs, read_text(&path).ok()?))
+}
+
+/// When a file was last written, in seconds. `None`: there is none.
+fn written(file: &Path) -> Option<u64> {
+    let time = file.metadata().ok()?.modified().ok()?;
+    Some(time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// The first release took Twi's console out of the overlay's `RavenShield.ini` without a note, so a start with the
 /// smart-target layer off could not put it back. Once per overlay, before anything else is seeded: when there is no
 /// note, writes the one that release should have left. Its evidence is the seed record (the text it wrote is the
-/// layers' ini without his console) or the copy it saved just before the change. No evidence: an empty note, so a
-/// console the player picks later is never taken for that release's work.
+/// layers' ini without his console) or the copy it saved just before the change. Such a copy is newer than the seed
+/// record: whatever else saves one (a new seed, `reseed-ini`) writes the record after it, and then the player may
+/// have taken the console out himself. No evidence: an empty note, so a console the player picks later is never
+/// taken for that release's work.
 pub fn note_old_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::Result<()> {
     let sys = system_name(game);
     let file = overlay.join(&sys).join(INI);
@@ -145,15 +154,20 @@ pub fn note_old_console(game: &Path, layers: &[PathBuf], overlay: &Path) -> io::
     if layers.is_empty() || !file.is_file() || note.exists() {
         return Ok(());
     }
+    let record_file = file.with_file_name(format!("{INI}{RECORD}"));
     let seeded = || {
-        let record = read_record(&file.with_file_name(format!("{INI}{RECORD}"))).filter(|r| !r.merged)?;
+        let record = read_record(&record_file).filter(|r| !r.merged)?;
         let (src, _) = seed_source(game, layers, &[&sys, INI])?;
         let text = read_text(&src).ok()?;
         let console = twi_console(&text)?;
         (record.hash == fingerprint(seed_text(&text, game, &sys, true).as_bytes())).then_some(console)
     };
-    let console = seeded().or_else(|| newest_backup(&file).and_then(|t| twi_console(&t)));
-    std::fs::write(note, console.unwrap_or_default())
+    let saved = || {
+        let (secs, text) = newest_backup(&file)?;
+        written(&record_file).is_none_or(|record| record < secs).then(|| twi_console(&text))?
+    };
+    let console = seeded().or_else(saved);
+    crate::setup::copy::write_whole(&note, console.unwrap_or_default().as_bytes())
 }
 
 /// The smart-target layer is off again: puts the console that [`retire_twi_console`] noted back, when
@@ -718,6 +732,28 @@ mod tests {
             assert_eq!(overlay_ini(&overlay), mine);
             // A copy saved later proves nothing.
             fs::write(sys.join("RavenShield.ini.bak-100"), LAYER).unwrap();
+        }
+    }
+
+    /// A copy that a new seed saved says nothing: the player took the console out later. The seed wrote its record
+    /// after that copy. The release that took it out wrote no record.
+    #[test]
+    fn a_copy_that_a_new_seed_saved_is_no_evidence() {
+        for seeds in [true, false] {
+            let (game, pack, overlay) = tree(if seeds { "seeds-copy" } else { "releases-copy" });
+            let sys = overlay.join("system");
+            fs::create_dir_all(&sys).unwrap();
+            fs::write(sys.join("RavenShield.ini.bak-1000"), LAYER).unwrap();
+            let record = sys.join("RavenShield.ini.rs3-seed");
+            fs::write(&record, record_text(1, "layer", false)).unwrap();
+            let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(if seeds { 1000 } else { 900 });
+            fs::File::options().write(true).open(&record).unwrap().set_modified(written).unwrap();
+            let mine = without_twi_console(&windowed(LAYER), "R6Game.R6Console");
+            fs::write(sys.join("RavenShield.ini"), &mine).unwrap();
+            note_old_console(&game, std::slice::from_ref(&pack), &overlay).unwrap();
+            let put_back = restore_twi_console(&game, std::slice::from_ref(&pack), &overlay).unwrap();
+            assert_eq!(put_back, !seeds);
+            assert_eq!(overlay_ini(&overlay) == mine, seeds);
         }
     }
 
