@@ -545,6 +545,8 @@ pub struct WindowSys {
     /// The scan codes of the window's keys whose release was given out when the focus went: the
     /// real one, if it still comes, is not given again.
     released_early: Vec<u16>,
+    /// See [`set_menu_cancel`].
+    menu_cancel: Option<(u8, u16)>,
     /// The scan code of the Shift to record as released after the next event
     /// ([`WindowSys::log_taken_shift`]).
     shift_to_log: Option<u16>,
@@ -616,6 +618,7 @@ impl WindowSys {
             window_keys: Vec::new(),
             window_buttons: [false; 5],
             released_early: Vec::new(),
+            menu_cancel: None,
             shift_to_log: None,
             input_log: None,
             claimed_keys: [false; 256],
@@ -840,6 +843,11 @@ impl WindowSys {
     /// so the game and the host get the release of all they hold of the window's keys and buttons
     /// now. What a pad or a script holds is its own to release.
     fn release_held(&mut self) {
+        if let Some((vk, scan)) = self.menu_cancel {
+            for down in [true, false] {
+                self.give(HostEvent::Key { vk, scan, down });
+            }
+        }
         for (vk, scan) in std::mem::take(&mut self.window_keys) {
             self.released_early.push(scan);
             self.give(HostEvent::Key {
@@ -1016,6 +1024,12 @@ impl WindowSys {
 /// Queues an event as if it came from the host window (scripts and tests).
 pub fn push_event(m: &mut Machine, e: HostEvent) {
     crate::state_mut(m).window.pending.push_back(e);
+}
+
+/// The key that closes the game's open menu without an order: pressed for the game when the focus goes, before
+/// what is held is released.
+pub fn set_menu_cancel(m: &mut Machine, key: Option<(u8, u16)>) {
+    crate::state_mut(m).window.menu_cancel = key;
 }
 
 /// Whether the host window has the focus, as far as its events told, and has not lost it since the

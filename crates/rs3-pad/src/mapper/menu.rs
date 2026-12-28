@@ -1251,6 +1251,42 @@ mod tests {
         }
     }
 
+    /// The player took the key off "Close menu".
+    #[test]
+    fn focus_lost_in_a_rose_orders_nothing_also_without_a_cancel_key() {
+        let mods = MapperCfg::default().layout.with_mods("[Engine.Input]\nEquals=SmartGoRose\n");
+        assert!(mods.rose_cancel.is_none());
+        let close = crate::keys::MENU_CANCEL.0;
+        // The go rose, and the door's, which the script opens while A holds Action.
+        for (opener, mask) in [(Btn::RShoulder, crate::mapper::ROSE_GO), (Btn::South, crate::mapper::ROSE_DOOR)] {
+            for by_b in [false, true] {
+                let mut m = Mapper::new(MapperCfg { layout: mods.clone(), ..MapperCfg::default() });
+                let mut out = Vec::new();
+                let frame = |m: &mut Mapper, i: usize, more: u32| {
+                    let s = PadState {
+                        buttons: opener.bit() | more,
+                        rx: if i > 30 { 1.0 } else { 0.0 },
+                        rose_mask: Some(if i > 20 { mask } else { 0 }),
+                        now: 1.0 + 0.02 * i as f64,
+                        ..PadState::default()
+                    };
+                    m.update(&s, 0.02)
+                };
+                for i in 0..50 {
+                    out.extend(frame(&mut m, i, 0));
+                }
+                let opened = keys(&out);
+                let [(key, true)] = opened[..] else { panic!("{opener:?}: {opened:?}") };
+                let gone = if by_b { frame(&mut m, 50, Btn::East.bit()) } else { m.let_go() };
+                let gone = keys(&gone);
+                assert_eq!(gone[..2], [(close, true), (close, false)], "{opener:?} {by_b}: before the key goes up");
+                // A is still down after B, and it is the Action key.
+                let up = !by_b || opener == Btn::RShoulder;
+                assert_eq!(gone[2..].iter().any(|e| *e == (key, false)), up, "{opener:?} {by_b}: {gone:?}");
+            }
+        }
+    }
+
     #[test]
     fn focus_lost_with_the_sights_up_takes_them_down() {
         let zoom = |out: &[Out]| -> Vec<bool> {
@@ -1387,7 +1423,7 @@ mod tests {
         let mut out = m.update(&touch(1.0, 0.5, true), 0.02);
         out.extend(m.update(&touch(1.1, 0.5, true), 0.02));
         assert_eq!(downs(&out), 1, "the rose's key: {out:?}");
-        assert_eq!(downs(&m.let_go()), 0);
+        assert_eq!(downs(&m.let_go()), 1, "only the key that closes the rose");
         for i in 0..30 {
             let i = i as f32;
             let outs = m.update(

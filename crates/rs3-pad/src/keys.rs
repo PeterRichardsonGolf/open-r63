@@ -139,6 +139,10 @@ keys! {
     PrintScrn "PrintScrn" "Print Screen" 0x2C 0x137,
 }
 
+/// F24, `(virtual key, scan code)`: closes a menu of the smart-target mod without an order, whatever the player
+/// has bound to "Close menu" (`IK_F24` in the scripts' `MenuDisplayed` states). No keyboard has it, and no player can choose it.
+pub const MENU_CANCEL: (u8, u16) = (0x87, 0x76);
+
 impl Key {
     /// The key with this name in the game's `[Engine.Input]` section (any case).
     pub fn from_ini_name(name: &str) -> Option<Key> {

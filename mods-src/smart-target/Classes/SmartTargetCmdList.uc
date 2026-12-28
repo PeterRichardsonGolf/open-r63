@@ -894,7 +894,7 @@ state MenuDisplayed
             CloseList(MenuOver());
             return false;
         }
-        if (eKey == m_Player.GetKey("SmartRoseCancel"))
+        if (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel"))
         {
             if (eAction == IST_Press)
                 CloseList("cancel");

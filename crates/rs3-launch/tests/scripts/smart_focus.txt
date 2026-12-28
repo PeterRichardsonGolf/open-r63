@@ -1,0 +1,32 @@
+# game_smart_focus.rs: a menu is open and an entry chosen when the focus goes.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1490 key 0x71 down   # F2: the test door, which the probes look at
+1493 key 0x71 up
+1500 key 0x75 down   # F6: in front of the nearest closed door
+1503 key 0x75 up
+1520 key 0x56 down   # V: probe
+1523 key 0x56 up
+1560 key 0x76 down   # F7: the wheel
+1572 delta 80 0      # right: Open & Clear
+1590 focus 0
+1600 key 0x76 up
+1610 focus 1
+1660 key 0x20 down   # Action held: the door rose
+1680 delta 0 -80     # up: Open
+1700 focus 0
+1710 key 0x20 up
+1720 focus 1
+1760 key 0x56 down   # V: probe
+1763 key 0x56 up
+1800 key 0x77 down   # F8: the order list
+1803 key 0x77 up
+1820 focus 0
+1840 focus 1
+1850 button 0 down   # the click into the window
+1853 button 0 up
+1900 key 0x20 down   # the door rose again, let go as usual
+1920 delta 0 -80
+1940 key 0x20 up
+2000 key 0x56 down   # V: probe
+2003 key 0x56 up
+2040 quit

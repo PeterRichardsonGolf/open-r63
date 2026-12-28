@@ -302,6 +302,9 @@ fn dpad_bits(m: u32) -> u8 {
         .fold(0, |a, &(b, bit)| a | if m & b.bit() != 0 { bit } else { 0 })
 }
 
+/// How far the stick goes in a rose before it points anywhere.
+const ROSE_DEAD_ZONE: f32 = 0.2;
+
 /// The planning map is up (false when the signal is unknown).
 pub fn map_up(mask: Option<u32>) -> bool {
     mask.is_some_and(|m| m & STATE_MAP_UP != 0)
@@ -1102,6 +1105,67 @@ impl Mapper {
         }
     }
 
+    /// In a slow frame an entry can be chosen and confirmed (or its rose's button let go) at once. What was
+    /// pointed at before the first of these counts for it, so that goes to the game first. `trigger`: RT or LT
+    /// confirms in this frame. Returns the D-pad presses that are done with.
+    fn point_first(
+        &mut self,
+        s: &PadState,
+        edges: &[(Btn, bool, f64)],
+        trigger: bool,
+        c: &MapperCfg,
+        out: &mut Vec<Out>,
+    ) -> u8 {
+        let Some(r) = self.rose.as_ref().filter(|r| r.ready(self.clock)) else { return 0 };
+        let confirms = |&&(b, down, _): &&(Btn, bool, f64)| {
+            if down {
+                matches!(b, Btn::LPadClick | Btn::RShoulder) || (b == Btn::South && r.spec.kind != Kind::Door)
+            } else {
+                r.spec.opener == Opener::Btn(b)
+            }
+        };
+        let mut times: Vec<f64> = edges.iter().filter(confirms).map(|e| e.2).collect();
+        if trigger {
+            let pulls = s.edges.iter().filter(|e| e.1 && matches!(e.0, Btn::LTrigger | Btn::RTrigger));
+            let on_the_way = s.moves.iter().filter(|(_, m)| matches!(m, Move::Lt(v) | Move::Rt(v) if *v >= c.trigger_on));
+            let at = pulls.map(|e| e.2).chain(on_the_way.map(|m| m.0)).min_by(f64::total_cmp);
+            times.push(at.unwrap_or(self.clock));
+        }
+        let Some(confirm) = times.into_iter().min_by(f64::total_cmp) else { return 0 };
+        let mut inp = Inputs { pad: s.left_pad, ..Inputs::default() };
+        let mut done = 0;
+        // The order wheel's left and right are keys and go another way.
+        let arrows = r.spec.kind == Kind::Team && s.rose_mask.is_some_and(|m| m & STATE_WHEEL != 0);
+        for &(b, down, _) in edges.iter().filter(|e| e.2 < confirm) {
+            let bit = dpad_bits(b.bit());
+            if bit == 0 || (arrows && matches!(b, Btn::DLeft | Btn::DRight)) {
+                continue;
+            }
+            if down {
+                inp.dpad_held |= bit;
+                inp.dpad_pressed = bit;
+                done |= bit;
+            } else {
+                inp.dpad_held &= !bit;
+            }
+        }
+        let stick = s.moves.iter().rev().find_map(|&(t, m)| match m {
+            Move::RStick(x, y) if t < confirm => Some((x, y)),
+            _ => None,
+        });
+        // Back in the centre it chooses nothing, and what was highlighted before is confirmed.
+        inp.stick = stick.filter(|(x, y)| x.hypot(*y) > ROSE_DEAD_ZONE).unwrap_or_default();
+        if done == 0 && inp.stick == (0.0, 0.0) {
+            return 0;
+        }
+        if let Some(mut r) = self.rose.take() {
+            let acts = r.step(self.clock, &inp, c.rose_throw, ROSE_DEAD_ZONE);
+            self.rose = Some(r);
+            self.apply(acts, c, out);
+        }
+        done
+    }
+
     /// Does what a rose asked for.
     fn apply(&mut self, acts: Vec<Act>, c: &MapperCfg, out: &mut Vec<Out>) {
         for a in acts {
@@ -1117,6 +1181,10 @@ impl Mapper {
                 Act::Tap(t) => {
                     self.set(t, true, out);
                     self.pulses.push((t, c.pulse_secs));
+                }
+                Act::CloseMenu => {
+                    let (vk, scan) = crate::keys::MENU_CANCEL;
+                    out.extend([true, false].map(|down| Out::Key { vk, scan, down }));
                 }
                 Act::Haptic(h) => self.haptic = Some(h),
                 Act::Fire(sel) => self.fire_sel(sel, c, out),
@@ -2250,6 +2318,7 @@ impl Mapper {
             self.note_rose(RoseEvent::Close, &r, "taken_over");
         }
 
+        let pointed = self.point_first(s, &edges, rt_confirm || lt_confirm, &c, &mut out);
         // The roses: LB (team), RB (go-code) and X (gun) held open one, as does a finger on the
         // left pad (go-code). Their shared behaviour is in `rose.rs`; here the buttons feed it.
         for &(btn, down, t) in &edges {
@@ -2634,7 +2703,7 @@ impl Mapper {
                 stick: (s.rx, s.ry),
                 pad: s.left_pad,
                 dpad_held: dpad_bits(buttons),
-                dpad_pressed: dpad_bits(pressed),
+                dpad_pressed: dpad_bits(pressed) & !pointed,
             };
             // A D-pad press made just before the pad learned of the door rose is its first pick.
             if door_adopted
@@ -2665,7 +2734,7 @@ impl Mapper {
             {
                 inp.dpad_pressed = dpad_bits(last.0.bit());
             }
-            let acts = r.step(self.clock, &inp, c.rose_throw, 0.2);
+            let acts = r.step(self.clock, &inp, c.rose_throw, ROSE_DEAD_ZONE);
             rose_look = r.ready(self.clock);
             self.rose = Some(r);
             self.apply(acts, &c, &mut out);
@@ -6662,6 +6731,61 @@ mod tests {
         let (down, up) = (at(&ev, &key_ev(Key::Space, true)), at(&ev, &key_ev(Key::Space, false)));
         assert_eq!((down.len(), up.len()), (1, 1), "{ev:?}");
         assert!(down[0] < 0.2 && (up[0] - 1.6).abs() < 0.07, "{down:?} {up:?}");
+    }
+
+    /// All in one slow frame, by the times of the presses: a new entry and then the confirm, and the other way
+    /// round.
+    #[test]
+    fn a_slow_frame_confirms_the_entry_that_was_chosen_before_it() {
+        type Edge = (Btn, bool, f64);
+        let tap = |b: Btn, at: f64| [(b, true, at), (b, false, at + 0.01)];
+        let click = |o: &Out| matches!(o, Out::MouseButton { button: 0, down: true });
+        let right = |o: &Out| matches!(o, Out::MouseDelta { dx, .. } if *dx > 0);
+        for confirm in [Btn::RTrigger, Btn::South, Btn::LPadClick] {
+            for first in [true, false] {
+                let mut m = rose_mapper();
+                let (held, mask) = (Btn::RShoulder.bit(), Some(ROSE_GO));
+                frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+                frame_mask(&mut m, 1.5, held, mask, &[]);
+                let up = frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+                assert!(up.iter().any(|o| matches!(o, Out::MouseDelta { dy, .. } if *dy < 0)), "{up:?}");
+                let (dpad, pull) = if first { (1.75, 1.78) } else { (1.78, 1.75) };
+                let mut edges: Vec<Edge> = tap(Btn::DRight, dpad).into_iter().chain(tap(confirm, pull)).collect();
+                edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+                let out = frame_mask(&mut m, 1.9, held, mask, &edges);
+                let at = |f: &dyn Fn(&Out) -> bool| out.iter().position(f);
+                let (moved, fired) = (at(&right).expect("the flick"), at(&click).expect("the click"));
+                assert_eq!(moved < fired, first, "{confirm:?}: {out:?}");
+                assert_eq!(out.iter().filter(|o| right(o)).count(), 1, "{out:?}");
+            }
+        }
+        // The rose's own button let go is its confirm too.
+        let mut m = rose_mapper();
+        let (held, mask) = (Btn::RShoulder.bit(), Some(ROSE_GO));
+        frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+        frame_mask(&mut m, 1.5, held, mask, &[]);
+        frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+        let mut edges = tap(Btn::DRight, 1.75).to_vec();
+        edges.push((Btn::RShoulder, false, 1.8));
+        let out = frame_mask(&mut m, 1.9, 0, mask, &edges);
+        assert!(out.iter().any(right), "{out:?}");
+        assert!(out.iter().any(|o| *o == key_ev(Key::F6, false)), "{out:?}");
+        // The stick, by its times.
+        let mut m = rose_mapper();
+        frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+        frame_mask(&mut m, 1.5, held, mask, &[]);
+        frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+        let s = PadState {
+            buttons: held,
+            now: 1.9,
+            edges: tap(Btn::RTrigger, 1.78).to_vec(),
+            moves: vec![(1.75, Move::RStick(1.0, 0.0)), (1.85, Move::RStick(0.0, 0.0))],
+            rose_mask: mask,
+            ..PadState::default()
+        };
+        let out = m.update(&s, 0.125);
+        let (moved, fired) = (out.iter().position(right), out.iter().position(click));
+        assert!(moved.is_some() && moved < fired, "{out:?}");
     }
 
     /// The mask bit of each rose in `roses()`.

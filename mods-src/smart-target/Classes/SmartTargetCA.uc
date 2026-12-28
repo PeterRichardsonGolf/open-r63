@@ -4956,10 +4956,17 @@ state MenuDisplayed
 {
     function bool KeyEvent(EInputKey eKey, EInputAction eAction, FLOAT fDelta)
     {
-        if (m_Player != None && eKey == m_Player.GetKey("SmartRoseCancel"))
+        // IK_F24: the engine closes a menu with it when the window loses the focus or the pad is gone, whatever key
+        // is bound to the cancel (rs3-pad keys.rs, MENU_CANCEL).
+        if (m_Player != None && (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel")))
         {
             if (eAction == IST_Press)
+            {
+                // A rose that the held Action key opened: its release would give the default order.
+                if (m_bActionKeyDown)
+                    m_bIgnoreNextActionKeyRelease = true;
                 DisplayMenu(false);
+            }
             return true;
         }
         if (m_bTeamRoseOpen && m_Player != None && m_sRoseAlias != "" && eKey == m_Player.GetKey(m_sRoseAlias))

@@ -295,6 +295,8 @@ mod tests {
 
     fn target(out: &Out) -> Option<(Target, bool)> {
         match *out {
+            // No key of a player's.
+            Out::Key { vk, .. } if vk == crate::keys::MENU_CANCEL.0 => None,
             Out::Key { vk, down, .. } => {
                 let key = Key::ALL.iter().find(|k| k.codes().0 == vk);
                 Some((Target::Key(*key.expect("a known key")), down))

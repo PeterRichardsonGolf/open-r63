@@ -272,7 +272,7 @@ state MenuDisplayed
             ForgetPlayer();
         if (m_Player == None)
             return false;
-        if (eKey == m_Player.GetKey("SmartRoseCancel"))
+        if (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel"))
         {
             if (eAction == IST_Press)
                 CloseWheel("cancel");

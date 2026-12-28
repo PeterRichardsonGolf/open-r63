@@ -1456,6 +1456,39 @@ fn keys_held_when_the_focus_goes_are_released_for_the_game() {
     );
 }
 
+/// The game's menu gives the highlighted order when its key goes up, so its cancel key comes first.
+#[test]
+fn a_menu_is_cancelled_before_its_key_goes_up_with_the_focus() {
+    let (_d, mut m, class) = setup();
+    let typed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    win_api::install_window(
+        &mut m,
+        Box::new(Typed(typed.clone(), HeadlessBackend::new(800, 600))),
+    );
+    create(&mut m, class);
+    win_api::window::set_input_log(&mut m, true);
+    win_api::window::set_menu_cancel(&mut m, Some((0x87, 0x76)));
+    typed.borrow_mut().push(key(0x20, 0x39, true));
+    win_api::window::pump_input(&mut m);
+    win_api::window::take_input_log(&mut m);
+    typed.borrow_mut().push(HostEvent::Focus(false));
+    win_api::window::pump_input(&mut m);
+    let cancel = [key(0x87, 0x76, true), key(0x87, 0x76, false)];
+    let [a, b] = cancel.clone();
+    assert_eq!(
+        win_api::window::take_input_log(&mut m),
+        [a, b, key(0x20, 0x39, false), HostEvent::Focus(false)]
+    );
+    // A menu that stays open with nothing held is closed too: the click that brings the focus back would pick in it.
+    typed.borrow_mut().extend([HostEvent::Focus(true), HostEvent::Focus(false)]);
+    win_api::window::pump_input(&mut m);
+    let [a, b] = cancel;
+    assert_eq!(
+        win_api::window::take_input_log(&mut m),
+        [HostEvent::Focus(true), a, b, HostEvent::Focus(false)]
+    );
+}
+
 /// A side button is a key to the game: held when the focus goes it comes up as one, and the release
 /// that some window systems still tell of later is not a second one.
 #[test]

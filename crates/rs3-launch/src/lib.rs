@@ -2561,6 +2561,7 @@ fn run(
         || cfg.pad != PadMode::Off
         || scripted.is_some()
         || session.is_some()
+        || smarttarget::enabled(&cfg.layers)
         || std::env::var_os("RS3_MENU_SIGNAL").is_some();
     let menu_print = std::env::var_os("RS3_MENU_SIGNAL").is_some();
     let mut menu_probe = modstate::MenuProbe::default();
@@ -3364,6 +3365,9 @@ fn run(
             let r = menu_probe.read(m, rose_clock.elapsed().as_secs_f64());
             let up = menu_debounce.step(r.up);
             pad::set_menu_up(up);
+            // Not in the game's own menus: "press a key" there would take it.
+            let orders = up == Some(false) && smarttarget::enabled(&cfg.layers);
+            win_api::window::set_menu_cancel(m, orders.then_some(rs3_pad::keys::MENU_CANCEL));
             ers3::input_frame(m, up);
             // The first menu, once a profile's mod switch (which rebuilds the menus) is behind it.
             // The start-up movies are over by then: they play inside the first frame.
