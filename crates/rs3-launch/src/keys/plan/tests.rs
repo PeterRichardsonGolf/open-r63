@@ -368,6 +368,27 @@ fn a_window_key_is_never_given() {
     assert_eq!((p.key(GO), p.on("F6")), (None, String::new()));
 }
 
+/// The window has the key for a while. The player's choice in the game waits for it.
+#[test]
+fn a_choice_whose_key_the_window_takes_comes_back() {
+    let mut p = Play::new("R=");
+    p.world.window = vec![Key::F9];
+    p.start();
+    p.in_game(POINT, "F11");
+    assert_eq!(p.row(POINT).from, Some(From::Game));
+    p.world.window = vec![Key::F11];
+    assert_eq!((p.key(POINT), p.on("F11")), (some("GreySlash"), String::new()));
+    p.world.window = vec![Key::F9];
+    assert_eq!((p.key(POINT), p.row(POINT).from), (some("F11"), Some(From::Game)));
+    // A later choice in the launcher is newer than that one.
+    p.world.window = vec![Key::F11];
+    p.start();
+    p.own(POINT, "J", &[]);
+    assert_eq!(p.key(POINT), some("J"));
+    p.world.window = vec![Key::F9];
+    assert_eq!(p.key(POINT), some("J"));
+}
+
 #[test]
 fn the_first_start_after_an_older_version() {
     let mut p = Play::new("F7=SmartTeamRose F8=SmartGunRose F11=SmartPointAim NumPad0=SmartGearRose 0=RegroupOnMe");

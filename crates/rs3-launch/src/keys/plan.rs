@@ -111,10 +111,8 @@ pub fn plan(g: &Given) -> Planned {
     let (base, mut state) = without_us(g);
     let window: Vec<Name> = g.window.iter().map(|&k| Input::Key(k).into()).collect();
     let ours: Vec<&'static Function> = functions::of(Section::Input).collect();
-    // A key in the game that the window has does not count, nor one that is older than the last choice.
-    state.game.retain(|f, w| {
-        !window.contains(&w.key) && g.own.get(f.as_str()).is_none_or(|own| own.n < w.n)
-    });
+    // A key in the game that is older than the last choice does not count.
+    state.game.retain(|f, w| g.own.get(f.as_str()).is_none_or(|own| own.n < w.n));
     let exists = |f: &Function| match (g.has)(f) {
         Has::Yes => true,
         Has::IfFound => state.found.contains(&f.action.into()),
@@ -123,7 +121,7 @@ pub fn plan(g: &Given) -> Planned {
     let mut off = vec![false; ours.len()];
     let mut all: Vec<Wish> = Vec::new();
     for (i, f) in ours.iter().enumerate().filter(|(_, f)| exists(f)) {
-        let (w, no_key) = wishes(f, i, g, &state);
+        let (w, no_key) = wishes(f, i, g, &state, &window);
         off[i] = no_key;
         all.extend(w);
     }
@@ -250,14 +248,19 @@ fn without_us(g: &Given) -> (Binds, State) {
         if g.state.is_none() && *k == Input::Key(f.standard[0]).into() {
             continue; // as an older version put it there
         }
+        // Put where the window takes it, it is no choice, and an older one stays.
+        if g.window.iter().any(|&w| *k == Input::Key(w).into()) {
+            continue;
+        }
         let over = base.get(k).cloned().into_iter().collect();
         state.game.insert(action, InGame { key: k.clone(), over, n });
     }
     (base, state)
 }
 
-/// The wishes of a function, and whether they end with "no key".
-fn wishes(f: &'static Function, order: usize, g: &Given, state: &State) -> (Vec<Wish>, bool) {
+/// The wishes of a function, and whether they end with "no key". One of the game's that the window has the key of
+/// is remembered, and counts again when the window gives the key back.
+fn wishes(f: &'static Function, order: usize, g: &Given, state: &State, window: &[Name]) -> (Vec<Wish>, bool) {
     let mut out = Vec::new();
     let chosen = |rank, from, w: &Word| match &w.want {
         Want::Key { key, over } => {
@@ -266,7 +269,7 @@ fn wishes(f: &'static Function, order: usize, g: &Given, state: &State) -> (Vec<
         }
         Want::NoKey | Want::AsForAll => None,
     };
-    if let Some(w) = state.game.get(&f.action.into()) {
+    if let Some(w) = state.game.get(&f.action.into()).filter(|w| !window.contains(&w.key)) {
         let (key, over) = (w.key.clone(), w.over.clone());
         out.push(Wish { rank: 1, n: Some(w.n), order, key, over, from: From::Game });
     } else if let Some(w) = g.own.get(f.action) {
