@@ -40,6 +40,10 @@ You can set up and play in a terminal opened in the unpacked folder too. Run set
 Run ./rs3 setup again after you add mods or Steam updates the game. ./rs3 play --help lists the
 options, for example --window 1600x1200. Online play is not built yet.
 
+A mission has the resolution set in the game's Options; the launcher's Settings can draw it at the
+size of your screen instead, or at one you choose. The game's menus are 4:3 and 640x480: they are
+made larger, with black bars beside them on a wide screen.
+
 The two script mods
 -------------------
 Our own two mods are part of the program. Every mod profile plays with SmartTarget; ECTFix joins

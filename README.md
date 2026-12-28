@@ -112,6 +112,7 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 | **Runs on** | Windows | Linux natively; Windows early, macOS planned |
 | **Controller** | Basic joystick input, off by default | Steam Controller and Xbox-style pads, with a layout of our own, menu control and gyro aiming |
 | **Widescreen** | Stretched 4:3 HUD | HUD in its original proportions on any screen shape, with a size setting |
+| **Menus** | 4:3, 640x480 | The same picture made as large as the screen allows, with black bars beside it on a wide screen |
 | **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering, shadows up to 1024 pixels |
 | **Field of view** | Fixed | Adjustable, with zoom and scopes kept in proportion |
 | **Squad orders** | One order rose | Order lists, team pages and roses, group select, Fast and Search orders |
