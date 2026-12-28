@@ -296,3 +296,22 @@ fn the_reverb_reports_its_thread_cpu_time() {
         "CPU time within wall time: {s:?}"
     );
 }
+
+#[test]
+fn only_a_playing_voice_takes_parameters_to_play_on_with() {
+    // The audio thread can end a voice at any time, so the engine answers and sets in one step.
+    let e = Engine::new();
+    e.add_voice(1, mono16(48_000), 200);
+    e.write(1, 0, &samples(16384, 100));
+    e.set_params(1, unity(48_000, false));
+    let quiet = |looping| VoiceParams { gains: (0.5, 0.5), ..unity(48_000, looping) };
+    assert!(!e.set_params_if_playing(1, quiet(true)), "not started");
+    e.play(1);
+    assert!(e.set_params_if_playing(1, quiet(false)));
+    assert_eq!(e.params(1), Some(quiet(false)));
+    let mut out = vec![0f32; 2 * 150];
+    e.render(&mut out);
+    assert!(!e.set_params_if_playing(1, unity(48_000, true)), "it ended");
+    assert_eq!(e.params(1), Some(quiet(false)), "left as it was");
+    assert!(!e.playing(1), "and not started again");
+}

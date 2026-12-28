@@ -390,6 +390,14 @@ impl Engine {
         }
     }
 
+    /// New parameters for a voice that still plays: false, and nothing changed, if it does not. One
+    /// step, so the audio thread cannot end the voice between the answer and the change.
+    pub fn set_params_if_playing(&self, id: u32, p: VoiceParams) -> bool {
+        let mut s = self.lock();
+        let v = s.voices.get_mut(&id).filter(|v| v.playing);
+        v.map(|v| v.set_params(p)).is_some()
+    }
+
     /// [`Self::set_params`] for several voices under one lock.
     pub fn set_params_many(&self, items: &[(u32, VoiceParams)]) {
         if items.is_empty() {

@@ -555,7 +555,8 @@ no licence file, add the project's own text as `tools/release/licenses/<crate>.t
 
 ## Tracing sound and capturing movies
 
-- `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play`.
+- `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play` (id,
+  flags, voice place: 0x8 hardware, 0x10 software, 3D mode, EAX `Room`, `sends`: it feeds the reverb now, volume, position).
 - `RS3_PRESENT_SHOTS=<dir>@<n>,<n>,...` saves `<dir>/present-<n>.png` after the n-th `Present`.
   Use it for the startup movies, which play inside one engine tick, so frame-based scripts and
   the `control` file cannot reach them.

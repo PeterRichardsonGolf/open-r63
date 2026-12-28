@@ -29,7 +29,7 @@ pub const RING_FRAMES: usize = mixer::RATE as usize * 10;
 
 use engine::{IdMap, VoiceParams};
 use mixer::Format;
-use objects::DSBCAPS_CTRL3D;
+use objects::{DSBCAPS_CTRL3D, DSBCAPS_LOCSOFTWARE, DSBSTATUS_LOCSOFTWARE};
 
 /// One DirectSound buffer.
 #[derive(Debug, Clone)]
@@ -50,6 +50,12 @@ pub(crate) struct Buf {
     pub max_dist: f32,
     /// DS3DMODE_NORMAL 0, HEADRELATIVE 1, DISABLE 2.
     pub mode3d: u32,
+    /// Where a deferred buffer's voice was put when its resources were last acquired
+    /// (`DSBSTATUS_LOCHARDWARE` or `DSBSTATUS_LOCSOFTWARE`; 0: not yet, or not deferred).
+    pub place: u32,
+    /// The voice at `place` has started, so the place goes when the voice ends
+    /// ([`objects::voice_playing`]). Until then it is only acquired, and waits for `Play`.
+    pub started: bool,
     /// Duplicates share their parent's memory and never free it.
     pub shared: bool,
     /// The EAX 3 `Room` send in millibels (EAX 3's default 0).
@@ -94,8 +100,13 @@ impl Buf {
     /// sound DLL's music, ambience and dialog streams, flags 0x80e8) stays dry, and a 3D buffer
     /// keeps its send in `DS3DMODE_DISABLE`, as DSOAL's buffer setup does: only buffers without
     /// CTRL3D get their effect slots cleared, the 3D mode never touches them.
+    /// A voice the game puts in software, when it creates the buffer or later, stays dry too: an EAX
+    /// card echoed only its own voices, and the sound DLL sets no `Room` on a software one
+    /// (docs/re/eax-sound-dll.md).
     fn reverb_source(&self) -> bool {
-        self.flags & DSBCAPS_CTRL3D != 0 && !self.primary
+        self.flags & (DSBCAPS_CTRL3D | DSBCAPS_LOCSOFTWARE) == DSBCAPS_CTRL3D
+            && !self.primary
+            && self.place != DSBSTATUS_LOCSOFTWARE
     }
 
     /// The reverb send while a listener block is set (0: none).
@@ -349,9 +360,14 @@ pub fn eax_listener(m: &Machine) -> Option<eax::Listener3> {
 /// block is set; empty otherwise (telemetry and tests).
 pub fn eax_sends(m: &Machine) -> Vec<f32> {
     let Some(s) = m.ext::<DsState>().filter(|s| s.eax_listener.is_some()) else { return Vec::new() };
-    let mut v: Vec<_> = s.buffers.iter().filter(|(_, b)| b.reverb_source()).map(|(&id, b)| (id, b.send())).collect();
+    let send = |id: u32, b: &Buf| {
+        // A voice that ended has no place, also before `objects::voice_playing` takes it away.
+        let ended = b.started && !s.engine.playing(id);
+        if ended { Buf { place: 0, ..b.clone() }.send() } else { b.send() }
+    };
+    let mut v: Vec<_> = s.buffers.iter().map(|(&id, b)| (id, send(id, b))).filter(|e| e.1 > 0.0).collect();
     v.sort_by_key(|e| e.0);
-    v.into_iter().map(|e| e.1).filter(|&g| g > 0.0).collect()
+    v.into_iter().map(|e| e.1).collect()
 }
 
 /// The DirectSound listener's position, in the units and axes the game gives it.
@@ -566,6 +582,19 @@ fn voice_params(
         rate: if b.freq == 0 { b.fmt.rate } else { b.freq },
         looping: b.looping,
     }
+}
+
+/// Gives a voice that still plays its new looping and parameters; false if it does not play.
+pub(crate) fn play_on(s: &mut DsState, id: u32, looping: bool) -> bool {
+    let here = s.rooms.as_ref().and_then(|r| r.listener);
+    let Some(b) = s.buffers.get_mut(&id) else { return false };
+    b.looping = looping;
+    let p = voice_params(b, &s.listener, s.eax_listener.as_ref().map(|(l, _)| l), here);
+    let plays = s.engine.set_params_if_playing(id, p);
+    if plays {
+        b.pushed = Some(p);
+    }
+    plays
 }
 
 /// Pushes one buffer's parameters to the engine, unless they are the ones it already has.
