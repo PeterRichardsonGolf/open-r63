@@ -191,7 +191,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     cfg.keys = keys;
     cfg.notice = cfg.notice.into_iter().chain(message).reduce(|a, b| format!("{a} {b}"));
     if cfg.original_hud {
-        eprintln!("launch: original HUD: {} comes from the game folder", rs3_launch::original_hud::FILE);
+        eprintln!("launch: {}", rs3_launch::original_hud::said_at_the_start(&cfg.game_dir));
     }
     // `--window WxH` also sizes a headless run's in-memory window (diagnostics at 1080p).
     let headless_size = o

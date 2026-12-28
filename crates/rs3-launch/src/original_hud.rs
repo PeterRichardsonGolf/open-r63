@@ -37,6 +37,15 @@ pub fn mod_has_own(data: &Path, p: &ModProfile) -> bool {
     p.layers.iter().any(|l| find(&mods.join(l)).is_some())
 }
 
+/// What a start with the original HUD on says about it. Without the game's file the lookup takes the mod's.
+pub fn said_at_the_start(game: &Path) -> String {
+    if find(game).is_some() {
+        format!("original HUD: {FILE} comes from the game folder")
+    } else {
+        format!("original HUD: the game folder has no {FILE}, so the mod's own HUD is used")
+    }
+}
+
 /// Whether the game folder still has the file that Steam ships.
 pub fn game_file(game: &Path, stock: &StockList) -> GameFile {
     if !game.is_dir() {
@@ -103,6 +112,17 @@ mod tests {
         for without in [&[][..], &["fonts"], &["folder"], &["elsewhere"], &["not-there"]] {
             assert!(!has(without), "{without:?}");
         }
+    }
+
+    #[test]
+    fn the_start_says_whose_pictures_are_used() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            said_at_the_start(d.path()),
+            "original HUD: the game folder has no textures/R6HUD.utx, so the mod's own HUD is used"
+        );
+        put(d.path(), "Textures/r6hud.utx", b"x");
+        assert_eq!(said_at_the_start(d.path()), "original HUD: textures/R6HUD.utx comes from the game folder");
     }
 
     #[test]
