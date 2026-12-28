@@ -5,6 +5,7 @@
 pub mod devenv;
 pub mod backend;
 pub mod aim;
+mod lean;
 pub mod aimdevice;
 pub mod crouchtest;
 pub mod interactions;
@@ -937,6 +938,10 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     if layout.hold_aim {
         eprintln!("[pad] the profile aims while Zoom is held (R6InputModes bHoldAim)");
     }
+    layout.toggle_peek = toggle_peek(cfg);
+    if layout.toggle_peek {
+        eprintln!("[pad] a press of a lean key toggles the lean (R6InputModes bTogglePeek)");
+    }
     layout.tactical_sprint = layer_ini(cfg, "R6ModernHandling.ini").and_then(|t| tactical_sprint_in(&t));
     if let Some(w) = layout.tactical_sprint {
         eprintln!(
@@ -1079,12 +1084,27 @@ fn hold_aim(cfg: &PlayConfig) -> bool {
     layer_ini(cfg, "R6InputModes.ini").is_some_and(|t| hold_aim_in(&t))
 }
 
+/// Whether the pack's lean keys toggle (`bTogglePeek=True` in the same file and section), found the same way.
+fn toggle_peek(cfg: &PlayConfig) -> bool {
+    layer_ini(cfg, "R6InputModes.ini").is_some_and(|t| toggle_peek_in(&t))
+}
+
 /// `bHoldAim` in an `R6InputModes.ini`.
 fn hold_aim_in(ini: &str) -> bool {
+    switched_on(ini, "bHoldAim")
+}
+
+/// `bTogglePeek` in an `R6InputModes.ini`.
+fn toggle_peek_in(ini: &str) -> bool {
+    switched_on(ini, "bTogglePeek")
+}
+
+/// Whether a line of an ini text says `key=True`.
+fn switched_on(ini: &str, key: &str) -> bool {
     ini.lines().any(|l| {
         let l = l.trim();
         l.split_once('=').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("bHoldAim") && v.trim().eq_ignore_ascii_case("true")
+            k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case("true")
         })
     })
 }
@@ -3132,9 +3152,10 @@ fn run(
                 d.pad(testrun::drive::pad_verdict(v));
             }
         }
-        pad::feed(&mut pad, m, dt);
+        let lean = if scripted.is_some() || cfg.pad != PadMode::Off { lean::now(m) } else { None };
+        pad::feed(&mut pad, m, dt, lean);
         if let Some(d) = scripted.as_mut() {
-            for e in d.frame(dt) {
+            for e in d.frame(dt, lean) {
                 win_api::window::push_event(m, e);
             }
         }
@@ -4112,6 +4133,13 @@ mod start_mod_tests {
         // A replay without RS3_FIXED_FPS has recorded deltas but keeps the host clock's audio.
         assert!(!stepped_audio(false, None), "no fixed delta: the mixer follows the host clock");
         assert!(!stepped_audio(true, Some(0.05)), "a device mixes on its own clock");
+    }
+
+    #[test]
+    fn toggle_peek_reads_the_input_modes_ini() {
+        assert!(toggle_peek_in("[R6InputModes.R6InputSettings]\r\nbHoldAim=False\r\nbTogglePeek=True\r\n"));
+        assert!(!toggle_peek_in("[R6InputModes.R6InputSettings]\nbHoldAim=True\nbTogglePeek=False\n"));
+        assert!(!toggle_peek_in("bHoldAim=True"));
     }
 
     #[test]

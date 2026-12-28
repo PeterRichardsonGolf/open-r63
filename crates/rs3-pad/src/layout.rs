@@ -231,6 +231,10 @@ pub struct Layout {
     /// Zoom is held while aiming, not tapped (a mod such as the Community Edition's
     /// R6InputModes with `bHoldAim=True` aims only while the Zoom key is down).
     pub hold_aim: bool,
+    /// A press of a lean key toggles the lean and its release does nothing (R6InputModes with
+    /// `bTogglePeek=True`). False: the player leans while the key is down, as in the plain game.
+    /// The profile's value at the start; what the game has now is [`crate::mapper::LeanSnap`].
+    pub toggle_peek: bool,
     /// The Community Edition's Tactical Sprint (`R6ModernHandling`, a double tap of Run): its
     /// double-tap window in seconds (`RunDoubleTapSeconds`, as the script clamps it). An L3
     /// double-click then sends Run as a double tap the script sees. `None`: no such mod, and a
@@ -500,6 +504,7 @@ impl Layout {
             gun_rose: None,
             gear_rose: None,
             hold_aim: false,
+            toggle_peek: false,
             tactical_sprint: None,
             wheel_queue: mouse(1, "Run"),
         }

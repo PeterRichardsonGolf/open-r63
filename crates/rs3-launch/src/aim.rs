@@ -394,6 +394,7 @@ fn hook(m: &mut Machine, base: u32, centre: bool, watch_only: bool) -> Result<bo
     if call[0] != 0xE8 || site.wrapping_add(5).wrapping_add(rel) != native {
         return Ok(false);
     }
+    crate::lean::install(m);
     m.set_ext(Reticle {
         native,
         rest: None,
@@ -444,6 +445,7 @@ fn update_reticule(m: &mut Machine) -> Result<HostRet, ExecError> {
     // The pad's aim-assist friction: is the game's own target a live hostile?
     let locked = hostile_lock(m, this).unwrap_or(false);
     publish_lock(locked);
+    crate::lean::on_tick(m, this);
     if let Some(r) = m.ext_mut::<Reticle>() {
         r.locked = locked;
         r.locked_ticks += u64::from(locked);

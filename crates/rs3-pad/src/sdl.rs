@@ -341,6 +341,7 @@ impl SdlPad {
             pawn_changed: false,
             observing: false,
             menu_up: None,
+            lean: None,
         }
     }
 

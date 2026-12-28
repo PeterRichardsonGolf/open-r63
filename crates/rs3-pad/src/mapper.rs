@@ -73,6 +73,20 @@ pub struct PadState {
     /// `Some(true)`: the pad drives the menus ([`menu`]); `Some(false)` and `None` (unknown: no
     /// console, unreadable) are the game, and the output is exactly what it was before menu mode.
     pub menu_up: Option<bool>,
+    /// The lean as the pack's input hook has it ([`LeanSnap`]). `None`: unknown, or a game without
+    /// the hook, and the pad goes by the profile's setting and its own memory.
+    pub lean: Option<LeanSnap>,
+}
+
+/// The lean as the Community Edition's input hook (`R6InputModes`) has it, read by the launcher
+/// right before the pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeanSnap {
+    /// `bTogglePeek` as it is now: a key press toggles, and a release does nothing. False: the
+    /// player leans while the key is down.
+    pub toggle: bool,
+    /// The side the hook leans to: -1 left, 0 none, 1 right.
+    pub side: i8,
 }
 
 /// Where an analog control was at a moment ([`PadState::moves`]).
@@ -680,6 +694,9 @@ pub struct Mapper {
     /// 1 right).
     weapon: usize,
     lean: i8,
+    /// When the pad last changed the lean, and the frames since: until the game has had time to
+    /// take the keys, what it says about the lean is old ([`Mapper::follow_lean`]).
+    lean_sent: Option<(f64, u8)>,
     /// How long X has been held, and whether this hold became an interact.
     x: TapHold,
     y: TapHold,
@@ -937,6 +954,7 @@ impl Mapper {
             b: TapHold::default(),
             weapon: 0,
             lean: 0,
+            lean_sent: None,
             x: TapHold::default(),
             y: TapHold::default(),
             clock: 0.0,
@@ -1441,6 +1459,7 @@ impl Mapper {
         self.sprint_click_at = None;
         self.tac = None;
         self.lean = 0;
+        self.lean_sent = None;
         self.prev_buttons = 0;
         self.lt_handed_back = true;
         self.move_h = Default::default();
@@ -2034,20 +2053,10 @@ impl Mapper {
             self.seq.push_back(cant.target);
             self.haptic = Some(Haptic::Tick);
         }
+        self.follow_lean(s.lean, out);
         for (b, side) in [(Btn::LStick, -1i8), (Btn::RStick, 1)] {
-            if pressed & b.bit() == 0 || !zoomed {
-                continue;
-            }
-            let key = |s: i8| l.lean[usize::from(s > 0)].target;
-            if self.lean == side {
-                self.set(key(side), false, out);
-                self.lean = 0;
-            } else {
-                if self.lean != 0 {
-                    self.set(key(self.lean), false, out);
-                }
-                self.set(key(side), true, out);
-                self.lean = side;
+            if pressed & b.bit() != 0 && zoomed {
+                self.lean_click(side, s.lean, out);
             }
         }
         // LT: hold to aim. Zoom is a toggle in the game, so tap it on press and on release
@@ -2128,6 +2137,66 @@ impl Mapper {
             self.set(t, true, out);
             self.pulses.push((t, c.pulse_secs));
             self.seq_wait = 2.0 * c.pulse_secs;
+        }
+    }
+
+    /// Takes over the lean the game has: it ends by itself (a run, a menu, another man, a death, the
+    /// setting changed), and the keyboard changes it too. Not right after a click of ours, which the
+    /// game has not taken yet.
+    fn follow_lean(&mut self, game: Option<LeanSnap>, out: &mut Vec<Out>) {
+        const TAKEN_FRAMES: u8 = 3;
+        const TAKEN_SECS: f64 = 0.1;
+        let Some(game) = game else { return };
+        if game.side != self.lean
+            && let Some((at, frames)) = &mut self.lean_sent
+        {
+            *frames += 1;
+            if *frames <= TAKEN_FRAMES || self.clock - *at < TAKEN_SECS {
+                return;
+            }
+        }
+        self.lean_sent = None;
+        if game.side != self.lean {
+            // A key held for a lean that is over would be in the way of the next one.
+            if !game.toggle {
+                self.release_lean_keys(out);
+            }
+            self.lean = game.side;
+        }
+    }
+
+    fn release_lean_keys(&mut self, out: &mut Vec<Out>) {
+        for b in self.cfg.layout.lean {
+            self.pulses.retain(|(t, _)| *t != b.target);
+            self.set(b.target, false, out);
+        }
+    }
+
+    /// L3 (-1) or R3 (1) while aiming: lean to that side, straighten from it, or change to it.
+    fn lean_click(&mut self, side: i8, game: Option<LeanSnap>, out: &mut Vec<Out>) {
+        let key = self.cfg.layout.lean[usize::from(side > 0)].target;
+        let was = self.lean;
+        self.lean = if was == side { 0 } else { side };
+        self.lean_sent = Some((self.clock, 0));
+        self.release_lean_keys(out);
+        // The hook hears no release while a menu is up, and takes no press of a key it still thinks is down.
+        if game.is_some()
+            && let Target::Key(k) = key
+        {
+            let (vk, scan) = k.codes();
+            out.push(Out::Key { vk, scan, down: false });
+        }
+        if game.map_or(self.cfg.layout.toggle_peek, |g| g.toggle) {
+            // Each press toggles, and one while leaning straightens, whichever the key. The other side takes
+            // two, in one frame, so that the man does not start to straighten in between.
+            if was == -side {
+                self.set(key, true, out);
+                self.set(key, false, out);
+            }
+            self.set(key, true, out);
+            self.pulses.push((key, self.cfg.pulse_secs));
+        } else if self.lean != 0 {
+            self.set(key, true, out);
         }
     }
 
@@ -2809,6 +2878,8 @@ impl Mapper {
     }
 }
 
+#[cfg(test)]
+mod lean_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

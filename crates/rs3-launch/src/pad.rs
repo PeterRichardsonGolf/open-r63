@@ -224,8 +224,8 @@ impl ScriptedDriver {
         Ok(Self { pad, mapper: rs3_pad::Mapper::new(cfg), frame: 0, clock: 0.0 })
     }
 
-    /// Host events for this frame. The clock is the sum of the frames' `dt`.
-    pub fn frame(&mut self, dt: f32) -> Vec<HostEvent> {
+    /// Host events for this frame. The clock is the sum of the frames' `dt`. `lean`: see [`crate::lean`].
+    pub fn frame(&mut self, dt: f32, lean: Option<rs3_pad::mapper::LeanSnap>) -> Vec<HostEvent> {
         let mut state = self.pad.state(self.frame);
         self.frame += 1;
         self.clock += f64::from(dt);
@@ -234,6 +234,7 @@ impl ScriptedDriver {
         state.rose_mask = rose_mask_now();
         state.observing = observing_now();
         state.menu_up = menu_up_now();
+        state.lean = lean;
         state.target_locked = crate::aim::lock_now().unwrap_or(false);
         state.game_speed = crate::aim::game_speed_now();
         let outs = self.mapper.update(&state, dt);
@@ -259,9 +260,9 @@ impl ScriptedDriver {
 }
 
 /// One frame of the pad, for the game's window.
-pub(crate) fn feed(pad: &mut PadDriver, m: &mut x86_jit::Machine, dt: f32) {
+pub(crate) fn feed(pad: &mut PadDriver, m: &mut x86_jit::Machine, dt: f32, lean: Option<rs3_pad::mapper::LeanSnap>) {
     let focused = win_api::window::take_focus(m);
-    for e in pad.frame(dt, focused) {
+    for e in pad.frame(dt, focused, lean) {
         win_api::window::push_event(m, e);
     }
 }
@@ -491,7 +492,7 @@ impl PadDriver {
 
     /// Host events for this frame. Without `focused` everything that is held is let go, the pads
     /// are the desktop's, and nothing that is done with them is for the game.
-    pub fn frame(&mut self, dt: f32, focused: bool) -> Vec<HostEvent> {
+    pub fn frame(&mut self, dt: f32, focused: bool, lean: Option<rs3_pad::mapper::LeanSnap>) -> Vec<HostEvent> {
         use rs3_pad::choose::Polled;
         let pin = self.reader.pin;
         let Some(pads) = &mut self.reader.pads else {
@@ -543,6 +544,7 @@ impl PadDriver {
         state.rose_mask = rose_mask_now();
         state.observing = observing_now();
         state.menu_up = menu_up_now();
+        state.lean = lean;
         state.target_locked = crate::aim::lock_now().unwrap_or(false);
         state.game_speed = crate::aim::game_speed_now();
         let changes = crate::aim::pawn_changes();
@@ -666,7 +668,7 @@ impl PadDriver {
         Vec::new()
     }
 
-    pub fn frame(&mut self, _dt: f32, _focused: bool) -> Vec<HostEvent> {
+    pub fn frame(&mut self, _dt: f32, _focused: bool, _lean: Option<rs3_pad::mapper::LeanSnap>) -> Vec<HostEvent> {
         Vec::new()
     }
 
@@ -922,7 +924,7 @@ mod tests {
             HostEvent::MouseButton { button, down } => Some((button, down)),
             _ => None,
         };
-        d.frame(0.016, true).iter().filter_map(of).collect()
+        d.frame(0.016, true, None).iter().filter_map(of).collect()
     }
 
     /// The first pad drives the game, and the second is there and idle.
@@ -957,7 +959,7 @@ mod tests {
         for next in [false, true] {
             let pad = VirtualPad::plug(XBOX);
             let other = next.then(|| Plugged(VirtualPad::plug(XBOX_2)));
-            assert!(d.frame(0.016, true).is_empty(), "the change");
+            assert!(d.frame(0.016, true, None).is_empty(), "the change");
             assert!(heard(d).is_empty());
             pad.press(number::B, true);
             assert!(heard(d).is_empty(), "B waits");
@@ -1228,7 +1230,7 @@ mod tests {
             1,
             1.0,
         );
-        assert!(d.frame(0.016, true).is_empty());
+        assert!(d.frame(0.016, true, None).is_empty());
         assert!(d.finish().is_empty());
     }
 }
