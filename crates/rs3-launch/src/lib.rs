@@ -391,14 +391,14 @@ fn seed_start_mod(cfg: &PlayConfig) -> Result<(), ExecError> {
         return Ok(());
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay openrvs.ini: {e}"));
-    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
+    let old = ectfix::GameText::read(&src).map_err(io)?;
     let value = own.as_deref().unwrap_or("");
-    let new = profile_ini::with_ini_value(&old, "OpenRVS.OpenMods", "ForceStartMod", value);
-    if new != old {
+    let new = profile_ini::with_ini_value(&old.text, "OpenRVS.OpenMods", "ForceStartMod", value);
+    if new != old.text {
         let out = vfs
             .resolve_write(&guest)
             .map_err(|e| ExecError::Host(format!("overlay openrvs.ini: {e:?}")))?;
-        std::fs::write(out, new).map_err(io)?;
+        old.write(&out, &new).map_err(io)?;
     }
     Ok(())
 }
@@ -415,17 +415,18 @@ fn seed_tango_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
     let Some(shipped) = cfg.layers.iter().rev().find_map(|l| ini_in(l, "TangoAI.ini")) else {
         return Ok(());
     };
-    let shipped = String::from_utf8_lossy(&shipped).into_owned();
+    let shipped_bytes = shipped;
+    let shipped = ectfix::GameText::of(&shipped_bytes).text;
     let io = |e: std::io::Error| ExecError::Host(format!("overlay TangoAI.ini: {e}"));
-    let current = match vfs.resolve_read(&guest) {
-        Some(p) => String::from_utf8_lossy(&read_file(&p).map_err(io)?).into_owned(),
-        None => shipped.clone(),
+    let old = match vfs.resolve_read(&guest) {
+        Some(p) => ectfix::GameText::read(&p).map_err(io)?,
+        None => ectfix::GameText::of(&shipped_bytes),
     };
-    if let Some(new) = tango::with_suicide(&current, &shipped, cfg.settings.tango_suicide) {
+    if let Some(new) = tango::with_suicide(&old.text, &shipped, cfg.settings.tango_suicide) {
         let out = vfs
             .resolve_write(&guest)
             .map_err(|e| ExecError::Host(format!("overlay TangoAI.ini: {e:?}")))?;
-        std::fs::write(out, new).map_err(io)?;
+        old.write(&out, &new).map_err(io)?;
         eprintln!("launch: Tango AI suicide chances {:?} written to the overlay's TangoAI.ini", cfg.settings.tango_suicide);
     }
     Ok(())
@@ -448,14 +449,14 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some(src) = vfs.resolve_read(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
-    match ectfix::with_ai_class(&old) {
+    let old = ectfix::GameText::read(&src).map_err(io)?;
+    match ectfix::with_ai_class(&old.text) {
         Ok(None) => {}
         Ok(Some(new)) => {
             let out = vfs
                 .resolve_write(&guest)
                 .map_err(|e| ExecError::Host(format!("overlay {guest}: {e:?}")))?;
-            std::fs::write(out, new).map_err(io)?;
+            old.write(&out, &new).map_err(io)?;
             eprintln!("launch: ect-fix: {kw}.mod now builds the team AI from {}", ectfix::FIX_AI);
         }
         Err(other) => eprintln!(
@@ -499,9 +500,9 @@ fn unseed_ect_fix(vfs: &win_api::Vfs, kw: &str) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some((src, win_api::Origin::Overlay)) = vfs.resolve_read_origin(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
-    if let Some(new) = ectfix::without_fix_ai(&old) {
-        std::fs::write(&src, new).map_err(io)?;
+    let old = ectfix::GameText::read(&src).map_err(io)?;
+    if let Some(new) = ectfix::without_fix_ai(&old.text) {
+        old.write(&src, &new).map_err(io)?;
         eprintln!("launch: ect-fix layer is off: {file} in the overlay builds the team AI from {} again", ectfix::ECT_AI);
     }
     Ok(())
@@ -552,14 +553,14 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let mut started = false;
     if openrvs && let Some(src) = vfs.resolve_read(&mod_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {mod_guest}: {e}"));
-        let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
-        match smarttarget::with_server_actor(&old) {
+        let old = ectfix::GameText::read(&src).map_err(io)?;
+        match smarttarget::with_server_actor(&old.text) {
             None => started = true,
             Some(new) => {
                 let out = vfs
                     .resolve_write(&mod_guest)
                     .map_err(|e| ExecError::Host(format!("overlay {mod_guest}: {e:?}")))?;
-                std::fs::write(out, new).map_err(io)?;
+                old.write(&out, &new).map_err(io)?;
                 eprintln!("launch: smart-target started as a ServerActor of {kw}.mod (OpenRVS runs it in single player)");
                 started = true;
             }
@@ -572,12 +573,12 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let desc_guest = mod_file_name(&vfs, kw).map_or_else(|| mod_guest.clone(), |f| format!(r"C:\RS3\Mods\{f}"));
     if let Some(src) = vfs.resolve_read(&desc_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {desc_guest}: {e}"));
-        let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
-        if let Some(new) = smarttarget::with_desc_package(&old) {
+        let old = ectfix::GameText::read(&src).map_err(io)?;
+        if let Some(new) = smarttarget::with_desc_package(&old.text) {
             let out = vfs
                 .resolve_write(&desc_guest)
                 .map_err(|e| ExecError::Host(format!("overlay {desc_guest}: {e:?}")))?;
-            std::fs::write(out, new).map_err(io)?;
+            old.write(&out, &new).map_err(io)?;
             eprintln!("launch: smart-target: SmartTarget added to {kw}.mod description packages and loc files");
         }
     }
@@ -604,14 +605,14 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             Some(guest) => {
                 let src = vfs.resolve_read(&guest).expect("found above");
                 let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-                let old = String::from_utf8_lossy(&read_file(&src).map_err(io)?).into_owned();
-                match smarttarget::with_root(&old) {
+                let old = ectfix::GameText::read(&src).map_err(io)?;
+                match smarttarget::with_root(&old.text) {
                     Ok(None) => {}
                     Ok(Some(new)) => {
                         let out = vfs
                             .resolve_write(&guest)
                             .map_err(|e| ExecError::Host(format!("overlay {guest}: {e:?}")))?;
-                        std::fs::write(out, new).map_err(io)?;
+                        old.write(&out, &new).map_err(io)?;
                         eprintln!("launch: smart-target started through {guest}");
                     }
                     Err(other) => eprintln!(
@@ -755,17 +756,17 @@ fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let undo = |guest: &str, without: fn(&str) -> Option<String>| -> Result<(), ExecError> {
         let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) else { return Ok(()) };
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-        let old = String::from_utf8_lossy(&read_file(&file).map_err(io)?).into_owned();
+        let old = ectfix::GameText::read(&file).map_err(io)?;
         let packs_own = || {
             let rel: Vec<&str> = guest.trim_start_matches(r"C:\RS3\").split('\\').collect();
             ini_seed::seed_source(&cfg.game_dir, &cfg.layers, &rel)
                 .and_then(|(p, _)| read_file(&p).ok())
                 .is_none_or(|b| without(&String::from_utf8_lossy(&b)).is_some())
         };
-        if let Some(new) = without(&old)
+        if let Some(new) = without(&old.text)
             && !(theirs && packs_own())
         {
-            std::fs::write(&file, new).map_err(io)?;
+            old.write(&file, &new).map_err(io)?;
             eprintln!("launch: smart-target layer is off: its entries are out of the overlay's {guest}");
         }
         Ok(())
@@ -819,16 +820,16 @@ fn seed_dynamic_ops(cfg: &PlayConfig) -> Result<(), ExecError> {
         },
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay DynamicOps.ini: {e}"));
-    let text = String::from_utf8_lossy(&read_file(&source).map_err(io)?).into_owned();
-    if !key_of(&text).is_some_and(|k| k.eq_ignore_ascii_case("IK_H")) {
+    let old = ectfix::GameText::read(&source).map_err(io)?;
+    if !key_of(&old.text).is_some_and(|k| k.eq_ignore_ascii_case("IK_H")) {
         return Ok(());
     }
-    let new = profile_ini::with_ini_value(&text, "R6DynamicOps.DynamicSettings", "ComplianceKey", &want);
+    let new = profile_ini::with_ini_value(&old.text, "R6DynamicOps.DynamicSettings", "ComplianceKey", &want);
     let out = overlay_copy.unwrap_or_else(|| cfg.overlay_dir.join(&dir).join("DynamicOps.ini"));
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(io)?;
     }
-    std::fs::write(&out, new).map_err(io)?;
+    old.write(&out, &new).map_err(io)?;
     eprintln!("launch: Dynamic Ops Compliance moved from H to V in the overlay (H stays All Teams Hold)");
     Ok(())
 }
@@ -4454,6 +4455,47 @@ mod start_mod_tests {
             assert_eq!(squad_start(&data, &game, &overlay), with_fix);
             assert_eq!(ai(), ectfix::FIX_AI);
         }
+    }
+
+    /// The game's files are in the code page of the player's Windows, and the pack may write UTF-8 too: every byte
+    /// that is not in our lines stays, through starts with and without our layers.
+    #[test]
+    fn our_lines_in_a_mod_file_change_no_other_byte() {
+        let (game, overlay) = dirs("mod-bytes");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: &str| {
+            let t = format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_szDisplayName=Op\u{e9}ration\r\nm_DefaultRainbowAI={ai}\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n");
+            keys::ini::encoded(&t, false)
+        };
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let has_name = |at: &str| {
+            let now = fs::read(&copy).unwrap();
+            assert!(now.windows(9).any(|w| w == b"Op\xe9ration"), "{at}: {}", String::from_utf8_lossy(&now));
+        };
+        fs::write(pack.join("SupplyDrop.mod"), text(ectfix::ECT_AI)).unwrap();
+        squad_start(&data, &game, &overlay);
+        has_name("our layers on");
+        fs::write(pack.join("SupplyDrop.mod"), text("NewAI.Squad")).unwrap();
+        // A write that fails leaves the old copy.
+        let old = fs::read(&copy).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![data.join("mods/pack")];
+        cfg.start_mod = Some("SupplyDrop".into());
+        assert!(setup::copy::fail_writes_of("SupplyDrop.mod", || follow_pack_squad_ai(&cfg)).is_err());
+        assert_eq!(fs::read(&copy).unwrap(), old);
+        squad_start(&data, &game, &overlay);
+        has_name("the pack has another squad AI");
+        fs::write(&copy, text(ectfix::FIX_AI)).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), text(ectfix::ECT_AI), "our layers off");
+        // UTF-16, as the game writes a file with letters that the code page lacks.
+        let wide = |b: Vec<u8>| keys::ini::encoded(&keys::ini::decoded(&b).0.replace('\u{e9}', "\u{3ad}"), true);
+        fs::write(&copy, wide(text(ectfix::FIX_AI))).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), wide(text(ectfix::ECT_AI)));
     }
 
     /// The pack drops its squad AI line, and sets one again: our copy follows, also with ECT's, whose place our patch

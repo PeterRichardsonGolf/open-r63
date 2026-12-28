@@ -107,11 +107,34 @@ pub(crate) struct SquadAi {
     /// The class that counts: the overlay's, or the pack's when the overlay's copy only repeats what an older pack
     /// said.
     pub wanted: Option<String>,
-    /// The overlay's copy of the `.mod` and its text.
-    copy: Option<(PathBuf, String)>,
+    /// The overlay's copy of the `.mod`.
+    copy: Option<(PathBuf, GameText)>,
     /// The class that the pack's `.mod`, below the overlay, names (`Some(None)`: it names none). `None` without
     /// such a file.
     pack: Option<Option<String>>,
+}
+
+/// The text of a file that the game or a mod wrote, in the bytes it is in: our lines are changed in it, and every
+/// other byte stays.
+pub(crate) struct GameText {
+    pub text: String,
+    utf16: bool,
+}
+
+impl GameText {
+    pub fn read(file: &Path) -> std::io::Result<Self> {
+        Ok(Self::of(&crate::builtin_layers::read_file(file)?))
+    }
+
+    pub fn of(bytes: &[u8]) -> Self {
+        let (text, utf16) = crate::keys::ini::decoded(bytes);
+        Self { text, utf16 }
+    }
+
+    /// Writes `text` in its place to `to`, whole or not at all.
+    pub fn write(&self, to: &Path, text: &str) -> std::io::Result<()> {
+        crate::setup::copy::write_whole(to, &crate::keys::ini::encoded(text, self.utf16))
+    }
 }
 
 /// Whether the class in the overlay's copy of a `.mod` (or that it has none) is the player's choice, and not what
@@ -142,25 +165,21 @@ pub(crate) fn squad_ai(vfs: &win_api::Vfs, kw: &str) -> Result<Option<SquadAi>, 
     use crate::builtin_layers::read_file;
     use crate::ini_seed::find_ci;
     let Some(name) = crate::mod_file_name(vfs, kw) else { return Ok(None) };
-    let text = |p: &Path| {
-        read_file(p)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|e| format!("{}: {e}", p.display()))
-    };
+    let read = |p: &Path| GameText::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let below = |dir: &Path| find_ci(dir, &["Mods", &name]).filter(|p| p.is_file());
     let own = vfs.layers().iter().rev().find_map(|l| below(l)).or_else(|| {
         (!vfs.hides_game(&format!("mods/{name}"))).then(|| below(vfs.game_dir())).flatten()
     });
-    let pack = own.map(|p| text(&p)).transpose()?.map(|t| ai_class(&t));
+    let pack = own.map(|p| read(&p)).transpose()?.map(|t| ai_class(&t.text));
     let copy = match vfs.resolve_read_origin(&format!(r"C:\RS3\Mods\{name}")) {
-        Some((p, win_api::Origin::Overlay)) => Some((p.clone(), text(&p)?)),
+        Some((p, win_api::Origin::Overlay)) => Some((p.clone(), read(&p)?)),
         _ => None,
     };
     let wanted = match (&copy, &pack) {
         (None, pack) => pack.clone().flatten(),
-        (Some((_, t)), None) => ai_class(t),
+        (Some((_, t)), None) => ai_class(&t.text),
         (Some((file, t)), Some(pack)) => {
-            let class = ai_class(t);
+            let class = ai_class(&t.text);
             let noted = read_file(&note_file(file)).ok().map(|b| String::from_utf8_lossy(&b).trim().to_string());
             let noted = noted.as_deref().map(|n| (!n.is_empty()).then_some(n));
             if is_the_players(class.as_deref(), pack.as_deref(), noted) { class } else { pack.clone() }
@@ -172,14 +191,14 @@ pub(crate) fn squad_ai(vfs: &win_api::Vfs, kw: &str) -> Result<Option<SquadAi>, 
 /// Brings an overlay copy that an older pack left behind up to the pack's squad AI; the rest of the copy, which
 /// may be the player's, stays. Returns whether it changed the copy.
 pub(crate) fn follow_pack(ai: &SquadAi) -> std::io::Result<bool> {
-    let Some((file, text)) = &ai.copy else { return Ok(false) };
-    let (now, wanted) = (ai_class(text), ai.wanted.as_deref());
+    let Some((file, old)) = &ai.copy else { return Ok(false) };
+    let (now, wanted) = (ai_class(&old.text), ai.wanted.as_deref());
     // ECT's class and our patch of it are the ECT-fix layer's to switch.
     let both_ect = now.as_deref().is_some_and(is_ect) && wanted.is_some_and(is_ect);
     if both_ect || same_class(now.as_deref(), wanted) {
         return Ok(false);
     }
-    std::fs::write(file, with_class(text, wanted))?;
+    old.write(file, &with_class(&old.text, wanted))?;
     Ok(true)
 }
 
@@ -191,7 +210,7 @@ pub(crate) fn note_pack(ai: &SquadAi) -> std::io::Result<()> {
     if crate::builtin_layers::read_file(&note).is_ok_and(|b| b == pack.as_bytes()) {
         return Ok(());
     }
-    std::fs::write(note, pack)
+    crate::setup::copy::write_whole(&note, pack.as_bytes())
 }
 
 /// The `.mod` text with its active `m_DefaultRainbowAI` pointing at [`FIX_AI`], keeping line
