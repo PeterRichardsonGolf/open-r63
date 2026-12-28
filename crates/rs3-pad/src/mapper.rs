@@ -1124,13 +1124,13 @@ impl Mapper {
     }
 
     /// In a slow frame an entry can be chosen and confirmed (or its rose's button let go) at once. What was
-    /// pointed at before the first of these counts for it, so that goes to the game first. `trigger`: RT or LT
-    /// confirms in this frame. Returns the D-pad presses that are done with.
+    /// pointed at before the first of these counts for it, so that goes to the game first. `rt` and `lt`:
+    /// these are confirms of an open rose in this frame; LT only counts in a rose that queues with it. Returns the D-pad presses that are done with.
     fn point_first(
         &mut self,
         s: &PadState,
         edges: &[(Btn, bool, f64)],
-        trigger: bool,
+        (rt, lt): (bool, bool),
         c: &MapperCfg,
         out: &mut Vec<Out>,
     ) -> u8 {
@@ -1143,9 +1143,15 @@ impl Mapper {
             }
         };
         let mut times: Vec<f64> = edges.iter().filter(confirms).map(|e| e.2).collect();
-        if trigger {
-            let pulls = s.edges.iter().filter(|e| e.1 && matches!(e.0, Btn::LTrigger | Btn::RTrigger));
-            let on_the_way = s.moves.iter().filter(|(_, m)| matches!(m, Move::Lt(v) | Move::Rt(v) if *v >= c.trigger_on));
+        let lt = lt && r.queues();
+        if rt || lt {
+            let counts = |b: Btn| (rt && b == Btn::RTrigger) || (lt && b == Btn::LTrigger);
+            let pulls = s.edges.iter().filter(|e| e.1 && counts(e.0));
+            let on_the_way = s.moves.iter().filter(|(_, m)| match m {
+                Move::Rt(v) => rt && *v >= c.trigger_on,
+                Move::Lt(v) => lt && *v >= c.trigger_on,
+                _ => false,
+            });
             let at = pulls.map(|e| e.2).chain(on_the_way.map(|m| m.0)).min_by(f64::total_cmp);
             times.push(at.unwrap_or(self.clock));
         }
@@ -2387,7 +2393,7 @@ impl Mapper {
             self.note_rose(RoseEvent::Close, &r, "taken_over");
         }
 
-        let pointed = self.point_first(s, &edges, rt_confirm || lt_confirm, &c, &mut out);
+        let pointed = self.point_first(s, &edges, (rt_confirm, lt_confirm), &c, &mut out);
         // The roses: LB (team), RB (go-code) and X (gun) held open one, as does a finger on the
         // left pad (go-code). Their shared behaviour is in `rose.rs`; here the buttons feed it.
         for &(btn, down, t) in &edges {
@@ -6857,6 +6863,37 @@ mod tests {
         let out = m.update(&s, 0.125);
         let (moved, fired) = (out.iter().position(right), out.iter().position(click));
         assert!(moved.is_some() && moved < fired, "{out:?}");
+    }
+
+    /// LT queues in the team's rose and does nothing in the others: there a pull of it is no confirm, and what is
+    /// chosen between it and RT counts for RT.
+    #[test]
+    fn lt_ends_no_choice_in_a_rose_where_it_does_nothing() {
+        let tap = |b: Btn, at: f64| [(b, true, at), (b, false, at + 0.01)];
+        let right = |o: &Out| matches!(o, Out::MouseDelta { dx, .. } if *dx > 0);
+        let click = |o: &Out| matches!(o, Out::MouseButton { button: 0, down: true });
+        for (name, opener, mk, bit) in all_roses() {
+            // The pull as an event, and as a trigger's way.
+            for by_edge in [true, false] {
+                let mut m = mk();
+                frame_mask(&mut m, 1.0, opener.bit(), Some(0), &[(opener, true, 0.99)]);
+                frame_mask(&mut m, 1.5, opener.bit(), Some(bit), &[]);
+                frame_mask(&mut m, 1.7, opener.bit(), Some(bit), &tap(Btn::DUp, 1.6));
+                let mut edges = [tap(Btn::DRight, 1.75), tap(Btn::RTrigger, 1.78)].concat();
+                let mut moves = vec![(1.72, Move::Lt(1.0))];
+                if by_edge {
+                    edges.insert(0, (Btn::LTrigger, true, 1.72));
+                    moves.clear();
+                }
+                let buttons = opener.bit() | Btn::LTrigger.bit();
+                let s = PadState { buttons, now: 1.9, edges, moves, rose_mask: Some(bit), ..PadState::default() };
+                let out = m.update(&s, 0.125);
+                let (moved, fired) = (out.iter().position(right), out.iter().position(click));
+                let (Some(moved), Some(fired)) = (moved, fired) else { panic!("{name}: {out:?}") };
+                // The team's right click was for the entry before.
+                assert_eq!(moved < fired, name != "team", "{name} {by_edge}: {out:?}");
+            }
+        }
     }
 
     /// The mask bit of each rose in `roses()`.

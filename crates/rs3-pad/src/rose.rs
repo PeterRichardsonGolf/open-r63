@@ -287,9 +287,14 @@ impl Rose {
         self.acted = true;
     }
 
+    /// Whether [`Rose::queue`] does anything here: only in the team's rose.
+    pub fn queues(&self) -> bool {
+        self.spec.kind == Kind::Team && self.spec.key.is_some()
+    }
+
     /// RB inside the team rose: the right click, which queues the order on Zulu.
     pub fn queue(&mut self, now: f64) -> Vec<Act> {
-        if self.spec.kind != Kind::Team || self.spec.key.is_none() {
+        if !self.queues() {
             return Vec::new();
         }
         if !self.ready(now) {
