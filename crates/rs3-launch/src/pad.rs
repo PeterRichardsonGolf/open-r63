@@ -1082,7 +1082,7 @@ mod tests {
         /// One turn of the frame loop: all that the pad gives to the window.
         fn frame(&mut self, d: &mut PadDriver) -> Vec<HostEvent> {
             win_api::window::take_input_log(&mut self.m);
-            feed(d, &mut self.m, 0.016);
+            feed(d, &mut self.m, 0.016, None);
             win_api::window::pump_input(&mut self.m);
             win_api::window::take_input_log(&mut self.m)
         }
