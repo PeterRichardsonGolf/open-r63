@@ -46,9 +46,15 @@ pub fn skipped(test: &str, why: &str) {
 /// numbers mean the same game time on a loaded machine as on an idle one. Call it before the run starts,
 /// from the one thread that starts it.
 pub fn fixed_fps(fps: u32) {
-    // SAFETY: called inside a `OnceLock` initialiser, so no other test thread is running a game or
-    // reading the environment of this process at that moment.
-    unsafe { std::env::set_var("RS3_FIXED_FPS", fps.to_string()) };
+    // Tests of one file run at once, each with a run of its own. The first writes, the others find it written.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fps = fps.to_string();
+    if std::env::var("RS3_FIXED_FPS").is_ok_and(|v| v == fps) {
+        return;
+    }
+    // SAFETY: each run asks for its rate before it starts, so with one rate in a file no game is running yet.
+    unsafe { std::env::set_var("RS3_FIXED_FPS", fps) };
 }
 
 pub struct Run {
