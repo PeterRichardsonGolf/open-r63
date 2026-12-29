@@ -4,17 +4,19 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use rs3_launch::backend::{self, Choice};
+use rs3_launch::backend;
 use rs3_launch::devenv::native_marker::Marker;
+use rs3_launch::settings::ExecSetting;
 
 const DATA: &str = "RS3_TEST_MARKER_DATA";
 
-/// Not a test: a run of the game as far as this matters. It says what runs, then waits.
+/// Not a test: a run of the game as far as this matters, with nothing set. It says what runs, then waits.
 #[test]
 #[ignore = "only as a child of a_killed_run_makes_the_next_one_use_the_translator"]
 fn child_run() {
     let Some(data) = std::env::var_os(DATA) else { return };
-    let (m, why, marker) = backend::marked_machine(Choice::Auto, Default::default(), Some(Path::new(&data)), "1", true);
+    let choice = backend::choice(None, ExecSetting::Auto);
+    let (m, why, marker) = backend::marked_machine(choice, Default::default(), Some(Path::new(&data)), "1", true);
     println!("runs: {:?} {}", m.exec_mode(), why.unwrap_or_default());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();

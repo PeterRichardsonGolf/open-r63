@@ -1352,7 +1352,7 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             "import-preview",
             "import-pack-newer",
             "settings-controller",
-            "settings-speed-windows-crashed",
+            "settings-speed-forced-crashed",
             "settings-launcher",
             "news-newer",
             "setup-checking",

@@ -3,8 +3,8 @@
 Step 2's gate: every row passes in headless game tests with the JIT and natively.
 The tests are the normal suite's; only the backend differs:
 
-- JIT: `tools/test-jit.sh -p rs3-launch` (`RS3_EXEC=jit`; until 2026-12-09 the default, now the default only off
-  Linux x86-64, so plain `cargo test` there runs natively, falling back to the JIT only if the machine refuses).
+- JIT: `tools/test-jit.sh -p rs3-launch` (`RS3_EXEC=jit`; until 2026-12-09 the default everywhere; since then
+  native is on Linux x86-64, and since 2026-12-28 on Windows x86-64, so plain `cargo test` there runs natively, falling back to the JIT only if the machine refuses).
 - Native: `tools/test-native.sh -p rs3-launch` (`RS3_EXEC=native`, and `RS3_EXEC_REQUIRE=1` so a refused native
   start fails instead of passing on the JIT).
 
@@ -146,3 +146,9 @@ count, so the translator knew the code already. `tools/perf/frame-ab.py` left ou
 - The fights call every terrorist to the team at once, which is more than an ordinary mission asks for.
 - Not measured: a window on a real desktop, sound, a mission of the pack's 2.6 version, a whole mission, another PC. Times from another
   machine must not be compared with these.
+
+## 2026-12-28: whole missions on Windows, directly on the processor
+
+The same PC, with a window, sound and a DualSense pad, the Community Edition pack's main profile (2.6): two missions, one of them at
+3840x2160. Both runs ended by themselves without an error, and the logs show no fallback to the translator. Since this day native execution is
+the default on Windows x86-64. Not covered: another PC, Windows 10, an AMD processor.

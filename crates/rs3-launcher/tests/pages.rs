@@ -1894,28 +1894,23 @@ const TWO_DEATHS: &str = "direct mode ended 2 times without a report on this com
 const STAYS: &str = "Safe mode, because the fast mode ended more than once without a report. Pick \
                      Automatic again, or update Open-R63, to try the fast mode.";
 
-/// Both systems' words, on any of them.
 #[test]
 fn game_speed_mode_says_what_each_choice_does_here() {
-    let about = |auto_is_fast| {
-        let known = Speed {
-            auto_is_fast,
-            ..Speed::default()
-        };
-        let v = settings(&speed(known, "", Input::Pad)).about;
-        assert_eq!(pair(&v.pairs, "LAST RUN"), "Not known");
-        assert_eq!(pair(&v.pairs, "NEXT START"), "");
-        v.text.to_string()
-    };
-    let linux = about(true);
-    assert!(
-        linux.starts_with("Automatic, the default, uses the fast mode"),
-        "{linux}"
-    );
-    assert!(!linux.contains("Windows"), "{linux}");
-    let windows = about(false);
-    let same = "On Windows both choices use the safe mode for now";
-    assert!(windows.starts_with(same), "{windows}");
+    let v = settings(&speed(Speed::default(), "", Input::Pad)).about;
+    assert_eq!(pair(&v.pairs, "LAST RUN"), "Not known");
+    assert_eq!(pair(&v.pairs, "NEXT START"), "");
+    let start = "Automatic, the default, uses the fast mode when it can";
+    assert!(v.text.starts_with(start), "{}", v.text);
+    assert!(!v.text.contains("Windows"), "{}", v.text);
+}
+
+/// The page says of this computer what the game does on it.
+#[test]
+fn game_speed_mode_knows_where_the_fast_mode_is_the_default() {
+    let empty = tempfile::tempdir().unwrap();
+    let known = Speed::read(empty.path());
+    let fast = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+    assert_eq!(known.no_fast, !fast);
 }
 
 /// A computer that is neither, as a Mac or one with an ARM processor.
@@ -1938,24 +1933,16 @@ fn game_speed_mode_does_not_speak_of_windows_elsewhere() {
 #[test]
 fn game_speed_mode_says_how_the_last_run_ran_and_why() {
     let no_room = Some("the low 4 GiB of the address space is already in use");
-    for (auto_is_fast, last, want) in [
-        (true, ran(true, None), "Fast mode"),
-        (true, ran(false, None), "Safe mode, as it was chosen."),
+    for (last, want) in [
+        (ran(true, None), "Fast mode"),
+        (ran(false, None), "Safe mode, as it was chosen."),
         (
-            true,
             ran(false, no_room),
             "Safe mode, because the fast mode could not start: the low 4 GiB of the address space \
              is already in use.",
         ),
-        (false, ran(true, None), "Fast mode"),
-        (
-            false,
-            ran(false, None),
-            "Safe mode, as always on Windows for now.",
-        ),
     ] {
         let known = Speed {
-            auto_is_fast,
             last,
             ..Speed::default()
         };
@@ -1986,13 +1973,13 @@ fn game_speed_mode_says_when_it_does_not_count() {
             forced: Some(forced),
             ..crashed(1, 1, None)
         };
-        // On either system: the words for Windows are not true then.
-        let windows = Speed {
-            auto_is_fast: false,
+        // On every computer.
+        let elsewhere = Speed {
+            no_fast: true,
             ..known.clone()
         };
         let text = |known| settings(&speed(known, "", Input::Pad)).about.text;
-        assert_eq!(text(windows), text(known.clone()));
+        assert_eq!(text(elsewhere), text(known.clone()));
         let v = settings(&speed(known, "", Input::Pad)).about;
         let start = format!("This setting does not count now. RS3_EXEC is set {want}");
         assert!(v.text.starts_with(&start), "{}", v.text);
@@ -2005,7 +1992,6 @@ fn game_speed_mode_says_when_it_does_not_count() {
 /// After the fast mode ended without a word: so many runs that were counted, and new ones.
 fn crashed(counted: u32, new: u32, why: Option<&str>) -> Speed {
     Speed {
-        auto_is_fast: true,
         last: why.and_then(|w| ran(false, Some(w))),
         deaths: Deaths {
             counted,
@@ -2058,11 +2044,11 @@ fn after_a_crash_game_speed_mode_says_what_the_next_start_does() {
             assert_eq!(pair(&v.pairs, "NEXT START"), next, "{known:?} {file:?}");
         }
         // Without the fast mode there is nothing to try again.
-        let windows = Speed {
-            auto_is_fast: false,
+        let elsewhere = Speed {
+            no_fast: true,
             ..known
         };
-        let v = settings(&speed(windows, "", Input::Pad)).about;
+        let v = settings(&speed(elsewhere, "", Input::Pad)).about;
         assert_eq!(pair(&v.pairs, "NEXT START"), "");
     }
 }
@@ -2100,10 +2086,10 @@ fn automatic_can_be_chosen_again_after_a_crash() {
         // As it is without a crash.
         assert_eq!(choose(crashed(0, 0, None), from).asks(), []);
     }
-    // Where Automatic is not the fast mode, nothing else is promised.
-    let mut windows = crashed(2, 0, Some(TWO_DEATHS));
-    windows.auto_is_fast = false;
-    let mut d = choose(windows, Input::Pad);
+    // Where there is no fast mode, nothing else is promised.
+    let mut elsewhere = crashed(2, 0, Some(TWO_DEATHS));
+    elsewhere.no_fast = true;
+    let mut d = choose(elsewhere, Input::Pad);
     assert_eq!(d.asks(), [auto()]);
     d.state.settings_saved(Ok("exec = auto\n".into()));
     let applies = "Saved: game speed mode Automatic. It applies the next time a profile starts.";

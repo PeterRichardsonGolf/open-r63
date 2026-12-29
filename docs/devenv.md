@@ -110,7 +110,7 @@ the session's `start` event.
 | `aim_assist` | `1` | The game's own auto-aim level while the player looks around with the pad, 0 to 3 (0 also turns the pad's aim friction off). Single player only. The player's own level in the game's Options and the profile are not touched. `rs3 play --aim-assist` wins. `live.json` `aim`: `device`, `level`, `own_level`. |
 | `mouse_aim_snap` | `game` | The same while it is the mouse: `game` (the player's own level, which the game's Options and F2 change) or 0 to 3, which then counts instead. |
 | `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. A file that is gone from a stamped layer is written again, unless the package in it is the player's own build. A folder without a stamp that holds any file but our own cut-short `*.new` ones is the player's too. `off` wins over a profile that lists the layers, names one it leaves out that also holds other files (listed or not), and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
-| `exec` | `auto` | How the game's code runs: `auto` (directly on the processor where that is the system's default and the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
+| `exec` | `auto` | How the game's code runs: `auto` (directly on the processor on Linux and Windows x86-64, where the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
 skipped while all three are neutral and the game has set no gamma ramp. Screenshots and marks
@@ -429,11 +429,11 @@ recordings use.
 ## Native execution or the translator (`RS3_EXEC`)
 
 `RS3_EXEC=native` runs the game's code directly on the processor, `jit` through the translator, and `auto` natively where
-the machine allows it. Unset, `exec` in `settings.toml` decides: `safe` is `jit`, `auto` is `auto` on Linux and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
+the machine allows it. Unset, `exec` in `settings.toml` decides: `safe` is `jit`, `auto` is `auto` on Linux and Windows x86-64 and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
 the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
 `exec.backend` says what runs, and `last-run.json` keeps both for a run with a window (`exec`, `exec_reason`). `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
 
-On Windows a run with `RS3_EXEC=auto` keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
+On Windows a run with `auto` (also when nothing is set) keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
 takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
 without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
 the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it, and so does choosing Automatic again for Game speed mode in the launcher).
@@ -442,7 +442,7 @@ the same program and the same build of Windows it stays with the translator (`na
 report is possible, only the marker tells) or `recursion` (a stack overflow, which leaves a crash bundle). On Windows the
 bundle of a native run has a part `== native run ==`: the build of Windows, the FS repairs and the libraries with their addresses, without folders.
 
-On Windows native mode is still being built. A run with a virtual clock (`RS3_FIXED_FPS`, or `RS3_NATIVE_TSC=virtual`; `RS3_NATIVE_TSC=real` turns it off) replaces the `rdtsc` instructions it finds in a loaded library by illegal ones and answers them from that clock (the log counts the places; `native/tsc.rs` names the limits). In play no `rdtsc` is replaced; `cpuid` is, unless `RS3_NATIVE_CPUID=real` (diagnostics only). Before the first library loads it checks, in this order:
+On Windows a run with a virtual clock (`RS3_FIXED_FPS`, or `RS3_NATIVE_TSC=virtual`; `RS3_NATIVE_TSC=real` turns it off) replaces the `rdtsc` instructions it finds in a loaded library by illegal ones and answers them from that clock (the log counts the places; `native/tsc.rs` names the limits). In play no `rdtsc` is replaced; `cpuid` is, unless `RS3_NATIVE_CPUID=real` (diagnostics only). Before the first library loads, native mode on Windows checks, in this order:
 
 1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
 2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what

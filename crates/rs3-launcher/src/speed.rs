@@ -18,9 +18,7 @@ pub(crate) const APPLIES: &str = "It applies the next time a profile starts.";
 /// What is known about it beside the setting itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Speed {
-    /// Automatic is the fast mode on this system.
-    pub auto_is_fast: bool,
-    /// This kind of computer has no fast mode at all.
+    /// This kind of computer has no fast mode at all; elsewhere Automatic is the fast mode.
     pub no_fast: bool,
     /// What `RS3_EXEC` asks for: it wins over the setting. The game gets the launcher's variables.
     pub forced: Option<Choice>,
@@ -53,9 +51,6 @@ pub(crate) fn game() -> Key {
     Key::here(rs3_launch::build_text!())
 }
 
-/// The fast mode needs a processor that runs the game's 32-bit code, and is written for two systems.
-const HAS_FAST: bool = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
-
 impl Speed {
     /// From a few small files, and nothing is changed. What cannot be read is not known.
     pub fn read(data: &Path) -> Self {
@@ -69,8 +64,8 @@ impl Speed {
             Some(Last { fast, why })
         });
         Self {
-            auto_is_fast: backend::DEFAULT_CHOICE != Choice::Jit,
-            no_fast: !HAS_FAST,
+            // It is the default wherever it exists.
+            no_fast: backend::DEFAULT_CHOICE == Choice::Jit,
             forced: backend::asked(std::env::var("RS3_EXEC").ok().as_deref()),
             last,
             deaths: native_marker::deaths(data, &game()),
@@ -83,7 +78,7 @@ impl Speed {
             Some(Choice::Jit) => Next::Safe,
             Some(Choice::Native) => Next::Fast,
             Some(Choice::Auto) => Next::Careful,
-            None if auto && self.auto_is_fast => Next::Careful,
+            None if auto && !self.no_fast => Next::Careful,
             None => Next::Safe,
         }
     }
@@ -120,20 +115,15 @@ impl Speed {
                  it wins: a start uses the fast mode when it can, where your processor runs the \
                  game's code directly."
             }
-            None if self.auto_is_fast => {
-                "Automatic, the default, uses the fast mode when it can: your processor runs the \
-                 game's code directly. Safe uses the safe mode: a translator runs it, which is \
-                 slower. Try Safe when the game crashes."
-            }
             None if self.no_fast => {
                 "Both choices use the safe mode on this computer: a translator runs the game's code. \
                  The fast mode, where the processor runs it directly, needs Linux or Windows on an \
                  x86-64 processor."
             }
             None => {
-                "On Windows both choices use the safe mode for now: a translator runs the game's \
-                 code, which is slower. The fast mode is still being tested. When it is ready, \
-                 Automatic, the default, will use it."
+                "Automatic, the default, uses the fast mode when it can: your processor runs the \
+                 game's code directly. Safe uses the safe mode: a translator runs it, which is \
+                 slower. Try Safe when the game crashes."
             }
         }
     }
@@ -165,9 +155,8 @@ impl Speed {
             Some(Last { why: Some(why), .. }) => {
                 format!("Safe mode, because the fast mode could not start: {why}.")
             }
-            Some(_) if self.auto_is_fast => "Safe mode, as it was chosen.".into(),
             Some(_) if self.no_fast => "Safe mode, as always on this computer.".into(),
-            Some(_) => "Safe mode, as always on Windows for now.".into(),
+            Some(_) => "Safe mode, as it was chosen.".into(),
         }
     }
 

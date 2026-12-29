@@ -1,7 +1,7 @@
 //! Which engine runs the game's code: the translator (JIT) or native execution, chosen by
-//! `exec` in `settings.toml` (`auto` or `safe`) and, over it, `RS3_EXEC` (`jit`; `native`; `auto`, the default on Linux x86-64, elsewhere `jit` is). A native
-//! choice the machine cannot honour falls back to the JIT with the reason, which the session log and
-//! telemetry carry.
+//! `exec` in `settings.toml` (`auto` or `safe`) and, over it, `RS3_EXEC` (`jit`; `native`; `auto`,
+//! the default on Linux and Windows x86-64; elsewhere `jit` is). A native choice the machine cannot honour
+//! falls back to the JIT with the reason, which the session log and telemetry carry.
 
 use x86_jit::ExecMode;
 use x86_jit::native::NativeUnavailable;
@@ -29,10 +29,13 @@ pub fn choice(env: Option<&str>, setting: ExecSetting) -> Choice {
     }
 }
 
-/// The backend when `RS3_EXEC` is unset: on Linux x86-64 native where the machine allows it (the
-/// our call, 2026-12-09), elsewhere the JIT.
-pub const DEFAULT_CHOICE: Choice =
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
+/// The backend when neither `RS3_EXEC` nor the setting says otherwise: native where the machine allows
+/// it on Linux (since 2026-12-09) and Windows (since 2026-12-28) x86-64, elsewhere the JIT.
+pub const DEFAULT_CHOICE: Choice = if cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows))) {
+    Choice::Auto
+} else {
+    Choice::Jit
+};
 
 /// The value of `RS3_EXEC`, in capitals or not. `None`: it asks for nothing, and the setting counts.
 pub fn asked(env: Option<&str>) -> Option<Choice> {
@@ -59,8 +62,8 @@ pub fn pick(choice: Choice, probe: Result<(), NativeUnavailable>) -> (ExecMode, 
 
 /// `RS3_EXEC_REQUIRE=1`: the run wants the backend it asked for (the both-mode test runner,
 /// `tools/test-native.sh`). A native choice the machine refused is then an error, not a silent
-/// JIT run that would pass a native test. `auto` counts as a native choice, so on Linux x86-64
-/// `RS3_EXEC_REQUIRE=1` without `RS3_EXEC` fails on a machine that refuses native.
+/// JIT run that would pass a native test. `auto` counts as a native choice, so on Linux and Windows
+/// x86-64 `RS3_EXEC_REQUIRE=1` without `RS3_EXEC` fails on a machine that refuses native.
 pub fn check_required(choice: Choice, why: Option<&str>, require: bool) -> Result<(), String> {
     match (choice, why) {
         (Choice::Native | Choice::Auto, Some(w)) if require => Err(format!(

@@ -89,9 +89,9 @@ pub const SETTINGS: [&str; 24] = [
     "settings-speed-list",
     "settings-speed-refused",
     "settings-speed-crashed",
-    "settings-speed-windows",
-    "settings-speed-windows-crashed",
+    "settings-speed-no-fast",
     "settings-speed-forced",
+    "settings-speed-forced-crashed",
     "settings-controller",
     "settings-mouse-page",
     "settings-snap",
@@ -1066,7 +1066,7 @@ pub const TOML: &str = "# mine\nfov = 90\nsmaa = true\nfps_limit = 75\n";
 /// What is known for Game speed mode.
 fn speed_state(name: &str) -> Speed {
     let known = Speed {
-        auto_is_fast: !name.contains("windows"),
+        no_fast: name == "settings-speed-no-fast",
         ..Speed::default()
     };
     let last = |fast, why: Option<&str>| {
@@ -1095,11 +1095,11 @@ fn speed_state(name: &str) -> Speed {
             deaths,
             ..known
         },
-        "settings-speed-windows" => Speed {
+        "settings-speed-no-fast" => Speed {
             last: last(false, None),
             ..known
         },
-        "settings-speed-windows-crashed" => Speed {
+        "settings-speed-forced-crashed" => Speed {
             last: last(false, Some(twice)),
             deaths,
             forced: Some(Choice::Auto),

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the game tests with the guest code translated by the JIT (RS3_EXEC=jit). On Linux x86-64
-# the default backend is native; Windows and macOS still ship the JIT, so its half of the
+# Runs the game tests with the guest code translated by the JIT (RS3_EXEC=jit). On Linux and
+# Windows x86-64 the default backend is native; the JIT is the way back there and all that macOS will have, so its half of the
 # both-mode feature matrix (docs/native-matrix.md) runs here. The tests are the normal suite's;
 # only the backend differs.
 #

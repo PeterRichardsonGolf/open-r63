@@ -41,10 +41,11 @@ fn rs3_exec_wins_over_the_setting() {
 }
 
 #[test]
-fn native_is_the_default_on_linux_x86_64_only() {
-    // Linux x86-64 runs the guest natively when the machine allows it (auto: the JIT, with the
-    // reason logged, when it does not); other platforms translate.
-    let want = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
+fn native_is_the_default_on_linux_and_windows_x86_64() {
+    // They run the guest natively when the machine allows it (auto: the JIT, with the reason
+    // logged, when it does not); other platforms translate.
+    let native = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+    let want = if native { Choice::Auto } else { Choice::Jit };
     assert_eq!(backend::DEFAULT_CHOICE, want);
 }
 
