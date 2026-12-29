@@ -14,7 +14,7 @@ It runs the game's own code and files from your install, and replaces everything
 | **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
 | **Linux** (x86-64 PC) | Tested |
 | **Steam Deck** | Should run, not tested yet. Its built-in controls were not tried either |
-| **Windows** | Early. On one PC our test programs pass and the game starts and loads a map without a window. Nobody has played a whole mission there yet, with a window and sound |
+| **Windows** | Early. Whole missions were played on one PC, with Windows 11, an Intel processor, an NVIDIA graphics card and a DualSense pad. Windows 10 and AMD processors are not tested yet, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **macOS** | Planned. [We need people with a Mac](#help-wanted) |
 | **Steam Controller** | Supported, with gyro aiming |
 | **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
@@ -86,13 +86,15 @@ target/release/rs3 play --profile <name>
 
 [`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, the original HUD in a mod profile, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
 
-**How the game's code runs.** The game's own program code is 32-bit. Open-R63 can run it directly on your processor (fast), or through a translator (slower, and it works in more places). On Linux it runs directly where it can. The launcher has a setting for it: **Settings**, **Gameplay**, **Game speed mode**, where Automatic is the usual way and Safe always uses the translator. It also shows how the last run ran, and why. Safe is this line in `settings.toml`:
+**How the game's code runs.** The game's own program code is 32-bit. Open-R63 can run it directly on your processor (fast), or through a translator (slower, and it works in more places). On Linux and Windows (x86-64) it runs directly where it can. The launcher has a setting for it: **Settings**, **Gameplay**, **Game speed mode**, where Automatic is the usual way and Safe always uses the translator. It also shows how the last run ran, and why. Safe is this line in `settings.toml`:
 
 ```toml
 exec = safe
 ```
 
-On Windows the translator is what runs, whatever the launcher or `settings.toml` says: direct mode is still being tested there. To try it, set the environment variable `RS3_EXEC` to `auto` before you start the game. If such a run ends without a report, the next one uses the translator by itself and says why in the log and in the launcher. After two such runs it stays with the translator; choose Automatic again in the launcher to try direct mode once more. `RS3_EXEC` wins over `settings.toml`, so remove it again to go back.
+Direct mode on Windows is new, and only one PC has played with it so far. If the game crashes there, choose Safe. If a run in direct mode ends without a report, the next start uses the translator by itself and says why in the log and in the launcher. The start after that tries direct mode again. After a second such end the translator stays, until you choose Automatic again in the launcher, or Open-R63 or Windows is updated.
+
+The environment variable `RS3_EXEC` (`jit` is the translator) is there for tests. It wins over the launcher and `settings.toml`.
 
 Windows security software may object to a downloaded Open-R63: the program is not signed, and in direct mode it switches between 64-bit and 32-bit code, which few programs do. Please do not turn your security software off for it, and leave a file that it has locked away where it is. Check that you downloaded the file we published: each release has a file `SHA256SUMS` with the checksums of its downloads, and `Get-FileHash <the .zip file>` in PowerShell shows yours. If they match, [open an issue](https://github.com/PeterRichardsonGolf/open-r63/issues) that names the security software, what it said and the release. If they do not match, delete the download and tell us.
 
@@ -144,7 +146,7 @@ These come from **SmartTarget**, our script mod, with mouse and keyboard or a pa
 **ECTFix**, our second script mod, fixes ladder and door stalls in Elite Counter-Terror's squad AI.
 
 ### Graphics, sound and feel
-- **Native speed on Linux:** the game's own 32-bit code runs directly on your CPU.
+- **Native speed on Linux and Windows:** the game's own 32-bit code runs directly on your CPU.
 - **EnhancedRS3's fixes, built in:** smooth zoom, mouse sensitivity for aiming and menus, an FPS limit, mouse buttons 4 and 5, and skipped intros.
 - **Picture settings:** brightness, contrast, saturation and centred optics.
 - **EAX 3 reverb** without special sound hardware.
@@ -158,7 +160,7 @@ Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](do
 
 ## Help wanted
 
-- **Testers.** Nobody has played a whole mission on Windows yet, and Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
+- **Testers.** Windows was played on one PC only, so reports from Windows 10, from AMD processors and from other PCs help most. Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
 - **Mac owners and developers.** We have no Mac to build or test on. Even "it fails here, with this error" is useful. For a port, the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
 - **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
 - **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.

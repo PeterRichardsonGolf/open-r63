@@ -322,7 +322,11 @@ jobs:
           NOTES: |
             Pre-release for testing. You need your own copy of Rainbow Six 3 Gold, version 1.60. Unpack the archive and read README.txt.
 
-            The Windows build is early: on one PC our test programs pass and the game starts, but nobody has played a whole mission there yet.
+            The Windows build is early. Whole missions were played on one PC: Windows 11, an Intel processor, an NVIDIA graphics card and a DualSense pad. We would like reports from Windows 10, from AMD processors and from other PCs.
+
+            On Linux and Windows the game's own code runs directly on your processor. If the game crashes, choose Safe under Settings, Gameplay, Game speed mode in the launcher: that is slower and uses a translator. On Windows, after a run that ended without a report, the next start does so by itself.
+
+            The programs are not signed, so Windows or your security software may warn you. Please do not turn your security software off for them. Compare the checksum of your download with `SHA256SUMS` below, and tell us what the software said.
 
             The game's menus are 4:3 and 640x480. Open-R63 shows the same picture as large as the screen allows, with black bars beside it on a wide screen.
 

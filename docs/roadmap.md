@@ -8,7 +8,7 @@ Sizes: S under a day, M a few days, L one to two weeks, XL several weeks.
 
 1. **Performance toward par with the original, with exact speed-ups only.** No nerfs: budgets or caps are opt-in settings, off
    by default, and named as nerfs. The cost that grows with pawn count is line checks, not shadows.
-   - Native execution is the default on Linux x86-64 (`RS3_EXEC=jit` runs the translator). The x87 control-word
+   - Native execution is the default on Linux and Windows x86-64 (`RS3_EXEC=jit` runs the translator). The x87 control-word
      specialisation is on by default.
    - The octree walk on the host is exact (check mode: 317,686 line checks, 0 mismatches) but slower on the fight scene.
      Next: profile a host run. The suspect is host-to-guest calls per box hit (`GetPrimitive`, `LineCheck`, `PushBytes`). If
@@ -63,7 +63,7 @@ function by function). The asset and map viewers were dropped.
 | Dev environment | done | `rs3-launch/src/devenv/`; crash bundles name the script stack, objects and heap blocks in registers; replay from launch (`replay.json`, seed, dt); object census; F12 `draws.jsonl` |
 | Translator v2 / perf | built; **par not met** | MMX/SSE lowering, x87 lazy, host skinning, Core math HLE, flat chaining, `RS3_SSE_FAST` (default on), inline MMX mixer ops, short REP strings, fast registers (default on), JIT seed. Exact register recovery at faults failed |
 | Controllers | done for the Steam Controller; other pads built | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1. Xbox-style and DualSense pads play through SDL3 with the same layout; tested with virtual pads, not with every real one |
-| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI and macOS not done. Windows: on one PC the test programs pass and the game starts and loads a map without a window, through the translator and directly; no whole mission with a window and sound yet |
+| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI and macOS not done. Windows: whole missions played on one PC (Windows 11, Intel, NVIDIA), directly on the processor; Windows 10 and AMD processors not tested |
 | R6 multiplayer (original 1.60 protocol) | not started | `win-api/src/winsock.rs` named traps; `WSASocketA/W` fail offline |
 | R7 distribution | started | Steam finder and build check in `rs3 setup`; release workflow (`.github/workflows/release.yml`), not run yet; `tools/check-glibc.sh`. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
 | R7+ function-by-function rewrite | begun | On the host, exact under `RS3_HLE_CHECK`: skinning, Core math, triangle sort, `FConvexVolume` Box/SphereCheck, D3DDrv block copy and array constructor, the octree walk (slower, see Priorities). Collision leaves and the ray-box leaf alone lost (parked / reverted) |
@@ -87,7 +87,7 @@ function by function). The asset and map viewers were dropped.
 - The Fast order goes out as a normal order, with a log line, when no ECT is loaded; a Fast token's run share counts only
   the Fast legs (the charge placement is exempt; the lead stays the pawn it was).
 - In a test scenario, teammates are on only when it needs them.
-- Native default on Linux first, then the JIT proposals. The JIT stays the Windows and macOS path.
+- Native default on Linux first, then on Windows (since 2026-12-28), then the JIT proposals. The JIT stays the way back on both, and the macOS path.
 - The navmesh is parked after its gate failed. The own AI continues without it; climbs only, not gated.
 
 ## Open work by area
@@ -119,7 +119,7 @@ Grouped by area, not by priority.
 | Widescreen hip reticle, HUD weapon-name fit, planning lag, alt-tab GPF | done | `reticle.rs`, `hudfit.rs` |
 | Centred optics (`CenterOptics`) | done | not checked in play; overlays stay 16:9-stretched (EnhancedRS3's 4:3 confinement is separate) |
 | Eotech 2018 sight | done (parity) | Ring oval fixed; at stock FOV it lines up as in retail; low glass at 106 FOV matches the original under Proton |
-| Native execution on x86-64 | steps 0-3 done; default on Linux x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it. On Windows it is opt-in (`RS3_EXEC=auto`) and still being tested; the JIT stays the default there, and for macOS |
+| Native execution on x86-64 | steps 0-3 done; default on Linux and Windows x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it. On Windows, where one PC has played whole missions with it, a run that ends without a report sends the next one to the JIT. The JIT stays the way for macOS |
 | Exterior sweep order | idea | A Search variant for Terrorist Hunt: an AI-led team sweeps the map's outdoor areas, the most tedious part of big maps, while the player clears inside. Builds on the Search order (ECT-driven, no waypoints). Open: how the game marks outdoor space (zone or navigation-point flags in 1.60), the order of the sweep, what the team does when done (M) |
 | Rainbow count cost | not started | Measurement only (no nerf): bench series, Embassy observe, 1 team (4 operators) vs 3 teams (12), 10 pairs. Needs a 1-team copy of the observe plan. Prior evidence: AI scripts ~0.2 ms; per-pawn cost is shadows (projectors), skinning, line checks; terrorists and fights dominate (S) |
 | Map menu QoL | not started | The mission and map lists are long and flat (the CE pack plus custom maps: 170+ maps). Categories (campaign, pack, custom, Iron Wrath, Athena Sword, shoot house `[SH]`, Thunt-only), search by name, and filters (game mode, planning works, size), plus hiding maps without moving files. Pad and mouse and keyboard both. Script-side or launcher-side is open (M) |
@@ -237,7 +237,7 @@ End goal: multiplayer-quality matches with bots, ECT-level squad AI on each side
 - Sockets over `std::net` (L); R6GameService and the 2020 patched-DLL decision, server list, join
   by IP (L-XL); dedicated server (L); interop with the original and community servers (M).
 - Steam library finder, 1.60 build 412 check (by facts, no hashes), first-run flow (M-L).
-- Windows: a whole mission with a window and sound on a real PC, and the package (M); Steam Deck (M-L); macOS and ARM64 (XL).
+- Windows: reports from Windows 10, from AMD processors and from more PCs (S); Steam Deck (M-L); macOS and ARM64 (XL).
 - Licence: done (GPL-3.0-or-later). CI with clippy: written, first run on GitHub pending (S).
 
 ### Tests, docs, housekeeping
