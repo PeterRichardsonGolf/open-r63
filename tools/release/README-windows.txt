@@ -32,15 +32,15 @@ which security software it was and what it said. If they do not, delete the down
 
 If the game crashes
 -------------------
-The game's own code runs directly on your processor (the fast mode). There is a slower way through
-a translator, the safe mode. To use it, open Settings, Gameplay, Game speed mode in the launcher and
-choose Safe, or put this line in settings.toml (see "Saves and settings"):
+The game's own code runs directly on your processor where it can (the fast mode). There is a slower
+way through a translator, the safe mode. To use it, open Settings, Gameplay, Game speed mode in the
+launcher and choose Safe, or put this line in settings.toml (see "Saves and settings"):
 
     exec = safe
 
 When the fast mode ends without a report, the next start uses the safe mode by itself, and the
 launcher says so on the same page. The start after that tries the fast mode again. After a second
-such end the safe mode stays, until you choose Automatic again, or Open-R63 or Windows is updated.
+such end the safe mode stays, until you choose Automatic again, or update Open-R63.
 Please tell us about it in any case, and send launcher.log.
 
 Without the launcher

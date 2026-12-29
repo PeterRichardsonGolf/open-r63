@@ -23,6 +23,9 @@ fn list<'a>(r: &'a common::Run, bullet: &str) -> Vec<&'a str> {
     let text = all.join("\n");
     eprintln!("{text}");
     assert!(all.first().is_some_and(|l| l.contains(bullet) && l.contains(" his=True")), "{text}");
+    // As near as the list looks for bullets: 300 units.
+    let dist = all[0].split(" dist=").nth(1).and_then(|d| d.split(' ').next()?.parse::<u32>().ok());
+    assert!(dist.is_some_and(|d| d < 300), "{text}");
     assert!(all.get(1).is_some_and(|l| l.contains("[Cmd] list open ")), "{text}");
     all
 }
@@ -51,10 +54,11 @@ fn a_bullet_in_the_air_closes_the_list() {
     assert!(l.get(2).is_some_and(|l| l.contains("closed by contact: bullet")), "{}", l.join("\n"));
 }
 
-/// A grenade is a bullet to the game too. Its fuse burns while it lies there.
+/// A grenade is a bullet to the game too. It does not fly as one (physics 6) but falls (physics 2), and its fuse burns while it
+/// lies there.
 #[test]
 fn a_terrorists_grenade_closes_the_list() {
     let Some(r) = run("list-bullet-grenade", "CmdBulletGrenade_EX") else { return };
-    let l = list(&r, " kind=3 ");
+    let l = list(&r, " physics=2 deactivated=False");
     assert!(l.get(2).is_some_and(|l| l.contains("closed by contact: bullet")), "{}", l.join("\n"));
 }

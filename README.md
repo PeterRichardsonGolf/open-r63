@@ -92,7 +92,7 @@ target/release/rs3 play --profile <name>
 exec = safe
 ```
 
-Direct mode on Windows is new, and only one PC has played with it so far. If the game crashes there, choose Safe. If a run in direct mode ends without a report, the next start uses the translator by itself and says why in the log and in the launcher. The start after that tries direct mode again. After a second such end the translator stays, until you choose Automatic again in the launcher, or Open-R63 or Windows is updated.
+Direct mode on Windows is new, and only one PC has played with it so far. If the game crashes there, choose Safe. If a run in direct mode ends without a report, the next start uses the translator by itself and says why in the log and in the launcher. The start after that tries direct mode again. After a second such end the translator stays, until you choose Automatic again in the launcher, or update Open-R63.
 
 The environment variable `RS3_EXEC` (`jit` is the translator) is there for tests. It wins over the launcher and `settings.toml`.
 
