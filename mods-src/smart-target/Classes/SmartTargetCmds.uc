@@ -10,7 +10,7 @@
 //=============================================================================
 class SmartTargetCmds extends Object abstract;
 
-static function int NameCount() { return 167; }
+static function int NameCount() { return 171; }
 
 static function string NameAt(int i)
 {
@@ -183,6 +183,10 @@ static function string NameAt(int i)
         case 164: return "CmdDeviceRaised_EX";
         case 165: return "CmdDeviceFarUp_EX";
         case 166: return "CmdBreachKillFront_EX";
+        case 167: return "CmdBulletSpent_EX";
+        case 168: return "CmdBulletLive_EX";
+        case 169: return "CmdBulletPool_EX";
+        case 170: return "CmdBulletGrenade_EX";
     }
     return "";
 }
@@ -252,6 +256,10 @@ static function Run(SmartTargetCA CA, string N)
     else if (N ~= "CmdFaceDoorLeaf_EX") class'SmartTargetCmdTest'.static.FaceDoorLeaf(CA);
     else if (N ~= "CmdTrapCheck_EX")   CA.TrapCheckOrder(CA.m_Player.m_CurrentCircumstantialAction, CA.DoorAhead());
     else if (N ~= "CmdTrapDefuse_EX")  CA.DefuseTrapOrder(CA.DoorAhead());
+    else if (N ~= "CmdBulletSpent_EX") class'SmartTargetCmdTest'.static.Bullet(CA, 0);
+    else if (N ~= "CmdBulletLive_EX")  class'SmartTargetCmdTest'.static.Bullet(CA, 1);
+    else if (N ~= "CmdBulletPool_EX")  class'SmartTargetCmdTest'.static.Bullet(CA, 2);
+    else if (N ~= "CmdBulletGrenade_EX") class'SmartTargetCmdTest'.static.Bullet(CA, 3);
     else if (N ~= "CmdTeamKill_EX")    class'SmartTargetCmdTest'.static.TeamKill(CA, 2);
     else if (N ~= "CmdTeamKillSoon_EX") { CA.m_iTestKillSlot = 2; CA.m_fTestKillAt = CA.m_Player.Level.TimeSeconds + 1.0; log("[TeamTest] kill soon slot=2 in 1 s"); }
     else if (N ~= "CmdTeamZuluArm_EX") class'SmartTargetCmdTest'.static.TeamZuluArm(CA);

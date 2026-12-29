@@ -1424,16 +1424,21 @@ Game log lines:
 - `[Cmd] trap_check team= door= traps=<n>`, `[Cmd] stall target=<class> order=<label>` (an object order the
   team never took, after `StallSecs`), `[Cmd] order ... order=Comply sent=<b>`;
 - once per open: `[Cmd] cascade drawn size= page=<lb|team> small=<b> x0= y0= w1= w2= w3= x2= x3= rows_top= pitch=
-  band_y= right=`, `[Cmd] cascade fit size= views= worst= gap= ok=<b>` (plus `[Cmd] cascade overlap ...` per
-  label that does not fit), `[Cmd] cascade band key=...`, and on the TEAM page `[Cmd] team drawn ... chips=...`
-  and `[Cmd] team chip <slot> rgb=<r,g,b>`.
+  band_y= right=`, `[Cmd] cascade band key=...`, and on the TEAM page `[Cmd] team drawn ... chips=...`
+  and `[Cmd] team chip <slot> rgb=<r,g,b>`;
+- with the test aid `bFitCheck=True` under `[SmartTarget.SmartTargetCA]`, once per open of the LB list:
+  `[Cmd] cascade fit size= views= worst= gap= ok=<b>` (plus `[Cmd] cascade overlap ...` per label that does not
+  fit) and the caption and text fits. It measures every list there can be, which froze the picture for a quarter of
+  a second at each open, so it is off in play.
 
 `cascade-test ...` and `team-test ...` rows (once at install) are the layout's geometry and the row builders'
 columns for synthetic contexts. live.json's `commands` block adds `team_opens`, `team_fires`, `team_queued`,
-`greys` and `fit_ok` (the last fit check); a `list close switch` is not a cancel.
+`greys` and `fit_ok` (the last fit check, null without the test aid); a `list close switch` is not a cancel.
 
 Test scaffolding commands: `CmdTeamOrder_EX` (the next `SmartTargetCA.TeamOrderPlan` item, `code:mask[:z]`),
 `CmdTeamProbe_EX` (`[TeamTest] probe ...`), `CmdTeamKill_EX`, `CmdTeamZuluArm_EX`, `CmdTeamPlanArm_EX`,
+`CmdBulletSpent_EX`, `CmdBulletLive_EX`, `CmdBulletPool_EX`, `CmdBulletGrenade_EX` (a terrorist's bullet beside the
+player that has hit, one in flight, one never fired, or his gas grenade; `[BulletTest] ...`),
 `CmdTrapPlace_EX` (a `SmartTargetTestTrap` at the door ahead), `CmdDeviceRaised_EX` and `CmdDeviceFarUp_EX`
 (the same device in the air ahead, and the stock team order on it), `CmdTrapCheck_EX`, `CmdTrapDefuse_EX`,
 `CmdComplyProbe_EX` (the `SmartTargetComplyProbe` HUD stand-in), `CmdComplyNow_EX`, `CmdFaceMember_EX`,
@@ -1507,7 +1512,7 @@ Game log lines (`t=` is seconds since the order):
 - the doorway caption: while a flood has nobody through, the stock Clear still runs and the
   player stands in the doorway (lateral -24..152, depth -110..48) or within 64 uu of its near door node, from 1.5 s
   into the flood and every 4 s (a `flood_no_entry` ends with "<label> stopped"): the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
-  player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check also logs
+  player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check (`bFitCheck`) also logs
   `[Cmd] caption fit size= text=<widest team word> w= box= ok=` (the caption box is 300 of 800 wide);
 - `[Breach] refused team= door= method= reason=<why>` plus `[Cmd] refused: <why>`; a started order also logs
   `[Cmd] order ... action=-1 sub=-1 zulu=<b> breach=<key>`;

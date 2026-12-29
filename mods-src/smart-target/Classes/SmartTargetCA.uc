@@ -183,6 +183,7 @@ var EInputKey m_ComplyKey;        // the Compliance key read from ComplySettings
 var bool    m_bComplyKeyRead;
 var bool    m_bComplyPending;     // Comply ordered: sent once the menus are down (DeferredTick)
 var config bool bMenuSpy;          // test aid: log each change of the menu flags while the game runs (fix pass 2, I3)
+var config bool bFitCheck;         // test aid: the command list's fit check at each open (SmartTargetCmdList.FitCheck)
 var string  m_sMenuSpy;           // the last logged menu flags
 var int     m_iTestKillSlot;      // test aid (CmdTeamKillSoon_EX): the team slot DeferredTick kills, -1 none
 var float   m_fTestKillAt;
@@ -5034,6 +5035,7 @@ defaultproperties
     bCaptions=True
     bVoiceSpy=False
     bMenuSpy=False
+    bFitCheck=False
     TrapClasses(0)="TerrorismDoorTrap"
     TrapClasses(1)="DoorTripwire"
     TrapClasses(2)="DynamicDoorTrap"

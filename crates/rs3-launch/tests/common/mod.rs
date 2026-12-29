@@ -152,6 +152,10 @@ thread_local! {
     static NO_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The ini section that has the command list check at each open that its labels fit (`[Cmd] cascade fit`, `caption fit`,
+/// `text fit`): off in play, it takes a quarter of a second.
+pub const FIT_CHECK: &str = "[SmartTarget.SmartTargetCA]\r\nbFitCheck=True\r\n";
+
 /// [`run_full`] with extra text for the overlay's `system/RavenShield.ini` (the game's own config file: a
 /// `config` class reads its section there, e.g. `[SmartTarget.SmartTargetCA]`).
 pub fn run_full_ini(name: &str, script: &str, gpu: bool, size: (u32, u32), binds: &[(&str, &str)], screen: Option<(u32, u32)>, system_ini: Option<&str>) -> Run {
