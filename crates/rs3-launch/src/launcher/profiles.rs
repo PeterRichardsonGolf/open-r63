@@ -2690,6 +2690,20 @@ fn make_with_saves(
     Ok(made?.then_some(Made { overlay: new }))
 }
 
+/// Whether a file can get into the folder of `file` now: one of ours goes in, as `file` does when it is put
+/// back, and is deleted. While a program has the folder for itself, the old profile could leave it, but
+/// neither the new nor the old one get in.
+fn takes_a_file(data: &Path, file: &Path) -> Result<(), String> {
+    let name = file.file_name().unwrap_or_default();
+    let dir = file.parent().unwrap_or(data);
+    let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let (from, _) = new_part(data, name, "trying").map_err(io)?;
+    let to = dir.join(from.file_name().unwrap_or_default());
+    let went = std::fs::rename(&from, &to).map_err(io);
+    let _ = std::fs::remove_file(if went.is_ok() { &to } else { &from });
+    went
+}
+
 /// Puts `new` in the place of the profile of its name, which goes to the removed ones; `new`
 /// gets copies of its plans and key binds. On an error, or a stop before the old one goes, the old
 /// profile is there as it was. Returns the links in the old plans and key binds (paths in `Save/`), which
@@ -2720,6 +2734,7 @@ fn replace(
         to.try_rename().map_err(io)?;
         staged = Some(to);
     }
+    takes_a_file(data, &data.join(profile_file(&new.name)))?;
     // The last time that a stop is heard.
     meter.tell().map_err(|e| e.to_string())?;
     let entry = remove_locked(data, &new.name, SystemTime::now(), new_layers)?;
