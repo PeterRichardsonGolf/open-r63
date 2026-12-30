@@ -2530,6 +2530,11 @@ fn run(
     let mut cap_now = fps_limit;
     // The look and menu-cursor multipliers (`look_sensitivity`, `cursor_sensitivity`).
     ers3::install_input(m, cfg.settings.look_sensitivity(), cfg.settings.cursor_sensitivity());
+    match media::guard_bink_summary(m) {
+        Ok(true) => {}
+        Ok(false) => eprintln!("[bink] not the Bink we know: closing a video can stop the game on a fast disk"),
+        Err(e) => eprintln!("[bink] {e}"),
+    }
     // The zoom ramp at `zoom_rate` degrees a second (`zoom_ramp`); its FOV telemetry either way.
     zoomramp::install(m, cfg.settings.zoom_ramp, cfg.settings.zoom_rate as f32);
     let mut zoom_error_seen = false;
