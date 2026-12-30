@@ -11,6 +11,9 @@
 //! address, then return addresses, innermost first). The chain is complete only in a build with
 //! `-C force-frame-pointers=yes`; it stops at the first frame without one.
 //!
+//! On Windows a helper thread looks at the game's thread instead, whenever that one has used the CPU since
+//! the last look. There it gives `samples.txt` only, no call stacks.
+//!
 //! When the launcher hands over the guest CPU ([`set_guest`]) the same samples also walk the
 //! guest's own EBP chain (`guest-stacks.txt`: count, guest eip, then guest return addresses,
 //! innermost first). Nothing walks a guest stack unless sampling is on and the guest is set.
@@ -102,8 +105,14 @@ pub mod script {
     }
 
     /// One sample of the current function (the signal handler).
+    #[cfg(target_os = "linux")]
     pub fn record() {
-        TALLY.record(CURRENT.load(Relaxed));
+        record_in(current());
+    }
+
+    /// One sample of `func`.
+    pub fn record_in(func: u32) {
+        TALLY.record(func);
     }
 
     /// Takes the samples since the last take, with the sampler's signal held off meanwhile.
@@ -192,7 +201,8 @@ pub mod script {
     }
 }
 
-/// Runs `f` with this thread's `SIGPROF` blocked (the sampler's handler then waits).
+/// Runs `f` while the sampler counts nothing: on Linux with this thread's `SIGPROF` blocked (the handler
+/// then waits), on Windows with the helper thread locked out.
 fn without_sigprof<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(target_os = "linux")]
     {
@@ -208,7 +218,12 @@ fn without_sigprof<R>(f: impl FnOnce() -> R) -> R {
             r
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let _one = imp::TALLY.lock().unwrap_or_else(|p| p.into_inner());
+        f()
+    }
+    #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
     f()
 }
 
@@ -493,7 +508,109 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod imp {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Sender, TryRecvError, channel};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use x86_jit::native::{ThreadHandle, read_registers_with};
+
+    const CAP: usize = 1 << 20;
+    /// Fewer cycles than this between two looks (3% of a millisecond) and the thread was waiting.
+    const BUSY: u64 = 100_000;
+
+    /// Held while the script samples are counted or taken. The helper never holds it, nor waits for it,
+    /// while the game's thread is suspended.
+    pub(super) static TALLY: Mutex<()> = Mutex::new(());
+    /// Samples since the start.
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(test)]
+    pub fn taken() -> usize {
+        TAKEN.load(Ordering::Relaxed)
+    }
+
+    /// Dropping the sender ends the helper, which then gives its samples.
+    type Helper = (Sender<()>, JoinHandle<Vec<(usize, usize)>>);
+    static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
+
+    fn helper() -> std::sync::MutexGuard<'static, Option<Helper>> {
+        HELPER.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn start(interval_us: u64) -> bool {
+        let mut slot = helper();
+        if slot.is_some() {
+            return false;
+        }
+        let Ok(thread) = ThreadHandle::current() else { return false };
+        TAKEN.store(0, Ordering::Relaxed);
+        let (alive, ended) = channel();
+        let interval = Duration::from_micros(interval_us);
+        let run = move || {
+            let (mut samples, mut before) = (Vec::new(), thread.cycles().unwrap_or(0));
+            while ended.try_recv() != Err(TryRecvError::Disconnected) {
+                // More exact than a wait with a time limit.
+                std::thread::sleep(interval);
+                let now = thread.cycles().unwrap_or(before);
+                if now.saturating_sub(before) < BUSY {
+                    before = now;
+                    continue;
+                }
+                before = now;
+                // SAFETY: one atomic load.
+                let seen = unsafe { read_registers_with(&thread, super::script::current) };
+                let Some((r, func)) = seen else { continue };
+                {
+                    let _one = TALLY.lock().unwrap_or_else(|p| p.into_inner());
+                    super::script::record_in(func);
+                }
+                TAKEN.fetch_add(1, Ordering::Relaxed);
+                if samples.len() < CAP {
+                    // A guest's stack holds words of 32 bits.
+                    let word = r.at_rsp.unwrap_or(0) as usize;
+                    samples.push((r.rip as usize, if r.in_guest_code() { word & 0xFFFF_FFFF } else { word }));
+                }
+            }
+            samples
+        };
+        match std::thread::Builder::new().name("sampler".into()).spawn(run) {
+            Ok(h) => *slot = Some((alive, h)),
+            Err(_) => return false,
+        }
+        true
+    }
+
+    pub fn active() -> bool {
+        helper().is_some()
+    }
+
+    pub fn stop() -> Vec<(usize, usize, u64)> {
+        let Some((alive, h)) = helper().take() else { return Vec::new() };
+        drop(alive);
+        let mut counts = std::collections::HashMap::<(usize, usize), u64>::new();
+        for s in h.join().unwrap_or_default() {
+            *counts.entry(s).or_default() += 1;
+        }
+        let mut v: Vec<_> = counts.into_iter().map(|((p, r), n)| (p, r, n)).collect();
+        v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+        v
+    }
+
+    pub fn stacks() -> Vec<(usize, Vec<usize>, u64)> {
+        Vec::new()
+    }
+    pub fn guest_stacks() -> Vec<(u32, Vec<u32>, u64)> {
+        Vec::new()
+    }
+    pub fn set_guest(_: usize, _: usize, _: usize, _: usize) {}
+    pub fn clear_guest() {}
+}
+
+#[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod imp {
     pub fn start(_: u64) -> bool {
         false
@@ -716,14 +833,25 @@ mod guest_walk_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The process has one sampler: these tests take turns.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock() -> MutexGuard<'static, ()> {
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_busy_thread_collects_samples_at_its_cpu_rate() {
+        let _g = lock();
+        let _alive = deadline("a_busy_thread_collects_samples_at_its_cpu_rate");
         assert!(super::start(1000));
-        let t = std::time::Instant::now();
+        let t = thread_cpu();
         let mut x = 0u64;
-        while t.elapsed() < std::time::Duration::from_millis(300) {
+        while !long_enough(t) {
             x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
         }
         let s = super::stop();
@@ -731,5 +859,79 @@ mod tests {
         assert!(n >= 100, "{n} samples in 300 ms of CPU at 1 kHz");
         assert!(!super::active());
         assert!(super::format(&s).lines().count() == s.len());
+    }
+
+    /// Whether the sampler has had its time: 300 ms of this thread's CPU.
+    #[cfg(target_os = "linux")]
+    fn long_enough(since: std::time::Duration) -> bool {
+        thread_cpu() - since >= std::time::Duration::from_millis(300)
+    }
+
+    /// Its helper has no fixed rate on a busy PC, so there the samples count; the deadline ends a test that
+    /// gets none.
+    #[cfg(windows)]
+    fn long_enough(_: std::time::Duration) -> bool {
+        super::imp::taken() >= 200
+    }
+
+    #[cfg(windows)]
+    fn thread_cpu() -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    /// CPU time the calling thread has used.
+    #[cfg(target_os = "linux")]
+    fn thread_cpu() -> std::time::Duration {
+        // SAFETY: an all-zero timespec is a valid value, and clock_gettime only writes it.
+        let t = unsafe {
+            let mut t: libc::timespec = std::mem::zeroed();
+            assert_eq!(libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t), 0);
+            t
+        };
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    /// Ends the test process as failed unless the returned value is dropped within 30 s: a guest call
+    /// that never returns would keep the suite waiting for ever.
+    fn deadline(test: &'static str) -> std::sync::mpsc::Sender<()> {
+        use std::io::Write;
+        let limit = std::time::Duration::from_secs(30);
+        let (alive, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if dropped.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Written directly: the test harness would keep a printed line to itself.
+                let _ = writeln!(std::io::stderr(), "{test} hangs: no end after {limit:?}");
+                // SAFETY: ends the process at once, whatever the other threads hold.
+                unsafe { libc::_exit(101) };
+            }
+        });
+        alive
+    }
+
+    #[test]
+    fn a_native_guest_is_sampled_in_its_own_code() {
+        const CODE: u32 = 0x0040_0000;
+        let _g = lock();
+        let _alive = deadline("a_native_guest_is_sampled_in_its_own_code");
+        if let Err(e) = x86_jit::native::probe() {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        let mut mem = guest_mem::GuestMemory::new_identity().unwrap();
+        mem.map(CODE, 0x1000, guest_mem::Prot::RX).unwrap();
+        // mov ecx, 20000000; top: dec ecx; jnz top; ret
+        mem.write_bytes(CODE, &[0xB9, 0x00, 0x2D, 0x31, 0x01, 0x49, 0x75, 0xFD, 0xC3]).unwrap();
+        let guest_loop = CODE as usize + 5..CODE as usize + 8;
+        let mut m = x86_jit::Machine::new_native(mem).unwrap();
+        assert!(super::start(1000));
+        let t = thread_cpu();
+        while !long_enough(t) {
+            m.call(CODE, &[]).unwrap();
+        }
+        let s = super::stop();
+        let all: u64 = s.iter().map(|p| p.2).sum();
+        let inside: u64 = s.iter().filter(|p| guest_loop.contains(&p.0)).map(|p| p.2).sum();
+        assert!(all >= 100, "{all} samples in 300 ms of CPU at 1 kHz");
+        assert!(inside * 10 >= all * 9, "{inside} of {all} samples inside the guest's loop");
     }
 }

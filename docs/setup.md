@@ -4,7 +4,7 @@ The short version is in the [README](../README.md#build-and-run). This page has 
 
 ## The launcher
 
-`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, and the check for a new release, are only in the launcher.
+`open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and the keys of our own menus and orders, and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, its Original HUD switch, the keys, and the check for a new release, are only in the launcher.
 
 While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod.
 
@@ -33,7 +33,7 @@ The game's settings, saves and logs go to the player folder: `$RS3_DATA_DIR` if 
 
 `rs3 mods import` copies an extracted Community Edition pack (and, with `--ect`, Elite Counter-Terror) and turns each mod into its own mod profile. It never changes the profiles you have: a mod that is there with other files gets a second profile, such as Zombies (pack).
 
-With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one; your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it.
+With `--replace` the pack's copy takes the place of yours, and yours is kept for 30 days (the launcher's Mods page restores it). Your plans and key binds go into the new one, except a `user.ini` that is a link to a file elsewhere: the link stays with the old one, and the new one starts from the `user.ini` of your vanilla profile when there is one, else from the pack's. Your campaign saves stay with the old one and are deleted with it after those 30 days. This also works after an import that made a second profile: that one stays, and you can remove it.
 
 `rs3 mods list` shows the name of each, as the launcher does, and after `profile:` the word for `--profile`. The pack's main mod is RvS: Community Edition by blueq: `--profile overhaul`, after the pack guide's "Overhaul Mod". Mod profiles are the first version of mod support: a better mod and content loader is planned.
 
@@ -45,6 +45,15 @@ rs3 play --profile overhaul
 
 If you skipped `rs3 setup`, add `--game "/path/to/Rainbow Six 3 Gold"` to `import` and `play`.
 
+### The original HUD
+
+Some packs bring their own HUD pictures. On the launcher's Mods page each mod profile has the switch **Original HUD**, at LOOK: the profile then uses the game's own `textures/R6HUD.utx`, read from your game folder. It is off until you turn it on, and counts from the next start.
+
+- Only that file changes. HUD fonts, crosshairs and menus stay as the mod has them, and a mod with new HUD code may look odd with the old pictures.
+- The choice is one line in the profile's file, `"original_hud": true` in `mod-profiles/<name>.json` in the player folder. It stays when you rename the profile, remove and restore it, or import a newer pack with REPLACE.
+- A `textures/R6HUD.utx` of your own in the profile's `overlays/<name>` folder still wins.
+- The switch is grey when the mod brings no HUD pictures, and when the file in your game folder is not the one that Steam ships: Steam's "Verify integrity of game files" brings that back. If it is on, you can still turn it off.
+
 ## Our own script mods
 
 They are part of the program and on by default. Every mod profile, old or new, plays with SmartTarget (the [squad orders](../README.md#squad-command)), and a profile whose `.mod` sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI`, such as the pack's main one, plays with ECTFix too. ECTFix patches only that build of Elite Counter-Terror's squad AI, not ECT 2.074. Vanilla always stays as it is.
@@ -55,4 +64,4 @@ To play without them, put this line in `settings.toml` in the player folder, or 
 squad_orders = off
 ```
 
-Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: delete its folder to get ours back. The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. Our prebuilt packages are in `data/prebuilt/`.
+Your mod profiles are not changed either way. The two mods live in `mods/smart-target` and `mods/ect-fix` in the player folder and are updated with the program. To use your own build of one, install it with `rs3 mods smart-target <profile> <package> [--as <new profile>]` or `rs3 mods ect-fix` (a `SmartTarget.int` next to the package is installed with it). Your own copy is never replaced: to get ours back, move its folder out of `mods` (don't delete it: your `ECTFix.ini` and any other files of yours are in its `system` folder, and you can copy them back afterwards). The built-in `vanilla` profile takes no layers: add `--as <new name>` to save the result as a new profile. Our prebuilt packages are in `data/prebuilt/`.

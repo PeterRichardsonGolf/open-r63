@@ -4,7 +4,7 @@
 //! The layer is a folder with `rs3-smart-target.txt` and `system/SmartTarget.u`, named by
 //! `RS3_SMART_TARGET_LAYER`. Without it (or with `RS3_SKIP_GAME_TESTS=1`) a test is skipped with a
 //! loud `SKIPPED:` line on stderr; set `RS3_REQUIRE_SMARTTARGET=1` to make a missing layer a
-//! failure, so a green run can be told from a silent skip.
+//! failure, or `RS3_REQUIRE_GAME=1` for anything missing, so a green run can be told from a silent skip.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -33,8 +33,12 @@ pub fn skip_reason(gpu: bool) -> Option<String> {
     None
 }
 
-/// Prints the skip line a reader of the test output can grep for.
+/// Prints the skip line a reader of the test output can grep for. With `RS3_REQUIRE_GAME=1` the test
+/// fails instead, and says what is missing. Every test that skips should do it through here.
 pub fn skipped(test: &str, why: &str) {
+    if std::env::var("RS3_REQUIRE_GAME").as_deref() == Ok("1") {
+        panic!("RS3_REQUIRE_GAME=1 but {test} cannot run: {why}");
+    }
     eprintln!("SKIPPED: {test}: {why}");
 }
 
@@ -42,9 +46,15 @@ pub fn skipped(test: &str, why: &str) {
 /// numbers mean the same game time on a loaded machine as on an idle one. Call it before the run starts,
 /// from the one thread that starts it.
 pub fn fixed_fps(fps: u32) {
-    // SAFETY: called inside a `OnceLock` initialiser, so no other test thread is running a game or
-    // reading the environment of this process at that moment.
-    unsafe { std::env::set_var("RS3_FIXED_FPS", fps.to_string()) };
+    // Tests of one file run at once, each with a run of its own. The first writes, the others find it written.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fps = fps.to_string();
+    if std::env::var("RS3_FIXED_FPS").is_ok_and(|v| v == fps) {
+        return;
+    }
+    // SAFETY: each run asks for its rate before it starts, so with one rate in a file no game is running yet.
+    unsafe { std::env::set_var("RS3_FIXED_FPS", fps) };
 }
 
 pub struct Run {
@@ -141,6 +151,10 @@ pub fn run_mod_prof_without_ours(name: &str, script: &str, layers: Vec<PathBuf>,
 thread_local! {
     static NO_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// The ini section that has the command list check at each open that its labels fit (`[Cmd] cascade fit`, `caption fit`,
+/// `text fit`): off in play, it takes a quarter of a second.
+pub const FIT_CHECK: &str = "[SmartTarget.SmartTargetCA]\r\nbFitCheck=True\r\n";
 
 /// [`run_full`] with extra text for the overlay's `system/RavenShield.ini` (the game's own config file: a
 /// `config` class reads its section there, e.g. `[SmartTarget.SmartTargetCA]`).
@@ -271,6 +285,12 @@ pub fn run_probe(name: &str, script: &str, gpu: bool, size: (u32, u32), binds: &
 /// [`run_mod_gpu`] with a frame probe.
 pub fn run_mod_probe(name: &str, script: &str, gpu: bool, layers: Vec<PathBuf>, start_mod: &str, probe: rs3_launch::FrameProbe) -> Run {
     run_core(name, script, gpu, (640, 480), &[], None, layers, None, Some(start_mod), None, Some(probe))
+}
+
+/// [`run_mod_probe`] at another size, with keys bound first.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_probe_at(name: &str, script: &str, gpu: bool, size: (u32, u32), binds: &[(&str, &str)], layers: Vec<PathBuf>, start_mod: &str, probe: rs3_launch::FrameProbe) -> Run {
+    run_core(name, script, gpu, size, binds, Some(size), layers, None, Some(start_mod), None, Some(probe))
 }
 
 /// [`run_mod_probe`] without the GPU, with keys bound first and a scripted pad (see [`run_pad`]).

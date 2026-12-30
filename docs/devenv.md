@@ -16,19 +16,22 @@ the launcher and `rs3` say so and end: neither makes a new one in its place.
 |---|---|
 | `overlay/` | The game's writable view: `Save/` (plans, profiles), `ScreenShots/`, `system/` (ini files, `RavenShield.log`). |
 | `sessions/<yyyymmdd-hhmmss>-<pid>/` | One per run (UTC time). The newest 20 are kept. |
-| `current` | A link to the newest session. |
+| `current` | A link to the newest session. On Windows the text file `current.txt` with that folder's path instead. |
 | `game.lock` | Locked (by the operating system, so a killed process frees it) while a windowed `rs3 play` runs. A second one says "The game is already running" and exits with code 75. Headless runs do not take it. Changes to mod profiles (setup, `rs3 mods import`, `smart-target` and `ect-fix`, rename, remove, restore, repair) take it too, so they are refused while the game runs or another one is under way. |
 | `mods/<layer>.source.json` | Where an import copied the layer from, with each file's path, size and package GUID. A repair needs it. |
 | `removed-profiles/<id>/` | A removed mod profile: `entry.json`, `profile.json`, `overlay/` and the layers no other profile uses (`mods/`), but never our own two script mods, which every mod profile plays with. Deleted after 30 days, by the second purge (a day or more after the first) that finds it that old, so a wrong clock deletes nothing. |
 | `kept/<layer>/` | Mod files that a repair or a setup refresh replaced. Nothing deletes them. |
-| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, as printed; null once it has) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, and the one before is taken away at the start: a killed game leaves none. |
+| `last-run.json` | How the last windowed `rs3 play` ended, for a launcher: `profile`, `ok`, `restart` (the game asked to be started again), `reached_menu`, `report` (the session's `crash.txt`), `error` (why the game never started, for the player; null once it has), `graphics_lost` (only there when the graphics card was lost in play: what the player is told) and `run` (the launcher's `RS3_RUN_ID`, null from a terminal). Written at the end, and the one before is taken away at the start: a killed game leaves none. |
 | `launcher.log` | The launcher's messages and panics, with UTC times. At 256 KiB it becomes `launcher.log.old`. The home folder and the user's name in a path are replaced (`<home>`, `<user>`). |
 | `settings.toml` | The client settings (see Client settings). Optional. |
 | `cache/jit-<hash>.txt` | The translation list of the last run of a mod set (see Hitches). |
 | `profiles/` | `rs3 play --cpu-profile` output. |
 | `test-runs/results/<list id>.jsonl` | TEST RUN verdicts, one JSON line each (see TEST RUN). |
 
-The first windowed run copies `Save/` and `ScreenShots/` from the old in-repo `.run/overlay`.
+A windowed run, of any profile, and `rs3 setup` first copy `Save/` and `ScreenShots/` from the old in-repo
+`.run/overlay` into `overlay/`, with what links in them lead to. No file there is replaced: files that differ stay
+where they were, and the run names them. This happens once for each old folder (`overlay/.old-saves-moved` has their
+paths). When it cannot be done, the game does not start, so that the next run tries again.
 Headless runs (diagnostics) use `.run/overlay` and `.run/data`, so they never touch the
 player's saves or prune the player's sessions. `--overlay` and `RS3_OVERLAY_DIR` still override.
 
@@ -38,14 +41,14 @@ player's saves or prune the player's sessions. `--overlay` and `RS3_OVERLAY_DIR`
 |---|---|---|
 | `mem.csv` | once a second | Process and host memory, faults, stalls and throttling (columns in the header; see Memory, stalls and throttling). |
 | `host_calls.txt` | at exit (with `--stats`) | Calls into each hosted OS function and COM method. The time column is estimated: one call in 16 of each function is timed and the sum scaled up (timing every call cost over 3% of the game thread). |
-| `events.jsonl` | as things happen | One JSON object per line, each with `t` (seconds) and `kind`. Kinds: `start` (its `settings` object is the effective client settings), `display` (what the game was told about the screen, at start and again when a screen is found later: `desktop` `[w, h]`, `source` (`asked for`, `window screen`, `largest screen`, or `default (no screen reported)` / `default (backend has no screens)`), `modes` (how many display modes the game gets), `late` (the answer changed after the start read: a screen found, or the desktop moved to the window's own screen once the window exists), and `screens`: one `{name, w, h, modes, window}` each, `window` true for the screen the game's window is on; the same is the `[display]` line in the log), `mark`, `slow_frame` (over 50 ms, at most one a second; `slow_frames_1s` is how many slow frames the last second had, counted beyond that cap, and `log_lines` the game-log lines written during the frame; with what the frame spent: `translate_ms`/`blocks`, `pipeline_ms`/`pipelines`/`pipeline_max_ms` (this frame's slowest build), `tex_ms`/`tex_uploads`/`tex_bytes`, `file_read_ms`/`file_open_ms`, the phases `game_ms`, `timers_ms`, `threads_ms`, `audio_ms`, `present_ms`, and the game thread's `cpu_ms`; plus `class`/`class_line` and the host counters, see Memory, stalls and throttling), `audio_gap`, `mod` (the game's current mod and the registered mods, when the current one changes), `menu_return` (a profile's mod switch ended on Options and was sent to the main menu), `pad_gap` (no gyro report from the pad for over 50 ms: `frame`, `ms`; reports are read once a frame and stamped when read, so a frame over 50 ms shows as a gap of its length too: check `slow_frame` at the same frame), `pad_zoom` (the pad pressed or released the Zoom key: `frame`, `reason` = Trigger, HandBack, PawnRepress or RoseRestore, `down`), `pawn_change` (a controller's Pawn pointer changed: `frame`, `controller`, `old`, `new`; guest addresses), `possession_reticle` (the hip reticle's hide flag at a possession, and again 2 s later: `why` = `possession` or `settled`, `hide` (`Controller.m_bHideReticule`), `alive`, `zoomed`, `menu`, `weapon` (class), `weapon_state`, `posture`, `changing`/`reloading`/`firing`/`transition` (the pawn's weapon flags), `pawn`, `frame`), `reticle_missing` (the flag has been set for 0.5 s with the player alive, not zoomed, in no menu and the view on his own pawn, so not in a mission's camera shot: the same fields, plus `last_possession_frame` and `hooks` = what the other reticle hooks were doing: `widescreen_reticle`, `widescreen_updates`, `aim_centre`, `aim_held_ticks`, `aim_ticks`), `vision_state` (night, scope and heat vision flags changed, sampled every 0.1 s: `pawn`, `heat` (`m_bActivateHeatVision`), `scope_vision`, `night`, `ctrl_heat`, `sniper_mode`, `helmet_cam`, `reloading`, `changing`, `heartbeat` (`Level.m_bHeartBeatOn`, which blocks heat vision), and `gadget` = the optics gadget: `class`, `player_is_controller`, `our_pawn_is_pawn` (the CE Reap-IR runs heat vision only when both hold), `in_zoom`, `in_pos`, `point_aim`, `thermal_active`), `possession_body` (the possessed body and the camera, at a possession and every 0.5 s for 6 s after: `pawn`, `pawn_class`, `health`, `pawn_loc`, `pawn_velocity`, `physics_name`, `base`/`base_class`/`base_is_pawn` (what it stands on), `ladder`, `pawn_below` (the nearest pawn under it within 120 units), `ctrl_loc`, `ctrl_state`, `behind_view`, `attach_to_eyes`, `free_camera`, `camera_locked`, `view_target`/`view_target_is_pawn`, `observer_camera_mode` (the CE observer's `CameraMode`) and `final_kill_cam_active`), `reticle_back` (a reported `reticle_missing` ended: `secs`), `reticle_guard` (the launcher cleared a hide flag that had stayed set since a possession with the gun idle for 1 s, once per 3 s at most; `RS3_RETICLE_GUARD=0` turns the clearing off and leaves the events; see `crates/rs3-launch/src/reticle_watch.rs`), `rose_open` / `rose_close` (the pad mapper opened or closed a rose: `frame`, `rose` = go/team/gun/gear/door, `opener` = Pad or a button, `external` = the script owns it, `how`: open `press`, `kept` (the game kept it open past the opener's release) or `door` (the script's A door rose); close `released`, `script`, `cancelled`, `signal_lost`, `stale` (an A door rose left shown with A up), `taken_over`, `reset`; `mask` = the game's rose-open mask or null), `rose_refused` (an opener press the pad did not act on: `reason` = `rose_open` (with `blocker` {kind, external}), `pad_not_lifted`, `observing`, `no_key`), `door_ahead` (the door-ahead bit changed: `on`, `mask`), `door_notch` (a door notch the pad sent: `source` = dpad or rpad, `open`, `mask`), `door_refused` (a D-pad up/down press or right-pad click that was not a door move: `source`, `reason` = `rose_open`, `rose_signal`, `no_door`, `map_up`, `no_binding` (the profile binds no key to the door action: the pad sends nothing)), `observing` (the player became an observer or stopped being one: `frame`, `on`; read with the smart-target mod's signal, so only with that mod and a pad, or `RS3_ROSE_SIGNAL=1`), `menu_probe` (the raw menu signal changed: `frame`, `show_windows_mouse` = the viewport's `bShowWindowsMouse` (true/false/null when the console is not found), `uwindow_active` = the console's `bUWindowActive` (offset derived, for comparison only), `player_flags`, `console_flags`), `reached_menu` (once: the main menu came up, after a profile's mod switch when there is one: `frame`), `menu_mode` (the debounced signal the pad uses changed: `frame`, `on`, `known`; it comes up the same frame and goes down after 2 "not up" frames; read for any run with a pad or a session, so a headless run has it too), `frame_cap` (the limiter's cap changed: `frame`, `fps` (0: off), `menu`; see `menu_fps_limit`), `menu_latch` (the pad mapper switched mode: `frame`, `on`, `dead` = the control bits that were down and stay dead until released), `pawns` (once a second while the level has any: `frame`, `terrorists`, `rainbow`, `hostages`, each `{alive, wounded, incapacitated, dead, total}`, `scan_ms`, and `terrorist_shots` with `terrorist_shots_by_controller`: the running sum of the rounds the live terrorists' weapons lost (`m_iNbBulletsInWeapon`, read once a second; a rise is a reload and is not counted, a reload inside one second hides the rounds fired before it), by the class of the pawn's controller, so hits on operators over `terrorist_shots` is the terrorists' hit rate; see Pawns alive), `observer_cam` (the CE observer's helmet camera went up on an operator, `change` = `Hid(n)` head attachments hidden, or left it, `Restored(n)`: `frame`, `change`; see `crates/rs3-launch/src/obscam.rs`), `rainbow_hit` (a Rainbow pawn's health got worse: pawn, stance, position, AI state, instigator, team mode; see Rainbow hits), `rainbow_death` / `first_contact` (why an operator went down, and who saw and fired first in a Rainbow and terrorist pair; headless runs by default, `RS3_CASUALTY=0|1`; see Casualty baseline), `ect_fix` / `ect_path` (the ECT patch's own log lines, once a second: `frame` and `msg`; `ect_path` is one follower path search: `pawn`, `found`, `host_ms` = host time between its begin and end log lines, `line`; see Rainbow hits), `class_default` / `class_default_kept` (Tango's controller default copied into a terrorist subclass, or a subclass left alone because it is on the keep list; see `docs/re/tango-load.md`), `crash`, `exit`, `control_unknown`, `console` (a `control` console line: `frame`, `text`), `stats` (engine stats turned on or off: `frame`, `on`), `script_prof` (the script profiler turned on or off: `frame`, `on`). |
-| `live.json` | about once a second | fps, frame-time p50/p95/max, game-thread CPU p50, mean time per phase, audio (underruns, gaps, latency, peak; `waveout`: the winmm `waveOut*` side the CE mods' hit cue, intel and arcade sounds use: `opens`, `refused` (opens that failed), `open_devices`, `writes`, `bytes` (PCM bytes written), `done`, `reset`, `underruns` (a device's queue ran dry; for one-shot cues that is just the cue ending), `queued`, `last_format`; a hit that is heard moves `writes` and `bytes`, and its cue is in `marks/*/audio.wav`), guest threads, pad, `pad_menu` (menu mode as the pad sees it: true a menu is up, false the game, null unknown, read as the game), `pad_aim_lock` (the pad's aim-assist lock at its last frame: true a live hostile is under the crosshair in the game with no rose open, so friction acts if `--aim-assist` is above 0; false; null no pad mapped; `aim.hostile_lock` and `aim.hostile_lock_ticks` are the hook's raw reading and its tick count: the game's own auto-aim target, `m_targetedPawn`, filtered to a live pawn of the other side), `pad_input` (pad report rate, longest gap, stick, look counts per second, gaps), `gpu` (forced anisotropy, texture samplers made and how many are anisotropic), `stats` (with `RS3_STATS=1`: the engine's own stats over the last second, see Engine stats), `script` (with `RS3_SCRIPT_PROF=1`: the script profiler's last second, see Profiling script), `log` (always: the game's own log over the last second, see Game log), `pawns` (the last `pawns` event's counts, see Pawns alive), `jit.pre` (pretranslation progress), `jit.x87_fuse` / `jit.x87_fused` / `jit.x87_fuse_mismatch` (x87 compare-and-branch fusion: mode, sites fused in translations so far, check-mode mismatches; see `RS3_X87_FUSE`), `jit.x87_spec` (x87 specialised for CW 0x027F: mode, sites, guards, guard exits, generic addresses, check-mode mismatches, sampled TOP at guards; see `RS3_X87_SPEC`), `d3d` (frames presented and draws submitted so far: draws per frame is the difference of two samples over the frames between them; `video_calls`: writable whole-surface back buffer locks the host made no rect hint for (DisplayVideo's Bink video frames; the bench check rejects a round where it rises inside the window); `offscreen_draws`: draws to a render target the renderer does not draw to (not rendered; also listed in the draw list as `offscreen_draw`); `index_range_fixes`: indexed draws whose indices reached outside the game's declared `MinIndex`/`NumVertices` and were drawn from the vertices they name), `hud.reticle_watch` (`missing_episodes`, `guard_clears`). | |
+| `events.jsonl` | as things happen | One JSON object per line, each with `t` (seconds) and `kind`. Kinds: `start` (its `settings` object is the effective client settings; `layers`, `start_mod` and `original_hud` are the profile's), `display` (what the game was told about the screen, at start and again when a screen is found later: `desktop` `[w, h]`, `source` (`asked for`, `window screen`, `largest screen`, or `default (no screen reported)` / `default (backend has no screens)`), `modes` (how many display modes the game gets), `late` (the answer changed after the start read: a screen found, or the desktop moved to the window's own screen once the window exists), and `screens`: one `{name, w, h, modes, window}` each, `window` true for the screen the game's window is on; the same is the `[display]` line in the log), `gpu` (what draws the game, once its window is there: `card`, `driver`, `backend`, `software` true for a driver that draws with the processor), `mark`, `slow_frame` (over 50 ms, at most one a second; `slow_frames_1s` is how many slow frames the last second had, counted beyond that cap, and `log_lines` the game-log lines written during the frame; with what the frame spent: `translate_ms`/`blocks`, `pipeline_ms`/`pipelines`/`pipeline_max_ms` (this frame's slowest build), `tex_ms`/`tex_uploads`/`tex_bytes`, `file_read_ms`/`file_open_ms`, the phases `game_ms`, `timers_ms`, `threads_ms`, `audio_ms`, `present_ms`, and the game thread's `cpu_ms`; plus `class`/`class_line` and the host counters, see Memory, stalls and throttling), `audio_gap`, `mod` (the game's current mod and the registered mods, when the current one changes), `menu_return` (a profile's mod switch ended on Options and was sent to the main menu), `pad_gap` (no gyro report from the pad for over 50 ms: `frame`, `ms`; reports are read once a frame and stamped when read, so a frame over 50 ms shows as a gap of its length too: check `slow_frame` at the same frame), `pad_zoom` (the pad pressed or released the Zoom key: `frame`, `reason` = Trigger, HandBack, PawnRepress or RoseRestore, `down`), `pawn_change` (a controller's Pawn pointer changed: `frame`, `controller`, `old`, `new`; guest addresses), `possession_reticle` (the hip reticle's hide flag at a possession, and again 2 s later: `why` = `possession` or `settled`, `hide` (`Controller.m_bHideReticule`), `alive`, `zoomed`, `menu`, `weapon` (class), `weapon_state`, `posture`, `changing`/`reloading`/`firing`/`transition` (the pawn's weapon flags), `pawn`, `frame`), `reticle_missing` (the flag has been set for 0.5 s with the player alive, not zoomed, in no menu and the view on his own pawn, so not in a mission's camera shot: the same fields, plus `last_possession_frame` and `hooks` = what the other reticle hooks were doing: `widescreen_reticle`, `widescreen_updates`, `aim_centre`, `aim_held_ticks`, `aim_ticks`), `vision_state` (night, scope and heat vision flags changed, sampled every 0.1 s: `pawn`, `heat` (`m_bActivateHeatVision`), `scope_vision`, `night`, `ctrl_heat`, `sniper_mode`, `helmet_cam`, `reloading`, `changing`, `heartbeat` (`Level.m_bHeartBeatOn`, which blocks heat vision), and `gadget` = the optics gadget: `class`, `player_is_controller`, `our_pawn_is_pawn` (the CE Reap-IR runs heat vision only when both hold), `in_zoom`, `in_pos`, `point_aim`, `thermal_active`), `possession_body` (the possessed body and the camera, at a possession and every 0.5 s for 6 s after: `pawn`, `pawn_class`, `health`, `pawn_loc`, `pawn_velocity`, `physics_name`, `base`/`base_class`/`base_is_pawn` (what it stands on), `ladder`, `pawn_below` (the nearest pawn under it within 120 units), `ctrl_loc`, `ctrl_state`, `behind_view`, `attach_to_eyes`, `free_camera`, `camera_locked`, `view_target`/`view_target_is_pawn`, `observer_camera_mode` (the CE observer's `CameraMode`) and `final_kill_cam_active`), `reticle_back` (a reported `reticle_missing` ended: `secs`), `reticle_guard` (the launcher cleared a hide flag that had stayed set since a possession with the gun idle for 1 s, once per 3 s at most; `RS3_RETICLE_GUARD=0` turns the clearing off and leaves the events; see `crates/rs3-launch/src/reticle_watch.rs`), `rose_open` / `rose_close` (the pad mapper opened or closed a rose: `frame`, `rose` = go/team/gun/gear/door, `opener` = Pad or a button, `external` = the script owns it, `how`: open `press`, `kept` (the game kept it open past the opener's release) or `door` (the script's A door rose); close `released`, `script`, `cancelled`, `signal_lost`, `stale` (an A door rose left shown with A up), `taken_over`, `reset`; `mask` = the game's rose-open mask or null), `rose_refused` (an opener press the pad did not act on: `reason` = `rose_open` (with `blocker` {kind, external}), `pad_not_lifted`, `observing`, `no_key`), `door_ahead` (the door-ahead bit changed: `on`, `mask`), `door_notch` (a door notch the pad sent: `source` = dpad or rpad, `open`, `mask`), `door_refused` (a D-pad up/down press or right-pad click that was not a door move: `source`, `reason` = `rose_open`, `rose_signal`, `no_door`, `map_up`, `no_binding` (the profile binds no key to the door action: the pad sends nothing)), `observing` (the player became an observer or stopped being one: `frame`, `on`; read with the smart-target mod's signal, so only with that mod and a pad, or `RS3_ROSE_SIGNAL=1`), `menu_probe` (the raw menu signal changed: `frame`, `show_windows_mouse` = the viewport's `bShowWindowsMouse` (true/false/null when the console is not found), `uwindow_active` = the console's `bUWindowActive` (offset derived, for comparison only), `player_flags`, `console_flags`), `reached_menu` (once: the main menu came up, after a profile's mod switch when there is one: `frame`), `menu_mode` (the debounced signal the pad uses changed: `frame`, `on`, `known`; it comes up the same frame and goes down after 2 "not up" frames; read for any run with a pad or a session, so a headless run has it too), `frame_cap` (the limiter's cap changed: `frame`, `fps` (0: off), `menu`; see `menu_fps_limit`), `menu_latch` (the pad mapper switched mode: `frame`, `on`, `dead` = the control bits that were down and stay dead until released), `pawns` (once a second while the level has any: `frame`, `terrorists`, `rainbow`, `hostages`, each `{alive, wounded, incapacitated, dead, total}`, `scan_ms`, and `terrorist_shots` with `terrorist_shots_by_controller`: the running sum of the rounds the live terrorists' weapons lost (`m_iNbBulletsInWeapon`, read once a second; a rise is a reload and is not counted, a reload inside one second hides the rounds fired before it), by the class of the pawn's controller, so hits on operators over `terrorist_shots` is the terrorists' hit rate; see Pawns alive), `observer_cam` (the CE observer's helmet camera went up on an operator, `change` = `Hid(n)` head attachments hidden, or left it, `Restored(n)`: `frame`, `change`; see `crates/rs3-launch/src/obscam.rs`), `rainbow_hit` (a Rainbow pawn's health got worse: pawn, stance, position, AI state, instigator, team mode; see Rainbow hits), `rainbow_death` / `first_contact` (why an operator went down, and who saw and fired first in a Rainbow and terrorist pair; headless runs by default, `RS3_CASUALTY=0|1`; see Casualty baseline), `ect_fix` / `ect_path` (the ECT patch's own log lines, once a second: `frame` and `msg`; `ect_path` is one follower path search: `pawn`, `found`, `host_ms` = host time between its begin and end log lines, `line`; see Rainbow hits), `class_default` / `class_default_kept` (Tango's controller default copied into a terrorist subclass, or a subclass left alone because it is on the keep list; see `docs/re/tango-load.md`), `crash`, `exit`, `control_unknown`, `console` (a `control` console line: `frame`, `text`), `stats` (engine stats turned on or off: `frame`, `on`), `script_prof` (the script profiler turned on or off: `frame`, `on`). |
+| `live.json` | about once a second | fps, frame-time p50/p95/max, game-thread CPU p50, mean time per phase, audio (underruns, gaps, latency, peak; `waveout`: the winmm `waveOut*` side the CE mods' hit cue, intel and arcade sounds use: `opens`, `refused` (opens that failed), `open_devices`, `writes`, `bytes` (PCM bytes written), `done`, `reset`, `underruns` (a device's queue ran dry; for one-shot cues that is just the cue ending), `queued`, `last_format`; a hit that is heard moves `writes` and `bytes`, and its cue is in `marks/*/audio.wav`), guest threads, pad, `pad_menu` (menu mode as the pad sees it: true a menu is up, false the game, null unknown, read as the game), `pad_aim_lock` (the pad's aim-assist lock at its last frame: true a live hostile is under the crosshair in the game with no rose open, so friction acts if `--aim-assist` is above 0; false; null no pad mapped; `aim.hostile_lock` and `aim.hostile_lock_ticks` are the hook's raw reading and its tick count: the game's own auto-aim target, `m_targetedPawn`, filtered to a live pawn of the other side), `pad_input` (pad report rate, longest gap, stick, look counts per second, gaps), `gpu` (forced anisotropy, texture samplers made and how many are anisotropic), `stats` (with `RS3_STATS=1`: the engine's own stats over the last second, see Engine stats), `script` (with `RS3_SCRIPT_PROF=1`: the script profiler's last second, see Profiling script), `log` (always: the game's own log over the last second, see Game log), `pawns` (the last `pawns` event's counts, see Pawns alive), `jit.pre` (pretranslation progress; translator only), `jit.x87_fuse` / `jit.x87_fused` / `jit.x87_fuse_mismatch` (x87 compare-and-branch fusion: mode, sites fused in translations so far, check-mode mismatches; see `RS3_X87_FUSE`), `jit.x87_spec` (x87 specialised for CW 0x027F: mode, sites, guards, guard exits, generic addresses, check-mode mismatches, sampled TOP at guards; see `RS3_X87_SPEC`), `d3d` (frames presented and draws submitted so far: draws per frame is the difference of two samples over the frames between them; `video_calls`: writable whole-surface back buffer locks the host made no rect hint for (DisplayVideo's Bink video frames; the bench check rejects a round where it rises inside the window); `offscreen_draws`: draws to a render target the renderer does not draw to (not rendered; also listed in the draw list as `offscreen_draw`); `index_range_fixes`: indexed draws whose indices reached outside the game's declared `MinIndex`/`NumVertices` and were drawn from the vertices they name), `hud.reticle_watch` (`missing_episodes`, `guard_clears`). | |
 | `input.txt` | about once a second | Every input event, as a script (see Replay). |
 | `replay.json`, `start-overlay/`, `dt.txt`, `wall.txt`, `seed.txt` | at start / once a second / when first read | What replaying the run from launch needs (see Replay): the layers, mod, arguments and window; the overlay's `Save/`, `Mods/` and `system/*.ini` as they were at launch; the delta each frame gave the engine (one line per frame); the first wall-clock time the game read; the engine's random seed. |
 | `game-log.txt` | at the end (any end) | The game's `RavenShield.log`, whole up to 16 MB (past that: the first 1 MB, a note, the end). Written after the host flushes what the guest still buffers (see Game log). |
 | `marks/NNNN/` | on F12 | `shot.png`, `audio.wav` (the last 10 s of the mix; output gaps are not in it, they are `audio_gap` events), `frames.csv` (the last 10 s of frame times by phase), `live.json`, `log.txt` (the game log's tail), `draws.jsonl` (the last finished frame's draw list, see Draw list). |
 | `features.json`, `features/<id>.png` | once a minute and at the end (any end); a picture at a first use | Which of the profile's listed features the run used (see Feature log). |
-| `crash.txt`, `crash.png` | on an error | The error, recent guest blocks, threads, top hosted calls, audio, the game log's tail, the config and the build; for an access violation a `== fault ==` section: the address touched, the registers, and whether each points at mapped memory (a bad pointer reads `unmapped`; a stale object reads as data); then `== script stack (innermost first) ==`, every UnrealScript frame on the stack above the fault as `Class.Function (Function) +0xNNNN on Outer.Object (Class)` (the offset is the bytecode position the frame was at), and `== objects in registers ==`, the registers that hold a live object, by name. The terminal prints the path. |
+| `crash.txt`, `crash.png` | on an error | The error, recent guest blocks, threads, top hosted calls, audio, the game log's tail, the config (with the graphics card and its driver) and the build; for an access violation a `== fault ==` section: the address touched, the registers, and whether each points at mapped memory (a bad pointer reads `unmapped`; a stale object reads as data); then `== script stack (innermost first) ==`, every UnrealScript frame on the stack above the fault as `Class.Function (Function) +0xNNNN on Outer.Object (Class)` (the offset is the bytecode position the frame was at), and `== objects in registers ==`, the registers that hold a live object, by name. The terminal prints the path. |
 | `stats.jsonl` | once a second, with `RS3_STATS=1` | The engine's own stats, one line a second (see Engine stats). |
 | `control` | by you or a script | Write `mark` to it to capture a moment: the game takes it within a second and the result shows up as the next `marks/NNNN/`. |
 
@@ -88,6 +91,7 @@ the session's `start` event.
 | `widescreen_hud` | `true` | The widescreen HUD, a port of EnhancedRS3's (MIT, see `CREDITS.md`): at any aspect ratio the in-mission HUD keeps its 640x480 proportions, scaled by the viewport height / 480 and anchored to the edges of the HUD area (operative block, team blocks, weapon panel, messages, kill feed); the console's typed line is drawn at the same scale (the console window is a menu: build 2). Enlarged text is drawn from a larger font size, so it stays sharp; enlarged tiles are drawn in pieces with clamped edges, so panel edges stay clean; a wrapped label drops a font size rather than split a word. The stock script HUD pieces (the stock action rose, the R6Weapons/R6Game/R6Engine/R6Menu script canvases) are widened to the screen's aspect, so the stock rose is round and its labels are drawn at its scale. The shipped scope and thermal overlays (`Inventory_t`) and the device masks are confined to the 4:3 middle with black strips, and so is the night-vision cone; a mod's own overlays are left alone. 640x480 draws exactly as the original. Hooks only on 1.60 build 412 (Engine.dll and R6Game.dll PE headers and every site checked as decoded instructions); any other build logs `[hudwide] ... widescreen HUD skipped`. `live.json` `hud.wide` is `{on, huds, tiles, texts, wraps, refits, forced, engine_texts, sharp_draws, splits, widened, rose_tiles, rose_texts, overlays}`: native HUD draws, tiles and texts moved, wrapped labels measured and refitted (`forced`: split by line with the word whole), engine texts scaled, sharp strings, tiles drawn in pieces, script spaces widened, stock-rose tiles and labels, optic and device overlays confined. `hud.center_optics.strips` counts the cone's black strips. The F10 panel has one `widescreen hud:` line. |
 | `hud_scale` | `1.0` | The widescreen HUD's size against its 640x480 proportion, 0.5 to 1.5 (a value outside is clamped, with a warning). The stock rose is not part of the HUD and keeps its own size. |
 | `hud_max_aspect` | `1.778` | The widest aspect the HUD's left and right blocks spread to (16:9 by default, so on an ultrawide screen the HUD stays in the 16:9 middle), 1.333 to 4.0; `0` is the whole screen. |
+| `fps_counter` | `false` | A small line, `118 FPS   8.5 ms`, at the top right under the player's team dots and the team's state, in every mod profile and the plain game. Shift+F10 shows or hides it while playing, for the session only (the file is not written). Both numbers are the mean over the last half second and change twice a second; there is nothing until the first half second is over, and a frame longer than a second (a load) is left out, so the last numbers stay. The host draws it over the finished image, like the F10 overlay: it is not in screenshots, marks or the back buffer. It is held to the HUD's right edge and scales with `hud_scale`, `hud_max_aspect` and the window (the middle 136 pixels from the edge and the line's top 74 down at 1080 lines; capitals never below 7 pixels). A digit more or less, as from 99 to 100, moves no other letter of the number of frames. |
 | `tango_suicide_recruit`, `tango_suicide_veteran`, `tango_suicide_elite` | `3`, `5`, `10` | Twi's Tango AI (Community Edition pack, `system/TangoAI.ini` in the `ce-base` layer) lets a terrorist run at the team and blow a grenade within 3 m. The pack ships the chance per engagement at 8 / 26 / 44 percent (recruit / veteran / elite); we chose 3 / 5 / 10. Each key is 0 to 100, or `shipped` for the pack's own value. At launch the values are written into the **overlay's** `system/TangoAI.ini` (`SUICIDE_recruit`, `SUICIDE_veteran`, `SUICIDE_elite` in `[TangoAI.UpgradeTangoAI]`; every other key stays as shipped); the pack's file under `mods/` is never touched. A profile with no `TangoAI.ini` in its layers ignores them. To raise them, edit `settings.toml` (for example `tango_suicide_elite = 25`) or set `RS3_TANGO_SUICIDE_ELITE=25`; the launch log says `Tango AI suicide chances ... written`. Does nothing unless Tango's controller is in use (see `docs/re/tango-load.md`). |
 | `look_sensitivity`, `cursor_sensitivity` | `1.0`, `1.0` | Multipliers on physical mouse motion (0.1 to 10), on top of the game's own slider: `look_sensitivity` while playing, `cursor_sensitivity` while a menu is up (the debounced `bShowWindowsMouse`; unknown counts as a menu). EnhancedRS3's `[Input] LookSensitivity`/`CursorSensitivity`, which a pack's ini gives as defaults. Applied to raw motion before its sub-pixel accumulation in the window backend, so the pad (see `pad_look_sensitivity`) and scripted input are never scaled and recordings hold the scaled motion. `live.json` `input`: `look_sensitivity`, `cursor_sensitivity`, `gain_now`, `menu_up`. |
 | `pad_look_sensitivity` | `1.0` | Multiplier on the look of the pad's right stick and right trackpad (0.1 to 10). Not on the gyro, the roses, the wheels or the menu cursor. The game's own mouse slider has no part in how fast the pad looks: its speed (1 to 15) is read from the player's input object and divided out, for the gyro too; 1.0 is what speed 2 gave before (the game starts with speed 3, the 2.6 mod pack with 1). `live.json` `input`: `game_mouse_speed` (null: not known, and the slider then still counts), `pad_factor`. |
@@ -96,14 +100,17 @@ the session's `start` event.
 | `own_shadow` | `false` | The player's own shadow is queued in the level's shadow list every frame (EnhancedRS3's OwnShadow). Off by default for now: the reproduce step found that the renderer never queues the own pawn, before or after a pause (`game_own_shadow`), so it stays off until it is checked. Off still watches: `live.json` `shadow.own` (`frames`, `own_frames`, `own_queued_frames`, `own_added`, `light_updates`). |
 | `msaa` | `0` | Multisample antialiasing of the back buffer: 0 (off), 2, 4 or 8 samples; the most the GPU has for both target formats up to that (EnhancedRS3's `[Graphics] MSAA`, which a pack's ini gives as the default). Render-target textures (night vision, scopes) stay single-sample with their own depth; every back-buffer pass resolves, so hit tests, shots and SMAA see resolved pixels. Read at start. `live.json` `gpu.msaa`: `asked`, `taken`. Alpha-tested edges are SMAA's job. |
 | `shadow_resolution`, `shadow_detail` | `128`, `true` | Pawn shadow texture size (128 stock, 256, 512, 1024; 2048 waits until memory with many pawns is measured) and whether a larger one is also sharper (`true`) or keeps the stock softness. Only the game's own shadow level High makes shadow textures (stock: Rainbows Low, the rest None). Above 128 the six size fields are set after `UShadowBitmapMaterial`'s constructor and, after the stock blur, EnhancedRS3's extra Gaussian runs and the texture's border is filled white. `live.json` `shadow.resolution`: `size`, `pairs`, `materials`, `blurs`. |
-| `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending`, `listener_sets`, `reverb_us`. |
+| `eax` | `true` | We offer EAX to the game: its Options > Sound EAX box (stock `EAX=False`) turns the reverb on. 1.60's sound DLL uses only EAX 3: the listener's reverb block and each buffer's `Room` send, rendered by our own reverb in `crates/dsound` (early reflections, a damped four-line FDN whose line lengths follow `EnvironmentSize` through the EAX-to-EFX density, with in-loop all-pass diffusers and line scattering set by `EnvironmentDiffusion`, and its input scaled so the late level below the HF reference is `Room + Reverb`; a new block crossfades every delay (the pre-delay taps, the line and diffuser lengths) over 20 ms; LF ratio, echo, modulation and air absorption are not rendered). `false` makes `QuerySupport` fail for EAX, so the game greys its box. Only 3D buffers (created with `DSBCAPS_CTRL3D`) send to the reverb, as with DSOAL; 2D buffers (the sound DLL's music, ambience and dialog streams) stay dry. A 3D buffer's send is its volume times its `Room`, without pan and without the dry distance attenuation, as DSOAL on OpenAL Soft renders it: the block's `RoomRolloffFactor` (0 in the game's blocks) and the EFX automatic send decay (the wet gets back what the dry lost to distance, less 60 dB per DecayTime x 343.3 m of path past the minimum distance, unclamped, times the DS3D rolloff factor; metres are units times the DS3D distance factor). A distant source keeps most of its reverb. The automatic send decay is broadband: its HF/LF ratio shaping and the wet path's air absorption are not rendered. `live.json` `audio.eax`: `offered`, `enabled`, `environment`, `decay_time`, `room`, `voices_sending` (buffers with a send, playing or not), `playing_sending_3d` and `playing_sending_2d` (playing voices mixed into the reverb now; 2D should stay 0), `listener_sets`, `reverb_us` (wall time in the reverb) and `reverb_cpu_us` (the rendering thread's CPU time in it, Unix only; wall far above CPU means the thread was preempted). The engine renders with flush-to-zero and denormals-are-zero set (the caller's MXCSR is put back after each block), so a decaying tail never runs on subnormal numbers. |
+| `eax_rooms` | `true` | Room-aware echo, while `eax` and the game's EAX box are on: a sound in another of the map's sound zones (`ZoneInfo.m_SoundZone`) than the listener sends to the reverb 10 dB below its own dry level, so its echo falls with distance; in the same zone nothing changes, and the dry sound never does. Where a zone is not known (a menu, a load, a point inside a wall) the sound counts as in the same room. A sound's zone is looked up when it starts and each time it has moved 50 units, the listener's once a frame, and a change fades over 50 ms. `live.json` `audio.eax`: `rooms` (on), `listener_sound_zone`, `playing_same_room`, `playing_other_room`, `playing_unknown_room` (playing voices mixed into the reverb now), `room_lookups` and `room_us` (lookups so far and all the time this takes, with the gains recomputed for a change of room), `room_frame_us_max` (the most of it in one frame; wall time, so a preempted frame counts too). 99 of 100 frames should stay under 50; single ones up to 150 were seen. A level change has every room found again. |
 | `display_mode` | `borderless` | `borderless`: the host window is borderless fullscreen (F11 / Alt+Enter toggles). `windowed`: a decorated window as large as `render_size` (`native`: as the screen), or smaller in the same shape when that does not fit with the title bar; with `game`, 4:3 at 85% of the screen's height. F11 out of fullscreen gives the same window. Windowed, the pointer is grabbed only while it is inside the window or on a click inside, never on focus alone over the title bar. No exclusive fullscreen. |
-| `render_size` | `game` | `game`: the game renders at its own resolution. `native`: for a mission, D3DDrv's `SetRes` gets the host window's size (at least 640x480), windowed; when the window changes while a mission runs (F11), the mission follows after 15 frames. A size such as `1280x720` (640x480 to 8192x8192): it gets that one. The menus and the debriefing keep their own 640x480 with both (`docs/re/menu-and-mission-size.md`). The picture is scaled into the window with its shape kept (black bars where the shapes differ). A bad value is named in the log and counts as `game`. Setup writes `native` for a new player. `live.json` `display`: `host`, `native`, `set_res_calls`, `asked`, `given`, `mission`, `followed` (how often a running mission got the window's new size). |
+| `render_size` | `game` | `game`: the game renders at its own resolution. `native`: for a mission, D3DDrv's `SetRes` gets the host window's size (at least 640x480), windowed; when the window changes while a mission runs (F11), the mission follows after 15 frames. A size such as `1280x720` (640x480 to 8192x8192): it gets that one. The menus and the debriefing keep their own 640x480 with both (`docs/re/menu-and-mission-size.md`). The picture is scaled into the window with its shape kept (black bars where the shapes differ). A bad value is named in the log and counts as `game`. Setup writes `native` for a new player. A run with `--headless --window WxH` has no window to ask, so `native` draws its missions at WxH. `live.json` `display`: `host`, `native` (true for `native`, false for a size), `set_res_calls`, `asked`, `given`, `mission`, `followed` (how often a running mission got the window's new size). |
 | `pad` | `auto` | Game pad: `auto` (use one if found), `on` (also say when none is) or `off`. `rs3 play --pad` wins over the file and `RS3_PAD`. Headless runs take no pad. |
+| `pad_device` | `auto` | Which pads may drive the game: `auto` (the one that was used last), `steam` (Steam Controllers only) or `gamepad` (all others). `rs3 play --pad-device` wins. |
 | `gyro` | `off` | Aim with the pad's gyro: `off`, `zoomed` (only while aiming down sights) or `always`. `rs3 play --gyro` wins. |
 | `aim_assist` | `1` | The game's own auto-aim level while the player looks around with the pad, 0 to 3 (0 also turns the pad's aim friction off). Single player only. The player's own level in the game's Options and the profile are not touched. `rs3 play --aim-assist` wins. `live.json` `aim`: `device`, `level`, `own_level`. |
 | `mouse_aim_snap` | `game` | The same while it is the mouse: `game` (the player's own level, which the game's Options and F2 change) or 0 to 3, which then counts instead. |
-| `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. `off` wins over a profile that lists the layers, and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
+| `squad_orders` | `on` | Our script mods in every mod profile, headless or not: SmartTarget always, ECTFix when the `.mod` the profile starts sets `m_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI` in a layer. The packages are built into the program (`data/prebuilt/`) and written to `mods/smart-target` and `mods/ect-fix`, with a stamp (`rs3-built-in.txt`: version and fingerprints). A layer is replaced only while it still matches an older stamp or a release from before stamps; any other copy is the player's and stays, and a start with it says so. A file that is gone from a stamped layer is written again, unless the package in it is the player's own build. A folder without a stamp that holds any file but our own cut-short `*.new` ones is the player's too. `off` wins over a profile that lists the layers, names one it leaves out that also holds other files (listed or not), and the next start takes our entries out of the overlay again (the `.mod`, the menu defines file, Twi's console in `RavenShield.ini`, and F4 in `user.ini`, which is `DrawingTool` again). The other keys our mods bound were free before; they stay in `user.ini` and do nothing. Dynamic Ops' Compliance stays on V, and pre-recorded messages stay on I. Profile files are never written, and vanilla never has the layers. A mod of a pack with the name of one of the two layers is imported as the layer `smart-target-2` or `ect-fix-2` (the next free number in that pack), and the import says so. When a file in `data/prebuilt/` changes, raise `VERSION` in `crates/rs3-launch/src/builtin_layers.rs`. |
+| `exec` | `auto` | How the game's code runs: `auto` (directly on the processor on Linux and Windows x86-64, where the machine allows it) or `safe` (always the translator). `RS3_EXEC` wins, with values of its own; see [below](#native-execution-or-the-translator-rs3_exec). |
 
 Brightness, contrast and saturation are one extra step in the present pass, and the pass is
 skipped while all three are neutral and the game has set no gamma ramp. Screenshots and marks
@@ -122,13 +129,48 @@ take about 0.16 ms a frame. They are recorded and submitted on the render thread
 thread only queues the Present, as before; with `RS3_RENDER_THREAD=0` (the renderer on the game
 thread) the recording happens on the game thread.
 
+## The graphics card at the start (`RS3_GPU_TEST`)
+
+The renderer tries every adapter of Vulkan, on Windows also Direct3D 12 (macOS: Metal), discrete
+cards first and software drivers last, and takes the first that opens. OpenGL is left out: wgpu's
+OpenGL draws surfaces with several textures wrong. `WGPU_BACKEND=vulkan`, `dx12` or `gl` picks
+others for a try. The device needs wgpu's default limits (textures of 8192, 64 KB of constants,
+16 textures a stage) and no optional feature; the game's compressed textures are unpacked first.
+
+When nothing opens, or the device is lost in play, the error is a text for the player with the
+reason in brackets (`crates/d3d8/src/gpu/start.rs`). It is the last line of `rs3 play`, the
+`== error ==` of `crash.txt`, the `exit` event, and in `last-run.json` for the launcher's dialog. A
+software driver plays; the picture says for 20 seconds that it will be slow.
+
+`RS3_GPU_TEST` makes the cases happen on any machine: `none` (no adapter), `hidden` (only a driver
+that says it is incomplete), `refuse` (each adapter lacks something), `software` (only a
+software driver; where there is none, the card counts as one), `lost` or `lost:<n>` (the device is
+lost at the n-th present). On Linux `VK_DRIVER_FILES=/nowhere` is a computer without a Vulkan
+driver.
+
 ## Keys
+
+These three are the standard keys. The player can change them, and those of our menus and orders, in the
+launcher's Settings under Keyboard & Mouse. Where they are kept:
+
+- `keys.json` in the player folder: the keys for all profiles (`all`), vanilla's own (`vanilla`) and the window's
+  (`window`). A mod profile's own keys are in `keys` of its `mod-profiles/<name>.json`. Each choice has a number
+  `n`; the higher one is the newer.
+- `user.ini.rs3-keys` beside a profile's `user.ini`: the note of what stood under each of our lines, so that it
+  comes back when our function goes. Only the start writes it. `user.ini.rs3-wait` marks a profile that could not
+  read vanilla's file at its first start, and `user.ini.rs3-keys.broken` is a note that made no sense.
+- `RS3_KEYS=standard` starts with the standard window keys and leaves `user.ini` as it is, for a player who
+  cannot play with the keys that were chosen.
+- `live.json` `keys` and the event `keys` tell what became of each function: its key, where that came from, and
+  who has the one it wanted.
 
 - **F12**: a screenshot to `overlay/ScreenShots/rs3-NNNN.png` and a mark. Press it the moment
   something sounds or looks wrong, then say "mark 3" or similar. The game also sees F12 and
   writes its own BMP; that one is still black.
 - **F10**: the dev overlay (fps, phases, audio gaps, pad, SMAA, last mark), centred at the top so it leaves the game's top-left and top-right HUD clear. The game never sees F10.
   Screenshots and marks don't include the overlay.
+- **Shift+F10**: the small FPS counter at the top right (`fps_counter` sets how a run starts). It does not
+  touch the F10 overlay; both can be on. The game never sees F10; it sees Shift go down and up as usual.
 
 ## TEST RUN (`rs3 testrun`)
 
@@ -384,6 +426,31 @@ language (`crates/rs3-launch/src/script.rs`) keeps its hand-written lines; raw l
 `delta`, `button`, `wheel`, `char`, `focus`, `close`, and `key` with a scan code) are what
 recordings use.
 
+## Native execution or the translator (`RS3_EXEC`)
+
+`RS3_EXEC=native` runs the game's code directly on the processor, `jit` through the translator, and `auto` natively where
+the machine allows it. Unset, `exec` in `settings.toml` decides: `safe` is `jit`, `auto` is `auto` on Linux and Windows x86-64 and `jit` elsewhere. A machine that refuses gets the translator, and the reason is in
+the log (`[backend] native execution refused, the JIT runs the game: ...`) and in `live.json` as `exec.fallback_reason`;
+`exec.backend` says what runs, and `last-run.json` keeps both for a run with a window (`exec`, `exec_reason`). `RS3_EXEC_REQUIRE=1` makes a refusal an error, for tests.
+
+On Windows a run with `auto` (also when nothing is set) keeps a file `native-run-<process>-<time>.mark` in the data folder while it runs natively and
+takes it away at its end, also after an error with a crash bundle. A file that is left behind means that the run ended
+without a word (or was ended from outside): the next run uses the translator and says why. After the second time with
+the same program and the same build of Windows it stays with the translator (`native-deaths.json`; a run that `exec = safe` puts in the translator clears it, and so does choosing Automatic again for Game speed mode in the launcher).
+`RS3_NATIVE_MARKER=1` does the same on Linux, for tests. `RS3_EXEC=native` does not look at it.
+`RS3_TEST_NATIVE_DEATH=<how>@<frame>` ends a native run on purpose at that frame: `esp` (a lost stack pointer: on Windows no
+report is possible, only the marker tells) or `recursion` (a stack overflow, which leaves a crash bundle). On Windows the
+bundle of a native run has a part `== native run ==`: the build of Windows, the FS repairs and the libraries with their addresses, without folders.
+
+On Windows a run with a virtual clock (`RS3_FIXED_FPS`, or `RS3_NATIVE_TSC=virtual`; `RS3_NATIVE_TSC=real` turns it off) replaces the `rdtsc` instructions it finds in a loaded library by illegal ones and answers them from that clock (the log counts the places; `native/tsc.rs` names the limits). In play no `rdtsc` is replaced; `cpuid` is, unless `RS3_NATIVE_CPUID=real` (diagnostics only). Before the first library loads, native mode on Windows checks, in this order:
+
+1. the processor (of the Intel and AMD kind, not an ARM one), whether programs may set the FS base, and the rules Windows set for the process;
+2. that nothing else holds an address the stock game needs (`NEEDED` in `rs3-launch/src/backend.rs`); the reason names what
+   the address is for and who holds it;
+3. a small 32-bit function that computes, loses its FS base and divides by zero.
+
+`tools/windows/run-native-tests.ps1` runs the native test programs on a Windows PC, and only while no game runs there.
+
 ## Starting a mission without the menus
 
 Recorded clicks only follow the menus they were recorded in: another profile, mod or campaign
@@ -488,7 +555,8 @@ no licence file, add the project's own text as `tools/release/licenses/<crate>.t
 
 ## Tracing sound and capturing movies
 
-- `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play`.
+- `RS3_TRACE_DSOUND=1` logs every `CreateSoundBuffer` (id, flags, size, format) and `Play` (id,
+  flags, voice place: 0x8 hardware, 0x10 software, 3D mode, EAX `Room`, `sends`: it feeds the reverb now, volume, position).
 - `RS3_PRESENT_SHOTS=<dir>@<n>,<n>,...` saves `<dir>/present-<n>.png` after the n-th `Present`.
   Use it for the startup movies, which play inside one engine tick, so frame-based scripts and
   the `control` file cannot reach them.
@@ -603,8 +671,10 @@ translated, with a hash of the guest bytes the block came from, in `cache/jit-<h
 (the hash is of the mod layer names). The next run translates those blocks a few milliseconds
 a frame (`RS3_JIT_PRE_MS`, default 3; no slice on a frame over 12 ms) from the second frame on,
 while the menus show. An entry whose bytes no longer hash the same is skipped and dropped, so a
-patched or different build never runs stale code. `RS3_JIT_PRE=0` turns it off. `live.json`
-`jit.pre` shows the list size, blocks translated early and stale entries.
+patched or different build never runs stale code. `RS3_JIT_PRE=0` turns it off (translator only).
+`live.json` `jit.pre` shows the list size, blocks translated early and stale entries (translator
+only). Native execution translates nothing, so it neither reads nor writes the list: the log says
+`[jit] translation list: not used, the game's code runs natively`, and `live.json` has no `jit.pre`.
 
 The list starts with the shipped seed behind it (`data/jit-seed-1.60.gz`, embedded in the binary):
 the blocks that scripted Embassy runs (the stand scene, a fight, a fight with deaths and
@@ -622,12 +692,12 @@ there. The fingerprint is the same FNV the player's list holds; the seed is chec
 the player's machine on every launch (about 2.5 MB of guest bytes, the log line `[jit]
 pretranslated ...` gives the time), and nothing of it is saved to disk but the player's own list.
 `RS3_JIT_SEED=0` turns the seed off, `RS3_JIT_SEED=<file.gz>` reads another one (the log line
-`[jit] translation list: N blocks, M from the seed` says what was loaded). Rebuild the seed
+`[jit] translation list: N blocks, M from the seed` says what was loaded; translator only). Rebuild the seed
 with `tools/perf/jit-seed.sh BIN OUT.gz` (the runs save their lists, hashes included, and
-`RS3_JIT_MODULES=<file>` writes the loaded modules; `jit-seed-merge.py` reads the lists only to drop
+`RS3_JIT_MODULES=<file>` writes the loaded modules, translator only; `jit-seed-merge.py` reads the lists only to drop
 duplicates and never writes a hash); `tools/perf/warmjit-ab.py` also compares cold and seeded runs. `RS3_FRAME_TRACE` lines
-now carry `pre_blocks` and `pre_ms` (cumulative list work): a frame's own translation is its
-`blocks` / `translate_ms` minus the change in those.
+now carry `pre_blocks` and `pre_ms` (cumulative list work; translator only): a frame's own
+translation is its `blocks` / `translate_ms` minus the change in those.
 
 ## Controller menu mode
 
@@ -820,6 +890,14 @@ Limits:
   after the line. The lines still held at a crash are counted.
 - Weapons and sights count for the operative the player controls, not for the rest of the team.
 
+## The original HUD
+
+`"original_hud": true` in `<data>/mod-profiles/<name>.json` (the switch on the launcher's Mods page; a missing key
+means no) makes the file lookup take the game folder's `textures/R6HUD.utx` ahead of the layers' (`Vfs::with_game_first`).
+The overlay's copy still wins, and a layer's is used when the game folder has none. Every other file is looked
+up as before. The `start` event and `replay.json` have the choice as `original_hud`, so a replay plays with it too, and the
+run's output says `launch: original HUD: ...` when it is on. See `crates/rs3-launch/src/original_hud.rs`.
+
 ## Hidden gadget descriptions
 
 A profile can list weapon attachment descriptions the gear and planning menus must not offer
@@ -936,7 +1014,9 @@ so a rising count is a hint to look at the source it names.
 
 ## Pawns alive (always on, with a session)
 
-Once a second the host counts the level's `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns
+Once a second the host counts the `R6Terrorist`, `R6Rainbow` and `R6Hostage` pawns of the level
+the player at this machine is in (its viewport's controller's level, not that of a network connection; not
+those of an old map that is still in memory; all of them while that level is not known)
 (a mod's subclass counts as its base) by `Pawn.m_eHealth`: healthy, wounded, incapacitated, dead.
 `alive` is healthy plus wounded: the pawns whose AI still runs. A destroyed pawn leaves the count.
 It is read-only on the guest and cheap: the object table is scanned for the classes every 10 s
@@ -962,7 +1042,12 @@ grows. The host counts the whole table by class and lists the `Level` objects:
 | `RavenShield.log` | The game's own `Garbage: objects: <before>-><after>; refs: <n>` after each collection: the `after` of successive map changes is the same leak seen from the engine. |
 
 Read it as: in a mission `level_count` is 2 (the running map and the menus' `Entry`) and in the
-menus 1 or 2. More than that is a retained map; `actors` and the pawn counts climb with it.
+menus 1 or 2: `UGameEngine::LoadMap` skips its collection on the way to `Entry`, so the map just
+left is still in the table there, held or not. `exec obj garbage` in the menus tells which: only
+`Entry` may be left. More than that is a retained map; `actors` and the pawn counts climb with it.
+A load is counted after two collections (`LoadMap`'s and the mission start's; a start that reloads a plan
+has one more between them) since the engine announced the change, or after 30 s. They are counted as they
+run (`live.json` `static_batch.collections`), not from the game log, which reaches the host in blocks.
 The count is a single pass over the table (a few ms per 100k objects) once a minute and after
 each level change. `live.json` `interactions` has `level_changes` (announced by the engine) and
 `notified` (see Mod interactions below).
@@ -985,17 +1070,33 @@ handler is dead code, so each interaction keeps the actors of the map it was bui
 map stays in memory after every mission (details in `crates/rs3-launch/src/interactions.rs`;
 found with `exec obj refs`, which printed `GameEngine > Level (current) > R6PlanningCtrl >
 WindowsViewport > WireDefusalPanel > WireDefusalActor (old map) > Level (old map)`). The launcher
-patches the `UGameEngine::NotifyLevelChange` vtable slot: the engine's function runs, then
-`NotifyLevelChange` is called on every live non-console `Interaction`.
+patches the `UGameEngine::NotifyLevelChange` vtable slot: one pass over the object table finds the
+interactions and the menu pages (below), the engine's function runs, then `NotifyLevelChange` is
+called on every non-console `Interaction` that is still alive.
 `RS3_NOTIFY_INTERACTIONS=0` keeps 1.60's behaviour (the hook still counts the level changes).
-`live.json` `interactions`: `level_changes`, `notified`.
+`live.json` `interactions`: `level_changes`, `notified`, `scan_ms` (that pass, at the last change).
+
+### A menu page that keeps the old map
+
+The menus' root window is built while the mission's map still runs. OpenRVS's server list page
+(`OpenMultiPlayerWidget`, or a pack's subclass) spawns its `OpenServerList` actor in that level and keeps
+it in `OS`, so the map lived as long as the page: through the collections of the next load
+(`GameEngine > R6GameManager > AdvancedConsole > MMCoopRoot > MMReadyBrowser > OpenServerList (old map) >
+Level (old map)`). With the Community Edition 2.6 the page went only after the last of them, and the old
+map stayed for the whole next mission. The level-change hook now empties `OS` (the page checks it before
+use). The engine announces a change while the old level still runs, so an actor of the running level goes
+too; only one in `Entry`, which is never unloaded, stays (the page of the game's start). `RS3_NOTIFY_INTERACTIONS=0` turns this off too. `obj refs` in the mission says `(Object is not
+currently rooted)` for such a map: ask on the planning screen, and for an object only the old map has.
 
 ### A scripted mission chain
 
 A script can run missions back to back: `<frame> map ...` more than once, with
 `<frame> leave [step]` between them (`R6Console.LeaveR6Game`, default step 5, the custom
 mission menu: the cleanup the game does between missions, which a console `open <map>` skips and
-which leaves `R6ServerInfo.m_GameInfo` and the planning nodes pointing at the old map). Leave
+which leaves `R6ServerInfo.m_GameInfo` and the planning nodes pointing at the old map). Step 0 goes
+to the main menu, step 4 to the planning screen of the same map. Step 3, the multiplayer menu, is the
+game's way out of a multiplayer game: it keeps the plan, and after a retried mission the next `map`
+crashed on the old map's waypoints (`UR6PlanningInfo::execDeletePoint`). Leave
 about 1200 frames for the menus. A chained `map` without `plan` takes the map's own plan, not
 the last one: a plan with waypoints made for another map ended in a guest crash at the start
 (`eip 0x00550065` in `FLevelSceneNode::Render`: `Viewport.Actor` is the destroyed planning
@@ -1003,7 +1104,8 @@ controller; seen with the Embassy observe plan followed by Penthouse or Garage, 
 on and off; Embassy then Embassy, and stock plans, ran clean). See `docs/re/mission-start-1.60.md`.
 `crash.txt` has a `== cpu at the end ==` section (registers and stack at the fault, the objects
 among them with class, flags and vtable) and the interactions told of the last level change. `tests/game_mission_leak.rs` runs four missions this way and
-asserts that after each level change only `Entry` and the running map are in the object table.
+asserts that after each level change only `Entry` and the running map are in the object table, and only
+`Entry` after a collection in the menus; a second chain has a retry and the server list page.
 
 ### Stuck operators (`rainbow_stuck`)
 
@@ -1245,8 +1347,8 @@ covers the door.
 - **Release** fires the focused entry, or opens its submenu. Release with nothing focused cancels.
 - **Clicks:** a left click works as a release; a right click (the pad's RB in the team rose) queues the
   order on Zulu.
-- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check: the team stacks, its front man checks
-  the door, and the team holds.
+- **The tap** (`SmartCommand`, an LB tap) on a door is Stack & Check for Traps: the team stacks, its front man
+  scans the shut door, and the team holds. The next tap there is Ease Open & Clear ("The door tap" below).
 - **Captions** of team orders and checks go on the HUD line: `bCaptions` under `[SmartTarget.SmartTargetCA]`,
   default **True**.
 
@@ -1257,7 +1359,10 @@ Game log lines:
 - `[Cmd] order team=<n> door=<D> order=<label> action=<id> sub=<id> zulu=<b>` (the stock
   `eDoorCircumstantialAction` ids; Stack Up and ROE log action -1);
 - `[Cmd] refused: <why>`;
-- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg>`;
+- `[Cmd] stack_check team=<n> door=<D> method=<snake|hbs|crack|none> contacts=<n> crack_deg=<deg> traps=<n>`;
+- `[Cmd] group_check door=<D> by=<pawn> method=<hbs|traps|none> contacts=<n> door_deg=<deg> traps=<n>`: a check from
+  the order list, or the first tap at the door, with operators picked, which never touches the door (`traps`: the trap scan alone or a trap found;
+  `none`: nobody picked has a sensor); `[Cmd] group_check dropped door=<D> why=<order|hold|selection|door_open|not_at_door>`;
 - `[SmartTarget] hud: <caption>`.
 
 ### The LB command cascade and the RB TEAM page (`[Cmd] list ...`, `[Cmd] team ...`)
@@ -1319,16 +1424,21 @@ Game log lines:
 - `[Cmd] trap_check team= door= traps=<n>`, `[Cmd] stall target=<class> order=<label>` (an object order the
   team never took, after `StallSecs`), `[Cmd] order ... order=Comply sent=<b>`;
 - once per open: `[Cmd] cascade drawn size= page=<lb|team> small=<b> x0= y0= w1= w2= w3= x2= x3= rows_top= pitch=
-  band_y= right=`, `[Cmd] cascade fit size= views= worst= gap= ok=<b>` (plus `[Cmd] cascade overlap ...` per
-  label that does not fit), `[Cmd] cascade band key=...`, and on the TEAM page `[Cmd] team drawn ... chips=...`
-  and `[Cmd] team chip <slot> rgb=<r,g,b>`.
+  band_y= right=`, `[Cmd] cascade band key=...`, and on the TEAM page `[Cmd] team drawn ... chips=...`
+  and `[Cmd] team chip <slot> rgb=<r,g,b>`;
+- with the test aid `bFitCheck=True` under `[SmartTarget.SmartTargetCA]`, once per open of the LB list:
+  `[Cmd] cascade fit size= views= worst= gap= ok=<b>` (plus `[Cmd] cascade overlap ...` per label that does not
+  fit) and the caption and text fits. It measures every list there can be, which froze the picture for a quarter of
+  a second at each open, so it is off in play.
 
 `cascade-test ...` and `team-test ...` rows (once at install) are the layout's geometry and the row builders'
 columns for synthetic contexts. live.json's `commands` block adds `team_opens`, `team_fires`, `team_queued`,
-`greys` and `fit_ok` (the last fit check); a `list close switch` is not a cancel.
+`greys` and `fit_ok` (the last fit check, null without the test aid); a `list close switch` is not a cancel.
 
 Test scaffolding commands: `CmdTeamOrder_EX` (the next `SmartTargetCA.TeamOrderPlan` item, `code:mask[:z]`),
 `CmdTeamProbe_EX` (`[TeamTest] probe ...`), `CmdTeamKill_EX`, `CmdTeamZuluArm_EX`, `CmdTeamPlanArm_EX`,
+`CmdBulletSpent_EX`, `CmdBulletLive_EX`, `CmdBulletPool_EX`, `CmdBulletGrenade_EX` (a terrorist's bullet beside the
+player that has hit, one in flight, one never fired, or his gas grenade; `[BulletTest] ...`),
 `CmdTrapPlace_EX` (a `SmartTargetTestTrap` at the door ahead), `CmdDeviceRaised_EX` and `CmdDeviceFarUp_EX`
 (the same device in the air ahead, and the stock team order on it), `CmdTrapCheck_EX`, `CmdTrapDefuse_EX`,
 `CmdComplyProbe_EX` (the `SmartTargetComplyProbe` HUD stand-in), `CmdComplyNow_EX`, `CmdFaceMember_EX`,
@@ -1366,7 +1476,8 @@ terrorist goes by itself. `DebugTagAll_EX` (bind it to a key) tags every live te
 The team door orders of breach slice A:
 Breach Charge & Clear, Breach Charge, Flash & Clear, Breach Charge, Gas & Clear, Breach Charge, Shotgun & Clear,
 Shotgun, Flash & Clear,
-Peek & Clear, Ease Open, Peek and On My Grenade. One entry point, `SmartTargetCA.BreachOrder(team, door,
+Peek & Clear, Ease Open, Peek, On My Grenade and Ease Open & Clear (`EaseClear`, the second door tap; no list line).
+One entry point, `SmartTargetCA.BreachOrder(team, door,
 method, zulu)`; console names `CmdBreachClear_EX`, `CmdBreachFlash_EX`, `CmdBreachGas_EX`, `CmdBreach_EX`,
 `CmdShotgunClear_EX`, `CmdShotgunFlash_EX`, `CmdPeekClear_EX`, `CmdEaseOpen_EX`, `CmdPeek_EX`,
 `CmdOnMyGrenade_EX` (the player's team, the closed door ahead).
@@ -1400,8 +1511,8 @@ Game log lines (`t=` is seconds since the order):
 - `[Breach] outcome ... outcome=<entered|flood_no_entry|breached|opened|peeked|held:<why>|failed:<why>|cancelled:<why>>`;
 - the doorway caption: while a flood has nobody through, the stock Clear still runs and the
   player stands in the doorway (lateral -24..152, depth -110..48) or within 64 uu of its near door node, from 1.5 s
-  into the flood and every 4 s: the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
-  player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check also logs
+  into the flood and every 4 s (a `flood_no_entry` ends with "<label> stopped"): the caption "<Team>: Step out of the doorway" and `[Cmd] doorway blocked team= door=
+  player=<depth>,<lat> flood_secs= caption=<shown text> shown=<b>`; the cascade's fit check (`bFitCheck`) also logs
   `[Cmd] caption fit size= text=<widest team word> w= box= ok=` (the caption box is 300 of 800 wide);
 - `[Breach] refused team= door= method= reason=<why>` plus `[Cmd] refused: <why>`; a started order also logs
   `[Cmd] order ... action=-1 sub=-1 zulu=<b> breach=<key>`;
@@ -1416,19 +1527,54 @@ Test scaffolding (`SmartTargetBreachTest`): `CmdBreachSetup_EX` (face the neares
 `CmdBreachZulu_EX` (next order on Zulu), `CmdKitCharge_EX`, `CmdKitFlash_EX`, `CmdKitGas_EX`,
 `CmdKitShotgun_EX` (press twice), `CmdPlayerThrow_EX`, `CmdLockDoor_EX`, `CmdKitStrip_EX`, `CmdBreachSetupToward_EX`,
 `CmdPlayerOnNode_EX`, `CmdPlayerAside_EX`, `CmdBreachOpenDoor_EX`, `CmdBreachCloseDoor_EX`, `CmdBreachKillWorker_EX`,
-`CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ...` and one line per AI
+`CmdBreachKillFront_EX`, `CmdBreachZuluOnPlace_EX`, and `CmdBreachProbe_EX` (`[BreachTest] probe status="<drawn line>" ... hud="<caption shown now>"` and one line per AI
 member: state, weapon, gadget group).
 
 Any other team order stops a running breach order of that team first (`outcome=cancelled:order`): the team rose's
-clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up.
+clicks and the command list's query lines, go codes but Zulu, team holds and regroups, Stack & Check, Stack Up, a tap of
+the game's Action key at something out of reach.
 While the command list is up, stock roses bound to digit keys (the inventory rose on 6) are parked (`[Cmd] list
 claims digits from <n> rose(s)`), and Escape and Backspace are the list's on every install path: a global interaction
 (`SmartTargetKeyGate`, logged `key gate added`, `key gate first of <n> global interactions`) sees them before the
 console hands them to the in-game root. Shift (the pad's L3) toggles Fast for the next order: `[Cmd] list fast on|off`,
 `fast=<b>` on `[Cmd] list fire`, `[Cmd] fast held run=1 for 1 s`, `[Cmd] fast released`.
 
-Doors (12-03 night): Stack & Check cracks to 20 deg from shut (absolute), looks, then eases it shut
-(`[Cmd] stack_check_close door= deg=`); a crack bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
+The door tap (the team key's tap on the pad, `F5`):
+- First tap: the team stacks, its front man steps to the side of the door as in Peek (`[Breach] in_position
+  method=TrapCheck lat= depth=`) and scans it for traps: `[Cmd] trap_check team= door= traps=`, the caption "no trap
+  found" or "trap on the door". The door stays shut. The list's Check for Traps is the same order.
+- Second tap while the team stands there: Ease Open & Clear (`method=EaseClear`): Ease Open's steps, then the entry of
+  Peek & Clear (`ease`, `flood`, `outcome=entered`). A locked door is picked first, as Ease Open does. A door that
+  stands ajar takes both taps too: the second eases it on from where it is.
+- With the player in the doorway (as above) at the second tap the door does not move: "Step out of the doorway" at once and
+  every 4 s (`[Breach] doorway player=<depth>,<lat> deg= secs=`). Once he is out the team goes on by itself
+  (`doorway_free waited=`); after 15 s the order ends (`outcome=held:doorway`, "Ease Open & Clear stopped" and the
+  stock "can't do that" voice) and the team stands stacked as before: the next tap is a second tap again. Defuse Trap asks
+  and waits the same way: `[Cmd] trap wait door= why=doorway`, `[Cmd] trap wait over door= why= secs=`. It goes out only on
+  `why=free`. After 15 s it ends as `doorway`, or as `menu` when he is out but a menu or the list was up all along ("Defuse
+  Trap stopped"). Any newer order to the team ends it without a word: `order`, `hold` or `follow` as the mod sends one,
+  `team_action`, `hold`, `follow` or `zulu` when only the team's state shows it. So do `team_switch`, `dead` and `new_pawn` (the
+  player goes on as another man), and `no_trap`.
+- A second tap during the check is remembered (`[Cmd] tap next door= order=EaseClear fast=<b>`) and goes out when the
+  check ends without a trap; one that does not go out is said ("Ease Open & Clear dropped", `[Cmd] tap dropped door=
+  why=`; at a trap only the line, as the team has just told of the trap; the caption of an order that drops it ends in
+  ", entry dropped" instead). A tap at that door while Ease Open & Clear runs,
+  to the end of the entry, changes nothing, also past 90 deg, where the game calls the door open and its own order would be
+  Close (`[Cmd] tap ignored door= running=EaseClear step= deg=`, the caption "Already going in" once). At a door with a known trap the team says so and holds; the front man steps
+  back from the frame when the scan finds one (`approach ... as=step_back`), so the man who works the trap can pass.
+- Stacked is over with any other order to the team, a team switch, the team following or leaving, or a door that has
+  moved more than 10 deg since the check or stands open: `[Cmd] stack forgotten door= by=<order|follow|team_action|team_left|team_switch|door_open>`. The next tap
+  is then a first tap.
+- The checks run on the breach orders' steps as `method=TrapCheck` and `method=StackCheck`, with outcomes `checked`,
+  `trap`, `cancelled:<why>` and `failed:<why>`, and are counted in live.json's `breach` block. A cancelled one also logs
+  `[Cmd] check cancelled door= by`, a failed one `[Cmd] stack_check door= method=none why=`. `failed:not_at_door`:
+  the front man never reached the side of the door, so nothing was done to it. A check that cannot start says why
+  ("<label>: <why>"). A look through a crack that is cancelled sets the leaf back (`[Breach] close deg= to= why=`), and a
+  trap first seen through the crack ends the check as `trap`.
+
+Doors: the list's Stack & Check scans for traps, then looks: the heartbeat sensor, else Peek's crack (25 deg, from the
+side of the door), look and close (`[Cmd] stack_check_close door= deg=`), also when the team is stacked already; a crack
+bumped wide is set back once (`[Cmd] warn door_bumped want= got=`).
 At a door that swings toward the team the stack point is back beyond the leaf's reach, and a Close order walks the
 closer out of the arc first (`[Cmd] close door= who= safe_spot=1`, `[Cmd] close shut ...`, `[Cmd] close done door=
 deg= secs=`). `ack-test <order>: <kind> <signal>` rows pin the pad pulse and hand signal of the order wording.
@@ -1515,6 +1661,18 @@ changing, then sent: two overlapping changes empty a member's hands, R6Rainbow.G
 no weapon in hand, or changing with nothing to change to, for 0.5 s is given the weapon of his group, else his
 primary, else his pistol; the player's is raised in first person; `group`: his group set to the weapon in his hands).
 The stock symptom in a game log is `R6PlayerController.SwitchWeapon:01AE Accessed None`.
+
+Backup iron sights of Community Edition 2.6 (`SmartTargetIrons`; no line in any other mod profile):
+`[SmartTarget] irons: backup sights watched` (once per level), `irons: <weapon class> side rail <b> eyes <list>` (irons
+found on a gun; `True` for the guns of its table, the AKM and the Saiga 9 mm; the eye points, one per sight),
+`irons: <weapon class> none on a pistol` (taken off again) and `irons: the sight panel of <weapon class> offers irons
+<b>` (the gear screen's panel opened for another sidearm). Tests: `game_ce26_irons` with `RS3_CE26_DATA_DIR`, a player
+data folder whose `overhaul` profile has the 2.6 layers; `RS3_BIG_SHOTS=1` makes its pictures 1920x1080.
+Limit: on the Saiga 9 mm the eye point of the side rail is fixed; an offset the player stored for this sight with the
+pack's alignment tool (`R6WeaponAlignment`) is not applied to it.
+The rail is a part of ours (`SmartTargetSideRail`), one mesh per gun and one texture, made by `tools/gen-side-rail.py`
+from the places in `SmartTargetIrons.uc`: run it after a change there (`--check` names a stale mesh or texture;
+both are the same bytes with Pillow 11.0 to 12.2), then `build.sh`. Its tests: `tools/test_gen_side_rail.py`.
 
 The breaching shotgun is a gear item (`SmartTarget.SmartTargetDescBreachGun`, "Breaching Shotgun"): the launcher
 adds `SmartTarget` to the overlay copy of the active `.mod` (`m_aDescriptionPackage`, `m_ALocFile`) and copies the
@@ -1706,6 +1864,32 @@ other terrorist AI's pawn without checking there is one. Twi's Tango AI can outl
 that read crashed the game (2026-11-29, Safe House). The call goes through the host: no pawn
 counts as not alive. `live.json` `visible_terrorist_skipped` counts the pawnless AIs skipped;
 `RS3_VISIBLE_TERRORIST_FIX=0` keeps 1.60's behaviour; the launch prints `[visible-terrorist]`.
+
+### Stale static mesh batches (`staticbatch.rs`)
+
+1.60 draws a static mesh actor from copies made when the level loads, and a script that gives the actor
+another mesh leaves them as they are: the old mesh is drawn, and after a garbage collection the game can
+crash. The launcher empties the actor's list of copies then, so it is drawn from its own mesh. `live.json`
+`static_batch` counts the actors: `mesh_swaps` (another mesh) and `lost_materials` (at a collection, a copy
+with a material the actor no longer refers to); `RS3_STATIC_BATCH_FIX=0` keeps 1.60's behaviour; the launch
+prints `[static-batch]`. See `docs/re/static-mesh-batches.md`.
+
+### Briefing voices (`RS3_VOICE_BANK`, `voicebank.rs`)
+
+A mod that asks for a clean-up of the sound banks while the briefing page opens stops the voice that has
+just started and unloads all of them. The launcher keeps a marked bank through a clean-up while a voice
+speaks from it. `live.json` `voice_banks_kept` counts those; `RS3_VOICE_BANK=0` keeps 1.60's behaviour; the
+launch prints `[voice-bank]`. See `docs/re/briefing-voices.md`.
+
+### Script loop limit (`RS3_RUNAWAY_LIMIT`, `runaway.rs`)
+
+1.60 ends the game with "Runaway loop detected" when scripts make more than 1,000,000 jumps in one
+tick. A 12-man squad start on a big custom map with a mod pack goes over that without any endless
+loop. The launcher raises the limit in the loaded `Core.dll` (build 412 only, in memory only) to
+10,000,000, in the test and in the message. `RS3_RUNAWAY_LIMIT=<jumps>` sets another limit (up to
+2147483646) and 0 keeps 1.60's; any other value is named in the log and ignored. The game's own
+`-norunaway` still turns the message off. `live.json` `runaway_limit` is the limit set (null: 1.60's);
+the launch prints `[runaway]`. See `docs/re/runaway-limit.md`.
 
 ### Guest access faults (`live.json` `jit.faults`)
 

@@ -55,7 +55,8 @@ pub struct Spec {
     pub vanilla: bool,
     /// The host wheel has an outer ring.
     pub outer: bool,
-    /// The mod's cancel key, tapped before the rose key goes up when a rose is cancelled.
+    /// The mod's cancel key, tapped before the rose key goes up when a rose is cancelled. `None`: the player took
+    /// it off, and [`Act::CloseMenu`] does it.
     pub cancel: Option<Target>,
     /// The script opened it: the pad holds no key for it, and presses and releases nothing.
     pub external: bool,
@@ -72,6 +73,8 @@ pub enum Act {
     Delta(i32, i32),
     /// A key tapped (down, then up a pulse later).
     Tap(Target),
+    /// The mod's menu closes with no order ([`crate::keys::MENU_CANCEL`]).
+    CloseMenu,
     Haptic(Haptic),
     /// The host wheel's entry to fire.
     Fire(Sel),
@@ -169,7 +172,12 @@ impl Rose {
     /// latched flick.
     fn target(&mut self, inp: &Inputs, dead: f32) -> (f32, f32) {
         if inp.dpad_pressed != 0 {
-            let h = inp.dpad_held;
+            // A tap that is over within the frame is not held any more: the press tells where.
+            let h = if inp.dpad_held & inp.dpad_pressed != 0 {
+                inp.dpad_held
+            } else {
+                inp.dpad_pressed
+            };
             let vx = f32::from(u8::from(h & DP_RIGHT != 0)) - f32::from(u8::from(h & DP_LEFT != 0));
             let vy = f32::from(u8::from(h & DP_DOWN != 0)) - f32::from(u8::from(h & DP_UP != 0));
             if vx != 0.0 || vy != 0.0 {
@@ -279,9 +287,14 @@ impl Rose {
         self.acted = true;
     }
 
+    /// Whether [`Rose::queue`] does anything here: only in the team's rose.
+    pub fn queues(&self) -> bool {
+        self.spec.kind == Kind::Team && self.spec.key.is_some()
+    }
+
     /// RB inside the team rose: the right click, which queues the order on Zulu.
     pub fn queue(&mut self, now: f64) -> Vec<Act> {
-        if self.spec.kind != Kind::Team || self.spec.key.is_none() {
+        if !self.queues() {
             return Vec::new();
         }
         if !self.ready(now) {
@@ -321,9 +334,7 @@ impl Rose {
             // Nothing highlighted here, but the game's rose may still hold an entry the pointer
             // left (a flick, then back to the centre): the cancel key clears it first.
             (Some(k), None) if self.game_hl && !self.acted && !self.spec.vanilla => {
-                let mut acts: Vec<Act> = self.spec.cancel.map(Act::Tap).into_iter().collect();
-                acts.push(Act::Key(k, false));
-                acts
+                vec![self.close(), Act::Key(k, false)]
             }
             (Some(k), None) => vec![Act::Key(k, false)],
         }
@@ -338,6 +349,10 @@ impl Rose {
         self.spec.key.map(|k| Act::Key(k, false)).into_iter().collect()
     }
 
+    fn close(&self) -> Act {
+        self.spec.cancel.map_or(Act::CloseMenu, Act::Tap)
+    }
+
     /// B: close without firing. A mod's rose gets its cancel key (the game's rose cannot be
     /// un-highlighted by the mouse) and the key goes up; the vanilla rose cancels on the release.
     pub fn cancel(self) -> Vec<Act> {
@@ -345,8 +360,8 @@ impl Rose {
             return Vec::new();
         };
         let mut acts = Vec::new();
-        if !self.spec.vanilla && let Some(c) = self.spec.cancel {
-            acts.push(Act::Tap(c));
+        if !self.spec.vanilla {
+            acts.push(self.close());
         }
         if !self.spec.external {
             acts.push(Act::Key(k, false));

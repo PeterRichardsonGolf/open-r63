@@ -225,6 +225,67 @@ static function TeamProbe(SmartTargetCA CA)
     log(s);
 }
 
+// CmdBulletSpent_EX, CmdBulletLive_EX, CmdBulletPool_EX, CmdBulletGrenade_EX: a bullet of a living terrorist's own weapon, about 1.5 m from the
+// player: one that was fired and has hit (0), one that is still flying, slowly (1), or one that was never fired (2). The game
+// keeps them all; where the last one lay before is in the log. Or a gas grenade of his (3).
+static function Bullet(SmartTargetCA CA, int iKind)
+{
+    local R6Terrorist T, Of;
+    local R6BulletManager M;
+    local R6Bullet B;
+    local vector vAt, vDir;
+    local rotator R;
+    local float fWas, fHome;
+    local int i;
+
+    foreach CA.m_Player.DynamicActors(class'R6Terrorist', T)
+        if (T.IsAlive() && R6BulletManager(T.m_pBulletManager) != None)
+            Of = T;
+    if (Of == None || CA.m_Player.m_pawn == None)
+    {
+        log("[BulletTest] ok=False no terrorist with bullets");
+        return;
+    }
+    M = R6BulletManager(Of.m_pBulletManager);
+    // The way from the player that is free.
+    for (i = 0; i < 8; i++)
+    {
+        R.Yaw = i * 8192;
+        vDir = vector(R);
+        vAt = CA.m_Player.m_pawn.Location + vDir * 150.0 + vect(0,0,40);
+        if (CA.m_Player.FastTrace(vAt + vDir * 60.0, CA.m_Player.m_pawn.Location))
+            break;
+    }
+    if (iKind == 2)
+    {
+        for (i = 19; i > 0 && (M.m_BulletArray[i].m_bBulletDeactivated || int(M.m_BulletArray[i].Physics) != 0); i--);
+        B = M.m_BulletArray[i];
+        fWas = VSize(B.Location - CA.m_Player.m_pawn.Location);
+        fHome = VSize(B.Location - R6TerroristAI(Of.Controller).m_vSpawningPosition);
+        B.SetLocation(vAt, true);
+    }
+    else if (iKind == 3)
+    {
+        B = CA.m_Player.Spawn(class'R6TearGasGrenade', Of,, vAt);
+        if (B == None)
+        {
+            log("[BulletTest] ok=False no grenade");
+            return;
+        }
+        B.Instigator = Of;
+    }
+    else
+    {
+        B = M.m_BulletArray[M.m_iCurrentBullet];
+        M.SpawnBullet(vAt, R, 20.0, true);
+        if (iKind == 0)
+            B.DeactivateBullet();
+    }
+    log("[BulletTest] ok=True kind=" $ iKind @ "of=" $ Of.Name @ "dist=" $ int(VSize(B.Location - CA.m_Player.m_pawn.Location))
+        @ "physics=" $ int(B.Physics) @ "deactivated=" $ B.m_bBulletDeactivated @ "his=" $ (B.Instigator == Of)
+        @ "was=" $ int(fWas) @ "from_home=" $ int(fHome));
+}
+
 // CmdTeamKill_EX: every member of team slot ti dies.
 static function TeamKill(SmartTargetCA CA, int ti)
 {

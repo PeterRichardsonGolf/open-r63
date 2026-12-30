@@ -5,7 +5,9 @@ export enum Area { list, add, preview, play, quit, dialog, field, clear, key, ta
     /// The panels of a page, while their text is read.
     text,
     /// A choice in the open list of a setting, and all that is beside that list.
-    choice, aside }
+    choice, aside,
+    /// One of the switches in a panel.
+    switch }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
@@ -942,7 +944,7 @@ export component Dialog inherits Rectangle {
                 text: root.view.text;
                 size: 18;
                 pitch: 24;
-                max-lines: 8;
+                max-lines: 16;
             }
             if root.view.path != "": VerticalLayout {
                 padding-top: Theme.px(8);
@@ -959,18 +961,31 @@ export component Dialog inherits Rectangle {
             if root.view.lines.length > 0: VerticalLayout {
                 padding-top: Theme.px(8);
                 lines := Flickable {
-                    height: min(root.view.lines.length, 8) * Theme.px(23);
-                    content-height: root.view.lines.length * Theme.px(23);
-                    property <int> first: root.view.scroll;
-                    changed first => { self.content-y = -self.first * Theme.px(23); }
-                    for line[i] in root.view.lines: Line {
-                        x: 0;
-                        y: i * Theme.px(23);
-                        width: lines.width;
-                        height: Theme.px(23);
-                        text: line;
+                    // Eight are all to be seen. Of more, as many rows as eight have on average, and each step
+                    // shows as much of the rest. A line can have two rows: none is cut in half.
+                    property <int> more: root.view.lines.length - 8;
+                    property <length> one-row: max(1px, one.preferred-height);
+                    property <int> rows: (self.content-height / self.one-row).round();
+                    property <int> shown: self.more > 0 ? (self.rows * 8 / root.view.lines.length).round() : self.rows;
+                    property <int> above: self.more > 0 ? ((self.rows - self.shown) * root.view.scroll / self.more).round() : 0;
+                    property <length> away: self.above * self.one-row;
+                    height: self.more > 0 ? self.shown * self.one-row : self.content-height;
+                    content-width: self.width;
+                    content-height: list.preferred-height;
+                    changed away => { self.content-y = -self.away; }
+                    one := Para {
                         size: 16;
-                        color: Theme.label;
+                        pitch: 23;
+                    }
+                    list := VerticalLayout {
+                        width: lines.width;
+                        for line in root.view.lines: Para {
+                            text: line;
+                            size: 16;
+                            pitch: 23;
+                            max-lines: 2;
+                            color: Theme.label;
+                        }
                     }
                 }
             }

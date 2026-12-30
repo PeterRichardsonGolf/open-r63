@@ -1,0 +1,10 @@
+# Banking House: I1, a run of its own at the first door, where no terrorist is in sight (a hit closes the wheel too).
+# The player dies with the wheel up and an entry focused: the wheel closes and the release sends nothing.
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1500 key 0x75 down   # F6: face the nearest closed door
+1503 key 0x75 up
+1560 key 0x76 down   # F7: the wheel
+1580 delta 80 0      # right: focused
+1590 console Suicide
+1620 key 0x76 up     # release after death: nothing
+1800 quit

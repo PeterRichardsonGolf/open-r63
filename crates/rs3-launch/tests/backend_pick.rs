@@ -1,6 +1,7 @@
 //! `RS3_EXEC`: which backend runs the guest, and why the launcher fell back.
 
 use rs3_launch::backend::{self, Choice};
+use rs3_launch::settings::ExecSetting;
 use x86_jit::ExecMode;
 use x86_jit::native::NativeUnavailable;
 
@@ -26,20 +27,25 @@ fn pick_table() {
 }
 
 #[test]
-fn choice_parses_rs3_exec() {
-    assert_eq!(backend::parse_choice(Some("jit")), Choice::Jit);
-    assert_eq!(backend::parse_choice(Some("native")), Choice::Native);
-    assert_eq!(backend::parse_choice(Some("AUTO")), Choice::Auto);
-    // Unset or unknown: the platform default.
-    assert_eq!(backend::parse_choice(None), backend::DEFAULT_CHOICE);
-    assert_eq!(backend::parse_choice(Some("fast")), backend::DEFAULT_CHOICE);
+fn rs3_exec_wins_over_the_setting() {
+    for setting in [ExecSetting::Auto, ExecSetting::Safe] {
+        assert_eq!(backend::choice(Some("jit"), setting), Choice::Jit);
+        assert_eq!(backend::choice(Some("native"), setting), Choice::Native);
+        assert_eq!(backend::choice(Some("AUTO"), setting), Choice::Auto);
+    }
+    // Unset, empty or unknown: what the player set, and `auto` is the platform's default.
+    for nothing in [None, Some(""), Some("fast")] {
+        assert_eq!(backend::choice(nothing, ExecSetting::Auto), backend::DEFAULT_CHOICE);
+        assert_eq!(backend::choice(nothing, ExecSetting::Safe), Choice::Jit);
+    }
 }
 
 #[test]
-fn native_is_the_default_on_linux_x86_64_only() {
-    // Linux x86-64 runs the guest natively when the machine allows it (auto: the JIT, with the
-    // reason logged, when it does not); other platforms translate.
-    let want = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Choice::Auto } else { Choice::Jit };
+fn native_is_the_default_on_linux_and_windows_x86_64() {
+    // They run the guest natively when the machine allows it (auto: the JIT, with the reason
+    // logged, when it does not); other platforms translate.
+    let native = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+    let want = if native { Choice::Auto } else { Choice::Jit };
     assert_eq!(backend::DEFAULT_CHOICE, want);
 }
 
@@ -113,4 +119,51 @@ fn rs3_native_tsc_overrides_the_virtual_clock_default() {
     assert!(!backend::virtual_tsc(Some("real"), true), "a bench at a fixed rate keeps the real TSC");
     assert!(backend::virtual_tsc(Some("virtual"), false));
     assert!(backend::virtual_tsc(Some("auto"), true));
+}
+
+#[test]
+fn only_a_game_run_that_may_be_native_takes_the_low_memory_first() {
+    use std::ffi::OsStr;
+    let play = Some(OsStr::new("play"));
+    assert!(backend::wants_memory_first(play, Some("native")));
+    assert!(backend::wants_memory_first(play, Some("AUTO")));
+    assert!(!backend::wants_memory_first(play, Some("jit")));
+    let default_is_native = backend::DEFAULT_CHOICE != Choice::Jit;
+    assert_eq!(backend::wants_memory_first(play, None), default_is_native);
+    assert_eq!(backend::wants_memory_first(play, Some("nonsense")), default_is_native);
+    assert!(!backend::wants_memory_first(Some(OsStr::new("inspect")), Some("native")));
+    assert!(!backend::wants_memory_first(None, Some("native")));
+}
+
+#[test]
+fn memory_that_could_not_be_held_is_the_reason_for_the_translator() {
+    let why = || Some("in use".to_string());
+    assert_eq!(backend::with_memory((ExecMode::Native, None), why()), (ExecMode::Jit, why()));
+    assert_eq!(backend::with_memory((ExecMode::Native, None), None), (ExecMode::Native, None));
+    let refused = (ExecMode::Jit, Some("no 32-bit code".to_string()));
+    assert_eq!(backend::with_memory(refused.clone(), why()), refused, "the first reason stays");
+    assert_eq!(backend::with_memory((ExecMode::Jit, None), why()), (ExecMode::Jit, None), "not asked for");
+}
+
+#[test]
+fn a_taken_dll_base_is_named() {
+    let taken = |at, len| backend::first_taken(backend::NEEDED, [(at, len, "overlay.dll")]);
+    let why = taken(0x1030_0000, 0x1000).expect("the engine's place");
+    for part in ["Engine.dll", "0x10300000", "overlay.dll"] {
+        assert!(why.contains(part), "{why}");
+    }
+    // Only the end of the taken range reaches into it, or only its last page is hit.
+    assert!(taken(0x102F_0000, 0x1_1000).unwrap().contains("0x10300000"));
+    assert!(taken(0x107E_B000, 0x1000).unwrap().contains("0x107eb000"));
+    // The last page below 4 GiB: the sums must not wrap.
+    assert!(taken(0xFFFF_F000, 0x1000).unwrap().contains("native mode's own pages"));
+}
+
+#[test]
+fn a_taken_page_nobody_needs_is_fine() {
+    let free = |at, len| assert_eq!(backend::first_taken(backend::NEEDED, [(at, len, "private memory")]), None);
+    free(0x7FFE_0000, 0x1_0000); // where Windows keeps its shared data
+    free(0x102F_F000, 0x1000); // touches Engine.dll's first page from below
+    free(0x107E_C000, 0x1000); // and its last from above
+    assert_eq!(backend::first_taken(backend::NEEDED, []), None);
 }

@@ -1,0 +1,14 @@
+# Banking House at 1920x1080: 5, 1, 4 (Open, Grenade & Clear with smoke) in the cascade, a run of its own at the first
+# door, where no terrorist is in sight (a hit or a bullet close by closes the list).
+10 map Bank plan Banking House/Mission/BNK_MISSION.pln
+1800 key 0x75 down   # F6: face the nearest closed door
+1803 key 0x75 up
+1860 key 0x76 down   # F7: the cascade
+1863 key 0x76 up
+1880 key 0x35 down   # 5: HOT >>
+1883 key 0x35 up
+1900 key 0x31 down   # 1: Open, Grenade & Clear >>
+1903 key 0x31 up
+1920 key 0x34 down   # 4: Smoke (Bank's team carries smoke only)
+1923 key 0x34 up
+2200 quit

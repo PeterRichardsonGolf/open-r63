@@ -6,7 +6,7 @@
 // intel widget (openrvs.ini bUseMPModsInSinglePlayer) spawns the ServerActors of the active
 // mod's .mod file into the single-player level. The launcher adds this class to that list in
 // the overlay's copy of the .mod file. It puts SmartTargetInstaller on the local
-// player and keeps the plan windows usable on the gear screen; it replaces no controller, console, AI, pawn or menu class.
+// player, keeps the plan windows usable on the gear screen and starts SmartTargetIrons; it replaces no controller, console, AI, pawn or menu class.
 //=============================================================================
 class SmartTargetActor extends Actor;
 
@@ -20,6 +20,7 @@ function PostBeginPlay()
     Super.PostBeginPlay();
     log("[SmartTarget] actor started");
     SetTimer(0.5, true);
+    Spawn(class'SmartTargetIrons');
 }
 
 event Timer()

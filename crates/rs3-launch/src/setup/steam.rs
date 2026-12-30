@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use super::state::strip_verbatim;
+
 /// Steam's app id for Rainbow Six 3 Gold.
 pub const APP_ID: u32 = 19830;
 
@@ -78,6 +80,7 @@ pub fn installdir(appmanifest_acf: &str) -> Option<String> {
 
 /// Every install of the game across the roots and their libraries. A library reached twice
 /// (a symlinked root, a root repeated in the vdf) counts once. Order: roots, then libraries.
+/// Paths are canonical (without a Windows `\\?\` prefix), as setup remembers the game folder.
 pub fn find_installs(roots: &[PathBuf]) -> Vec<SteamInstall> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut found = Vec::new();
@@ -101,9 +104,9 @@ pub fn find_installs(roots: &[PathBuf]) -> Vec<SteamInstall> {
             else {
                 continue;
             };
-            let game_dir = lib.join("steamapps/common").join(dir);
+            let Ok(game_dir) = lib.join("steamapps").join("common").join(dir).canonicalize() else { continue };
             if game_dir.is_dir() {
-                found.push(SteamInstall { library: lib, game_dir });
+                found.push(SteamInstall { library: strip_verbatim(&lib), game_dir: strip_verbatim(&game_dir) });
             }
         }
     }
@@ -356,7 +359,9 @@ mod tests {
         )
         .unwrap();
         let found = find_installs(&[root]);
-        let second = second.canonicalize().unwrap();
+        // As setup remembers a game folder, so that the launcher knows it again: on Windows
+        // without the `\\?\` of `canonicalize`.
+        let second = strip_verbatim(&second.canonicalize().unwrap());
         assert_eq!(
             found,
             vec![SteamInstall {
@@ -366,17 +371,30 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// As setup remembers it: a folder that was moved to another drive, with a link in its place.
+    #[test]
+    fn a_linked_game_folder_is_named_by_where_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, real) = (t.path().join("Steam"), t.path().join("Big drive/RS3"));
+        lib_with_manifest(&root, "RS3");
+        fs::remove_dir_all(root.join("steamapps/common/RS3")).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        crate::test_fs::link_dir(&real, &root.join("steamapps/common/RS3"));
+        let found = find_installs(&[root]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].game_dir, strip_verbatim(&real.canonicalize().unwrap()));
+    }
+
     #[test]
     fn same_library_via_two_roots_counts_once() {
         let t = tempfile::tempdir().unwrap();
         let real = t.path().join("share/Steam");
         lib_with_manifest(&real, "RS3");
         fs::create_dir_all(t.path().join(".steam")).unwrap();
-        std::os::unix::fs::symlink(&real, t.path().join(".steam/steam")).unwrap();
+        crate::test_fs::link_dir(&real, &t.path().join(".steam/steam"));
         let found = find_installs(&[real.clone(), t.path().join(".steam/steam")]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].library, real.canonicalize().unwrap());
+        assert_eq!(found[0].library, strip_verbatim(&real.canonicalize().unwrap()));
     }
 
     #[test]

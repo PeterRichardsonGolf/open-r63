@@ -27,9 +27,10 @@ use crate::devenv::guest_reflect::{PropKind, Reflect, layout};
 
 /// Hidden this long with the player alive and not zoomed: `reticle_missing`.
 pub const MISSING_AFTER: f64 = 0.5;
-/// A stale flag with the gun idle this long is cleared.
-pub const GUARD_SETTLE: f64 = 1.0;
-/// At most one clear per this many seconds.
+/// A stale flag with the gun idle this long is cleared. Aiming does not start the time again, but
+/// the flag is only written once the player no longer aims.
+pub const GUARD_SETTLE: f64 = 0.25;
+/// At most one clear per this many seconds for the same operator.
 pub const GUARD_SPACING: f64 = 3.0;
 /// A gap between ticks this long (a load, a menu) restarts every timer.
 pub const GAP_RESET: f64 = 1.0;
@@ -107,6 +108,7 @@ impl Watch {
             self.missing_since = None;
             self.idle_since = None;
             self.reported = false;
+            self.last_clear = f64::NEG_INFINITY;
         }
         if !s.hide {
             if let (Some(since), true) = (self.missing_since, self.reported) {
@@ -122,10 +124,14 @@ impl Watch {
         if !self.reported && self.missing_since.is_none() && !self.stale {
             self.stale = self.possession_at.is_some_and(|t| now - t <= POSSESSION_WINDOW);
         }
-        let eligible = s.alive && !s.zoomed && !s.menu && !s.away;
-        if !eligible {
-            self.missing_since = None;
+        let present = s.alive && !s.menu && !s.away;
+        if present && self.guard && self.stale && s.idle_gun {
+            self.idle_since.get_or_insert(now);
+        } else {
             self.idle_since = None;
+        }
+        if !present || s.zoomed {
+            self.missing_since = None;
             return out;
         }
         let since = *self.missing_since.get_or_insert(now);
@@ -133,16 +139,11 @@ impl Watch {
             self.reported = true;
             out.push(Action::Missing);
         }
-        if self.guard && self.stale && s.idle_gun {
-            let idle = *self.idle_since.get_or_insert(now);
-            if now - idle >= GUARD_SETTLE && now - self.last_clear >= GUARD_SPACING {
-                self.last_clear = now;
-                self.stale = false;
-                self.idle_since = None;
-                out.push(Action::Clear);
-            }
-        } else {
+        if self.idle_since.is_some_and(|idle| now - idle >= GUARD_SETTLE) && now - self.last_clear >= GUARD_SPACING {
+            self.last_clear = now;
+            self.stale = false;
             self.idle_since = None;
+            out.push(Action::Clear);
         }
         out
     }
@@ -773,7 +774,33 @@ mod tests {
         let a = run(&mut w, 0.0, 3.0, 0.1, true, s(true));
         let clears: Vec<_> = a.iter().filter(|(_, x)| *x == Action::Clear).collect();
         assert_eq!(clears.len(), 1, "{a:?}");
-        assert!(clears[0].0 >= 1.0 && clears[0].0 < 1.2, "after the settle time: {}", clears[0].0);
+        assert!(clears[0].0 >= GUARD_SETTLE && clears[0].0 < GUARD_SETTLE + 0.2, "after the settle time: {}", clears[0].0);
+    }
+
+    #[test]
+    fn aiming_after_a_possession_does_not_keep_the_reticle_away() {
+        let aims = Sample { zoomed: true, ..s(true) };
+        let cleared = |a: &[(f64, Action)]| a.iter().find(|(_, x)| *x == Action::Clear).map(|c| c.0);
+        // He aims from the first moment on: nothing is written while he does, and the reticle is
+        // there as soon as he stops.
+        let mut w = Watch::new(true);
+        assert_eq!(cleared(&run(&mut w, 0.0, 2.0, 0.1, true, aims)), None, "aiming owns the flag");
+        let a = run(&mut w, 2.1, 4.0, 0.1, false, s(true));
+        assert!(cleared(&a).is_some_and(|t| t < 2.2), "{a:?}");
+        // Another operator on aiming: the old one's time does not count.
+        let mut w = Watch::new(true);
+        run(&mut w, 0.0, 2.0, 0.1, true, aims);
+        let a = run(&mut w, 2.1, 4.0, 0.1, true, s(true));
+        assert!(cleared(&a).is_some_and(|t| t >= 2.1 + GUARD_SETTLE), "{a:?}");
+    }
+
+    #[test]
+    fn a_second_operator_soon_after_the_first_gets_his_reticle_too() {
+        let mut w = Watch::new(true);
+        run(&mut w, 0.0, 0.6, 0.1, true, s(true));
+        let a = run(&mut w, 0.7, 2.0, 0.1, true, s(true));
+        let clear = a.iter().find(|(_, x)| *x == Action::Clear).map(|c| c.0);
+        assert!(clear.is_some_and(|t| t < 0.7 + GUARD_SETTLE + 0.2), "{a:?}");
     }
 
     #[test]
@@ -782,7 +809,7 @@ mod tests {
         let mut w = Watch::new(true);
         let busy = Sample { idle_gun: false, ..s(true) };
         assert!(!run(&mut w, 0.0, 5.0, 0.1, true, busy).iter().any(|(_, a)| *a == Action::Clear));
-        // The gun settles: cleared one second later.
+        // The gun settles: cleared soon after.
         let a = run(&mut w, 5.1, 6.5, 0.1, false, s(true));
         assert!(a.iter().any(|(_, x)| *x == Action::Clear), "{a:?}");
         // The flag came back false, then a cheat toggles it true: not stale, no guard.
@@ -800,7 +827,7 @@ mod tests {
         let a = run(&mut w, 0.1, 4.0, 0.1, false, s(true));
         let clears: Vec<_> = a.iter().filter(|(_, x)| *x == Action::Clear).collect();
         assert_eq!(clears.len(), 1, "{a:?}");
-        assert!(a.iter().any(|(_, x)| *x == Action::Missing), "{a:?}");
+        assert!(clears[0].0 < MISSING_AFTER, "back before it counts as missing: {a:?}");
     }
 
     #[test]
@@ -826,10 +853,10 @@ mod tests {
     fn a_long_gap_restarts_the_timers() {
         let mut w = Watch::new(true);
         w.tick(0.0, true, s(true));
-        w.tick(0.9, false, s(true));
+        w.tick(0.2, false, s(true));
         // A load: the next tick is far off. Idle time does not count across it.
         assert!(w.tick(30.0, false, s(true)).is_empty());
-        let a = w.tick(30.5, false, s(true));
+        let a = w.tick(30.2, false, s(true));
         assert!(a.is_empty(), "{a:?}");
     }
 
@@ -956,7 +983,7 @@ mod guest_tests {
         let ev = take_events();
         let kinds: Vec<_> = ev.iter().map(|(k, _)| *k).collect();
         assert!(kinds.contains(&"possession_reticle"), "{kinds:?}");
-        assert!(kinds.contains(&"reticle_missing"), "{kinds:?}");
+        assert!(!kinds.contains(&"reticle_missing"), "back before it counts as missing: {kinds:?}");
         assert!(kinds.contains(&"reticle_guard"), "{kinds:?}");
         assert_eq!(hide(&sc), 0, "the flag is cleared");
         let poss = ev.iter().find(|(k, _)| *k == "possession_reticle").unwrap();

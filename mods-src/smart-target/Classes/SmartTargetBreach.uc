@@ -19,6 +19,11 @@ const M_EASE_OPEN = 7;
 const M_PEEK = 8;
 const M_ON_MY_GRENADE = 9;
 const M_PEEK_CLEAR_OPEN = 10;   // Peek & Clear at an open door: a look round the frame, then Clear
+const M_EASE_CLEAR = 11;        // the second door tap: Ease Open's steps, then Clear
+// The checks (SmartTargetCA.StackAt) run on the same steps. They are not orders of the table (MethodCount): no gate
+// bit, no list line.
+const M_STACK_CHECK = 12;       // the trap scan, then the heartbeat sensor's count or Peek's crack, look and close
+const M_TRAP_CHECK = 13;        // the trap scan only: the door stays shut
 
 // The gear bits, as SmartTargetCmdEntries' GEAR_* values.
 const G_FRAG = 1;
@@ -43,6 +48,7 @@ const S_FLOOD = 9;      // the door opened fully and the stock Clear given; the 
 const S_GRENADE = 10;   // On My Grenade: waiting for the player's grenade, then its fuse
 const S_CLOSE = 11;     // Peek: the door eased shut again
 const S_SETTLE = 12;    // Ease Open / Breach: waiting for the door to finish
+const S_DOORWAY = 13;   // Ease Open & Clear: the door stays shut until the player is out of the doorway
 
 var SmartTargetCA CA;
 var R6RainbowTeam T;
@@ -90,6 +96,13 @@ var float   m_fDoorwayAt;         // the next doorway check of the flood
 var int     m_iMaxIn;
 var string  m_sFirstIn;
 var bool    m_bWarnedMoved;
+var bool    m_bBumped;           // a check's crack was set back once after a bump
+var bool    m_bCracked;          // a check eased the leaf open and has not set it back yet
+var int     m_iCrackFrom;        // the leaf's angle before that
+var float   m_fAskedAt;          // Ease Open & Clear: when the team first asked the player out of the doorway (0: not)
+var float   m_fAskNext;
+var float   m_fDoorwaySecs;      // how long an order waits for him to step out (also Defuse Trap's)
+var bool    m_bTapSaid;          // Ease Open & Clear: a tap on its door was answered once
 var int     m_iDegBefore;
 var string  m_sOutcome;
 var int     m_iRetry;            // the worker was sent again once after stopping short
@@ -107,7 +120,7 @@ var R6Rainbow m_GunBackFor;      // the member whose gun this order already put 
 
 static function int MethodCount()
 {
-    return 11;
+    return 12;
 }
 
 static function string MethodKey(int m)
@@ -125,6 +138,9 @@ static function string MethodKey(int m)
         case 8: return "Peek";
         case 9: return "OnMyGrenade";
         case 10: return "PeekClearOpen";
+        case 11: return "EaseClear";
+        case 12: return "StackCheck";
+        case 13: return "TrapCheck";
     }
     return "";
 }
@@ -144,6 +160,9 @@ static function string MethodLabel(int m)
         case 8: return "Peek";
         case 9: return "On My Grenade";
         case 10: return "Peek & Clear";
+        case 11: return "Ease Open & Clear";
+        case 12: return "Stack & Check";
+        case 13: return "Check for Traps";
     }
     return "";
 }
@@ -193,6 +212,18 @@ static function int MethodByKey(string s)
     return -1;
 }
 
+static function bool IsCheck(int m)
+{
+    return m == M_STACK_CHECK || m == M_TRAP_CHECK;
+}
+
+static function int CheckByKey(string s)
+{
+    if (s ~= MethodKey(M_STACK_CHECK))
+        return M_STACK_CHECK;
+    return M_TRAP_CHECK;
+}
+
 static function bool IsBreach(int m)
 {
     return m >= M_BREACH_CLEAR && m <= M_BREACH;
@@ -216,7 +247,7 @@ static function int ThrowBit(int m)
 // Whether the order ends with the team going in (the stock Clear).
 static function bool Enters(int m)
 {
-    return m != M_BREACH && m != M_EASE_OPEN && m != M_PEEK;
+    return m != M_BREACH && m != M_EASE_OPEN && m != M_PEEK && !IsCheck(m);
 }
 
 // "" when method m can be ordered at a door in this state with this gear, else why not.
@@ -494,6 +525,9 @@ function Status(string sKey, int iStockState)
 
 function vector TeamSide()
 {
+    // The team stands stacked: its side is the stack's, wherever the player has walked since.
+    if (FromStack() && CA.m_StackedDoor == D)
+        return CA.m_vStackPoint;
     if (T.m_bLeaderIsAPlayer && CA.m_Player.Pawn != None)
         return CA.m_Player.Pawn.Location;
     return T.m_TeamLeader.Location;
@@ -526,13 +560,7 @@ function R6Rainbow FrontMember(optional R6Rainbow Skip)
 
 function R6Door NearNode()
 {
-    if (D.m_DoorActorA == None)
-        return D.m_DoorActorB;
-    if (D.m_DoorActorB == None)
-        return D.m_DoorActorA;
-    if (class'SmartTargetDoorKit'.static.Depth(D, m_vN, D.m_DoorActorA.Location) < class'SmartTargetDoorKit'.static.Depth(D, m_vN, D.m_DoorActorB.Location))
-        return D.m_DoorActorA;
-    return D.m_DoorActorB;
+    return class'SmartTargetDoorKit'.static.NodeAt(D, m_vN);
 }
 
 // A point a pawn can be sent to: the floor under v plus a pawn's half height, nudged clear (FindSpot).
@@ -575,6 +603,7 @@ function bool Arrived(R6Rainbow R, vector v)
 {
     local R6RainbowAI AI;
     local vector V2;
+    local float fNear;
 
     if (R == None || !R.IsAlive())
         return true;
@@ -583,8 +612,16 @@ function bool Arrived(R6Rainbow R, vector v)
     if (VSize(V2) < 56.0)
         return true;
     AI = R6RainbowAI(R.Controller);
-    // Stopped short of a spot he cannot quite reach (a pawn or a prop on it): near enough.
-    return AI != None && Now() - m_fStepAt > 2.0 && AI.IsInState('HoldPosition') && VSize(R.Velocity) < 10.0 && VSize(V2) < 150.0;
+    // Stopped short of a spot he cannot quite reach (a pawn or a prop on it): near enough. An order from the stack
+    // wants him beside the frame, not in front of the door.
+    fNear = 150.0;
+    if (FromStack())
+    {
+        fNear = 100.0;
+        if (class'SmartTargetDoorKit'.static.Lateral(D, R.Location) < 100.0)
+            return false;
+    }
+    return AI != None && Now() - m_fStepAt > 2.0 && AI.IsInState('HoldPosition') && VSize(R.Velocity) < 10.0 && VSize(V2) < fNear;
 }
 
 function Hold(R6Rainbow R)
@@ -602,7 +639,15 @@ function Hold(R6Rainbow R)
 
 function bool IsCrackMethod()
 {
-    return m_iMethod == M_PEEK_CLEAR || m_iMethod == M_EASE_OPEN || m_iMethod == M_PEEK || m_iMethod == M_ON_MY_GRENADE;
+    return m_iMethod == M_PEEK_CLEAR || m_iMethod == M_EASE_OPEN || m_iMethod == M_PEEK || m_iMethod == M_ON_MY_GRENADE
+        || m_iMethod == M_EASE_CLEAR;
+}
+
+// The door tap's orders and the checks: the team is stacked at the door first (SmartTargetCA.StackAt), and nothing is
+// done to the door unless the front man stands beside the latch jamb (Arrived; else failed:not_at_door).
+function bool FromStack()
+{
+    return m_iMethod == M_EASE_CLEAR || IsCheck(m_iMethod);
 }
 
 // Starts the order; "" when started, else why not.
@@ -651,6 +696,10 @@ function string Start(SmartTargetCA C, R6RainbowTeam Team, R6IORotatingDoor Door
     m_iMaxIn = 0;
     m_sFirstIn = "";
     m_bWarnedMoved = false;
+    m_bBumped = false;
+    m_bCracked = false;
+    m_fAskedAt = 0.0;
+    m_bTapSaid = false;
     m_sOutcome = "";
     m_iRetry = 0;
     m_bZuluSet = false;
@@ -694,6 +743,8 @@ function string Start(SmartTargetCA C, R6RainbowTeam Team, R6IORotatingDoor Door
     if (IsShotgun(iMethod) && m_bToward)
         m_Puller = FrontMember(m_Worker);
     m_vHold = class'SmartTargetDoorKit'.static.Spot(D, m_vN, 3);
+    if (IsCheck(iMethod))
+        m_vHold = CA.m_vStackPoint;
     if (IsShotgun(iMethod))
         m_vWorkSpot = ShotSpot(0);
     else
@@ -705,7 +756,9 @@ function string Start(SmartTargetCA C, R6RainbowTeam Team, R6IORotatingDoor Door
         @ "locked=" $ D.m_bIsDoorLocked @ "lock_hp=" $ D.m_iCurrentLockHP @ "deg=" $ m_iDegBefore @ "group=" $ m_iWorkGroup
         @ "thrower=" $ WhoName(m_Thrower) @ "grenade=" $ m_sGrenade @ "puller=" $ WhoName(m_Puller) @ "members=" $ T.m_iMemberCount
         @ "reuse_charge=" $ int(m_bChargeOnDoor));
-    TeamMove();
+    // A check's team is on its way to the stack point already.
+    if (!IsCheck(iMethod))
+        TeamMove();
     // A non-Zulu order clears a pending Zulu as stock does (the team move's stock request already has).
     // A Zulu order sets the stock wait once the team has moved (BeginApproach): the stock team move itself
     // waits for the go code while it is set.
@@ -758,6 +811,13 @@ function Finish(string sOutcome)
             AI.StopFiring();
     }
     m_bTrigger = false;
+    // A check that ends after its crack leaves the door as it found it. Opened wider since: someone else's doing.
+    if (m_bCracked && D != None && !D.bDeleteMe && !D.m_bBroken && float(Deg()) <= m_fCrackDeg + 6.0)
+    {
+        class'SmartTargetDoorKit'.static.Crack(D, float(m_iCrackFrom), 1.0, None);
+        L("close", "deg=" $ Deg() @ "to=" $ m_iCrackFrom @ "why=" $ sOutcome);
+    }
+    m_bCracked = false;
     Release(sOutcome);
     RestoreGoCode();
     if (T.m_BreachingDoor == D)
@@ -778,8 +838,10 @@ function Finish(string sOutcome)
         CA.Caption(CA.TeamCaptionFor(T, "room entered"));
     else if (sOutcome == "breached")
         CA.Caption(CA.TeamCaptionFor(T, "door breached"));
-    else if (Left(sOutcome, 7) == "failed:" || Left(sOutcome, 5) == "held:")
+    else if (Left(sOutcome, 7) == "failed:" || Left(sOutcome, 5) == "held:" || sOutcome == "flood_no_entry")
         CA.Caption(CA.TeamCaptionFor(T, MethodLabel(m_iMethod) @ "stopped"));
+    if (IsCheck(m_iMethod))
+        CA.CheckOver(T, D, sOutcome);
 }
 
 // The setter steps back from his own charge, beyond its blast: the stock fall-back spot is gone with
@@ -950,6 +1012,14 @@ function Tick()
     }
     if (Watchdog())
         return;
+    // On Zulu they wait for the go code first, and ask then (BeginAct).
+    if (m_iMethod == M_EASE_CLEAR && !OnHoldForZulu() && (m_iStep == S_MOVE || m_iStep == S_APPROACH || m_iStep == S_DOORWAY))
+    {
+        if (PlayerInDoorway())
+            AskOut();
+        else if (m_iStep != S_DOORWAY)
+            m_fAskedAt = 0.0;
+    }
     if (CA.m_iBreachTestFreeze != 0 && m_iStep == S_APPROACH)
         return;   // test scaffolding (CmdBreachFreeze_EX): the step's own logic never runs, the watchdog must end it
     switch (m_iStep)
@@ -965,6 +1035,7 @@ function Tick()
         case S_FLOOD: EntryTick(); break;
         case S_GRENADE: GrenadeTick(); break;
         case S_CLOSE: CloseTick(); break;
+        case S_DOORWAY: DoorwayTick(); break;
     }
     m_fLastTick = Now();
 }
@@ -984,6 +1055,7 @@ static function string StepName(int i)
         case S_FLOOD: return "flood";
         case S_GRENADE: return "grenade";
         case S_CLOSE: return "close";
+        case S_DOORWAY: return "doorway";
     }
     return "idle";
 }
@@ -1041,7 +1113,7 @@ function bool NeedWorker()
 {
     if (IsBreach(m_iMethod) && (m_bDetonated || ChargeLive()))
         return false;
-    if (m_iStep == S_MOVE || m_iStep == S_APPROACH || m_iStep == S_PICK || m_iStep == S_PLACE || m_iStep == S_ZULU)
+    if (m_iStep == S_MOVE || m_iStep == S_APPROACH || m_iStep == S_PICK || m_iStep == S_PLACE || m_iStep == S_ZULU || m_iStep == S_DOORWAY)
         return true;
     if (m_iStep == S_ACT)
         return !DoorIsOpen() && !m_bLockBroken;
@@ -1082,7 +1154,7 @@ function bool RePick()
         m_WorkWeapon = m_Worker.GetWeaponInGroup(g);
     }
     L("repick", "who=" $ m_Worker.Name @ "was=" $ WhoName(Was) @ "step=" $ m_iStep);
-    if (m_iStep == S_PLACE || m_iStep == S_PICK || (m_iStep == S_ACT && IsShotgun(m_iMethod)))
+    if (m_iStep == S_PLACE || m_iStep == S_PICK || m_iStep == S_DOORWAY || (m_iStep == S_ACT && IsShotgun(m_iMethod)))
     {
         m_bWorkerThere = false;
         m_bLockBroken = false;
@@ -1107,6 +1179,9 @@ function MoveTick()
     {
         if (Now() - m_fStepAt > 10.0)
             L("stall", "what=move");
+        // Who leads the stack is known only now.
+        if (IsCheck(m_iMethod) && R != None)
+            m_Worker = R;
         BeginApproach();
     }
 }
@@ -1148,6 +1223,12 @@ function BeginApproach()
             SetZulu();
     }
     GoStep(S_APPROACH);
+    // He stands beside the door from the check: no walk round by the door's node.
+    if (!m_bWorkerThere && FromStack() && VSize(class'SmartTargetDoorKit'.static.Flat(m_Worker.Location - m_vWorkSpot)) < 60.0)
+    {
+        Hold(m_Worker);
+        m_bWorkerThere = true;
+    }
     if (!m_bWorkerThere)
         SendTo(m_Worker, m_vWorkSpot, "worker");
     if (m_Puller != None && !m_bPullerThere)
@@ -1190,19 +1271,31 @@ function ApproachTick()
             return;
         L("stall", "what=approach worker=" $ m_bWorkerThere @ "puller=" $ m_bPullerThere @ "thrower=" $ m_bThrowerThere
             @ "state=" $ m_Worker.Controller.GetStateName());
+        if (FromStack() && !m_bWorkerThere)
+        {
+            Finish("failed:not_at_door");
+            return;
+        }
     }
     m_bWorkerThere = true;
     m_bPullerThere = true;
     m_bThrowerThere = true;
     L("in_position", "lat=" $ int(class'SmartTargetDoorKit'.static.Lateral(D, m_Worker.Location)) @ "depth=" $ int(class'SmartTargetDoorKit'.static.Depth(D, m_vN, m_Worker.Location))
         @ "secs=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fStepAt));
+    if (IsCheck(m_iMethod))
+    {
+        BeginCheck();
+        return;
+    }
     if (IsShotgun(m_iMethod))
     {
         // He stops where he came in (within 56 uu of the spot): no walking on through the shells.
         Hold(m_Worker);
         CA.SwitchWhenFree(m_Worker, m_iWorkGroup);
     }
-    if (IsCrackMethod() && D.m_bIsDoorLocked && D.m_bIsDoorClosed)
+    if (m_iMethod == M_EASE_CLEAR && !OnHoldForZulu())
+        GoStep(S_DOORWAY);
+    else if (IsCrackMethod() && D.m_bIsDoorLocked && D.m_bIsDoorClosed)
         BeginPick();
     else if (IsBreach(m_iMethod) && m_bChargeOnDoor)
     {
@@ -1213,6 +1306,110 @@ function ApproachTick()
         BeginPlace();
     else
         GoStep(S_ZULU);
+}
+
+//-----------------------------------------------------------------------------
+// Ease Open & Clear looks for the player before the door moves: with him in the doorway nobody gets in.
+//-----------------------------------------------------------------------------
+
+// A Zulu order whose go code has not come yet (the stock wait is set once the team has moved).
+function bool OnHoldForZulu()
+{
+    return T.m_bCAWaitingForZuluGoCode || (m_bZulu && m_iStep == S_MOVE && !m_bZuluGiven);
+}
+
+function AskOut()
+{
+    if (m_fAskedAt <= 0.0)
+    {
+        m_fAskedAt = Now();
+        m_fAskNext = 0.0;
+    }
+    if (Now() < m_fAskNext)
+        return;
+    m_fAskNext = Now() + 4.0;
+    CA.Caption(CA.TeamCaptionFor(T, CA.DoorwayText()));
+    L("doorway", "player=" $ int(class'SmartTargetDoorKit'.static.Depth(D, m_vN, CA.m_Player.Pawn.Location)) $ ","
+        $ int(class'SmartTargetDoorKit'.static.Lateral(D, CA.m_Player.Pawn.Location))
+        @ "deg=" $ Deg() @ "secs=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fAskedAt));
+}
+
+function DoorwayTick()
+{
+    if (PlayerInDoorway())
+    {
+        if (Now() - m_fAskedAt < m_fDoorwaySecs)
+            return;
+        Finish("held:doorway");
+        class'SmartTargetVoice'.static.CantDo(CA, T);
+        // The team stands as it stood: the next tap is a second tap again.
+        CA.NoteStacked(T, D);
+        return;
+    }
+    if (m_fAskedAt > 0.0)
+        L("doorway_free", "deg=" $ Deg() @ "waited=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fAskedAt));
+    m_fAskedAt = 0.0;
+    if (D.m_bIsDoorLocked && D.m_bIsDoorClosed)
+        BeginPick();
+    else
+        GoStep(S_ZULU);
+}
+
+//-----------------------------------------------------------------------------
+// The checks: the trap scan first (a crack would set a tripwire off), then SmartTargetCA says how he looks.
+//-----------------------------------------------------------------------------
+
+function BeginCheck()
+{
+    Hold(m_Worker);
+    m_iTraps = class'SmartTargetDoorKit'.static.ScanTraps(D, CA.TrapClasses);
+    if (CA.CheckAtDoor(T, D, m_iMethod == M_TRAP_CHECK, m_iTraps) != "crack")
+    {
+        CheckDone();
+        return;
+    }
+    if (DoorIsOpen())
+    {
+        m_bDoorWasOpen = true;
+        BeginPeek();
+        return;
+    }
+    GoStep(S_ACT);
+    BeginCrack();
+}
+
+// The end of a check: a trap the scan or the look found, or none.
+function CheckDone()
+{
+    local vector v;
+
+    if (m_iTraps <= 0)
+    {
+        Finish("checked");
+        return;
+    }
+    Finish("trap");
+    // Beside the frame he is in the way of the man who works the trap (Defuse Trap): one step back.
+    if (WorkerOk())
+    {
+        v = BlastSafeSpot(0);
+        SendTo(m_Worker, v, "step_back");
+    }
+}
+
+// Peek's crack: the front man eases the door 25 deg from beside the latch jamb. A check of a door that stands ajar
+// eases it no further shut, and sets it back to where it was.
+function BeginCrack()
+{
+    m_fCrackDeg = 25.0;
+    if (IsCheck(m_iMethod))
+    {
+        m_iCrackFrom = Deg();
+        m_bCracked = true;
+        m_fCrackDeg = FMax(m_fCrackDeg, float(m_iCrackFrom));
+    }
+    class'SmartTargetDoorKit'.static.Crack(D, m_fCrackDeg, 3.0, m_Worker);
+    Status("OpeningDoor", 9);
 }
 
 //-----------------------------------------------------------------------------
@@ -1372,6 +1569,11 @@ function BeginAct()
     local R6BreachingChargeGadget W;
     local R6RainbowAI AI;
 
+    if (m_iMethod == M_EASE_CLEAR && PlayerInDoorway())
+    {
+        GoStep(S_DOORWAY);
+        return;
+    }
     GoStep(S_ACT);
     AI = None;
     if (m_Worker != None)
@@ -1384,7 +1586,9 @@ function BeginAct()
         return;
     }
     // The door is already open (someone else opened it, or it was bumped): straight to the entry.
-    if (DoorIsOpen() && m_iMethod != M_ON_MY_GRENADE && m_iMethod != M_EASE_OPEN)
+    // Ease Open & Clear eases a door that stands ajar on from where it is; it is open for it when the game says so.
+    if (DoorIsOpen() && m_iMethod != M_ON_MY_GRENADE && m_iMethod != M_EASE_OPEN
+        && (m_iMethod != M_EASE_CLEAR || D.m_bBroken || !D.m_bIsDoorClosed))
     {
         m_bDoorWasOpen = true;
         if (m_iMethod == M_PEEK || m_iMethod == M_PEEK_CLEAR)
@@ -1427,12 +1631,10 @@ function BeginAct()
     }
     if (m_iMethod == M_PEEK || m_iMethod == M_PEEK_CLEAR)
     {
-        m_fCrackDeg = 25.0;
-        class'SmartTargetDoorKit'.static.Crack(D, m_fCrackDeg, 3.0, m_Worker);
-        Status("OpeningDoor", 9);
+        BeginCrack();
         return;
     }
-    if (m_iMethod == M_EASE_OPEN)
+    if (m_iMethod == M_EASE_OPEN || m_iMethod == M_EASE_CLEAR)
     {
         m_fCrackDeg = float(D.m_iMaxOpeningDeg);
         class'SmartTargetDoorKit'.static.Crack(D, m_fCrackDeg, 3.0, m_Worker);
@@ -1627,14 +1829,26 @@ function ActTick()
         ShotTick();
         return;
     }
-    if (m_iMethod == M_EASE_OPEN)
+    if (m_iMethod == M_EASE_OPEN || m_iMethod == M_EASE_CLEAR)
     {
         if (Deg() >= int(m_fCrackDeg) - 5 || Now() - m_fStepAt > 8.0)
         {
             L("ease", "deg=" $ Deg() @ "max=" $ D.m_iMaxOpeningDeg @ "rate=" $ D.RotationRate.Yaw @ "default_rate=" $ D.default.RotationRate.Yaw
                 @ "secs=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fStepAt));
-            Finish("opened");
+            if (m_iMethod == M_EASE_CLEAR)
+                AfterOpen();
+            else
+                Finish("opened");
         }
+        return;
+    }
+    // A check's leaf met a pawn and was bumped wide: set back to the crack once.
+    if (IsCheck(m_iMethod) && !m_bBumped && float(Deg()) > m_fCrackDeg + 5.0)
+    {
+        m_bBumped = true;
+        log("[Cmd] warn door_bumped door=" $ D.Name @ "want=" $ int(m_fCrackDeg) @ "got=" $ Deg());
+        class'SmartTargetDoorKit'.static.Crack(D, m_fCrackDeg, 1.0, None);
+        m_fStepAt = Now();
         return;
     }
     // Peek, Peek & Clear, On My Grenade: the crack.
@@ -2137,18 +2351,30 @@ function PeekTick()
         }
         L("peek", "contacts=" $ m_Seen.Length @ "hostages=" $ m_iHostages @ "traps=" $ m_iTraps @ "killed=" $ nKilled @ "deg=" $ Deg()
             @ "secs=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fStepAt) $ sSide);
-        if (m_iTraps > 0)
+        // A check that first sees the trap through the crack: the door is remembered, the team told and held.
+        if (m_iTraps > 0 && IsCheck(m_iMethod))
+        {
+            CA.NoteTrap(D);
+            CA.TrapHold(T, m_iTraps);
+        }
+        else if (m_iTraps > 0)
             CA.Caption(CA.TeamCaptionFor(T, "trap on the door"));
         else if (m_Seen.Length == 0)
             CA.Caption(CA.TeamCaptionFor(T, "door clear"));
         else
             CA.Caption(CA.TeamCaptionFor(T, m_Seen.Length @ "contacts behind the door"));
-        if (m_iMethod == M_PEEK && m_bDoorWasOpen)
+        if (IsCheck(m_iMethod))
+            CA.CheckLine(T, D, "crack", m_Seen.Length, m_iTraps);
+        if (IsCheck(m_iMethod) && m_bDoorWasOpen)
+            CheckDone();
+        else if (m_iMethod == M_PEEK && m_bDoorWasOpen)
             Finish("peeked");
-        else if (m_iMethod == M_PEEK)
+        else if (m_iMethod == M_PEEK || IsCheck(m_iMethod))
         {
             GoStep(S_CLOSE);
-            class'SmartTargetDoorKit'.static.Crack(D, 0.0, 1.0, FrontMember());
+            if (!IsCheck(m_iMethod))
+                m_iCrackFrom = 0;
+            class'SmartTargetDoorKit'.static.Crack(D, float(m_iCrackFrom), 1.0, FrontMember());
             Status("ClosingDoor", 10);
         }
         else
@@ -2158,10 +2384,17 @@ function PeekTick()
 
 function CloseTick()
 {
-    if (Deg() <= 1 || Now() - m_fStepAt > 3.0)
+    if (Deg() <= m_iCrackFrom + 1 || Now() - m_fStepAt > 3.0)
     {
+        m_bCracked = false;
         L("close", "deg=" $ Deg() @ "secs=" $ class'SmartTargetDoorKit'.static.Secs(Now() - m_fStepAt));
-        Finish("peeked");
+        if (IsCheck(m_iMethod))
+        {
+            log("[Cmd] stack_check_close door=" $ D.Name @ "deg=" $ Deg());
+            CheckDone();
+        }
+        else
+            Finish("peeked");
     }
 }
 
@@ -2366,28 +2599,10 @@ function BeginFlood()
     L("flood", "deg=" $ Deg() @ "broken=" $ D.m_bBroken @ "order=Clear front=" $ WhoName(Front) @ TeamState());
 }
 
-// The player in the stock Clear's way: in the doorway's mouth (the 128 uu gap and a pawn's width either side, from
-// 110 uu out on the team's side to 48 uu in), or within 64 uu of the door node the stock Clear walks to.
+// The player in the stock Clear's way.
 function bool PlayerInDoorway()
 {
-    local Pawn P;
-    local float fDepth, fLat;
-    local R6Door N;
-    local vector V;
-
-    P = CA.m_Player.Pawn;
-    if (P == None || D == None)
-        return false;
-    fDepth = class'SmartTargetDoorKit'.static.Depth(D, m_vN, P.Location);
-    fLat = class'SmartTargetDoorKit'.static.Lateral(D, P.Location);
-    if (fLat >= -24.0 && fLat <= 152.0 && fDepth >= -110.0 && fDepth <= 48.0)
-        return true;
-    N = NearNode();
-    if (N == None)
-        return false;
-    V = P.Location - N.Location;
-    V.Z = 0.0;
-    return VSize(V) < 64.0;
+    return class'SmartTargetDoorKit'.static.InDoorway(CA.m_Player.Pawn, D, m_vN);
 }
 
 function EntryTick()
@@ -2493,8 +2708,11 @@ static function SelfTest()
     log("[SmartTarget] breach-test key BreachGasClear=" $ MethodByKey("BreachGasClear") @ "Nope=" $ MethodByKey("Nope"));
     log("[SmartTarget] breach-test gate peek-open: closed=" $ GateBits(M_PEEK_CLEAR_OPEN, 0, false, false)
         @ "open=" $ GateBits(M_PEEK_CLEAR_OPEN, 0, true, false) @ "window=" $ GateBits(M_PEEK_CLEAR_OPEN, 0, true, true));
+    log("[SmartTarget] breach-test gate ease-clear: closed=" $ GateBits(M_EASE_CLEAR, 0, false, false)
+        @ "open=" $ GateBits(M_EASE_CLEAR, 0, true, false) @ "window=" $ GateBits(M_EASE_CLEAR, 0, false, true));
 }
 
 defaultproperties
 {
+    m_fDoorwaySecs=15.0
 }

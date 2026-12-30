@@ -24,7 +24,7 @@ use ue_package::Rgba;
 
 mod page_states;
 mod setup_states;
-use page_states::{MODS, NEWS, SETTINGS, page_state};
+use page_states::{KEYS, MODS, NEWS, SETTINGS, page_state};
 use setup_states::{SETUP, setup_state};
 
 struct NoDisplay(Rc<MinimalSoftwareWindow>);
@@ -79,7 +79,7 @@ fn setup_shot(name: &str, from: Input, w: u32, h: u32) -> Rgba {
 
 /// Every state of the Mods, Settings and News pages.
 fn pages() -> impl Iterator<Item = &'static str> {
-    MODS.into_iter().chain(SETTINGS).chain(NEWS)
+    MODS.into_iter().chain(SETTINGS).chain(KEYS).chain(NEWS)
 }
 
 fn page_shot(name: &str, w: u32, h: u32) -> Rgba {
@@ -170,7 +170,7 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 21] = [
+const HOME: [&str; 23] = [
     "home",
     "home-pack",
     "home-reading",
@@ -189,6 +189,8 @@ const HOME: [&str; 21] = [
     "crashed-looking",
     "already-running",
     "could-not-start",
+    "no-graphics-driver",
+    "graphics-lost",
     "changed-files",
     "pad-not-in-game",
     "pad-not-in-game-shapes",
@@ -282,6 +284,23 @@ fn state(name: &str) -> State {
                        whole download again.";
             s.ended(name_of, Ended::CouldNotStart(why.into()));
         }
+        // As long as they get.
+        "no-graphics-driver" => {
+            let why = "The game cannot start: your graphics card (AMD Radeon RX 7900 XTX (RADV \
+                       NAVI31), driver radv Mesa 26.3.1-arch1.3) or its driver lacks something \
+                       that the game needs. Install or update the driver of your graphics card \
+                       together with its Vulkan package, then restart the computer. If that does \
+                       not help, the card is too old for the game.";
+            s.ended(name_of, Ended::CouldNotStart(why.into()));
+        }
+        "graphics-lost" => {
+            let why = "The game had to stop: your graphics card (AMD Radeon RX 7900 XTX (RADV \
+                       NAVI31), driver radv Mesa 26.3.1-arch1.3) stopped responding. This can \
+                       happen when its driver is updated, when the computer wakes from sleep, or \
+                       when the card gets too hot. Start the game again. If it happens often, \
+                       install the newest driver.";
+            s.ended(name_of, Ended::GraphicsLost(why.into()));
+        }
         "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
         "pad-not-in-game" | "pad-not-in-game-shapes" => {
             s.pad_used(PadNow {
@@ -298,7 +317,7 @@ fn state(name: &str) -> State {
             if name == "keyboard-shapes" {
                 s.pad_used(PadNow {
                     kind: PadKind::PlayStation,
-                    game_supports: false,
+                    game_supports: true,
                 });
             }
             if name == "name-without-keyboard" {
@@ -660,7 +679,8 @@ fn every_state_is_drawn_at_every_size() {
         let mut same = Vec::new();
         for name in pages() {
             // What is told apart by a line further down the one column.
-            let below = ["mods-only-copy", "mods-own-build"].contains(&name);
+            let lines = ["mods-only-copy", "mods-own-build", "mods-hud-changed"];
+            let below = lines.contains(&name) || name.starts_with("settings-speed-");
             if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
                 continue;
             }
@@ -855,6 +875,10 @@ fn all_of_a_page_is_read_with_the_arrows_alone() {
             if list || d.state.dialog_view().open || d.state.entry_view().open {
                 continue;
             }
+            // The page stays with the row that waits for a key.
+            if d.state.waits_for_key() {
+                continue;
+            }
             d.from = Input::Pad;
             d.state.input = Input::Pad;
             shot(d.state.screen, &mut d.state, w, h);
@@ -1045,8 +1069,13 @@ fn write_the_pictures() {
             "settings-no-file",
             "settings-list",
             "settings-list-up",
-            "settings-controls",
-            "settings-snap",
+            "settings-controller",
+            "settings-mouse-page",
+            "keys-amber",
+            "keys-restore-many",
+            "keys-restore-many-ticked",
+            "keys-restore-many-end",
+            "window-restore-many",
             "news-checking",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
@@ -1305,7 +1334,10 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
         let mut look = |what: String, p: &Rgba| {
             // What is longer than its panel here scrolls, and fades out at the panel's edge.
             let longer = [
+                "mods-only-copy",
+                "mods-own-build",
                 "setup-done-renamed",
+                "setup-done-old-saves",
                 "setup-short-space",
                 "setup-refresh-only",
             ];
@@ -1319,7 +1351,8 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
         let some = [
             "import-preview",
             "import-pack-newer",
-            "settings-controls",
+            "settings-controller",
+            "settings-speed-forced-crashed",
             "settings-launcher",
             "news-newer",
             "setup-checking",
@@ -1520,14 +1553,24 @@ fn the_focused_setting_is_seen_in_every_window() {
 #[test]
 fn the_list_of_a_setting_fits_every_window() {
     let _measure = Measure::on();
-    let choices = [(0, 0), (0, 1), (0, 2), (0, 10), (0, 11), (2, 0), (2, 6)];
+    let choices = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (0, 10),
+        (0, 11),
+        (1, 1),
+        // The section above has two more pages, which are in between.
+        (5, 0),
+        (5, 4),
+    ];
     let mut ups = 0;
     for (w, h) in WINDOWS.into_iter().chain(LISTS) {
         let u = rs3_launcher::scale::unit(w as f32, h as f32);
         for (section, row) in choices {
             let mut d = page_states::Desk::new(facts(), Input::Keys);
             d.page(Screen::Settings);
-            d.click(ui::Area::List, section);
+            d.acts(&vec![Act::Down; section]);
             d.act(Act::Right);
             d.acts(&vec![Act::Down; row]);
             page_opened(&mut d, w, h);
@@ -1775,12 +1818,12 @@ fn nothing_is_left_of_a_slider_on_the_next_page() {
     let b = bench();
     let logic = b.view.app.global::<ui::Logic<'_>>();
     for (w, h) in [(1280, 720), (390, 844)] {
-        for section in [false, true] {
+        for section in [0, 1, 2] {
             let (mut d, all) = sliders(w, h, 6);
             pointer_at(all[0]);
             assert!(logic.get_on_slider(), "{w}x{h}");
-            let page = if section {
-                d.click(ui::Area::List, 1);
+            let page = if section > 0 {
+                d.click(ui::Area::List, section);
                 Screen::Settings
             } else {
                 d.page(Screen::News);

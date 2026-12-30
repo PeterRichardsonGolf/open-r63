@@ -1,11 +1,16 @@
 //! From the keyboard and the pads to an [`Act`]. What the act does is up to
 //! [`State`](crate::state::State).
 
+use rs3_launch::keys::pressed::input_of;
 #[cfg(feature = "steam-controller")]
 use rs3_launch::launcher::log;
 use rs3_pad::mapper::PadState;
 use rs3_pad::menu::PadMenu;
 use slint::platform::Key;
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::{KeyCode, NamedKey, PhysicalKey};
+
+use crate::keys_page::Pressed;
 
 pub use rs3_pad::menu::{Act, PadKind, PadNow};
 
@@ -32,6 +37,7 @@ pub fn act_of_key(text: &str, ctrl: bool, shift: bool, repeat: bool) -> Option<A
             (Key::Escape, Act::Back),
             (Key::F2, Act::Secondary),
             (Key::F5, Act::Refresh),
+            (Key::Delete, Act::Delete),
             (Key::Backtab, Act::PrevArea),
             (Key::Tab, if shift { Act::PrevArea } else { Act::NextArea }),
         ]
@@ -43,6 +49,97 @@ pub fn act_of_key(text: &str, ctrl: bool, shift: bool, repeat: bool) -> Option<A
         Act::Up | Act::Down | Act::Left | Act::Right | Act::NextArea | Act::PrevArea
     );
     (moves || !repeat).then_some(act)
+}
+
+/// What an event of the window is to a function that waits for a key: what went down, and whether it is
+/// only still held. `None`: it is of something else.
+pub fn pressed(e: &WindowEvent) -> Option<(Pressed, bool)> {
+    let (repeat, windows) = match e {
+        WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            let place = matches!(
+                event.physical_key,
+                PhysicalKey::Code(KeyCode::SuperLeft | KeyCode::SuperRight)
+            );
+            (event.repeat, place || event.logical_key == NamedKey::Super)
+        }
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        }
+        | WindowEvent::MouseWheel { .. } => (false, false),
+        _ => return None,
+    };
+    let p = match input_of(e) {
+        _ if windows => Pressed::Windows,
+        Some(input) => Pressed::Input(input),
+        // A wheel that only moves sideways, or not at all.
+        None if matches!(e, WindowEvent::MouseWheel { .. }) => return None,
+        None => Pressed::Unknown,
+    };
+    Some((p, repeat))
+}
+
+/// The key that ended the wait for one, until it comes up. The launcher hears of no other key meanwhile:
+/// Ctrl with Q gives the function Ctrl, and does not quit.
+#[derive(Default)]
+pub struct Chosen(Option<PhysicalKey>);
+
+impl Chosen {
+    /// The wait ended with this event.
+    pub fn ends(&mut self, e: &WindowEvent) {
+        if let WindowEvent::KeyboardInput { event, .. } = e {
+            self.0 = Some(event.physical_key);
+        }
+    }
+
+    /// Whether the page must not hear of the event.
+    pub fn takes(&mut self, e: &WindowEvent) -> bool {
+        match e {
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.takes_key(event.physical_key, event.state.is_pressed())
+            }
+            // It may come up in another window.
+            WindowEvent::Focused(_) => {
+                self.0 = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn takes_key(&mut self, key: PhysicalKey, down: bool) -> bool {
+        let takes = self.0.is_some() && down;
+        if self.0 == Some(key) && !down {
+            self.0 = None;
+        }
+        takes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_other_key_counts_until_the_chosen_one_comes_up() {
+        let (ctrl, q) = (KeyCode::ControlLeft, KeyCode::KeyQ);
+        let (ctrl, q) = (PhysicalKey::Code(ctrl), PhysicalKey::Code(q));
+        let mut chosen = Chosen::default();
+        assert!(!chosen.takes_key(q, true));
+        chosen.0 = Some(ctrl);
+        assert!(chosen.takes_key(ctrl, true), "it is still held");
+        assert!(chosen.takes_key(q, true));
+        assert!(
+            !chosen.takes_key(q, false),
+            "what comes up went down before"
+        );
+        assert!(chosen.takes_key(q, true));
+        assert!(!chosen.takes_key(ctrl, false));
+        assert!(!chosen.takes_key(q, true));
+        chosen.0 = Some(ctrl);
+        assert!(!chosen.takes(&WindowEvent::Focused(false)));
+        assert!(!chosen.takes_key(q, true));
+    }
 }
 
 /// A pad: a number that it keeps while it is connected, what it is and what it says. It says

@@ -15,7 +15,7 @@ fn run_at(cell: &'static OnceLock<Option<common::Run>>, name: &str, size: (u32, 
             common::skipped("game_smart_text_scale", &why);
             return None;
         }
-        Some(common::run_full(name, include_str!("scripts/text_scale.txt"), true, (640, 480), BINDS, Some(size)))
+        Some(common::run_full_ini(name, include_str!("scripts/text_scale.txt"), true, (640, 480), BINDS, Some(size), Some(common::FIT_CHECK)))
     })
     .as_ref()
 }

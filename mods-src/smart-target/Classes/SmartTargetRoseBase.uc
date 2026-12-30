@@ -327,7 +327,8 @@ function Tick(float Delta)
     }
 }
 
-// Cancel: the alias SmartRoseCancel closes the rose with no action.
+// Cancel: the alias SmartRoseCancel closes the rose with no action. So does IK_F24, which the engine sends when the
+// window loses the focus or the pad is gone (rs3-pad keys.rs, MENU_CANCEL).
 state MenuDisplayed
 {
     function bool KeyEvent(EInputKey eKey, EInputAction eAction, FLOAT fDelta)
@@ -336,7 +337,7 @@ state MenuDisplayed
             ForgetPlayer();
         if (m_Player == None)
             return false;
-        if (eKey == m_Player.GetKey("SmartRoseCancel"))
+        if (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel"))
         {
             if (eAction == IST_Press)
                 DisplayMenu(false);

@@ -7,14 +7,17 @@ use std::sync::LazyLock;
 use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
+use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods::{self, Mods};
 use crate::news::News;
 use crate::osk::{self, Does, Entry, Outcome, Place};
 use crate::page::{Out, pairs, parts};
 use crate::settings_page::{self, SettingsPage};
 use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
+use crate::speed::Speed;
 use crate::ui;
 use rs3_launch::devenv::local_date;
+use rs3_launch::keys::view::KeysView;
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::{Newer, RepairError, RepairReport};
 use rs3_launch::setup::releases::{LastCheck, Look};
@@ -72,10 +75,15 @@ pub enum Effect {
     Scroll(f32),
     /// A part of the Mods page's work, for [`State::mods_did`] with this number.
     Mods(u64, mods::Job),
-    /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it.
+    /// Read `settings.toml` again, for [`State::settings_read`]: the player may have edited it. And
+    /// how the last run ran, for [`State::speed_read`], and the keys, for [`State::keys_read`].
     ReadSettings,
-    /// Write these keys into it, or take them out, for [`State::settings_saved`].
+    /// Write these keys into it, or take them out, for [`State::settings_saved`]. Automatic for Game
+    /// speed mode is also a new try of the fast mode after it crashed.
     SaveSettings(Vec<(&'static str, Option<String>)>),
+    /// Save these keys, if each still has only the uses that the player was told, for
+    /// [`State::keys_saved`].
+    SaveKeys(KeySave),
     /// Turn the release check on or off, for [`State::update_check_saved`].
     SetUpdateCheck(bool),
     /// Ask GitHub for the newest release, for [`State::releases_checked`].
@@ -128,6 +136,9 @@ impl Action {
             Self::Setup(d) => d.in_dialog(),
             Self::Mods(d) => d.in_dialog(),
             Self::Settings(settings_page::Do::OpenFile) => "OPEN THE FILE",
+            Self::Settings(settings_page::Do::OpenFolder) => "OPEN FOLDER",
+            Self::Settings(settings_page::Do::UseKey) => "USE IT HERE",
+            Self::Settings(settings_page::Do::AnotherKey) => "ANOTHER KEY",
             Self::Settings(_) => "RESTORE",
         }
     }
@@ -147,9 +158,13 @@ pub(crate) struct Dialog {
     pub check: Option<(String, bool)>,
     /// The last line.
     pub tail: String,
+    /// The list and the last line with the box ticked, when they are others then. With it ticked, those without.
+    pub ticked: Option<(Vec<String>, String)>,
     /// The first line of the list that is shown.
     pub scroll: usize,
     pub buttons: Vec<Action>,
+    /// The first button's label, when that names a key.
+    pub use_it: String,
     /// The first button is what the player most likely came for.
     pub primary: bool,
     pub focus: usize,
@@ -158,6 +173,19 @@ pub(crate) struct Dialog {
     pub width: f32,
     /// The crash report.
     pub report: Option<PathBuf>,
+}
+
+impl Dialog {
+    /// Ticks the box, or takes the tick away.
+    fn tick(&mut self) {
+        let Some(c) = &mut self.check else { return };
+        c.1 = !c.1;
+        if let Some((lines, tail)) = &mut self.ticked {
+            std::mem::swap(lines, &mut self.lines);
+            std::mem::swap(tail, &mut self.tail);
+            self.scroll = 0;
+        }
+    }
 }
 
 /// Rows of a dialog's list that are shown at once.
@@ -184,6 +212,8 @@ pub struct State {
     trouble: Vec<(String, Trouble)>,
     /// Said in the help box until another profile is selected.
     note: Option<(String, String)>,
+    /// What the launcher itself does that a game has to wait for.
+    held: Option<&'static str>,
     /// Something is being done that the game must wait for: what.
     busy: Option<&'static str>,
     setup: Flow,
@@ -222,6 +252,7 @@ impl State {
             pad_told: false,
             trouble: Vec::new(),
             note: None,
+            held: None,
             busy: None,
             setup: Flow::default(),
             mods: Mods::default(),
@@ -241,6 +272,7 @@ impl State {
         // These change on the window's thread, so what another thread read may be old.
         if self.facts.set_up && facts.data == self.facts.data {
             std::mem::swap(&mut facts.settings, &mut self.facts.settings);
+            facts.speed = std::mem::take(&mut self.facts.speed);
             facts.update_check = self.facts.update_check;
         }
         if self.facts.release.is_some() {
@@ -410,6 +442,7 @@ impl State {
 
     fn after_settings(&mut self) -> Vec<Effect> {
         let out = std::mem::take(&mut self.settings.out);
+        self.hold();
         self.after(out)
     }
 
@@ -424,7 +457,52 @@ impl State {
 
     pub fn settings_view(&self) -> ui::SettingsView {
         let last = self.news.last_checked(&self.facts);
-        self.settings.view(&self.facts, last)
+        let pad = self.input == Input::Pad;
+        let mut view = self.settings.view(&self.facts, last, pad);
+        if self.asks_about_keys() {
+            view.help = "Nothing is changed yet.".into();
+            view.said = "".into();
+            view.amber = false;
+        }
+        view
+    }
+
+    /// The question about a key in use is open.
+    fn asks_about_keys(&self) -> bool {
+        let another = Action::Settings(settings_page::Do::AnotherKey);
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| d.buttons.contains(&another))
+    }
+
+    /// A function waits for its key: the window gives what is pressed to [`Self::pressed`].
+    pub fn waits_for_key(&self) -> bool {
+        self.dialog.is_none() && self.screen == Screen::Settings && self.settings.keys.waits()
+    }
+
+    /// A key, a mouse button or the wheel, while a function waits for one. `repeat`: it is still held.
+    pub fn pressed(&mut self, p: Pressed, repeat: bool) -> Vec<Effect> {
+        if self.waits_for_key() {
+            self.settings.pressed(p, repeat);
+        }
+        self.after_settings()
+    }
+
+    /// Another window is in front: no function waits any more.
+    pub fn left(&mut self) {
+        self.settings.keys.stop();
+    }
+
+    /// The save of keys ended, and these are the keys of all profiles now. `None`: newer ones are shown.
+    pub fn keys_saved(&mut self, how: KeysSaved, view: impl Into<Option<KeysView>>) -> Vec<Effect> {
+        let seen = self.screen == Screen::Settings && self.dialog.is_none();
+        if let Some(why) = self.settings.keys_saved(how, view.into(), seen) {
+            // Settings says it itself. Home has a line for it too.
+            if self.screen != Screen::Settings {
+                self.note = Some(("Your key was not saved.".into(), why));
+            }
+        }
+        self.after_settings()
     }
 
     pub fn news_view(&self) -> ui::NewsView {
@@ -448,6 +526,16 @@ impl State {
 
     pub fn settings_read(&mut self, text: Result<String, String>) {
         self.facts.settings = text;
+    }
+
+    /// The keys of all profiles, as the next start of each gives them.
+    pub fn keys_read(&mut self, view: KeysView) {
+        self.settings.keys_read(view);
+    }
+
+    /// How the game's code runs, read at the same times as the file.
+    pub fn speed_read(&mut self, speed: Speed) {
+        self.facts.speed = speed;
     }
 
     /// `result`: what is in the file now, or why the change is not in it.
@@ -505,6 +593,13 @@ impl State {
             && match self.screen {
                 Screen::Setup => self.setup.letter(letter),
                 Screen::Mods => self.mods.letter(letter),
+                Screen::Settings => {
+                    let used = self.settings.letter(letter, &self.facts);
+                    // It only asks: there is nothing to do yet.
+                    let asked = self.after_settings();
+                    debug_assert!(asked.is_empty());
+                    used
+                }
                 _ => false,
             };
         if used {
@@ -526,6 +621,7 @@ impl State {
     pub fn waits_for(&self) -> Option<&'static str> {
         let copy = self.setup.is_copying();
         self.busy
+            .or(self.saving_keys())
             .or(copy.then_some("Setup is copying mod files..."))
             .or(self.mods.waits_for())
     }
@@ -542,8 +638,25 @@ impl State {
     }
 
     fn set_held(&mut self, what: Option<&'static str>) {
-        self.mods.held = what;
-        self.mods.settle(&self.facts);
+        self.held = what;
+        self.hold();
+    }
+
+    /// The save has the lock that a game and a change of the profiles need.
+    fn saving_keys(&self) -> Option<&'static str> {
+        self.settings
+            .keys
+            .is_saving()
+            .then_some("Saving your keys...")
+    }
+
+    /// Tells the Mods page what it has to wait for.
+    fn hold(&mut self) {
+        let what = self.saving_keys().or(self.held);
+        if self.mods.held != what {
+            self.mods.held = what;
+            self.mods.settle(&self.facts);
+        }
     }
 
     /// The size of the screen that the window is on, when it is known.
@@ -609,6 +722,11 @@ impl State {
             return self.wrote(how);
         }
         match act {
+            _ if self.waits_for_key() => {
+                self.settings
+                    .act(act, from, &self.facts, self.lie, self.stacked);
+                return self.after_settings();
+            }
             Act::AskQuit => {
                 self.settings.close_list();
                 if !self.ask_stop() {
@@ -621,7 +739,8 @@ impl State {
                 return self.after_setup();
             }
             _ if self.screen == Screen::Settings && self.settings.is_open() => {
-                self.settings.act(act, &self.facts, self.lie, self.stacked);
+                self.settings
+                    .act(act, from, &self.facts, self.lie, self.stacked);
                 return self.after_settings();
             }
             Act::Tab(i) => return self.go(i),
@@ -645,7 +764,8 @@ impl State {
                         self.after_mods()
                     }
                     Screen::Settings => {
-                        self.settings.act(act, &self.facts, self.lie, self.stacked);
+                        self.settings
+                            .act(act, from, &self.facts, self.lie, self.stacked);
                         self.after_settings()
                     }
                     Screen::News => {
@@ -889,7 +1009,7 @@ impl State {
         match act {
             Act::Down if scrolls => d.scroll = (d.scroll + 1).min(d.lines.len() - LINES),
             Act::Up if scrolls => d.scroll = d.scroll.saturating_sub(1),
-            Act::Secondary => d.check.iter_mut().for_each(|c| c.1 = !c.1),
+            Act::Secondary => d.tick(),
             Act::Left | Act::Up => d.focus = d.focus.saturating_sub(1),
             Act::Right | Act::Down => d.focus = (d.focus + 1).min(n - 1),
             Act::NextArea => d.focus = (d.focus + 1) % n,
@@ -921,7 +1041,7 @@ impl State {
                 return self.run(a);
             }
             if area == ui::Area::Field {
-                d.check.iter_mut().for_each(|c| c.1 = !c.1);
+                d.tick();
             }
             return Vec::new();
         }
@@ -1106,7 +1226,7 @@ impl State {
                 return self.after_mods();
             }
             Action::Settings(d) => {
-                self.settings.run(d, &self.facts);
+                self.settings.run(d, check, &self.facts);
                 return self.after_settings();
             }
         }
@@ -1158,6 +1278,18 @@ impl State {
                     buttons,
                     width: 500.0,
                     report,
+                    ..Dialog::default()
+                });
+            }
+            Ended::GraphicsLost(why) => {
+                self.trouble.retain(|(n, _)| n != profile);
+                let buttons = vec![Action::PlayAgain, Action::Close];
+                self.dialog = Some(Dialog {
+                    title: "THE GAME STOPPED".into(),
+                    text: why,
+                    focus: buttons.len() - 1,
+                    buttons,
+                    width: 660.0,
                     ..Dialog::default()
                 });
             }
@@ -1411,7 +1543,10 @@ impl State {
             checked: d.check.as_ref().is_some_and(|c| c.1),
             tail: d.tail.as_str().into(),
             scroll: d.scroll as i32,
-            buttons: strings(d.buttons.iter().map(|a| a.label())),
+            buttons: strings(d.buttons.iter().enumerate().map(|(i, a)| match i {
+                0 if !d.use_it.is_empty() => d.use_it.as_str(),
+                _ => a.label(),
+            })),
             primary: if d.primary { 0 } else { -1 },
             width: d.width,
         }
@@ -1746,12 +1881,24 @@ impl State {
         let pages = hint(&["LB", "RB"], &["Ctrl", "1-4"], "Pages");
         let choose = hint(&["+"], &["↑", "↓"], "Choose profile");
         if let Some(d) = &self.dialog {
-            let mut out = vec![a("Select"), b("Cancel")];
+            let select = if self.asks_about_keys() {
+                "Choose"
+            } else {
+                "Select"
+            };
+            let mut out = vec![a(select), b("Cancel")];
             if d.lines.len() > LINES {
                 out.insert(1, hint(&["+"], &["↑", "↓"], "Scroll"));
             }
             if d.check.is_some() {
-                out.insert(1, x("Keep plans on/off"));
+                out.insert(
+                    1,
+                    x(if self.screen == Screen::Settings {
+                        "Own keys on/off"
+                    } else {
+                        "Keep plans on/off"
+                    }),
+                );
             }
             // B is not always CANCEL. Escape is.
             if pad && d.back == Some(SKIP) {
@@ -1787,7 +1934,7 @@ impl State {
         if self.screen != Screen::Home {
             let all = match self.screen {
                 Screen::Mods => self.mods.hints(&self.facts),
-                Screen::Settings => self.settings.hints(),
+                Screen::Settings => self.settings.hints(pad),
                 Screen::News => self.news.hints(&self.facts),
                 _ => self.setup.hints(),
             };
@@ -1798,6 +1945,10 @@ impl State {
                 'A' => hint(&["A"], &["Enter"], &text),
                 'B' => hint(&["B"], &["Esc"], &text),
                 'X' => hint(&["X"], &["F2"], &text),
+                'R' => hint(&["X"], &["R"], &text),
+                'D' => hint(&["Y"], &["Del"], &text),
+                '<' => hint(&["+"], &["Left"], &text),
+                '>' => hint(&["+"], &["Right"], &text),
                 'Y' => hint(&["Y"], &["F5"], &text),
                 // On the keyboard a letter goes to the next name that begins with it.
                 'L' if pad => hint(&["LB", "RB"], &[], &text),
@@ -2476,6 +2627,18 @@ mod tests {
         };
         s.files_checked("Zombies", &how, Some(bad));
         assert_eq!(labels(&s.home().preview.buttons), ["REPAIR"]);
+    }
+
+    #[test]
+    fn a_graphics_card_lost_in_play_is_no_fault_of_the_profile() {
+        let mut s = home(facts(&THREE));
+        s.ended("Zombies", Ended::GraphicsLost("The card is gone.".into()));
+        let d = s.dialog_view();
+        assert_eq!(
+            (d.title.as_str(), d.text.as_str()),
+            ("THE GAME STOPPED", "The card is gone.")
+        );
+        assert_eq!(s.home().preview.status, "");
     }
 
     /// The player went on before the files were looked at.

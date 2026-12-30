@@ -180,7 +180,14 @@ fn get_device_state(m: &mut Machine) -> Result<HostRet, ExecError> {
         if size != 256 {
             return ret(m, DIERR_INVALIDPARAM, 3);
         }
-        state(m).window.input.keys.to_vec()
+        let mut keys = state(m).window.input.keys;
+        // The movies end at any key, and their loop never looks at the window's messages
+        // (docs/re/movie-loop-1.60.md): the wish to close the window would wait for the end of the
+        // last one. No key has the number 0, so nothing else takes this for a press.
+        if state(m).window.wants_close() {
+            keys[0] = 0x80;
+        }
+        keys.to_vec()
     } else {
         if size != 16 && size != 20 {
             return ret(m, DIERR_INVALIDPARAM, 3);

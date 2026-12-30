@@ -198,6 +198,9 @@ fn selftest_the_breach_table_gate_and_geometry() {
             // the open-door Peek & Clear: an open door only, no gear
             "breach-test methods: 0=BreachClear",
             "10=PeekClearOpen:Peek & Clear",
+            // the second door tap: a shut door only, no gear
+            "11=EaseClear:Ease Open & Clear",
+            "breach-test gate ease-clear: closed= open=door open window=window",
             "breach-test gate peek-open: closed=door closed open= window=window",
             // audit R1: the order wording keeps its pulse kind and hand signal (3 = COM_Go)
             "ack-test Open & Clear: breach 3",
@@ -205,6 +208,8 @@ fn selftest_the_breach_table_gate_and_geometry() {
             "ack-test Clear: breach 3",
             "ack-test Stack Up: sent 3",
             "ack-test Stack & Check: sent 3",
+            "ack-test Stack & Check for Traps: sent 3",
+            "ack-test Ease Open & Clear: breach 3",
             "ack-test Not Breach Charge & Clear: refused 0",
             "ack-test Clear selection: refused 0",
             "ack-test Civilian: refused 0",
@@ -761,7 +766,8 @@ fn ect_list_escape_never_opens_the_pause_menu() {
 // Play bug 4 (12-03): the command list's Fast toggle.
 // ---------------------------------------------------------------------------------------------
 
-const FAST_BINDS: &[(&str, &str)] = &[("F7", "SmartTeamRose"), ("V", "CmdBreachProbe_EX")];
+// The menu's key of today. F7, its old one, opens an editor of the 2.6 pack.
+const FAST_BINDS: &[(&str, &str)] = &[("SingleQuote", "SmartTeamRose"), ("V", "CmdBreachProbe_EX")];
 
 fn check_fast(r: &common::Run, what: &str, ect: bool) {
     let cmd = r.lines("[Cmd] list");
@@ -829,7 +835,7 @@ fn ect_bug4_the_list_fires_a_fast_order_with_shift() {
 
 const DOOR_BINDS: &[(&str, &str)] = &[
     ("G", "CmdBreachSetupToward_EX"),
-    ("F7", "SmartTeamRose"),
+    ("SingleQuote", "SmartTeamRose"),
     ("NumPad0", "CmdBreachOpenWide_EX"),
     ("NumPad5", "CmdBreachCloseOrder_EX"),
     ("E", "CmdBreachCloseDoor_EX"),

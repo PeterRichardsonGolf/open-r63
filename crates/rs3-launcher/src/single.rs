@@ -73,9 +73,7 @@ fn listen(data: &Path) -> std::io::Result<TcpListener> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     // Whole or not at all: a second start may be reading it.
-    let part = data.join(".launcher.port.writing");
-    std::fs::write(&part, port.to_string())?;
-    std::fs::rename(&part, data.join("launcher.port"))?;
+    rs3_launch::setup::copy::write_whole(&data.join("launcher.port"), port.to_string().as_bytes())?;
     Ok(listener)
 }
 

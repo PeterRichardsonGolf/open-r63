@@ -15,8 +15,8 @@
 1563 key 0x45 up
 1570 key 0x4B down   # K: the check cracks the door
 1573 key 0x4B up
-1580 key 0x76 down   # F7: the list
-1583 key 0x76 up
+1580 key 0xDE down   # ': the list
+1583 key 0xDE up
 1596 key 0x33 down   # 3: Investigate >>
 1599 key 0x33 up
 1612 key 0x31 down   # 1: Stack & Check
@@ -27,8 +27,8 @@
 1863 key 0x65 up
 1980 key 0x56 down   # V: probe, 10 s after the Close
 1983 key 0x56 up
-2020 key 0x76 down   # F7: the list
-2023 key 0x76 up
+2020 key 0xDE down   # ': the list
+2023 key 0xDE up
 2036 key 0x35 down   # 5: HOT >>
 2039 key 0x35 up
 2044 key 0x31 down   # 1: Open, Grenade & Clear >>

@@ -13,6 +13,7 @@ use win_api::window::Covers;
 use x86_jit::{ExecError, HostRet, Machine};
 
 use crate::hle::identity;
+use crate::settings::{DisplayMode, RenderSize};
 
 const SET_RES: &str = "?SetRes@UD3DRenderDevice@@UAEHPAVUViewport@@HHH@Z";
 /// Where `UGameEngine::Draw` answers a script's `Canvas.m_bChangeResRequested` with `SetRes`: the
@@ -72,6 +73,19 @@ pub enum RenderAt {
 }
 
 impl RenderAt {
+    /// What the settings ask for. `None`: the game's own size. `headless`: the size given for the window of
+    /// a run that has none, so nothing else can tell it.
+    pub fn from_settings(size: RenderSize, mode: DisplayMode, headless: Option<(u32, u32)>) -> Option<Self> {
+        let (w, h) = match (size, headless) {
+            (RenderSize::Game, _) => return None,
+            (RenderSize::Size(w, h), _) => (w, h),
+            (RenderSize::Native, Some(window)) => native_size(window),
+            (RenderSize::Native, None) if mode == DisplayMode::Borderless => return Some(RenderAt::Screen),
+            (RenderSize::Native, None) => return Some(RenderAt::Window),
+        };
+        Some(RenderAt::Size(w, h))
+    }
+
     /// The size for this host window and desktop.
     pub fn size(
         self,
@@ -112,6 +126,8 @@ impl Follow {
 /// What the hook did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
+    /// `render_size = native`, and not a size of its own.
+    pub native: bool,
     pub calls: u64,
     pub asked: (u32, u32),
     pub given: (u32, u32),
@@ -147,7 +163,7 @@ pub fn host_target(host: (u32, u32), desktop: (u32, u32), borderless: bool) -> (
 /// Detours D3DDrv.dll's `SetRes` (module at `d3ddrv`). False, with nothing changed, unless it is
 /// build 412's and exports it, and Engine.dll is build 412's too, with the call that we tell a
 /// mission by.
-pub fn install(m: &mut Machine, d3ddrv: u32, render_at: RenderAt) -> Result<bool, ExecError> {
+pub fn install(m: &mut Machine, d3ddrv: u32, render_at: RenderAt, native: bool) -> Result<bool, ExecError> {
     if !identity::image_is_412(m, d3ddrv, "D3DDrv.dll") {
         return Ok(false);
     }
@@ -172,7 +188,7 @@ pub fn install(m: &mut Machine, d3ddrv: u32, render_at: RenderAt) -> Result<bool
         follow: Follow::default(),
         engine,
         at: render_at,
-        stats: Stats::default(),
+        stats: Stats { native, ..Stats::default() },
     });
     Ok(true)
 }
@@ -244,9 +260,47 @@ pub fn stats(m: &Machine) -> Option<Stats> {
     m.ext::<Hook>().map(|h| h.stats)
 }
 
+/// The part of the telemetry that is about the size of the picture.
+pub fn json(host: (u32, u32), stats: Option<Stats>) -> serde_json::Value {
+    serde_json::json!({
+        "host": [host.0, host.1],
+        "native": stats.is_some_and(|s| s.native),
+        "set_res_calls": stats.map_or(0, |s| s.calls),
+        "asked": stats.map(|s| [s.asked.0, s.asked.1]),
+        "given": stats.map(|s| [s.given.0, s.given.1]),
+        "mission": stats.map(|s| s.shows == Shows::Mission),
+        "followed": stats.map_or(0, |s| s.followed),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_native_size_is_told_as_native() {
+        let told = |native| json((1280, 720), native)["native"].clone();
+        assert_eq!(told(None), false);
+        assert_eq!(told(Some(Stats { native: true, ..Stats::default() })), true);
+        assert_eq!(told(Some(Stats::default())), false, "a size of its own");
+    }
+
+    /// `rs3 play --headless --window 1280x720`: no window says a size, and the backend has the game's own.
+    #[test]
+    fn a_run_without_a_window_draws_at_the_size_it_was_given_for_one() {
+        let (client, desktop) = ((640, 480), (1920, 1080));
+        let drawn = |size, mode, given| {
+            RenderAt::from_settings(size, mode, given).map(|at| at.size(None, client, desktop))
+        };
+        for mode in [DisplayMode::Borderless, DisplayMode::Windowed] {
+            assert_eq!(drawn(RenderSize::Native, mode, Some((1280, 720))), Some((1280, 720)));
+            assert_eq!(drawn(RenderSize::Native, mode, Some((400, 300))), Some((640, 480)));
+            assert_eq!(drawn(RenderSize::Size(1024, 768), mode, Some((1280, 720))), Some((1024, 768)));
+            assert_eq!(drawn(RenderSize::Game, mode, Some((1280, 720))), None);
+        }
+        assert_eq!(drawn(RenderSize::Native, DisplayMode::Borderless, None), Some(desktop));
+        assert_eq!(drawn(RenderSize::Native, DisplayMode::Windowed, None), Some(client));
+    }
 
     #[test]
     fn borderless_takes_the_desktop_when_the_host_is_smaller() {

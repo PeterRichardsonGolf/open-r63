@@ -3,7 +3,9 @@
 //
 //   hit        the player's hit-feedback timer is running (m_fHitEffectTime), or the pawn's
 //              health changed since the rose opened
-//   bullet     a terrorist's bullet is within 300 uu (the squad's own fire does not count)
+//   bullet     a terrorist's bullet flies within 300 uu (the squad's own fire does not count). The game keeps
+//              the ones that have hit, and those that were never fired; they lie there and do not count. A grenade
+//              of a terrorist's counts, thrown or lying.
 //
 // A rose opened again within REOPEN_GRACE seconds of being closed this way is the player's
 // choice to use it under fire: only a hit closes that one (bOnlyHit). A firefight going on
@@ -37,7 +39,8 @@ static function string Reason(R6PlayerController PC, int iStamp, bool bScan, opt
         return "";
 
     foreach PC.RadiusActors(class'R6AbstractBullet', B, 300.0, PC.m_pawn.Location)
-        if (R6Terrorist(B.Instigator) != None)
+        // 6: PHYS_Projectile, it flies. A grenade is a bullet to the game as well; one that lies there still goes off.
+        if ((int(B.Physics) == 6 || R6Grenade(B) != None) && R6Terrorist(B.Instigator) != None)
             return "bullet";
     return "";
 }

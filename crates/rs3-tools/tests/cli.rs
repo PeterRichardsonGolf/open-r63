@@ -40,11 +40,20 @@ fn version_names_the_release_and_the_commit() {
     );
 }
 
+/// A copy of a program that can be started at once. Another process writes it. If this one did, a
+/// program that another test starts at that moment would inherit the open file for a short time, and
+/// the system does not start a file that somebody can still write ("Text file busy").
+#[cfg(unix)]
+fn copy_program(from: &Path, to: &Path) {
+    let done = std::process::Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(done.success(), "{done}");
+}
+
 /// A copy of `rs3` alone in a folder.
 #[cfg(unix)]
 fn rs3_in(dir: &Path) -> Command {
     let to = dir.join("rs3");
-    std::fs::copy(assert_cmd::cargo::cargo_bin("rs3"), &to).unwrap();
+    copy_program(&assert_cmd::cargo::cargo_bin("rs3"), &to);
     Command::new(to)
 }
 
@@ -65,10 +74,11 @@ fn no_command_starts_the_launcher_beside_it() {
     let ran = dir.path().join("ran");
     let launcher = write(
         dir.path(),
-        "open-r63",
+        "launcher.sh",
         b"#!/bin/sh\necho \"$#\" > \"$(dirname \"$0\")/ran.new\"\nmv \"$(dirname \"$0\")/ran.new\" \"$(dirname \"$0\")/ran\"\n",
     );
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    copy_program(&launcher, &dir.path().join("open-r63"));
     rs3_in(dir.path()).assert().success().stderr("");
     // `rs3` does not wait for the launcher.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);

@@ -303,3 +303,23 @@ impl Drop for InputRecorder<'_> {
         self.flush();
     }
 }
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn what_a_link_in_an_old_session_leads_to_is_not_deleted() {
+        let (d, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(outside.path().join("mine.txt"), "mine").unwrap();
+        let old = d.path().join("sessions/20000101-000001-99999901");
+        std::fs::create_dir_all(&old).unwrap();
+        crate::test_fs::link_dir(outside.path(), &old.join("link"));
+        Session::create(d.path(), 1);
+        assert!(!old.exists() && outside.path().join("mine.txt").is_file());
+        // A session that is itself a link is none.
+        crate::test_fs::link_dir(outside.path(), &old);
+        Session::create(d.path(), 1);
+        assert!(old.exists() && outside.path().join("mine.txt").is_file());
+    }
+}

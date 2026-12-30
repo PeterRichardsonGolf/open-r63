@@ -42,6 +42,18 @@ static function R6Pawn Speaker(SmartTargetCA CA, R6RainbowTeam T)
     return None;
 }
 
+// Team T ends an order it cannot do: the stock "can't do that" (R6RainbowTeam.ActionCompleted plays it).
+static function CantDo(SmartTargetCA CA, R6RainbowTeam T)
+{
+    local R6Pawn P;
+
+    P = Speaker(CA, T);
+    if (P == None || CA.m_Player.m_TeamManager == None || CA.m_Player.m_TeamManager.m_MemberVoicesMgr == None)
+        return;
+    CA.m_Player.m_TeamManager.m_MemberVoicesMgr.PlayRainbowMemberVoices(P, RMV_TeamOrderFromLeadNil);
+    log("[SmartTarget] voice reply" @ TeamLabel(CA, T) @ "RMV_TeamOrderFromLeadNil");
+}
+
 static function Play(SmartTargetCA CA, string sKind)
 {
     local float fNow;

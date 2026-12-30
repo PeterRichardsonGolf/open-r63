@@ -10,13 +10,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::check::{CheckError, FolderReport, check_game, classify, ini_text};
-use super::copy::{CopyReport, Meter, child_ci, free_space};
+use super::copy::{CopyReport, Meter, child_ci, free_space, save_in};
 use super::state::{Scan, SetupState, normalise_game_path, scan_folder, strip_verbatim};
 use super::stocklist::StockList;
 use crate::devenv::how_to_use_a_copy;
 use crate::launcher::profiles::{
     Newer, Refresh, SourceRecord, begin, import_watched, is_half_refreshed, remove_layer, same_name,
 };
+use crate::devenv::{OldSaves, migrate_legacy_while};
 use crate::modimport::{
     GameFolderRef, ImportPlan, ImportReport, PlannedLayer, Renamed, StockListRef, copy_layer,
     copy_save, ext_skipped, import_metered, layer_dir, pack_guard, plan_checked, plan_import_with,
@@ -60,6 +61,8 @@ pub struct SetupReport {
     pub on_kept_layers: Vec<(String, Vec<String>)>,
     /// The saves of the old `.run/overlay` were moved into vanilla's overlay first.
     pub legacy_moved: bool,
+    /// What to tell the player about files that stayed there.
+    pub old_saves: Option<String>,
     /// Stock files still changed after the player said Steam's Verify ran.
     pub verify_left: Vec<String>,
     /// Profiles made from a pack folder while vanilla is not ready: they run on top of a game
@@ -269,7 +272,7 @@ fn steam_layers(mut plan: ImportPlan) -> ImportPlan {
 }
 
 /// `p` made absolute and canonical as far as it exists, with the rest of it appended.
-fn canonical_lenient(p: &Path) -> PathBuf {
+pub(crate) fn canonical_lenient(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = if p.is_absolute() {
         p.to_path_buf()
@@ -358,23 +361,69 @@ fn refuse_place(data: &Path, part: Option<&str>, what: &str, folder: &Path) -> S
 }
 
 /// Refuses an overlay that is the game folder, or in one: its files would be written there. The same
-/// for the folder of its key binds, which a start writes and which may be a link.
+/// for each link in it, to a folder or a file: the start and the game write through those.
 pub fn guard_overlay(overlay: &Path, game: &Path) -> Result<(), String> {
-    let binds = overlay.join("Save").join("Profiles");
-    for (what, at) in [("overlay", overlay), ("overlay's folder", &binds)] {
-        let inside = canonical_lenient(at).starts_with(canonical_lenient(game));
-        let around = inside
-            .then(|| game.to_path_buf())
-            .or_else(|| game_around(at));
-        if let Some(game) = around {
-            return Err(format!(
-                "The {what} {} is inside the game folder {}, and Open-R63 never writes there.",
-                at.display(),
-                game.display()
-            ));
+    let game = canonical_lenient(game);
+    let check = |what: &str, at: &Path, real: &Path| {
+        let around = if canonical_lenient(real).starts_with(&game) { Some(game.clone()) } else { led_into(real) };
+        around.map_or(Ok(()), |game| Err(refuse_write(what, at, &game)))
+    };
+    check("overlay", overlay, overlay)?;
+    let mut folders = vec![overlay.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        // What cannot be read holds no link that anything is written through.
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (at, kind) = (e.path(), e.file_type());
+            if kind.as_ref().is_ok_and(|k| k.is_symlink()) {
+                // A link to nothing has no real name yet, but the file would be made there.
+                let to = std::fs::read_link(&at).map_or_else(|_| at.clone(), |to| at.with_file_name("").join(to));
+                check("overlay's link", &at, if at.exists() { &at } else { &to })?;
+            } else if kind.is_ok_and(|k| k.is_dir()) {
+                folders.push(at);
+            }
         }
     }
-    Ok(())
+    // Links in a folder that is linked are not looked for, but the game always writes this file.
+    crate::keys::start::user_ini(overlay)
+        .map_or(Ok(()), |ini| refuse_game_file(overlay, &ini, &game).map_err(|e| e.to_string()))
+}
+
+/// An error when `dir` is, or would be, in a game folder: for what writes in a folder that may be a link.
+pub(crate) fn refuse_game(what: &str, dir: &Path) -> std::io::Result<()> {
+    led_into(dir).map_or(Ok(()), |game| Err(std::io::Error::other(refuse_write(what, dir, &game))))
+}
+
+/// An error when writing `file`, which is below `root`, a folder of our own, would write in `game` or in another
+/// game folder. A link anywhere on the way can lead there, also one in a folder that is a link itself. What `root`
+/// has of a game counts for nothing, as in [`led_into`].
+pub(crate) fn refuse_game_file(root: &Path, file: &Path, game: &Path) -> std::io::Result<()> {
+    let (own, game) = (canonical_lenient(root), canonical_lenient(game));
+    // A link to nothing has no real name yet, but the file would be made there.
+    let to = std::fs::read_link(file).map_or_else(|_| file.to_path_buf(), |to| file.with_file_name("").join(to));
+    let around = |at: &Path| {
+        if canonical_lenient(at).starts_with(&game) { Some(game.clone()) } else { game_around(at).filter(|g| *g != own) }
+    };
+    let folder = file.parent().unwrap_or(root);
+    let found = [folder, file, &to].into_iter().find_map(around).or_else(|| led_into(root));
+    found.map_or(Ok(()), |game| Err(std::io::Error::other(refuse_write("file", file, &game))))
+}
+
+/// The game folder that writing in `dir` would write in. A folder of our own is none, whatever is in it: an
+/// overlay or a layer can have a `system/Core.u` of its own. A link counts as what it leads to.
+fn led_into(dir: &Path) -> Option<PathBuf> {
+    let parent = dir.parent().map(canonical_lenient);
+    match (parent, dir.file_name()) {
+        (Some(parent), Some(name)) if parent.join(name) == canonical_lenient(dir) => game_around(&parent),
+        _ => game_around(dir),
+    }
+}
+
+fn refuse_write(what: &str, at: &Path, game: &Path) -> String {
+    format!(
+        "The {what} {} is inside the game folder {}, and Open-R63 never writes there.",
+        at.display(),
+        game.display()
+    )
 }
 
 /// The game folder (stock, or a pack's) that `dir` is, or that it is or would be inside, whether
@@ -440,7 +489,7 @@ pub fn import_pack_folder(
 /// question and returns the player's answer. `progress` hears how far the copy of the mod files
 /// is, and stops it by returning `false`: what is finished stays, the unfinished layer goes, and
 /// the next run goes on from there. The saves of the old in-repo `.run/overlay` move into
-/// vanilla's overlay first when it has none. It is refused while the game is running.
+/// vanilla's overlay first. It is refused while the game is running.
 pub fn run_setup(
     game: &Path,
     data: &Path,
@@ -478,7 +527,8 @@ pub(crate) fn run_setup_in(
     run_metered(game, data, stock, legacy, Part::All, answer, &mut Meter::new(&mut always), &mut Vec::new())
 }
 
-/// [`run_setup`], copying with `meter`. `made` gets the profiles it makes, also when it fails.
+/// [`run_setup`], copying with `meter`. `made` gets the profiles it makes, also when it fails. An error
+/// after the old saves were moved says too which of them stayed: the next run does not look again.
 #[allow(clippy::too_many_arguments)]
 fn run_metered(
     game: &Path,
@@ -489,6 +539,26 @@ fn run_metered(
     answer: &mut dyn FnMut(&Ask) -> bool,
     meter: &mut Meter<'_>,
     made: &mut Vec<String>,
+) -> Result<SetupReport, String> {
+    let mut old = OldSaves::default();
+    run_noting(game, data, stock, legacy, part, answer, meter, made, &mut old).map_err(|e| match old.notice(legacy) {
+        Some(notice) => format!("{}. {notice}", e.trim_end_matches('.')),
+        None => e,
+    })
+}
+
+/// [`run_metered`]. `old` gets what the move of the old saves did.
+#[allow(clippy::too_many_arguments)]
+fn run_noting(
+    game: &Path,
+    data: &Path,
+    stock: &StockList,
+    legacy: &Path,
+    part: Part<'_>,
+    answer: &mut dyn FnMut(&Ask) -> bool,
+    meter: &mut Meter<'_>,
+    made: &mut Vec<String>,
+    old: &mut OldSaves,
 ) -> Result<SetupReport, String> {
     check_game(game, stock).map_err(|e| check_error_text(&e))?;
     let mut folder = classify(game, stock)?;
@@ -523,14 +593,20 @@ fn run_metered(
     };
     // Before anything is written.
     guard_data(data, &game_c, &packs)?;
+    let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
+    guard_overlay(&vanilla_overlay, &game_c)?;
     let _lock = begin(data)?;
+    // Before any profile is made: a new one gets the player's own settings from vanilla's.
+    *old = migrate_legacy_while(legacy, &vanilla_overlay, &mut || meter.tell())
+        .inspect_err(|e| meter.write_failed(e))
+        .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
     // Again now that nothing else changes it: taking the lock may have finished a rename.
     let mut state = load();
     let is_new = SetupState::load(data).is_none();
     packs.retain(|p| part == Part::Pack(p) || !state.declined_packs.contains(p));
     state.made_layers.extend(own_layers_of_setup(data, &state.setup_layers));
 
-    let game_save = child_ci(game, "Save").filter(|s| s.is_dir());
+    let game_save = save_in(game);
     let mut asker = Asker { answer, asks: Vec::new() };
     let mut done = Done {
         setup_layers: state.setup_layers.clone(),
@@ -586,7 +662,7 @@ fn run_metered(
             let go_on = || asked.borrow_mut().tell().is_ok();
             let plan = plan_pack(&pack, game, folder.is_clean(), stock, None, &go_on)?;
             // The pack's own saves and binds first, then the game folder's fill the gaps.
-            let saves = child_ci(&pack, "Save").filter(|s| s.is_dir()).into_iter().chain(game_save.clone());
+            let saves = save_in(&pack).into_iter().chain(game_save.clone());
             install_plan(plan, &keep, &mut asker, &mut done, saves.collect(), meter)
         })();
         match r {
@@ -612,7 +688,7 @@ fn run_metered(
 
     // The player's saves and key binds, before Steam's Verify could put back the stock ones, and
     // before any profile is resolved (resolving seeds a new mod profile's user.ini from vanilla's
-    // only when it has none). The old in-repo overlay's saves first, then the game folder's
+    // only when it has none). The old in-repo overlay's are there already, and the game folder's
     // fill the gaps in vanilla's; files already in an overlay win. A mod profile gets the saves
     // and binds of the folder its mods came from (a pack's, then the game folder's), not
     // vanilla's: those binds went with those mods.
@@ -621,11 +697,12 @@ fn run_metered(
     // After a refresh the profiles are the new ones already, so it is no stopped run any more.
     meter.to_the_end = !done.refreshed.is_empty();
     let mut copies = std::mem::take(&mut done.copies);
-    let saves = copy_saves(data, legacy, game_save.as_deref(), &state.save_sources, &mut copies, meter);
+    copies.skipped_existing.extend(old.kept.iter().map(|p| vanilla_overlay.join(p)));
+    let saves = copy_saves(data, game_save.as_deref(), &state.save_sources, &mut copies, meter);
     if let Some(e) = trouble {
         return Err(e);
     }
-    let legacy_moved = saves?;
+    saves?;
 
     // Vanilla: the added files are hidden; a changed stock file needs Steam's Verify. Mods in the
     // folder may also have changed files in ways the stock list cannot prove, so they ask too,
@@ -665,7 +742,8 @@ fn run_metered(
         layer_bytes: done.bytes,
         pack_errors,
         on_kept_layers: done.on_kept_layers,
-        legacy_moved,
+        legacy_moved: !old.moved.is_empty(),
+        old_saves: old.notice(legacy),
         verify_left,
         pack_profiles_unverified,
         left_out: done.left_out,
@@ -748,21 +826,16 @@ fn own_layer(p: &ModProfile) -> Option<String> {
     p.layers.last().map(|l| l.to_ascii_lowercase())
 }
 
-/// Copies the player's saves and key binds: those of the old overlay `legacy` and of the game
-/// folder into vanilla's overlay, and each folder of `sources` into its profile's. Returns whether
-/// `legacy` was moved.
+/// Copies the player's saves and key binds: those of the game folder into vanilla's overlay, and each
+/// folder of `sources` into its profile's.
 fn copy_saves(
     data: &Path,
-    legacy: &Path,
     game_save: Option<&Path>,
     sources: &std::collections::BTreeMap<String, Vec<PathBuf>>,
     copies: &mut CopyReport,
     meter: &mut Meter<'_>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let vanilla_overlay = ModProfile::vanilla().overlay_dir(data);
-    let legacy_moved = crate::devenv::migrate_legacy(legacy, &vanilla_overlay)
-        .inspect_err(|e| meter.write_failed(e))
-        .map_err(|e| format!("moving saves from {}: {e}", legacy.display()))?;
     let mut copy = |from: &Path, overlay: &Path, meter: &mut Meter<'_>| -> Result<(), String> {
         let mut r = copy_save(from, overlay, data, meter)?;
         // This run knows it already.
@@ -785,7 +858,7 @@ fn copy_saves(
         }
         crate::pack_ini::keep_own_settings(data, &p, saves, meter)?;
     }
-    Ok(legacy_moved)
+    Ok(())
 }
 
 /// The pack folder is not offered again. Mods can still import it.
@@ -884,11 +957,10 @@ pub fn preview(
     let state = SetupState::load(data).unwrap_or_else(|| SetupState::new(game_c.clone()));
     let mut packs = find_pack_folders(&game_c, &library_of(&game_c));
     packs.retain(|p| !state.declined_packs.contains(p));
-    let save_of = |root: &Path| child_ci(root, "Save").filter(|s| s.is_dir());
-    let mut saves: Vec<PathBuf> = save_of(game).into_iter().collect();
+    let mut saves: Vec<PathBuf> = save_in(game).into_iter().collect();
     let plan = match part {
         Part::Pack(pack) => {
-            saves.splice(0..0, save_of(pack));
+            saves.splice(0..0, save_in(pack));
             Some(plan_pack(pack, game, folder.is_clean(), stock, None, &|| true).map_err(broken)?)
         }
         _ => folder_plan(game, stock, &folder).map_err(broken)?,
@@ -901,7 +973,7 @@ pub fn preview(
         packs,
         ..Preview::default()
     };
-    if let (Some(save), Part::All | Part::Folder) = (save_of(game), part) {
+    if let (Some(save), Part::All | Part::Folder) = (save_in(game), part) {
         out.saves += missing_from(&save, &ModProfile::vanilla().overlay_dir(data).join("Save"));
     }
     let Some(plan) = plan else {
@@ -1002,17 +1074,31 @@ pub fn preview(
     Ok(out)
 }
 
-/// The files under `from` that are not under `to`.
+/// The files under `from` that are not under `to`. It counts what links lead to, as the copy follows
+/// them, and nothing of one that has no end.
 pub(crate) fn missing_from(from: &Path, to: &Path) -> Amount {
+    missing_in(from, to, &mut Vec::new())
+}
+
+/// `around`: the real names of the folders that `from` was reached through.
+fn missing_in(from: &Path, to: &Path, around: &mut Vec<PathBuf>) -> Amount {
     let mut out = Amount::default();
+    let real = canonical_lenient(from);
+    if canonical_lenient(to).starts_with(&real) || around.iter().any(|dir| dir.starts_with(&real)) {
+        return out;
+    }
+    around.push(real);
     for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
         let there = child_ci(to, e.file_name());
-        match e.metadata() {
-            Ok(m) if m.is_dir() => out += missing_from(&e.path(), &there.unwrap_or_else(|| to.join(e.file_name()))),
+        match std::fs::metadata(e.path()) {
+            Ok(m) if m.is_dir() => {
+                out += missing_in(&e.path(), &there.unwrap_or_else(|| to.join(e.file_name())), around);
+            }
             Ok(m) if m.is_file() && there.is_none() => out += Amount { files: 1, bytes: m.len() },
             _ => {}
         }
     }
+    around.pop();
     out
 }
 
@@ -1106,6 +1192,8 @@ fn modded_plan(game: &Path, stock: &StockList, folder: &FolderReport) -> Result<
         features: None,
         made_by_setup: true,
         title: None,
+        original_hud: false,
+        keys: Default::default(),
     };
     let mut plan = if folder.has_changed_stock() {
         let mut plan = plan_import_with(game, &StockListRef { list: stock, folder: game }, None)?;
@@ -1204,7 +1292,7 @@ fn install_plan(
                 if old.features.is_some() {
                     p.features = old.features.clone();
                 }
-                p.keep_title_of(old);
+                p.keep_choices_of(old);
                 p.name = on_disk.clone();
                 written.push(p);
             }
@@ -1414,15 +1502,15 @@ mod tests {
     use std::fs;
     use x86_jit::pe_id::build_412;
 
-    /// The path that setup shows and keeps.
-    fn real(p: &Path) -> PathBuf {
-        strip_verbatim(&p.canonicalize().unwrap())
-    }
-
     fn write(root: &Path, rel: &str, bytes: &[u8]) {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, bytes).unwrap();
+    }
+
+    /// The path as setup reports it: the real one, on Windows without the `\\?\` before it.
+    fn real(p: &Path) -> PathBuf {
+        strip_verbatim(&p.canonicalize().unwrap())
     }
 
     fn stock_files() -> Vec<(&'static str, Vec<u8>)> {
@@ -1468,8 +1556,8 @@ mod tests {
         write(root, &format!("Mods/{name}/System/{name}.u"), body.as_bytes());
     }
 
-    /// Every file under `root` with its size (or contents when `bytes`), sorted. The game lock counts
-    /// as empty: on Windows nobody can read it while a run holds it.
+    /// Every file under `root` (with `/`) with its size (or contents when `bytes`), sorted. The
+    /// game lock counts as empty: on Windows nobody can read it while a run holds it.
     fn tree(root: &Path, bytes: bool) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut todo = vec![root.to_path_buf()];
@@ -1479,7 +1567,7 @@ mod tests {
                 if p.is_dir() {
                     todo.push(p);
                 } else {
-                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
                     let v = if rel == "game.lock" { Vec::new() } else if bytes { fs::read(&p).unwrap() } else { fs::metadata(&p).unwrap().len().to_le_bytes().to_vec() };
                     out.push((rel, v));
                 }
@@ -2153,24 +2241,21 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_preview_does_not_take_a_file_that_cannot_be_read_for_an_older_one() {
-        use std::os::unix::fs::PermissionsExt;
         let f = fixture();
         add_mod(&f.game, "Zombies", "z");
         run(&f, &mut yes);
         let file = f
             .data
             .join("mods/steam-zombies/Mods/Zombies/System/Zombies.u");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::File::open(&file).is_err() {
+        crate::test_fs::unreadable(&file, || {
             let e = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap_err();
             assert!(
-                check_error_text(&e).contains(&*file.to_string_lossy()),
+                crate::test_fs::names(&check_error_text(&e), &file),
                 "{e:?}"
             );
-        }
+        });
     }
 
     /// The stock files under `lib/name`, with these files besides.
@@ -2333,6 +2418,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         mine.save(&f.data).unwrap();
         write(&f.data, "mods/mine/a.txt", b"mine");
@@ -2639,6 +2726,7 @@ mod tests {
         p.layers.push("ect-fix".into());
         p.hidden_gadgets = vec!["LegacyDescHolo".into()];
         p.features = Some("ce-2.6".into());
+        p.original_hud = true;
         p.save(&f.data).unwrap();
         write(&f.data, "mods/ect-fix/System/Fix.u", b"fix");
         add_mod(&f.game, "Zombies", "version 2");
@@ -2648,6 +2736,7 @@ mod tests {
         assert_eq!(p.layers, ["steam-ce-base", "steam-zombies", "ect-fix"]);
         assert_eq!(p.hidden_gadgets, ["LegacyDescHolo"]);
         assert_eq!(p.features.as_deref(), Some("ce-2.6"));
+        assert!(p.original_hud);
         assert_eq!(read(f.data.join("mods/ect-fix/System/Fix.u")), "fix");
         assert_eq!(read(f.data.join("mods/steam-zombies/Mods/Zombies/System/Zombies.u")), "version 2");
     }
@@ -2764,6 +2853,8 @@ mod tests {
             features: None,
             made_by_setup: true,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         made.save(&f.data).unwrap();
         let r = run(&f, &mut yes);
@@ -2996,8 +3087,80 @@ mod tests {
         assert_eq!(guard_place(&data), Err(e));
     }
 
-    /// ECT's folder is no game folder, but it is read and not written.
+    /// The saves of the plain game go there, and those of an older version are moved there.
+    #[test]
+    fn setup_does_not_write_through_a_linked_overlay_into_the_game() {
+        use crate::test_fs::{link_dir, unlink_dir};
+        let f = fixture();
+        write(&f.legacy, "Save/Plan/Peaks/Mission/Old.pln", b"old");
+        fs::create_dir_all(&f.data).unwrap();
+        let overlay = f.data.join("overlay");
+        let before = tree(&f.game, true);
+        link_dir(&f.game, &overlay);
+        let e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).expect_err("refused");
+        assert!(e.contains("inside the game folder") && e.contains("never writes there"), "{e}");
+        assert_eq!(tree(&f.game, true), before);
+        assert!(!f.data.join("game.lock").exists(), "before anything is written");
+        unlink_dir(&overlay);
+    }
+
+    /// In any letters, and by a link anywhere in the overlay: the game writes through it too.
+    #[test]
+    fn an_overlay_with_a_link_into_the_game_is_refused() {
+        use crate::test_fs::{link_dir, unlink_dir};
+        let f = fixture();
+        let other = folder_with(f._dir.path(), "elsewhere", &[]);
+        let overlay = f.data.join("overlay");
+        for (link, to) in [
+            ("save", f.game.join("Save")),
+            ("SAVE/profiles", f.game.join("Save/Profiles")),
+            ("Save/Plan", f.game.join("Save/Plan")),
+            ("system", other.join("System")),
+        ] {
+            let link = overlay.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            link_dir(&to, &link);
+            let e = guard_overlay(&overlay, &f.game).expect_err(&link.to_string_lossy());
+            assert!(e.contains("inside the game folder") && crate::test_fs::names(&e, &link), "{e}");
+            unlink_dir(&link);
+            fs::remove_dir_all(&overlay).unwrap();
+        }
+        // The folder of the keys, by a link in a folder that is a link itself.
+        let shared = f._dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir_all(&overlay).unwrap();
+        link_dir(&f.game.join("Save/Profiles"), &shared.join("Profiles"));
+        link_dir(&shared, &overlay.join("Save"));
+        let e = guard_overlay(&overlay, &f.game).unwrap_err();
+        assert!(e.contains("inside the game folder"), "{e}");
+        unlink_dir(&overlay.join("Save"));
+        unlink_dir(&shared.join("Profiles"));
+        // A link to somewhere else is the player's matter, and so is a package of his own.
+        fs::create_dir_all(overlay.join("Save")).unwrap();
+        write(&overlay, "system/Core.u", b"his");
+        let away = f._dir.path().join("big drive");
+        fs::create_dir(&away).unwrap();
+        link_dir(&away, &overlay.join("Save/Plan"));
+        assert_eq!(guard_overlay(&overlay, &f.game), Ok(()));
+    }
+
+    /// A linked file is written through too, also one that is not there yet.
     #[cfg(unix)]
+    #[test]
+    fn an_overlay_with_a_file_linked_into_the_game_is_refused() {
+        let f = fixture();
+        let dir = f.data.join("overlay/Save/Profiles");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["user.ini", "not there.ini"] {
+            let link = dir.join(name);
+            std::os::unix::fs::symlink(f.game.join("Save/Profiles").join(name), &link).unwrap();
+            let e = guard_overlay(&f.data.join("overlay"), &f.game).expect_err(name);
+            assert!(e.contains("inside the game folder"), "{e}");
+            fs::remove_file(&link).unwrap();
+        }
+    }
+
+    /// ECT's folder is no game folder, but it is read and not written.
     #[test]
     fn a_mods_folder_that_leads_into_the_ect_folder_is_refused() {
         let f = fixture();
@@ -3009,7 +3172,7 @@ mod tests {
             b"ect",
         );
         fs::create_dir_all(&f.data).unwrap();
-        std::os::unix::fs::symlink(&ect, f.data.join("mods")).unwrap();
+        crate::test_fs::link_dir(&ect, &f.data.join("mods"));
         let before = tree(&ect, true);
         let e = import_pack_folder(&pack, &f.game, &f.data, &f.stock, Some(&ect), BOTH);
         let e = e.expect_err("refused").text;
@@ -3018,10 +3181,9 @@ mod tests {
     }
 
     /// The mods may be on another drive, through a link. Not in a game folder or in the pack.
-    #[cfg(unix)]
     #[test]
     fn a_linked_mods_folder_is_used_unless_it_leads_into_a_game_or_the_pack() {
-        use std::os::unix::fs::symlink;
+        use crate::test_fs::{link_dir, unlink_dir};
         let f = fixture();
         let pack = make_pack(&f.lib, "CE");
         let import = || import_pack_folder(&pack, &f.game, &f.data, &f.stock, None, BOTH);
@@ -3031,7 +3193,7 @@ mod tests {
             let into = inside.join("Shared");
             fs::create_dir(&into).unwrap();
             let before = tree(inside, false);
-            symlink(&into, &link).unwrap();
+            link_dir(&into, &link);
             let e = import().unwrap_err().text;
             assert!(e.contains(what), "{e}");
             assert!(
@@ -3039,10 +3201,10 @@ mod tests {
                 "before anything is written"
             );
             assert_eq!(tree(inside, false), before);
-            fs::remove_file(&link).unwrap();
+            unlink_dir(&link);
         }
         // Also what does not come from Setup or an import.
-        symlink(f.game.join("Shared"), &link).unwrap();
+        link_dir(&f.game.join("Shared"), &link);
         assert!(crate::launcher::profiles::repair(&f.data, "vanilla").is_err());
         assert!(crate::launcher::profiles::rename(&f.data, "a", "b").is_err());
         // Not even a folder that the launcher made.
@@ -3053,13 +3215,13 @@ mod tests {
         assert!(ours.path().is_dir(), "nothing is deleted there either");
         ours.delete().unwrap();
         assert!(!f.data.join("game.lock").exists());
-        fs::remove_file(&link).unwrap();
+        unlink_dir(&link);
         for d in [&f.game, &pack] {
             fs::remove_dir(d.join("Shared")).unwrap();
         }
         let elsewhere = f._dir.path().join("big drive");
         fs::create_dir(&elsewhere).unwrap();
-        symlink(&elsewhere, &link).unwrap();
+        link_dir(&elsewhere, &link);
         import().unwrap();
         assert!(elsewhere.join("ce-base").is_dir());
     }
@@ -3117,6 +3279,105 @@ mod tests {
         assert_eq!(read(o.join("Profiles/user.ini")), "old repo binds");
         assert_eq!(read(o.join("Plan/Old/Mission/Old.pln")), "old plan");
         assert_eq!(read(o.join("Plan/Peaks/Mission/Mine.pln")), "plan", "the Steam saves fill the gaps");
+    }
+
+    #[test]
+    fn the_old_repo_overlay_fills_the_gaps_of_one_that_was_played() {
+        let f = fixture();
+        write(&f.data, "overlay/Save/Profiles/user.ini", b"new binds");
+        write(&f.legacy, "Save/Profiles/user.ini", b"old repo binds");
+        write(&f.legacy, "Save/Plan/Old/Mission/Old.pln", b"old plan");
+        let r = run(&f, &mut yes);
+        assert!(r.legacy_moved);
+        let o = f.data.join("overlay/Save");
+        assert_eq!(read(o.join("Profiles/user.ini")), "new binds");
+        assert_eq!(read(o.join("Plan/Old/Mission/Old.pln")), "old plan");
+        assert_eq!(r.copies.skipped_existing, [o.join("Profiles/user.ini")], "it is named");
+        assert!(r.old_saves.is_some_and(|t| crate::test_fs::names(&t, &f.legacy)));
+    }
+
+    /// The pack's `user.ini` is its author's.
+    #[test]
+    fn a_new_pack_profile_gets_the_settings_of_the_old_repo_overlay() {
+        let f = fixture();
+        write(&f.legacy, "Save/Profiles/user.ini", b"[Engine.R6GameOptions]\nCharacterName=Ding\n");
+        let pack = make_pack(&f.lib, "CE");
+        write(&pack, "Save/Profiles/user.ini", b"[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\n");
+        run(&f, &mut yes);
+        let ini = read(f.data.join("overlays/zombies/Save/Profiles/user.ini"));
+        assert!(ini.contains("CharacterName=Ding") && ini.contains("R=Reload"), "{ini}");
+    }
+
+    /// The move is done once, so the next run would not name them.
+    #[test]
+    fn a_setup_that_fails_after_the_move_names_the_old_files_that_stayed() {
+        let f = fixture();
+        write(&f.data, "overlay/Save/Profiles/user.ini", b"new binds");
+        write(&f.legacy, "Save/Profiles/user.ini", b"old repo binds");
+        let mut e = String::new();
+        crate::test_fs::unreadable(&f.game.join("Save/Plan/Peaks/Mission/Mine.pln"), || {
+            e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err();
+        });
+        assert!(e.contains("Mine.pln") && e.contains("user.ini") && crate::test_fs::names(&e, &f.legacy), "{e}");
+    }
+
+    #[test]
+    fn a_link_to_a_folder_around_the_new_saves_is_not_counted() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "data/mods/big.utx", b"big");
+        write(d.path(), "Save/a.pln", b"a");
+        crate::test_fs::link_dir(&d.path().join("data"), &d.path().join("Save/link"));
+        assert_eq!(missing_from(&d.path().join("Save"), &d.path().join("data/overlay/Save")).files, 1);
+    }
+
+    /// The saves of the game folder and of a pack, also when the whole folder is a link.
+    #[test]
+    fn saves_behind_a_link_are_counted_and_copied() {
+        for whole in [false, true] {
+            let f = fixture();
+            let far = f.lib.join("far");
+            write(&far, "Mission/Far.pln", b"far");
+            let link = if whole { "Save" } else { "Save/Plan/Far" };
+            let pack = make_pack(&f.lib, "CE");
+            for root in [&f.game, &pack] {
+                if whole {
+                    let _ = fs::remove_dir_all(root.join("Save"));
+                } else {
+                    fs::create_dir_all(root.join("Save/Plan")).unwrap();
+                }
+                crate::test_fs::link_dir(&far, &root.join(link));
+            }
+            let look = preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+            assert_eq!(look.saves.files, if whole { 1 } else { 3 }, "{link}");
+            run(&f, &mut yes);
+            for overlay in ["overlay", "overlays/zombies"] {
+                let copy = f.data.join(overlay).join(link);
+                assert_eq!(read(copy.join("Mission/Far.pln")), "far", "{overlay}");
+                assert!(!copy.is_symlink());
+            }
+        }
+    }
+
+    /// Neither one that leads nowhere nor one that leads round in a circle is passed over.
+    #[test]
+    fn a_link_in_the_saves_that_cannot_be_copied_stops_setup_and_is_named() {
+        for (link, to) in [("Save/Plan/link", "gone"), ("Save", "gone"), ("Save/Plan/link", "Save")] {
+            let f = fixture();
+            let at = f.game.join(link);
+            if link == "Save" {
+                fs::remove_dir_all(&at).unwrap();
+            }
+            let gone = f.lib.join(to);
+            let to = if to == "gone" { fs::create_dir(&gone).unwrap(); gone.clone() } else { f.game.join(to) };
+            crate::test_fs::link_dir(&to, &at);
+            let _ = fs::remove_dir(&gone);
+            preview(&f.game, &f.data, &f.stock, Part::Folder).unwrap();
+            let e = run_setup_in(&f.game, &f.data, &f.stock, &f.legacy, &mut yes).unwrap_err();
+            assert!(crate::test_fs::names(&e, &at), "{e}");
+            assert_eq!(e.to_lowercase().contains("delete"), link != "Save", "{e}");
+            crate::test_fs::unlink_dir(&at);
+            run(&f, &mut yes);
+        }
     }
 
     #[test]

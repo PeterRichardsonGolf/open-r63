@@ -2,7 +2,7 @@
 //! native's: a native guest fault must still reach guest SEH (the JIT handler must not touch
 //! Rust thread-locals while the guest's FS base is loaded). Its own binary, so the install order
 //! is fixed.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;

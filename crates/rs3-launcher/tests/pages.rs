@@ -1,13 +1,17 @@
 //! What the Mods, Settings and News pages do and say, from made-up answers: no window, no files
 //! and no request.
 
+use rs3_launch::backend::Choice;
+use rs3_launch::devenv::native_marker::Deaths;
 use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
 use rs3_launch::modimport::{ImportReport, NotMade};
+use rs3_launch::original_hud::GameFile;
 use rs3_launch::setup::run::SetupError;
 use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
 use rs3_launcher::input::act_of_key;
 use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Lie, Screen};
 use rs3_launcher::ui::{self, Area};
 use slint::{Model, ModelRc, SharedString};
@@ -111,6 +115,7 @@ fn nothing_is_said_of_saves_before_they_are_read() {
     assert!(v.rows.iter().all(|r| r.tag.is_empty()));
     assert_eq!(v.detail.rows.row_count(), 0);
     assert_eq!(v.detail.text, "Reading the profile...");
+    assert_eq!(v.detail.switches.row_count(), 0);
     // A removal now would not ask about the plans.
     assert_eq!(v.detail.off.iter().collect::<Vec<_>>(), [false, true, true]);
     d.page(Screen::Settings);
@@ -197,7 +202,7 @@ fn the_ways_through_the_mods_page() {
     use Act::{Activate, Back, Down, Left, NextArea, PrevArea, Right, Up};
     let button = |i| (Area::Preview, i);
     for from in [Input::Pad, Input::Keys] {
-        let ways: [(&[Act], (Area, usize)); 14] = [
+        let ways: [(&[Act], (Area, usize)); 24] = [
             (&[], (Area::List, 0)),
             (&[Up], (Area::List, 0)),
             (&[Down], (Area::List, 1)),
@@ -210,8 +215,19 @@ fn the_ways_through_the_mods_page() {
             (&[Down, Right, Right, Left, Left], (Area::List, 1)),
             (&[Down, Right, Back], (Area::List, 1)),
             (&[NextArea], (Area::Add, 0)),
-            (&[NextArea, NextArea, NextArea], (Area::Quit, 0)),
+            (&[NextArea, NextArea], (Area::Switch, 0)),
+            (&[NextArea; 4], (Area::Quit, 0)),
             (&[PrevArea, PrevArea], button(0)),
+            (&[PrevArea, PrevArea, PrevArea], (Area::Switch, 0)),
+            (&[Right, Right, Up], (Area::Switch, 0)),
+            (&[Right, Up, Up], (Area::Switch, 0)),
+            (&[Right, Up, Down], button(0)),
+            (&[Right, Up, Right], button(0)),
+            (&[Right, Up, Left], (Area::List, 0)),
+            (&[Down, Down, Down, Right, Up, Back], (Area::List, 3)),
+            // This one's mod has no HUD of its own.
+            (&[Down, Right, Up], button(0)),
+            (&[Down, NextArea, NextArea], button(0)),
         ];
         for (way, want) in ways {
             let mut d = on_page(Screen::Mods, from);
@@ -236,6 +252,10 @@ fn the_hints_of_the_mods_page() {
         (
             "mods-button",
             &["Select", "Rename", "Move", "Pages", "Back to list"],
+        ),
+        (
+            "mods-hud",
+            &["Turn on/off", "Rename", "Move", "Pages", "Back to list"],
         ),
         ("mods-remove", &["Select", "Keep plans on/off", "Cancel"]),
         ("mods-removed", &["Select", "Move", "Pages", "Back to list"]),
@@ -854,6 +874,12 @@ fn an_import_ends_with_the_names_and_shows_the_new_profile() {
     let v = mods(&page_state("import-done-renamed", Input::Pad)).detail;
     let lines = pair(&v.pairs, "OTHER NAME");
     assert!(lines.contains("smart-target-2") && lines.contains("ect-fix-2"));
+    let v = mods(&page_state("import-done-left-out", Input::Pad)).detail;
+    let lines = pair(&v.pairs, "LEFT OUT");
+    assert!(
+        lines.contains("Plan/my link 4 and 2 more. The old profile"),
+        "{lines}"
+    );
     // An import that found nothing to do.
     let mut d = page_state("import-copying", Input::Pad);
     d.did(Did::Imported(Ok(ImportReport::default())));
@@ -1165,6 +1191,188 @@ fn setup_waits_for_an_import() {
 }
 
 /// In the one-column layout the text between the list and the buttons is read on the way.
+/// The switch of the original HUD: whether it is on, whether it can be pressed, and its text.
+fn hud(d: &Desk) -> (bool, bool, String) {
+    let rows: Vec<_> = mods(d).detail.switches.iter().collect();
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!(row.label, "Original HUD");
+    (row.on, !row.off, row.note.to_string())
+}
+
+const HUD_NOTE: &str = "The game's own HUD pictures in place of the mod's.";
+const HUD_ABOUT: &str = "The game's own HUD pictures in place of the mod's. They come from your \
+                         game folder. Takes effect at the next start.";
+
+fn hud_job(name: &str, on: bool) -> Job {
+    Job::OriginalHud {
+        name: name.into(),
+        on,
+    }
+}
+
+#[test]
+fn the_original_hud_is_turned_on_and_off_with_every_input() {
+    for from in [Input::Pad, Input::Keys, Input::Mouse] {
+        let mut d = on_page(Screen::Mods, from);
+        assert_eq!(hud(&d), (false, true, HUD_NOTE.into()));
+        for on in [true, false] {
+            if from == Input::Mouse {
+                d.click(Area::Switch, 0);
+            } else {
+                d.page(Screen::Home);
+                d.page(Screen::Mods);
+                d.acts(&[Act::Right, Act::Up, Act::Activate]);
+            }
+            assert_eq!(d.jobs(), [hud_job("Community Edition", on)]);
+            assert_eq!(d.focus(), (Area::Switch, 0));
+            // Until it is saved a second press does nothing, and the game waits.
+            d.act(Act::Activate);
+            d.click(Area::Switch, 0);
+            assert_eq!(d.jobs(), []);
+            assert_eq!(hud(&d).0, !on);
+            assert_eq!(mods(&d).help, "Saving...");
+            d.did(Did::HudSet(Ok(())));
+            assert_eq!(hud(&d), (on, true, HUD_NOTE.into()));
+            assert_eq!(d.focus(), (Area::Switch, 0), "it stays there");
+            let word = if on { "on" } else { "off" };
+            let said = format!("Original HUD is {word} for Community Edition from its next start.");
+            assert_eq!(mods(&d).help, said);
+        }
+        d.click(Area::List, 3);
+        assert!(!hud(&d).0, "each profile has its own");
+    }
+}
+
+/// All of its text is in the help box while it has the focus, and in the row where there is none.
+#[test]
+fn what_the_original_hud_is_can_be_read_everywhere() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    assert_ne!(mods(&d).help, HUD_ABOUT);
+    d.acts(&[Act::Right, Act::Up]);
+    assert_eq!((&*mods(&d).help, &*hud(&d).2), (HUD_ABOUT, HUD_NOTE));
+    d.state.set_stacked(true);
+    assert_eq!(hud(&d).2, HUD_ABOUT);
+}
+
+#[test]
+fn a_choice_of_hud_that_is_not_saved_says_why_and_stays_as_it_was() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.acts(&[Act::Right, Act::Up, Act::Activate]);
+    d.did(Did::HudSet(Err("The game is running.".into())));
+    let v = d.state.dialog_view();
+    assert_eq!((&*v.title, &*v.text), ("NOT SAVED", "The game is running."));
+    d.act(Act::Activate);
+    assert!(!hud(&d).0);
+    assert_eq!(d.focus(), (Area::Switch, 0));
+}
+
+#[test]
+fn the_original_hud_is_grey_with_the_reason_where_it_makes_no_difference() {
+    const CHANGED: &str = "Your game folder has a changed HUD file. Verify the game in Steam.";
+    let none = page_state("mods-hud-none", Input::Pad);
+    let same = "This mod already uses the original HUD.";
+    assert_eq!(hud(&none), (false, false, same.into()));
+    let changed = page_state("mods-hud-changed", Input::Pad);
+    assert_eq!(hud(&changed), (false, false, CHANGED.into()));
+    for mut d in [none, changed] {
+        d.asks();
+        d.click(Area::Switch, 0);
+        d.acts(&[Act::Right, Act::Up, Act::Activate]);
+        assert!(
+            !d.jobs()
+                .iter()
+                .any(|j| matches!(j, Job::OriginalHud { .. }))
+        );
+    }
+    let mut f = facts();
+    f.game_hud = GameFile::NoFolder;
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Mods);
+    let gone = "Your game folder is not there.";
+    assert_eq!(hud(&d), (false, false, gone.into()));
+    // What is on can be turned off all the same.
+    let mut d = page_state("mods-hud-changed-on", Input::Pad);
+    assert_eq!(hud(&d), (true, true, CHANGED.into()));
+    d.asks();
+    d.act(Act::Activate);
+    assert_eq!(d.jobs(), [hud_job("Community Edition", false)]);
+}
+
+/// Neither Vanilla, which is not in the list, nor a removed profile or an import has the switch.
+#[test]
+fn only_a_mod_profile_has_the_switch() {
+    let states = ["mods-removed", "mods-empty", "import-preview"];
+    for name in states.into_iter().chain(["mods-reading"]) {
+        let mut d = page_state(name, Input::Pad);
+        assert_eq!(mods(&d).detail.switches.row_count(), 0, "{name}");
+        d.asks();
+        d.click(Area::Switch, 0);
+        assert_eq!(d.asks(), [], "{name}");
+    }
+}
+
+#[test]
+fn the_switch_waits_for_other_work() {
+    let mut d = on_page(Screen::Mods, Input::Mouse);
+    d.state.set_tidying(true);
+    assert_eq!(hud(&d), (false, false, HUD_NOTE.into()));
+    d.click(Area::Switch, 0);
+    assert_eq!(d.asks(), []);
+}
+
+/// Beside the list it reads a text that is longer than the panel, then Down is the way on.
+#[test]
+fn the_switch_beside_the_list_reads_the_text() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    let lie = |at: f32| Lie {
+        at,
+        beyond: 300.0,
+        seen: 358.0,
+        ..Lie::default()
+    };
+    d.acts(&[Act::Right, Act::Up]);
+    for (at, act, reads) in [
+        (300.0, Act::Up, true),
+        (0.0, Act::Up, false),
+        (0.0, Act::Down, true),
+    ] {
+        d.state.set_lie(lie(at));
+        d.act(act);
+        assert_eq!(d.focus(), (Area::Switch, 0), "{at} {act:?}");
+        let asked = d.asks();
+        let read = matches!(asked[..], [Effect::ScrollPage(_)]);
+        assert_eq!(read, reads, "{at} {act:?} {asked:?}");
+    }
+    d.state.set_lie(lie(300.0));
+    d.act(Act::Down);
+    assert_eq!(d.focus(), (Area::Preview, 0));
+}
+
+/// In the one column it stands between the text and the buttons.
+#[test]
+fn the_switch_is_on_the_way_through_the_one_column() {
+    let mut d = on_page(Screen::Mods, Input::Pad);
+    d.state.set_stacked(true);
+    d.acts(&[Act::Down; 5]);
+    let switch = (Area::Switch, 0);
+    let button = |i| (Area::Preview, i);
+    for (act, want) in [
+        (Act::Down, switch),
+        (Act::Down, button(0)),
+        (Act::Down, button(1)),
+        (Act::Down, button(2)),
+        (Act::Down, (Area::Quit, 0)),
+        (Act::Up, button(2)),
+        (Act::Up, button(1)),
+        (Act::Up, button(0)),
+        (Act::Up, switch),
+        (Act::Up, (Area::Add, 0)),
+    ] {
+        d.act(act);
+        assert_eq!(d.focus(), want, "{act:?}");
+    }
+}
+
 #[test]
 fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
     let mut d = on_page(Screen::Mods, Input::Pad);
@@ -1189,7 +1397,7 @@ fn down_scrolls_the_text_before_it_goes_to_the_buttons() {
         buttons: 850.0,
     });
     d.act(Act::Down);
-    assert_eq!((d.asks(), d.focus()), (vec![], (Area::Preview, 0)));
+    assert_eq!((d.asks(), d.focus()), (vec![], (Area::Switch, 0)));
 }
 
 /// There the buttons stand one below the other.
@@ -1221,92 +1429,155 @@ fn down_goes_through_the_buttons_of_the_one_column() {
 
 // ---- Settings
 
-/// Each row's label, what it shows, and the file's key.
-const ROWS: [(usize, &str, &str, &str, &str); 22] = [
-    // Section, label, default, a line of the file, what is shown then.
+/// The page, the label, the default, a line of the file, and what is shown then. In the order of the
+/// pages.
+const ROWS: [(&str, &str, &str, &str, &str); 23] = [
     (
-        0,
+        "Display",
         "Display mode",
         "Borderless",
         "display_mode = \"windowed\"",
         "Window",
     ),
     (
-        0,
+        "Display",
         "Resolution",
         "Set in game",
         "render_size = 1600x900",
         "1600x900",
     ),
-    (0, "Frame-rate cap", "Off", "fps_limit = 60", "60 fps"),
-    (0, "VSync", "On", "vsync = false", "Off"),
     (
-        0,
+        "Display",
+        "Frame-rate cap",
+        "Off",
+        "fps_limit = 60",
+        "60 fps",
+    ),
+    ("Display", "VSync", "On", "vsync = false", "Off"),
+    (
+        "Display",
         "Field of view",
         "Game or mod default",
         "fov = 95",
         "95\u{b0}",
     ),
-    (0, "Skip intro videos", "Off", "skip_intros = true", "On"),
-    (0, "Brightness", "100%", "brightness = 120", "120%"),
-    (0, "Contrast", "100%", "contrast = 90", "90%"),
-    (0, "Saturation", "100%", "saturation = 50", "50%"),
-    (0, "Edge smoothing (SMAA)", "Off", "smaa = true", "On"),
-    (0, "Multisampling (MSAA)", "Off", "msaa = 4", "4x"),
     (
-        0,
+        "Display",
+        "Skip intro videos",
+        "Off",
+        "skip_intros = true",
+        "On",
+    ),
+    ("Display", "Brightness", "100%", "brightness = 120", "120%"),
+    ("Display", "Contrast", "100%", "contrast = 90", "90%"),
+    ("Display", "Saturation", "100%", "saturation = 50", "50%"),
+    (
+        "Display",
+        "Edge smoothing (SMAA)",
+        "Off",
+        "smaa = true",
+        "On",
+    ),
+    ("Display", "Multisampling (MSAA)", "Off", "msaa = 4", "4x"),
+    (
+        "Display",
         "Shadow detail",
         "Original",
         "shadow_resolution = 512",
         "512 x 512",
     ),
-    (0, "HUD size", "100%", "hud_scale = 1.25", "125%"),
-    (1, "Squad orders", "On", "squad_orders = false", "Off"),
-    (2, "Game pad", "Auto", "pad = \"off\"", "Off"),
-    (2, "Gyro aiming", "Off", "gyro = \"always\"", "Always"),
+    ("Display", "HUD size", "100%", "hud_scale = 1.25", "125%"),
     (
-        2,
-        "Command rose",
-        "Hold to open",
-        "rose_mode = \"toggle\"",
-        "Press to open",
+        "Gameplay",
+        "Squad orders",
+        "On",
+        "squad_orders = false",
+        "Off",
     ),
     (
-        2,
-        "Controller look speed",
-        "100%",
-        "pad_look_sensitivity = 0.75",
-        "75%",
+        "Gameplay",
+        "Game speed mode",
+        "Automatic",
+        "exec = \"safe\"",
+        "Safe",
     ),
     (
-        2,
-        "Controller aim assist",
-        "Low",
-        "aim_assist = 2",
-        "Medium",
-    ),
-    (
-        2,
+        "Mouse",
         "Mouse look speed",
         "100%",
         "look_sensitivity = 2.5",
         "250%",
     ),
     (
-        2,
+        "Mouse",
         "Mouse aim snap (classic)",
         "Set in game",
         "mouse_aim_snap = 0",
         "Off",
     ),
+    ("Controller", "Game pad", "Auto", "pad = \"off\"", "Off"),
     (
-        3,
+        "Controller",
+        "Look speed",
+        "100%",
+        "pad_look_sensitivity = 0.75",
+        "75%",
+    ),
+    (
+        "Controller",
+        "Aim assist",
+        "Low",
+        "aim_assist = 2",
+        "Medium",
+    ),
+    (
+        "Controller",
+        "Gyro aiming",
+        "Off",
+        "gyro = \"always\"",
+        "Always",
+    ),
+    (
+        "Controller",
+        "Menus open",
+        "While held",
+        "rose_mode = \"toggle\"",
+        "After a press",
+    ),
+    (
+        "Launcher",
         "Check for a new release when the launcher starts",
         "On",
         "",
         "",
     ),
 ];
+
+const PAGES: [&str; 5] = ["Display", "Gameplay", "Mouse", "Controller", "Launcher"];
+
+/// The left list: `> ` before a page of the open section, `*` before the selected one.
+fn listed(d: &Desk) -> Vec<String> {
+    let mark = |e: ui::SectionRow| {
+        let (page, selected) = (
+            if e.page { "> " } else { "" },
+            if e.selected { "*" } else { "" },
+        );
+        format!("{page}{selected}{}", e.label)
+    };
+    settings(d).sections.iter().map(mark).collect()
+}
+
+/// Clicks this page in the left list, and its section before it.
+fn open_page(d: &mut Desk, page: &str) {
+    let at = |d: &Desk, name: &str| settings(d).sections.iter().position(|e| e.label == name);
+    if at(d, page).is_none() {
+        let section = at(d, "Keyboard & Mouse").unwrap();
+        d.click(Area::List, section);
+    }
+    let i = at(d, page).unwrap_or_else(|| panic!("no page {page}"));
+    d.click(Area::List, i);
+    assert_eq!(settings(d).title, page.to_uppercase());
+}
 
 fn shown(d: &Desk, label: &str) -> (usize, String) {
     let v = settings(d);
@@ -1327,15 +1598,15 @@ fn each_setting_shows_the_files_value_or_the_default() {
             f.settings = Ok(text.into());
             let mut d = Desk::new(f, Input::Pad);
             d.page(Screen::Settings);
-            d.click(Area::List, section);
+            open_page(&mut d, section);
             assert_eq!(shown(&d, label).1, want, "{label} with {text:?}");
         }
         seen += 1;
     }
     let mut d = on_page(Screen::Settings, Input::Pad);
     let mut rows = 0;
-    for i in 0..4 {
-        d.click(Area::List, i);
+    for page in PAGES {
+        open_page(&mut d, page);
         rows += settings(&d).rows.row_count();
     }
     assert_eq!(rows, seen, "every row of the page is in the table");
@@ -1345,7 +1616,7 @@ fn each_setting_shows_the_files_value_or_the_default() {
 #[test]
 fn every_step_of_every_setting_is_saved_and_read_back() {
     for (section, label, default, ..) in ROWS {
-        if section == 3 {
+        if section == "Launcher" {
             continue;
         }
         let d = tempfile::tempdir().unwrap();
@@ -1354,7 +1625,7 @@ fn every_step_of_every_setting_is_saved_and_read_back() {
         f.data = data.into();
         let mut d = Desk::new(f, Input::Pad);
         d.page(Screen::Settings);
-        d.click(Area::List, section);
+        open_page(&mut d, section);
         let row = shown(&d, label).0;
         d.act(Act::Right);
         d.acts(&vec![Act::Down; row]);
@@ -1412,12 +1683,184 @@ fn every_step_of_every_setting_is_saved_and_read_back() {
     }
 }
 
+/// The open section lists its pages. Down and Up go through all of it, one page at a time.
+#[test]
+fn the_pages_of_the_open_section_are_listed_under_it() {
+    for from in [Input::Pad, Input::Keys] {
+        let mut d = on_page(Screen::Settings, from);
+        let ways = [
+            (
+                Act::Down,
+                [
+                    "*Display,Gameplay,Keyboard & Mouse,Controller,Launcher",
+                    "Display,*Gameplay,Keyboard & Mouse,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> Menus & orders,> *Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,*Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,Controller,*Launcher",
+                ],
+            ),
+            (
+                Act::Up,
+                [
+                    "Display,Gameplay,Keyboard & Mouse,Controller,*Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,*Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> Menus & orders,> *Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> Mouse,> *Menus & orders,> Window,Controller,Launcher",
+                    "Display,Gameplay,Keyboard & Mouse,> *Mouse,> Menus & orders,> Window,Controller,Launcher",
+                    "Display,*Gameplay,Keyboard & Mouse,Controller,Launcher",
+                    "*Display,Gameplay,Keyboard & Mouse,Controller,Launcher",
+                ],
+            ),
+        ];
+        for (act, lists) in ways {
+            for (i, want) in lists.into_iter().enumerate() {
+                assert_eq!(listed(&d).join(","), want);
+                let at = settings(&d).section as usize;
+                assert_eq!(d.focus(), (Area::List, at));
+                assert!(settings(&d).sections.row_data(at).unwrap().selected);
+                if i + 1 < lists.len() {
+                    d.act(act);
+                }
+            }
+        }
+        // One more goes nowhere.
+        d.act(Act::Up);
+        assert_eq!(d.focus(), (Area::List, 0));
+    }
+}
+
+#[test]
+fn a_click_on_a_section_opens_its_first_page() {
+    let mut d = on_page(Screen::Settings, Input::Mouse);
+    d.click(Area::List, 2);
+    assert_eq!(settings(&d).title, "MOUSE");
+    assert_eq!(d.focus(), (Area::List, 3));
+    // Its own page, and the section again: they stay.
+    for i in [3, 2] {
+        d.click(Area::List, i);
+        assert_eq!(
+            (settings(&d).title.as_str(), d.focus()),
+            ("MOUSE", (Area::List, 3))
+        );
+    }
+    d.click(Area::List, 6);
+    assert_eq!(settings(&d).title, "CONTROLLER");
+    assert_eq!(d.focus(), (Area::List, 3));
+    // There is nothing.
+    d.click(Area::List, 6);
+    assert_eq!(settings(&d).title, "CONTROLLER");
+}
+
+#[test]
+fn mouse_and_controller_are_restored_each_alone() {
+    for (page, others, keys) in [
+        (
+            "Mouse",
+            "Display, Gameplay, Menus & orders, Window, Controller and Launcher are not changed",
+            vec!["look_sensitivity", "mouse_aim_snap"],
+        ),
+        (
+            "Controller",
+            "Display, Gameplay, Mouse, Menus & orders, Window and Launcher are not changed",
+            vec![
+                "pad",
+                "pad_look_sensitivity",
+                "aim_assist",
+                "gyro",
+                "rose_mode",
+            ],
+        ),
+    ] {
+        let mut d = on_page(Screen::Settings, Input::Keys);
+        open_page(&mut d, page);
+        assert_eq!(
+            settings(&d).restore,
+            format!("RESTORE {} DEFAULTS", page.to_uppercase())
+        );
+        d.asks();
+        assert!(d.state.letter("r"), "R as well as F2");
+        let v = d.state.dialog_view();
+        assert_eq!(
+            v.title,
+            format!("RESTORE {} DEFAULTS?", page.to_uppercase())
+        );
+        assert!(v.tail.starts_with(others), "{}", v.tail);
+        assert!(!d.state.letter("r"), "the question is open");
+        d.answer("RESTORE");
+        let [Effect::SaveSettings(saved)] = &d.asks()[..] else {
+            panic!("nothing is saved");
+        };
+        let saved: Vec<&str> = saved.iter().map(|(k, _)| *k).collect();
+        assert_eq!(saved, keys);
+    }
+    let mut d = on_page(Screen::Settings, Input::Keys);
+    assert!(!d.state.letter("t"));
+    open_page(&mut d, "Launcher");
+    assert!(!d.state.letter("r"), "it has no defaults to restore");
+}
+
+#[test]
+fn the_new_pages_say_what_their_settings_do() {
+    let at = |page: &str, row: usize, from: Input| {
+        let mut d = on_page(Screen::Settings, from);
+        open_page(&mut d, page);
+        d.state.input = from;
+        d.act(Act::Right);
+        d.acts(&vec![Act::Down; row]);
+        d
+    };
+    let pairs = |d: &Desk| -> Vec<String> {
+        let all = settings(d).about.pairs;
+        all.iter()
+            .map(|p| format!("{}: {}", p.key, p.value))
+            .collect()
+    };
+    let d = at("Mouse", 0, Input::Keys);
+    assert_eq!(settings(&d).about.panel, "MOUSE LOOK SPEED");
+    assert_eq!(pairs(&d), ["STANDARD: 100%"]);
+    assert_eq!(
+        hints(&d),
+        ["Slower", "Faster", "Restore Mouse defaults", "Sections"]
+    );
+    let d = at("Mouse", 0, Input::Pad);
+    assert_eq!(
+        hints(&d),
+        [
+            "Change",
+            "Move",
+            "Restore Mouse defaults",
+            "Pages",
+            "Sections"
+        ]
+    );
+    let d = at("Controller", 4, Input::Pad);
+    let v = settings(&d);
+    assert_eq!(v.about.panel, "MENUS OPEN");
+    assert_eq!(
+        v.about.text,
+        "While held: a menu shows while you hold its button. After a press: it stays until you \
+         pick, cancel or press again."
+    );
+    assert_eq!(
+        pairs(&d),
+        ["COUNTS FOR: Team, weapon, gear and go-code menus"]
+    );
+    // Our keys are set in the launcher now.
+    for (page, n) in [("Mouse", 2), ("Controller", 5)] {
+        for row in 0..n {
+            assert!(!pairs(&at(page, row, Input::Keys)).concat().contains("KEYS"));
+        }
+    }
+}
+
 #[test]
 fn squad_orders_are_under_gameplay() {
     let mut d = on_page(Screen::Settings, Input::Pad);
     d.acts(&[Act::Down, Act::Activate]);
     let v = settings(&d);
-    assert_eq!((v.title.as_str(), v.rows.row_count()), ("GAMEPLAY", 1));
+    assert_eq!((v.title.as_str(), v.rows.row_count()), ("GAMEPLAY", 2));
     assert_eq!(v.restore, "RESTORE GAMEPLAY DEFAULTS");
     d.act(Act::Activate);
     let off = Effect::SaveSettings(vec![("squad_orders", Some("false".into()))]);
@@ -1425,6 +1868,267 @@ fn squad_orders_are_under_gameplay() {
     d.state.settings_saved(Ok("squad_orders = false\n".into()));
     assert!(!settings(&d).rows.row_data(0).unwrap().on);
     assert!(settings(&d).help.starts_with("Saved: squad orders off."));
+}
+
+/// On the row of Game speed mode, with this known about it and this in the file.
+fn speed(known: Speed, file: &str, from: Input) -> Desk {
+    let mut f = facts();
+    f.speed = known;
+    f.settings = Ok(file.into());
+    let mut d = Desk::new(f, from);
+    d.page(Screen::Settings);
+    d.acts(&[Act::Down, Act::Right, Act::Down]);
+    d.asks();
+    assert_eq!(settings(&d).about.panel, "GAME SPEED MODE");
+    d
+}
+
+/// What `last-run.json` can say: how it ran, and why not in the fast mode.
+fn ran(fast: bool, why: Option<&str>) -> Option<Last> {
+    let why = why.map(String::from);
+    Some(Last { fast, why })
+}
+
+const ONE_DEATH: &str = "the last run in direct mode ended without a report";
+const TWO_DEATHS: &str = "direct mode ended 2 times without a report on this computer";
+const STAYS: &str = "Safe mode, because the fast mode ended more than once without a report. Pick \
+                     Automatic again, or update Open-R63, to try the fast mode.";
+
+#[test]
+fn game_speed_mode_says_what_each_choice_does_here() {
+    let v = settings(&speed(Speed::default(), "", Input::Pad)).about;
+    assert_eq!(pair(&v.pairs, "LAST RUN"), "Not known");
+    assert_eq!(pair(&v.pairs, "NEXT START"), "");
+    let start = "Automatic, the default, uses the fast mode when it can";
+    assert!(v.text.starts_with(start), "{}", v.text);
+    assert!(!v.text.contains("Windows"), "{}", v.text);
+}
+
+/// The page says of this computer what the game does on it.
+#[test]
+fn game_speed_mode_knows_where_the_fast_mode_is_the_default() {
+    let empty = tempfile::tempdir().unwrap();
+    let known = Speed::read(empty.path());
+    let fast = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+    assert_eq!(known.no_fast, !fast);
+}
+
+/// A computer that is neither, as a Mac or one with an ARM processor.
+#[test]
+fn game_speed_mode_does_not_speak_of_windows_elsewhere() {
+    let known = Speed {
+        no_fast: true,
+        last: ran(false, None),
+        ..Speed::default()
+    };
+    let v = settings(&speed(known, "", Input::Pad)).about;
+    let start =
+        "Both choices use the safe mode on this computer: a translator runs the game's code.";
+    assert!(v.text.starts_with(start), "{}", v.text);
+    let last = pair(&v.pairs, "LAST RUN");
+    assert_eq!(last, "Safe mode, as always on this computer.");
+    assert_eq!(pair(&v.pairs, "NEXT START"), "");
+}
+
+#[test]
+fn game_speed_mode_says_how_the_last_run_ran_and_why() {
+    let no_room = Some("the low 4 GiB of the address space is already in use");
+    for (last, want) in [
+        (ran(true, None), "Fast mode"),
+        (ran(false, None), "Safe mode, as it was chosen."),
+        (
+            ran(false, no_room),
+            "Safe mode, because the fast mode could not start: the low 4 GiB of the address space \
+             is already in use.",
+        ),
+    ] {
+        let known = Speed {
+            last,
+            ..Speed::default()
+        };
+        let v = settings(&speed(known, "", Input::Pad)).about;
+        assert_eq!(pair(&v.pairs, "LAST RUN"), want);
+        assert_eq!(pair(&v.pairs, "NEXT START"), "", "{want}");
+    }
+}
+
+/// `RS3_EXEC` wins, so the page says so.
+#[test]
+fn game_speed_mode_says_when_it_does_not_count() {
+    for (forced, want) in [
+        (
+            Choice::Jit,
+            "to jit on this computer, and it wins: every start uses the safe mode",
+        ),
+        (
+            Choice::Native,
+            "to native on this computer, and it wins: a start uses the fast mode",
+        ),
+        (
+            Choice::Auto,
+            "to auto on this computer, and it wins: a start uses the fast mode",
+        ),
+    ] {
+        let known = Speed {
+            forced: Some(forced),
+            ..crashed(1, 1, None)
+        };
+        // On every computer.
+        let elsewhere = Speed {
+            no_fast: true,
+            ..known.clone()
+        };
+        let text = |known| settings(&speed(known, "", Input::Pad)).about.text;
+        assert_eq!(text(elsewhere), text(known.clone()));
+        let v = settings(&speed(known, "", Input::Pad)).about;
+        let start = format!("This setting does not count now. RS3_EXEC is set {want}");
+        assert!(v.text.starts_with(&start), "{}", v.text);
+        // Only `auto` looks at how the last runs ended.
+        let next = if forced == Choice::Auto { STAYS } else { "" };
+        assert_eq!(pair(&v.pairs, "NEXT START"), next, "{forced:?}");
+    }
+}
+
+/// After the fast mode ended without a word: so many runs that were counted, and new ones.
+fn crashed(counted: u32, new: u32, why: Option<&str>) -> Speed {
+    Speed {
+        last: why.and_then(|w| ran(false, Some(w))),
+        deaths: Deaths {
+            counted,
+            new,
+            unsure: false,
+        },
+        ..Speed::default()
+    }
+}
+
+#[test]
+fn after_a_crash_game_speed_mode_says_what_the_next_start_does() {
+    let ended = "Fast mode. It ended without a report.";
+    let because = "Safe mode, because the fast mode had ended without a report.";
+    let again = "It tries the fast mode again.";
+    let once = "Safe mode, this one time. Pick Automatic again to try the fast mode at once.";
+    for (known, last, next) in [
+        (crashed(0, 1, None), ended, once),
+        (crashed(1, 0, Some(ONE_DEATH)), because, again),
+        (crashed(1, 1, None), ended, STAYS),
+        (crashed(2, 0, Some(TWO_DEATHS)), because, STAYS),
+        // Its report could not be written, but how it ran could.
+        (
+            Speed {
+                last: ran(true, None),
+                ..crashed(0, 1, None)
+            },
+            ended,
+            once,
+        ),
+        // The count is damaged: the next run is careful, whatever the last one was.
+        (
+            Speed {
+                last: ran(true, None),
+                deaths: Deaths {
+                    unsure: true,
+                    ..Deaths::default()
+                },
+                ..crashed(0, 0, None)
+            },
+            "Fast mode",
+            once,
+        ),
+        // Chosen again: the last run stays what it was.
+        (crashed(0, 0, Some(TWO_DEATHS)), because, again),
+    ] {
+        for (file, next) in [("", next), ("exec = safe\n", "")] {
+            let v = settings(&speed(known.clone(), file, Input::Pad)).about;
+            assert_eq!(pair(&v.pairs, "LAST RUN"), last, "{known:?}");
+            assert_eq!(pair(&v.pairs, "NEXT START"), next, "{known:?} {file:?}");
+        }
+        // Without the fast mode there is nothing to try again.
+        let elsewhere = Speed {
+            no_fast: true,
+            ..known
+        };
+        let v = settings(&speed(elsewhere, "", Input::Pad)).about;
+        assert_eq!(pair(&v.pairs, "NEXT START"), "");
+    }
+}
+
+/// Automatic is set all the time, but choosing it again is the way back to the fast mode.
+#[test]
+fn automatic_can_be_chosen_again_after_a_crash() {
+    let auto = || Effect::SaveSettings(vec![("exec", Some("auto".into()))]);
+    let choose = |known: Speed, from| {
+        let mut d = speed(known, "", from);
+        if from == Input::Mouse {
+            d.click(Area::More, 1);
+            d.click(Area::Choice, 0);
+        } else {
+            d.acts(&[Act::Activate, Act::Activate]);
+        }
+        assert_eq!(settings(&d).open, -1);
+        d
+    };
+    for from in [Input::Mouse, Input::Keys, Input::Pad] {
+        let mut d = choose(crashed(2, 0, Some(TWO_DEATHS)), from);
+        assert_eq!(d.asks(), [auto()], "{from:?}");
+        d.state.settings_saved(Ok("exec = auto\n".into()));
+        d.state.speed_read(crashed(0, 0, Some(TWO_DEATHS)));
+        let v = settings(&d);
+        assert_eq!(
+            v.help,
+            "Saved: game speed mode Automatic. The next start tries the fast mode again."
+        );
+        let next = pair(&v.about.pairs, "NEXT START");
+        assert_eq!(next, "It tries the fast mode again.");
+        // Now it is only what is set already.
+        d.acts(&[Act::Activate, Act::Activate]);
+        assert_eq!(d.asks(), [], "{from:?}");
+        // As it is without a crash.
+        assert_eq!(choose(crashed(0, 0, None), from).asks(), []);
+    }
+    // Where there is no fast mode, nothing else is promised.
+    let mut elsewhere = crashed(2, 0, Some(TWO_DEATHS));
+    elsewhere.no_fast = true;
+    let mut d = choose(elsewhere, Input::Pad);
+    assert_eq!(d.asks(), [auto()]);
+    d.state.settings_saved(Ok("exec = auto\n".into()));
+    let applies = "Saved: game speed mode Automatic. It applies the next time a profile starts.";
+    assert_eq!(settings(&d).help, applies);
+    // Safe is not chosen twice.
+    let mut d = speed(crashed(2, 0, None), "exec = safe\n", Input::Pad);
+    d.acts(&[Act::Activate, Act::Activate]);
+    assert_eq!(d.asks(), []);
+}
+
+/// A word that the game does not know counts as Automatic for it, and here.
+#[test]
+fn an_unknown_game_speed_mode_harms_nothing() {
+    let file = "# mine\nexec = turbo\nfov = 90\nnew_thing = 7\n";
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("settings.toml"), file).unwrap();
+    let mut d = speed(Speed::default(), file, Input::Pad);
+    assert_eq!(shown(&d, "Game speed mode").1, "Automatic");
+    d.act(Act::Right);
+    let asks = d.asks();
+    let [Effect::SaveSettings(all)] = &asks[..] else {
+        panic!("{asks:?}");
+    };
+    let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+    let saved = rs3_launch::launcher::settings_edit::change(folder.path(), &all).unwrap();
+    assert!(saved.starts_with("# mine\n") && saved.contains("fov = 90\nnew_thing = 7\n"));
+    assert!(!saved.contains("turbo"), "{saved}");
+    d.state.settings_saved(Ok(saved));
+    assert_eq!(shown(&d, "Game speed mode").1, "Safe");
+}
+
+/// What the page knows is read when it is opened; facts that were read before do not undo it.
+#[test]
+fn older_facts_do_not_bring_the_crash_back() {
+    let mut d = speed(crashed(2, 0, Some(TWO_DEATHS)), "", Input::Pad);
+    let old = d.state.facts().clone();
+    d.state.speed_read(crashed(0, 0, None));
+    d.state.set_facts(old);
+    assert_eq!(d.state.facts().speed, crashed(0, 0, None));
 }
 
 /// A number that the player wrote into the file stays among the choices until another is picked.
@@ -1451,8 +2155,9 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
     assert_eq!(v.title, "RESTORE DISPLAY DEFAULTS?");
     assert!(v.text.contains("13 Display settings"), "{}", v.text);
     assert!(
-        v.tail
-            .starts_with("Gameplay, Controls and Launcher are not changed")
+        v.tail.starts_with(
+            "Gameplay, Mouse, Menus & orders, Window, Controller and Launcher are not changed"
+        )
     );
     assert_eq!(d.focus(), (Area::Dialog, 1), "CANCEL");
     d.act(Act::Back);
@@ -1469,7 +2174,7 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
         assert_eq!(value.as_deref(), want, "{key}");
     }
     // Launcher has no such strip.
-    d.click(Area::List, 3);
+    open_page(&mut d, "Launcher");
     assert_eq!(settings(&d).restore, "");
     d.act(Act::Secondary);
     assert!(!d.state.dialog_view().open);
@@ -1510,14 +2215,17 @@ fn the_ways_through_settings() {
     for from in [Input::Pad, Input::Keys] {
         let ways: [(&[Act], (Area, usize)); 9] = [
             (&[], (Area::List, 0)),
-            (&[Down, Down], (Area::List, 2)),
+            (&[Down, Down], (Area::List, 3)),
             (&[Right], (Area::Table, 0)),
             (&[Activate, Down], (Area::Table, 1)),
             (&[Right, Up], (Area::Table, 0)),
             (&[Right, Down, Back], (Area::List, 0)),
             (&[NextArea, NextArea], (Area::Add, 0)),
             (&[PrevArea], (Area::Quit, 0)),
-            (&[Down, Down, Down, Right, Down], (Area::Preview, 0)),
+            (
+                &[Down, Down, Down, Down, Down, Down, Right, Down],
+                (Area::Preview, 0),
+            ),
         ];
         for (way, want) in ways {
             let mut d = on_page(Screen::Settings, from);
@@ -1575,7 +2283,8 @@ fn settings_are_changed_with_the_mouse() {
 fn open_list(label: &str, from: Input) -> Desk {
     let mut d = on_page(Screen::Settings, from);
     let (section, ..) = ROWS.iter().find(|r| r.1 == label).unwrap();
-    d.acts(&vec![Act::Down; *section]);
+    open_page(&mut d, section);
+    d.state.input = from;
     let row = shown(&d, label).0;
     d.act(Act::Right);
     d.acts(&vec![Act::Down; row]);
@@ -1590,7 +2299,7 @@ fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
     for (_, label, default, ..) in ROWS {
         let mut d = on_page(Screen::Settings, Input::Keys);
         let (section, ..) = ROWS.iter().find(|r| r.1 == label).unwrap();
-        d.click(Area::List, *section);
+        open_page(&mut d, section);
         let (row, _) = shown(&d, label);
         if settings(&d).rows.row_data(row).unwrap().kind != ui::SettingKind::Choice {
             continue;
@@ -1622,7 +2331,7 @@ fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
             assert_eq!(d.focus(), (Area::Table, row));
         }
     }
-    assert_eq!(lists, 10);
+    assert_eq!(lists, 11);
 }
 
 #[test]
@@ -1811,15 +2520,20 @@ fn a_knob_goes_to_the_nearest_step_and_is_saved_when_it_is_let_go() {
 #[test]
 fn a_look_speed_has_100_percent_in_the_middle() {
     for (label, key) in [
-        ("Controller look speed", "pad_look_sensitivity"),
+        ("Look speed", "pad_look_sensitivity"),
         ("Mouse look speed", "look_sensitivity"),
     ] {
+        let page = if label == "Look speed" {
+            "Controller"
+        } else {
+            "Mouse"
+        };
         let at = |v: &str| {
             let mut f = facts();
             f.settings = Ok(format!("{key} = {v}\n"));
             let mut d = Desk::new(f, Input::Pad);
             d.page(Screen::Settings);
-            d.click(Area::List, 2);
+            open_page(&mut d, page);
             share(&d, label)
         };
         for (v, want) in [("0.1", 0.0), ("1", 0.5), ("10", 1.0)] {
@@ -1827,7 +2541,7 @@ fn a_look_speed_has_100_percent_in_the_middle() {
         }
         assert!((at("0.5") + at("2.0") - 1.0).abs() < 0.001, "{label}");
         let mut d = on_page(Screen::Settings, Input::Mouse);
-        d.click(Area::List, 2);
+        open_page(&mut d, page);
         d.asks();
         let row = shown(&d, label).0;
         assert_eq!(d.state.slide(row, 0.505).value, "100%");
@@ -1983,7 +2697,7 @@ fn turning_the_check_off_ends_the_note_and_the_page_says_so() {
     // From Settings it is the same check, and it asks nothing there.
     d.page(Screen::Settings);
     d.asks();
-    d.click(Area::List, 3);
+    open_page(&mut d, "Launcher");
     assert_eq!(
         pair(&settings(&d).about.pairs, "LAST CHECKED"),
         "Not checked (off)"

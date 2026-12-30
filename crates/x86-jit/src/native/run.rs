@@ -8,7 +8,8 @@
 
 use guest_mem::Prot;
 
-use super::signals::{self, FAULT_EXIT};
+use super::fault::{self, FAULT_EXIT};
+use super::os;
 use super::stubs::{self, Ctx, Stubs};
 use crate::{ExecError, Machine, SENTINEL_RET, THUNK_BASE, THUNK_END, cpu, seh};
 
@@ -29,30 +30,20 @@ thread_local! {
     static PREPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Loads DS and ES with `__USER_DS` on the calling thread: 64-bit code ignores them and the
-/// kernel keeps them, while every 32-bit memory access uses them.
-fn load_data_segments() {
-    // SAFETY: loading the user data selector, which is always valid.
-    unsafe {
-        std::arch::asm!("mov ds, {0:x}", "mov es, {0:x}", in(reg) 0x2Bu32);
-    }
-}
-
 /// Native-mode state owned by a [`Machine`].
 #[derive(Debug)]
 pub(crate) struct Native {
     stubs: Stubs,
     /// Guest-to-host crossings so far.
     pub(crate) crossings: u64,
-    /// FS selector per guest thread, keyed by its TEB address (`Cpu::fs_base`): one LDT entry
-    /// each, made the first time that thread runs.
-    fs_sels: super::fs_sels::FsSels,
+    /// The FS of each guest thread, by its TEB address (`Cpu::fs_base`).
+    thread_blocks: os::ThreadBlocks,
     /// How the guest's `cpuid` is answered.
     cpuid: super::CpuidMode,
     /// Whether the guest's `rdtsc` reads the guest clock (see [`super::NativeOptions`]).
     virtual_tsc: bool,
     /// The hang watchdog, when on.
-    watchdog: Option<super::watchdog::Watchdog>,
+    watchdog: Option<os::Watchdog>,
     /// Nesting of `run_native` (the watchdog arms for the outermost).
     depth: u32,
     /// The guest registers at the last fault.
@@ -65,14 +56,16 @@ pub(crate) struct Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
-        super::cpuid::teardown(self.cpuid);
-        super::tsc::teardown(self.virtual_tsc);
+        os::cpuid_teardown(self.cpuid);
+        os::tsc_teardown(self.virtual_tsc);
+        #[cfg(windows)]
+        os::forget_guards();
         // SAFETY: moving the clock's cells home before the context page goes away.
         unsafe { crate::x87::relocate_virtual_clock(None) };
     }
 }
 
-/// A fault in guest code, as the signal handler recorded it.
+/// A fault in guest code, as the fault handler recorded it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NativeFault {
     sig: i32,
@@ -82,6 +75,12 @@ pub(crate) struct NativeFault {
 }
 
 impl Native {
+    /// No fault has happened yet, as far as a crash bundle is concerned.
+    #[cfg(windows)]
+    pub(crate) fn forget_context(&mut self) {
+        self.last_ctx = None;
+    }
+
     /// Maps the context block and the stub pages into identity memory and writes the stubs and
     /// every thunk slot. Sets DS and ES to `__USER_DS` for the 32-bit side.
     pub(crate) fn install(m: &mut Machine, opts: super::NativeOptions) -> Result<Native, ExecError> {
@@ -89,7 +88,7 @@ impl Native {
         mem.map(CTX_PAGE, 0x1000, Prot::RW)?;
         mem.map(THUNK_BASE, CTX_PAGE - THUNK_BASE, Prot::RX)?;
         mem.map(STUB_PAGE, 0x1000, Prot::RX)?;
-        let (mut page, stubs) = stubs::page(STUB_PAGE, CTX_PAGE);
+        let (mut page, stubs) = stubs::page(STUB_PAGE, CTX_PAGE, os::STUB_KIND);
         let sentinel = stubs::slot(SENTINEL_RET, CTX_PAGE, stubs.common_exit);
         let at = (SENTINEL_RET - STUB_PAGE) as usize;
         page[at..at + sentinel.len()].copy_from_slice(&sentinel);
@@ -101,12 +100,10 @@ impl Native {
             slots[(16 * i) as usize..(16 * i) as usize + s.len()].copy_from_slice(&s);
         }
         mem.write_bytes(THUNK_BASE, &slots)?;
-        load_data_segments();
-        // The main guest thread's FS: LDT entry 0 for its TEB.
-        let main = m.cpu.fs_base;
-        let fs_sels = super::fs_sels::FsSels::new((main, signals::ldt_set(0, main)?));
-        signals::install(stubs.landing);
-        if !super::altstack::ensure() {
+        os::load_data_segments();
+        let thread_blocks = os::ThreadBlocks::new(m.cpu.fs_base)?;
+        os::install_faults(&stubs)?;
+        if !os::ensure_fault_stack() {
             eprintln!("[native] no roomy signal stack on this thread: the fault handler keeps the small one");
         }
         // The virtual clock's cells into guest memory, where the native clock stub reaches them.
@@ -114,9 +111,9 @@ impl Native {
         unsafe {
             crate::x87::relocate_virtual_clock(Some(super::clock::CLOCK_CELLS as usize as *mut _));
         }
-        let cpuid = super::cpuid::setup(opts.cpuid);
-        if let Err(e) = super::tsc::setup(opts.virtual_tsc) {
-            super::cpuid::teardown(cpuid);
+        let cpuid = os::cpuid_setup(opts.cpuid);
+        if let Err(e) = os::tsc_setup(opts.virtual_tsc) {
+            os::cpuid_teardown(cpuid);
             // SAFETY: the page is still mapped; the cells go home before the machine fails.
             unsafe { crate::x87::relocate_virtual_clock(None) };
             return Err(e);
@@ -124,7 +121,7 @@ impl Native {
         Ok(Native {
             stubs,
             crossings: 0,
-            fs_sels,
+            thread_blocks,
             cpuid,
             virtual_tsc: opts.virtual_tsc,
             watchdog: None,
@@ -159,24 +156,20 @@ impl Machine {
     pub(crate) fn native_resume(&mut self) -> Result<Option<NativeFault>, ExecError> {
         let teb = self.cpu.fs_base;
         let n = self.native.as_mut().expect("native mode");
-        // A guest thread running for the first time gets the next LDT entry.
-        let fs_sel = n.fs_sels.get_or_add(teb, |entry| signals::ldt_set(entry, teb))?;
-        if PREPARED.with(std::cell::Cell::get) != n.generation {
-            // The machine moved to another host thread: its data segments and its per-thread
-            // CPUID and TSC trapping, as `install` set them on the first.
-            load_data_segments();
-            if n.cpuid == super::CpuidMode::Faulting {
-                super::cpuid::set_faulting(true);
-            }
-            if n.virtual_tsc {
-                super::tsc::set_trapping(true);
-            }
-            PREPARED.with(|p| p.set(n.generation));
-        }
-        let enter = n.stubs.enter;
         let ctx = CTX_PAGE as usize as *mut Ctx;
         // SAFETY: the context block is a mapped read/write page at its real address; nothing
         // else touches it while the guest is not running.
+        n.thread_blocks.select(teb, unsafe { &mut *ctx })?;
+        if PREPARED.with(std::cell::Cell::get) != n.generation {
+            // The machine moved to another host thread: its data segments and its per-thread
+            // CPUID and TSC trapping, as `install` set them on the first.
+            os::load_data_segments();
+            os::cpuid_thread(n.cpuid);
+            os::tsc_thread(n.virtual_tsc);
+            PREPARED.with(|p| p.set(n.generation));
+        }
+        let enter = n.stubs.enter;
+        // SAFETY: as above.
         unsafe {
             let c = &mut *ctx;
             c.gpr = self.cpu.gpr;
@@ -184,7 +177,6 @@ impl Machine {
             c.eip = self.cpu.eip;
             c.guest_cw = self.cpu.fpu.cw;
             c.guest_mxcsr = self.cpu.mxcsr;
-            c.fs_sel = u32::from(fs_sel);
             let f: extern "C" fn() = std::mem::transmute(enter as usize);
             f();
             let c = &*ctx;
@@ -234,12 +226,14 @@ impl Machine {
         if let Some(n) = self.native.as_mut() {
             n.last_ctx = Some(ctx);
         }
-        if f.sig == libc::SIGXCPU {
+        if f.sig == fault::WATCHDOG {
             return Err(self.watchdog_error(eip));
         }
+        // Not for the guest's own handlers: they would need stack to work.
+        self.check_stack(eip, esp)?;
         let unhandled = self.seh_chain_head() == seh::CHAIN_END;
         match f.sig {
-            libc::SIGSEGV | libc::SIGBUS => {
+            fault::ACCESS | fault::BUS => {
                 // A page fault names its address; a general-protection fault (a bad selector, a
                 // non-canonical access) has none, as on Windows.
                 let (addr, write) = if f.trap == TRAP_PF {
@@ -262,13 +256,13 @@ impl Machine {
                 self.mark_access_dispatch();
                 Ok(())
             }
-            libc::SIGFPE if f.trap == TRAP_DE => {
+            fault::ARITHMETIC if f.trap == TRAP_DE => {
                 if unhandled {
                     return Err(ExecError::Host(format!("divide error at 0x{eip:08x}")));
                 }
                 self.raise(seh::EXCEPTION_INT_DIVIDE_BY_ZERO, 0, eip, &[], eip, esp)
             }
-            libc::SIGILL => {
+            fault::ILLEGAL => {
                 if unhandled {
                     return Err(ExecError::Unsupported {
                         eip,
@@ -278,10 +272,15 @@ impl Machine {
                 eprintln!("[native] illegal instruction at 0x{eip:08x}: raising it to the guest");
                 self.raise(seh::EXCEPTION_ILLEGAL_INSTRUCTION, 0, eip, &[], eip, esp)
             }
-            sig => Err(ExecError::Host(format!(
-                "native: signal {sig} (trap {}) in guest code at 0x{eip:08x} is not handled yet",
-                f.trap
-            ))),
+            // The CPU's trap numbers are below 256; what is above is a Windows exception code.
+            sig => Err(ExecError::Host(match f.trap {
+                trap @ 0..256 => format!(
+                    "native: signal {sig} (trap {trap}) in guest code at 0x{eip:08x} is not handled yet"
+                ),
+                code => format!(
+                    "native: exception 0x{code:08x} in guest code at 0x{eip:08x} is not handled yet"
+                ),
+            })),
         }
     }
 
@@ -295,7 +294,7 @@ impl Machine {
         if outer {
             // One thread-local read once this thread has it (a machine may run on another thread
             // than the one that made it).
-            super::altstack::ensure();
+            os::ensure_fault_stack();
         }
         if outer && let Some(w) = &n.watchdog {
             w.arm();
@@ -321,13 +320,29 @@ impl Machine {
         ))
     }
 
+    /// An error when the guest has run off its stack (see `os/windows/stack_guard.rs`).
+    #[cfg(windows)]
+    fn check_stack(&self, eip: u32, esp: u32) -> Result<(), ExecError> {
+        let Some((eip, esp)) = os::stack_overflowed(eip, esp) else { return Ok(()) };
+        Err(ExecError::Host(format!("stack overflow in the game's code at 0x{eip:08x} (esp 0x{esp:08x})")))
+    }
+
+    /// Elsewhere the page below a stack is not mapped, and faults with a stack of its own for the handler.
+    #[cfg(not(windows))]
+    #[inline]
+    #[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "the same on every system")]
+    fn check_stack(&self, _: u32, _: u32) -> Result<(), ExecError> {
+        Ok(())
+    }
+
     /// Whether the armed watchdog has fired.
     fn watchdog_fired(&self) -> bool {
-        self.native.as_ref().is_some_and(|n| n.watchdog.is_some())
-            && super::watchdog::FIRED.load(std::sync::atomic::Ordering::Acquire)
+        self.native.as_ref().is_some_and(|n| n.watchdog.is_some()) && os::watchdog_fired()
     }
 
     fn run_native_loop(&mut self) -> Result<(), ExecError> {
+        // The host has just written the arguments of this call on the guest's stack.
+        self.check_stack(self.cpu.eip, self.cpu.gpr[cpu::ESP])?;
         loop {
             let eip = self.cpu.eip;
             if eip == SENTINEL_RET {
@@ -370,6 +385,7 @@ impl Machine {
                 if let Some(n) = self.native.as_mut() {
                     n.crossings += 1;
                 }
+                self.check_stack(eip, self.cpu.gpr[cpu::ESP])?;
                 if self.watchdog_fired() {
                     return Err(self.watchdog_error(eip));
                 }
@@ -391,7 +407,7 @@ impl Native {
     }
 
     pub(crate) fn teb_selectors(&self) -> usize {
-        self.fs_sels.len()
+        self.thread_blocks.len()
     }
 
     pub(crate) fn cpuid_mode(&self) -> super::CpuidMode {
@@ -420,16 +436,18 @@ impl Native {
     }
 
     pub(crate) fn set_watchdog(&mut self, limit: Option<std::time::Duration>) -> Result<(), ExecError> {
-        self.watchdog = limit.map(super::watchdog::Watchdog::new).transpose()?;
+        self.watchdog = limit.map(os::Watchdog::new).transpose()?;
         Ok(())
     }
 
     /// Native work for a module just loaded at `base`, before any of its code runs: its
-    /// `cpuid` sites on the patched path.
+    /// `cpuid` and `rdtsc` sites on the patched paths.
     pub(crate) fn module_loaded(m: &mut Machine, base: u32) -> Result<(), ExecError> {
         if m.native.is_none() {
             return Ok(());
         }
+        // `perf` is a Linux tool.
+        #[cfg(target_os = "linux")]
         if std::env::var("RS3_PERF_MAP").as_deref() == Ok("1")
             && let Some(img) = m.module(base)
         {
@@ -441,6 +459,7 @@ impl Native {
                 let _ = f.write_all(lines.as_bytes());
             }
         }
-        super::cpuid::module_loaded(m, base)
+        super::cpuid::module_loaded(m, base)?;
+        super::tsc::module_loaded(m, base)
     }
 }

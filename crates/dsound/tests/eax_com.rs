@@ -174,3 +174,324 @@ fn the_status_reports_the_listener_and_sends() {
     assert_eq!((st.listener_sets, st.environment, st.room, st.voices_sending), (1, 0, -1000, 1));
     assert!((st.decay_time - 1.49).abs() < 1e-6);
 }
+
+/// A device with buffer A (mono, CTRL3D | CTRLVOLUME, 0x90) and its property set, and buffer
+/// B (mono, the sound DLL's 2D stream flags 0x80e8: no CTRL3D): (A, A's property set, B).
+fn a_3d_and_a_2d(m: &mut Machine) -> (u32, u32, u32) {
+    let ds = device(m);
+    let a = buffer(m, ds, 22050, 4410, 0x90);
+    let iid = scratch(
+        m,
+        &guid(
+            0x31EF_AC30,
+            0x515C,
+            0x11D0,
+            [0xA9, 0xAA, 0x00, 0xAA, 0x00, 0x61, 0xBE, 0x93],
+        ),
+    );
+    let p = out(m);
+    assert_eq!(call(m, BUF, "QueryInterface", &[a, iid, p]), 0);
+    let ks = m.mem().read_u32(p).unwrap();
+    let b = buffer(m, ds, 22050, 4410, 0x80e8);
+    (a, ks, b)
+}
+
+fn set_generic(m: &mut Machine, ks: u32) {
+    let set = g(m, EAX3_LISTENER);
+    let data = scratch(m, &generic());
+    assert_eq!(call(m, KS, "Set", &[ks, set, 1, 0, 0, data, 112]), 0);
+}
+
+#[test]
+fn a_2d_buffer_sends_nothing() {
+    // DirectSound 2D buffers (no DSBCAPS_CTRL3D) get no reverb send, as in DSOAL: only A sends.
+    let mut e = env();
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    set_generic(&mut e.m, ks);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0]);
+}
+
+/// One second of the mix after a one-sample click in the 2D buffer, with or without the
+/// generic listener block.
+fn click_in_2d(listener: bool) -> Vec<f32> {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let (_, ks, b) = a_3d_and_a_2d(&mut e.m);
+    if listener {
+        set_generic(&mut e.m, ks);
+    }
+    let (p1, s1, p2, s2) = (out(&mut e.m), out(&mut e.m), out(&mut e.m), out(&mut e.m));
+    assert_eq!(
+        call(&mut e.m, BUF, "Lock", &[b, 0, 4410, p1, s1, p2, s2, 0]),
+        0
+    );
+    let ptr = e.m.mem().read_u32(p1).unwrap();
+    let mut data = vec![0u8; 4410];
+    data[..2].copy_from_slice(&16000i16.to_le_bytes());
+    e.m.mem_mut().write_bytes(ptr, &data).unwrap();
+    assert_eq!(call(&mut e.m, BUF, "Unlock", &[b, ptr, 4410, 0, 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    for _ in 0..4 {
+        dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+    }
+    dsound::recent_audio(&e.m)
+}
+
+#[test]
+fn a_2d_voice_is_dry_with_eax_on() {
+    let wet = click_in_2d(true);
+    let dry = click_in_2d(false);
+    assert_eq!(wet.len(), 2 * 48_000, "one second of stereo");
+    assert!(dry.iter().any(|&x| x != 0.0), "the click is heard");
+    // After 0.1 s (the buffer's length) nothing is left: no reverb tail.
+    let tail = 2 * 4800;
+    let loud = wet[tail..].iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+    assert!(
+        wet[tail..].iter().all(|&x| x == 0.0),
+        "a reverb tail, peak {loud}"
+    );
+    let same = wet
+        .iter()
+        .zip(&dry)
+        .all(|(a, b)| a.to_bits() == b.to_bits());
+    assert!(same, "the listener block changes a 2D voice's output");
+}
+
+#[test]
+fn a_3d_buffer_in_disable_mode_keeps_its_send() {
+    // The send follows the creation flag, not the 3D mode: DS3DMODE_DISABLE (2) keeps it.
+    let mut e = env();
+    let (a, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let iid = scratch(
+        &mut e.m,
+        &guid(
+            0x279A_FA86,
+            0x4981,
+            0x11CE,
+            [0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60],
+        ),
+    );
+    let p = out(&mut e.m);
+    assert_eq!(call(&mut e.m, BUF, "QueryInterface", &[a, iid, p]), 0);
+    let b3 = e.m.mem().read_u32(p).unwrap();
+    assert_eq!(
+        call(&mut e.m, "com:IDirectSound3DBuffer", "SetMode", &[b3, 2, 0]),
+        0
+    );
+    set_generic(&mut e.m, ks);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0]);
+}
+
+#[test]
+fn the_status_counts_playing_voices_sending_3d_and_2d() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let (a, ks, b) = a_3d_and_a_2d(&mut e.m);
+    set_generic(&mut e.m, ks);
+    let st = dsound::eax_status(&e.m);
+    assert_eq!(
+        (st.playing_sending_3d, st.playing_sending_2d),
+        (0, 0),
+        "nothing plays yet"
+    );
+    // DSBPLAY_LOOPING: both stay playing.
+    assert_eq!(call(&mut e.m, BUF, "Play", &[a, 0, 0, 1]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 1]), 0);
+    let st = dsound::eax_status(&e.m);
+    assert_eq!(
+        (
+            st.voices_sending,
+            st.playing_sending_3d,
+            st.playing_sending_2d
+        ),
+        (1, 1, 0)
+    );
+}
+
+/// `GetStatus` of a buffer.
+fn status(m: &mut Machine, b: u32) -> u32 {
+    let p = out(m);
+    assert_eq!(call(m, BUF, "GetStatus", &[b, p]), 0);
+    m.mem().read_u32(p).unwrap()
+}
+
+const LOCDEFER: u32 = 0x4_0000;
+const STATUS_HARDWARE: u32 = 0x8;
+const STATUS_SOFTWARE: u32 = 0x10;
+
+#[test]
+fn a_deferred_buffer_reports_where_its_resources_are() {
+    // The sound DLL acquires a voice's resources before each Play and sets the voice's EAX Room only
+    // when the status then says "hardware" (docs/re/eax-sound-dll.md).
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x90 | LOCDEFER);
+    let place = STATUS_HARDWARE | STATUS_SOFTWARE;
+    assert_eq!(status(&mut e.m, b) & place, 0, "nothing acquired yet");
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 0, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b) & place, STATUS_HARDWARE, "anywhere: we have hardware voices");
+    // DSBPLAY_LOCSOFTWARE
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 4, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b) & place, STATUS_SOFTWARE);
+    // DSBPLAY_LOCHARDWARE, by Play
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 2]), 0);
+    assert_eq!(status(&mut e.m, b) & place, STATUS_HARDWARE);
+}
+
+#[test]
+fn a_buffer_that_is_not_deferred_reports_no_place() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x90);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b), 1);
+}
+
+#[test]
+fn a_voice_the_game_puts_in_software_sends_nothing() {
+    // The sound DLL asks for a software voice for everything that has no place in the world (the
+    // mission announcer, for one) and sets no EAX Room on it: an EAX card only echoed its own voices.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    set_generic(&mut e.m, ks);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0, 1.0]);
+    // DSBPLAY_LOCSOFTWARE
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 4, 0, 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 4]), 0);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0], "only the first buffer sends");
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 0, "nor in the engine, which had a send for it");
+    // The same buffer as a hardware voice again.
+    assert_eq!(call(&mut e.m, BUF, "Stop", &[b]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 2]), 0);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0, 1.0]);
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 1);
+}
+
+#[test]
+fn a_stopped_voice_gives_up_its_place() {
+    // DirectSound frees a deferred voice when it stops, so the next sound in the same buffer is
+    // placed afresh. While it plays it stays where it is.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 4, 0, 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 0, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b) & (STATUS_HARDWARE | STATUS_SOFTWARE), STATUS_SOFTWARE);
+    assert_eq!(call(&mut e.m, BUF, "Stop", &[b]), 0);
+    assert_eq!(status(&mut e.m, b), 0, "stopped: no voice, so no place");
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 0, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b) & (STATUS_HARDWARE | STATUS_SOFTWARE), STATUS_HARDWARE);
+}
+
+#[test]
+fn a_reused_buffer_does_not_inherit_its_last_place() {
+    // Play without AcquireResources places the voice itself, whichever way the last sound ended.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    for stop in [true, false] {
+        // DSBPLAY_LOCSOFTWARE
+        assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 4]), 0);
+        assert_eq!(status(&mut e.m, b), 1 | STATUS_SOFTWARE);
+        if stop {
+            assert_eq!(call(&mut e.m, BUF, "Stop", &[b]), 0);
+        } else {
+            // The buffer is 100 ms long.
+            dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+        }
+        assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+        assert_eq!(status(&mut e.m, b), 1 | STATUS_HARDWARE, "stop {stop}");
+        assert_eq!(call(&mut e.m, BUF, "Stop", &[b]), 0);
+    }
+}
+
+#[test]
+fn an_ended_voice_reports_no_place() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b), 1 | STATUS_HARDWARE);
+    dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+    assert_eq!(status(&mut e.m, b), 0);
+}
+
+#[test]
+fn a_playing_voice_keeps_its_place() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    // DSBPLAY_LOOPING | DSBPLAY_LOCSOFTWARE; DSBSTATUS_LOOPING is 4.
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 1 | 4]), 0);
+    assert_eq!(status(&mut e.m, b), 1 | 4 | STATUS_SOFTWARE);
+    // DSBPLAY_LOCHARDWARE
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 2, 0, 0]), 0);
+    assert_eq!(status(&mut e.m, b), 1 | 4 | STATUS_SOFTWARE);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 2]), 0);
+    assert_eq!(status(&mut e.m, b), 1 | STATUS_SOFTWARE, "Play changes the looping only");
+}
+
+#[test]
+fn a_voice_moved_to_hardware_by_play_starts_with_its_own_room() {
+    // Its room is looked up only for a sound that feeds the reverb, so Play places it first.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    set_generic(&mut e.m, ks);
+    // The listener, at the origin, is in room 1; everything else is in room 2.
+    dsound::set_room_finder(&mut e.m, 50.0, Box::new(|_| Some(1)), Box::new(|_, at| Some(if at == [0.0; 3] { 1 } else { 2 })));
+    dsound::end_frame(&mut e.m);
+    let iid = scratch(&mut e.m, &guid(0x279A_FA86, 0x4981, 0x11CE, [0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60]));
+    let p = out(&mut e.m);
+    assert_eq!(call(&mut e.m, BUF, "QueryInterface", &[b, iid, p]), 0);
+    let b3 = e.m.mem().read_u32(p).unwrap();
+    assert_eq!(call(&mut e.m, "com:IDirectSound3DBuffer", "SetPosition", &[b3, 0, 0, 5f32.to_bits(), 0]), 0);
+    assert_eq!(call(&mut e.m, BUF, "AcquireResources", &[b, 4, 0, 0]), 0);
+    // DSBPLAY_LOOPING | DSBPLAY_LOCHARDWARE
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 1 | 2]), 0);
+    let s = dsound::eax_status(&e.m);
+    assert_eq!((s.playing_same_room, s.playing_other_room, s.playing_unknown_room), (0, 1, 0));
+}
+
+#[test]
+fn an_ended_software_voice_counts_as_sending_again() {
+    // It has no place any more, whether or not the game has asked since.
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x480b0);
+    set_generic(&mut e.m, ks);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 4]), 0);
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 1);
+    dsound::pump(&mut e.m, std::time::Duration::from_millis(250));
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 2);
+    assert_eq!(status(&mut e.m, b), 0);
+    assert_eq!(dsound::eax_status(&e.m).voices_sending, 2, "asking changes nothing");
+}
+
+#[test]
+fn a_buffer_created_in_software_sends_nothing() {
+    let mut e = env();
+    dsound::freeze_clock(&mut e.m);
+    let ds = device(&mut e.m);
+    let (_, ks, _) = a_3d_and_a_2d(&mut e.m);
+    // DSBCAPS_LOCSOFTWARE | CTRL3D | CTRLVOLUME, not deferred.
+    let b = buffer(&mut e.m, ds, 22050, 4410, 0x98);
+    set_generic(&mut e.m, ks);
+    assert_eq!(call(&mut e.m, BUF, "Play", &[b, 0, 0, 0]), 0);
+    assert_eq!(dsound::eax_sends(&e.m), vec![1.0], "only the first buffer sends");
+    assert_eq!(dsound::eax_status(&e.m).playing_sending_3d, 0);
+}

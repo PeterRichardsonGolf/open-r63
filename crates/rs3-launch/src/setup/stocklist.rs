@@ -629,9 +629,12 @@ mod tests {
     fn paths_with_commas_and_quotes_are_quoted() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("Maps")).unwrap();
-        fs::write(dir.path().join("Maps/A, B \"x\".rsm"), b"map").unwrap();
+        // Windows allows no quote in a file name, so there the list gets the row by hand.
+        let made = if cfg!(windows) { "Maps/A, B.rsm" } else { "Maps/A, B \"x\".rsm" };
+        fs::write(dir.path().join(made), b"map").unwrap();
         fs::write(dir.path().join("Maps/Plain.rsm"), b"plain").unwrap();
         let csv = StockList::generate(dir.path()).unwrap();
+        let csv = csv.replace("\"Maps/A, B.rsm\",", "\"Maps/A, B \"\"x\"\".rsm\",");
         assert!(csv.contains("\"Maps/A, B \"\"x\"\".rsm\",3,other"), "{csv}");
         assert!(csv.contains("\nMaps/Plain.rsm,5,other"), "plain paths stay unquoted: {csv}");
         let list = StockList::parse(&csv).unwrap();

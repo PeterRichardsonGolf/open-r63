@@ -50,15 +50,26 @@ var string  m_sHud;             // short feedback text in the team colour
 var float   m_fHudUntil;
 var R6IORotatingDoor m_StackedDoor;   // the door the team was last told to stack at
 var vector  m_vStackPoint;
-var R6IORotatingDoor m_CheckDoor;    // Stack & Check: the door to check once the front man reaches the stack point
-var float   m_fCheckArmedAt;
-var R6IORotatingDoor m_CrackDoor;    // a crack in progress: the door swings over a few frames, so the look waits
-var float   m_fCrackAt;
-var string  m_sCrackMethod;
+var R6IORotatingDoor m_CheckDoor;    // the door whose check runs now (its steps are SmartTargetBreach's)
+var R6RainbowTeam m_CheckTeam;       // and the team that does it
+var R6IORotatingDoor m_ReadyDoor;    // the shut door the team stands stacked at, its trap scan done
+var R6RainbowTeam m_ReadyTeam;
+var int     m_iReadyDeg;             // the leaf's angle then: 0, or ajar as the team found it
+var int     m_iReadyAction;          // that team's stock action bits then (a later one is another order)
+var bool    m_bTapNext;              // a second door tap came during the check: it goes in once the check is over
+var bool    m_bTapNextFast;
+var float   m_fCheckAt;              // when the check was ordered
 var bool    m_bCheckForceCrack;
-var bool    m_bCrackBumped;        // the check's crack was set back once after a bump
-var R6IORotatingDoor m_ShutDoor;   // a check's crack being eased shut (logged when shut)
-var float   m_fShutAt;
+var R6IORotatingDoor m_TrapWaitDoor; // Defuse Trap waits here for the player to leave the doorway
+var R6RainbowTeam m_TrapWaitTeam;
+var vector  m_vTrapWaitInto;         // into the room, seen from the team
+var float   m_fTrapWaitAt;
+var float   m_fTrapWaitAsk;          // when the caption goes up again
+var R6Rainbow m_TrapWaitPawn;        // the man the player was at the order
+var int     m_iTrapWaitAction;       // the team's stock action bits then, and whether it was held apart from him or
+var bool    m_bTrapWaitApart;        // waited for Zulu: a change is another order (TrapWaitReplaced)
+var bool    m_bTrapWaitZulu;
+var float   m_fTapDroppedAt;         // when a remembered tap was dropped: a caption of that instant says so too
 var R6IORotatingDoor m_CloseJobDoor;   // our Close at a door that swings toward the team: the closer first steps out of the arc
 var R6Rainbow m_Closer;
 var R6RainbowTeam m_CloseTeam;     // the team whose closer it is (a team switch drops the job)
@@ -131,6 +142,10 @@ var R6IORotatingDoor m_GroupDoor; // the door the group was last stacked at
 var vector  m_vGroupStack;        // its stack point
 var bool    m_bBreachPending;     // the front member has opened the door; the group goes in at m_fBreachAt
 var float   m_fBreachAt;
+var R6IORotatingDoor m_GroupCheckDoor; // the group checks this door once its front member stands there (GroupCheckTick)
+var R6IORotatingDoor m_GroupScanDoor; // the door this group has scanned for traps since it was sent there (GroupLook)
+var bool    m_bGroupCheckTraps;   // the trap scan alone
+var float   m_fGroupCheckAt;      // when that check was ordered
 var bool    m_bGroupSent;         // the group has had an order: the next new pick starts a fresh group
 var bool    m_bNewPickRestarts;   // default true: see GroupToggle
 var array<R6RainbowTeam> m_HeldTeams; // the teams put on hold for the group order of m_fHeldAt
@@ -161,7 +176,6 @@ var Actor   m_StallTarget;        // the stall watch: the target of the last obj
 var int     m_iStallAction;       // the team action it was given,
 var string  m_sStallLabel;        // its label,
 var float   m_fStallAt;           // and when it went out (0: no watch)
-var R6IORotatingDoor m_TrapCheckDoor;   // Check for Traps: the stack's door, scanned on arrival only
 var R6IORotatingDoor m_TestTrapDoor;    // test aid: the door CmdTrapPlace_EX trapped
 var config string ComplyHudClass; // Dynamic Ops' HUD interaction, whose Compliance key the Comply order presses
 var config string ComplySettingsClass; // the class whose config ComplianceKey is that key (Dynamic Ops' DynamicSettings)
@@ -169,6 +183,7 @@ var EInputKey m_ComplyKey;        // the Compliance key read from ComplySettings
 var bool    m_bComplyKeyRead;
 var bool    m_bComplyPending;     // Comply ordered: sent once the menus are down (DeferredTick)
 var config bool bMenuSpy;          // test aid: log each change of the menu flags while the game runs (fix pass 2, I3)
+var config bool bFitCheck;         // test aid: the command list's fit check at each open (SmartTargetCmdList.FitCheck)
 var string  m_sMenuSpy;           // the last logged menu flags
 var int     m_iTestKillSlot;      // test aid (CmdTeamKillSoon_EX): the team slot DeferredTick kills, -1 none
 var float   m_fTestKillAt;
@@ -569,9 +584,9 @@ function PostRender(Canvas C)
     ZonesTick();
     ZoneHudTick(C);
     GroupBreachTick();
+    GroupCheckTick();
     StackCheckTick();
     StallTick();
-    CrackTick();
     BreachTick();
     FastTick();
     ApproachTick();
@@ -781,6 +796,9 @@ function PerformCircumstantialAction(eCircumstantialActionPerformer ePerformer)
         m_iOrderLogs = 0;
         log("[SmartTarget] order to" @ m_vOrderPoint @ "performer" @ ePerformer @ "choice" @ m_iCurrentMnuChoice);
     }
+    // A tap of the game's Action key at something out of reach: the team's default order there.
+    if (ePerformer == CACTION_Team)
+        BreachCancel(m_Player.m_TeamManager, "order");
     Super.PerformCircumstantialAction(ePerformer);
 }
 
@@ -933,9 +951,18 @@ function PlayerDoorAction()
 
 function ShowHud(string S)
 {
+    SetHud(S);
+    RingPad(S);
+}
+
+// The caption line. The order that drops a remembered tap captions itself in the same instant, over the tap's own
+// caption: its line says both.
+function SetHud(string S)
+{
+    if (m_fTapDroppedAt > 0.0 && m_fTapDroppedAt == m_Player.Level.TimeSeconds)
+        S = S $ ", entry dropped";
     m_sHud = S;
     m_fHudUntil = m_Player.Level.TimeSeconds + 1.6;
-    RingPad(S);
 }
 
 // A team mate (the first live Rainbow after the player, in the player's team) plays the hand signal
@@ -1295,154 +1322,294 @@ function BreachWithGrenade(int iSub)
     m_StackedDoor = None;
 }
 
-function StackAt(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
+// Stacks the team at door D (skipped when it stands there already), then its front man steps to the side of the door
+// as in the breach Peek and checks it (SmartTargetBreach's steps). bTrapsOnly: the trap scan alone, the door stays
+// shut (the first door tap, the list's Check for Traps); else the scan and then a look (the list's Stack & Check).
+function StackAt(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bTrapsOnly)
 {
-    // Stack & Check: a tap stacks the team off the door, then its front man
-    // checks the door and the team holds. A tap on the door the team is already stacked at checks
-    // again. The entries (Open & Clear, grenades) are on the team key's wheel.
-    if (m_StackedDoor == D && FrontAtStack())
+    local R6RainbowTeam T;
+    local SmartTargetBreach B;
+    local string sKey, sWhy;
+    local bool bThere;
+    local vector vPoint;
+
+    T = m_Player.m_TeamManager;
+    bThere = StackedAt(D);
+    // No place to stand and check from: refused before anything of the team's ends.
+    if (!bThere && !StackPointFor(D, vPoint))
     {
-        StackCheck(D);
+        sKey = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.CheckByKey(CheckKey(bTrapsOnly)));
+        log("[Cmd] refused: no way to the door");
+        CaptionOrder(sKey $ ": no way to the door", "Not" @ sKey);
         return;
     }
-    CmdStack(Q, D);
-    ShowHud("Stack & Check");
-    if (m_StackedDoor == D)
+    DropTapNext(m_CheckTeam, m_CheckDoor, "order");
+    BreachCancel(T, "order");
+    if (!bThere)
     {
-        m_CheckDoor = D;
-        m_fCheckArmedAt = m_Player.Level.TimeSeconds;
+        m_StackedDoor = None;
+        CmdStack(Q, D);
     }
+    sKey = CheckKey(bTrapsOnly);
+    if (bTrapsOnly)
+        ShowHud("Stack & Check for Traps");
+    else
+        ShowHud("Stack & Check");
+    B = BreachRunner(T);
+    sWhy = B.Start(self, T, D, class'SmartTargetBreach'.static.CheckByKey(sKey), false);
+    if (sWhy != "")
+    {
+        sKey = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.CheckByKey(sKey));
+        log("[Cmd] refused:" @ sWhy);
+        CaptionOrder(sKey $ ":" @ sWhy, "Not" @ sKey);
+        return;
+    }
+    m_CheckDoor = D;
+    m_CheckTeam = T;
+    m_fCheckAt = m_Player.Level.TimeSeconds;
 }
 
+// A check's name among SmartTargetBreach's.
+static function string CheckKey(bool bTrapsOnly)
+{
+    if (bTrapsOnly)
+        return "TrapCheck";
+    return "StackCheck";
+}
+
+// The front man has come up to the stack point (the grenade entry, SmartTargetCQB).
 function bool FrontAtStack()
 {
     return m_Player.m_TeamManager != None && m_Player.m_TeamManager.m_Team[1] != None
         && VSize(m_Player.m_TeamManager.m_Team[1].Location - m_vStackPoint) < 200.0;
 }
 
-// Runs every frame (PostRender): the check fires when the front man reaches the stack point, or is
-// dropped after 15 s (a team that never arrives).
+// Is the player's team stacked at door D (shut, or ajar as it was at the check) with its trap scan done, and the
+// player on its side of the door? The front man stands beside the frame then, not on the stack point.
+function bool StackedAt(R6IORotatingDoor D)
+{
+    return D != None && D == m_ReadyDoor && StackOver() == ""
+        && class'SmartTargetDoorKit'.static.Depth(D, class'SmartTargetDoorKit'.static.IntoRoom(D, m_vStackPoint), m_Player.m_pawn.Location) < 0.0;
+}
+
+// What ended the stack at m_ReadyDoor ("" while it stands): the door has moved since or stands open, the player
+// took another team, or the team follows him, has another stock order or is gone from the door. The mod's own
+// orders forget it as they go out (BreachCancel, CancelCheck); this finds the orders the game's own keys give.
+function string StackOver()
+{
+    local R6IORotatingDoor D;
+    local R6RainbowTeam T;
+    local R6Rainbow R;
+    local vector n, M;
+    local int i;
+
+    D = m_ReadyDoor;
+    T = m_ReadyTeam;
+    if (D == None || D.bDeleteMe || D.m_bBroken || !D.m_bIsDoorClosed || Abs(OpeningDeg(D) - m_iReadyDeg) > 10)
+        return "door_open";
+    if (T == None || T != m_Player.m_TeamManager)
+        return "team_switch";
+    if (T.m_iTeamAction == 0)
+        m_iReadyAction = 0;
+    else if (T.m_iTeamAction != m_iReadyAction)
+        return "team_action";
+    if (Following(T))
+        return "follow";
+    n = class'SmartTargetDoorKit'.static.IntoRoom(D, m_vStackPoint);
+    M = class'SmartTargetDoorKit'.static.SpotAt(D, n, 64.0, -40.0);
+    for (i = 0; i < T.m_iMemberCount; i++)
+    {
+        R = T.m_Team[i];
+        if (R == None || R.m_bIsPlayer || !R.IsAlive() || class'SmartTargetDoorKit'.static.Depth(D, n, R.Location) > 0.0)
+            continue;
+        if (VSize(class'SmartTargetDoorKit'.static.Flat(R.Location - M)) < 300.0 && Abs(R.Location.Z - D.m_vVisibleCenter.Z) < m_fDoorFloorTol)
+            return "";
+    }
+    return "team_left";
+}
+
+// The player's team walks with him: its first man follows the leader (the stock hold key's own test).
+function bool Following(R6RainbowTeam T)
+{
+    return T.m_bLeaderIsAPlayer && T.m_Team[1] != None && T.m_Team[1].Controller != None
+        && T.m_Team[1].Controller.IsInState('FollowLeader');
+}
+
+// The team is no longer stacked and checked at its door: the next tap there is a first tap.
+function ForgetStack(string sWhy)
+{
+    if (m_ReadyDoor == None)
+        return;
+    log("[Cmd] stack forgotten door=" $ m_ReadyDoor.Name @ "by=" $ class'SmartTargetBreach'.static.Underscore(sWhy));
+    m_ReadyDoor = None;
+    m_ReadyTeam = None;
+}
+
+// Every frame: ends a check whose team was taken by a key of the game's own, forgets a stack that is over, and sends
+// the team in for a tap that came during the check.
 function StackCheckTick()
 {
-    if (m_CheckDoor == None || m_Player == None || m_Player.m_TeamManager == None)
+    local R6IORotatingDoor D;
+    local string sWhy;
+
+    if (m_Player == None || m_Player.m_TeamManager == None)
         return;
-    if (FrontAtStack())
+    if (m_CheckDoor != None)
     {
-        StackCheck(m_CheckDoor);
-        m_CheckDoor = None;
+        if (m_CheckTeam != m_Player.m_TeamManager)
+            BreachCancel(m_CheckTeam, "team_switch");
+        else if (m_Player.Level.TimeSeconds - m_fCheckAt > 1.0 && Following(m_CheckTeam))
+            BreachCancel(m_CheckTeam, "follow");
+        return;
     }
-    else if (m_Player.Level.TimeSeconds - m_fCheckArmedAt > 15.0)
+    if (m_ReadyDoor == None)
+        return;
+    sWhy = StackOver();
+    if (sWhy != "")
+        ForgetStack(sWhy);
+    D = m_ReadyDoor;
+    if (m_bTapNext && D != None)
     {
-        log("[Cmd] stack_check door=" $ m_CheckDoor.Name @ "method=none timeout");
-        m_CheckDoor = None;
+        m_bTapNext = false;
+        EaseClearOrder(D, m_bTapNextFast);
     }
+    DropTapNext(m_Player.m_TeamManager, None, sWhy);
+}
+
+// A tap remembered during a check that does not go out after all: the team says so. At a trap it has just said why.
+function DropTapNext(R6RainbowTeam T, R6IORotatingDoor D, string sWhy)
+{
+    local string sOrder;
+
+    if (!m_bTapNext)
+        return;
+    m_bTapNext = false;
+    log("[Cmd] tap dropped door=" $ class'SmartTargetBreach'.static.WhoName(D) @ "why=" $ class'SmartTargetBreach'.static.Underscore(sWhy));
+    sOrder = class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.MethodByKey("EaseClear"));
+    if (sWhy == "trap" || !bCaptions)
+        return;
+    Caption(TeamCaptionFor(T, sOrder @ "dropped"));
+    m_fTapDroppedAt = m_Player.Level.TimeSeconds;
+}
+
+// Is the player's team on its way through door D (Ease Open & Clear, from the tap to the end of the entry)?
+function bool GoingIn(R6IORotatingDoor D)
+{
+    local SmartTargetBreach B;
+
+    B = m_Breach[TeamSlot(m_Player.m_TeamManager)];
+    return B != None && B.Active() && B.D == D && B.m_iMethod == class'SmartTargetBreach'.static.MethodByKey("EaseClear");
+}
+
+// One tap too many there: the order goes on, whatever the door looks like by now, and the team says so once.
+function TapGoingIn(R6IORotatingDoor D)
+{
+    local SmartTargetBreach B;
+
+    B = m_Breach[TeamSlot(m_Player.m_TeamManager)];
+    log("[Cmd] tap ignored door=" $ D.Name @ "running=EaseClear step=" $ class'SmartTargetBreach'.static.StepName(B.m_iStep) @ "deg=" $ OpeningDeg(D));
+    // (Not over "Step out of the doorway", while they wait for him.)
+    if (B.m_bTapSaid || B.m_fAskedAt > 0.0)
+        return;
+    B.m_bTapSaid = true;
+    Caption(TeamCaption("Already going in"));
+}
+
+// The second door tap: the front man eases the door open from its side, then the team clears.
+function EaseClearOrder(R6IORotatingDoor D, bool bFast)
+{
+    if (BreachOrder(m_Player.m_TeamManager, D, class'SmartTargetBreach'.static.MethodByKey("EaseClear"), false))
+        FastBegin(m_Player.m_TeamManager, "breach", bFast);
+}
+
+// A check of team T is over (SmartTargetBreach.Finish): checked, trap, cancelled:<why> or failed:<why>.
+function CheckOver(R6RainbowTeam T, R6IORotatingDoor D, string sOutcome)
+{
+    local string sDoor;
+
+    sDoor = class'SmartTargetBreach'.static.WhoName(D);
+    m_CheckDoor = None;
+    m_CheckTeam = None;
+    if (sOutcome != "checked")
+        DropTapNext(T, D, sOutcome);
+    if (Left(sOutcome, 10) == "cancelled:")
+        log("[Cmd] check cancelled door=" $ sDoor @ "by" @ Mid(sOutcome, 10));
+    else if (sOutcome == "checked" || sOutcome == "trap")
+        NoteStacked(T, D);
+    else
+        log("[Cmd] stack_check door=" $ sDoor @ "method=none why=" $ sOutcome);
+}
+
+// Team T stands stacked at door D, its trap scan done: the next tap there is a second tap (StackOver ends it).
+function NoteStacked(R6RainbowTeam T, R6IORotatingDoor D)
+{
+    m_ReadyDoor = D;
+    m_ReadyTeam = T;
+    m_iReadyAction = T.m_iTeamAction;
+    m_iReadyDeg = OpeningDeg(D);
 }
 
 function bool TeamHasHbs()
 {
-    local int i, w;
-    local R6Rainbow R;
+    local int i;
 
     for (i = 0; i < m_Player.m_TeamManager.m_iMemberCount; i++)
-    {
-        R = m_Player.m_TeamManager.m_Team[i];
-        if (R == None)
-            continue;
-        for (w = 0; w < 4; w++)
-            if (R.m_WeaponsCarried[w] != None && R.m_WeaponsCarried[w].IsA('R6HBSGadget'))
-                return true;
-    }
+        if (HasHbs(m_Player.m_TeamManager.m_Team[i]))
+            return true;
     return false;
 }
 
-// The front man looks at the door: the snake cam (phase 1: not yet, see the ledger), the heartbeat
-// sensor, or a crack of at most 20 deg with the door's own gradual-open step. Counts the live
-// terrorists past the door within 1200 uu: through the crack, only those in sight.
-function StackCheck(R6IORotatingDoor D)
+// Does this operator carry a heartbeat sensor?
+function bool HasHbs(R6Rainbow R)
 {
-    local string sMethod, sTeam;
-    local R6Pawn Front;
-    local float fDelta;
-    local int nTraps;
+    local int w;
 
-    Front = m_Player.m_TeamManager.m_Team[1];
-    if (D == None || Front == None)
-        return;
-    sTeam = class'SmartTargetDecide'.static.TeamLabel(m_Player.m_TeamManager.m_iRainbowTeamName);
-    sMethod = class'SmartTargetCmdEntries'.static.CheckMethod(false, TeamHasHbs() && !m_bCheckForceCrack, D.m_bIsDoorLocked);
-    // The trap scan first, in every method: a crack would set a tripwire off.
-    nTraps = class'SmartTargetDoorKit'.static.ScanTraps(D, TrapClasses);
-    if (m_TrapCheckDoor == D)
-    {
-        // Check for Traps (the cascade's 3.3): the stack and the arrival of Stack & Check, then the scan only.
-        m_TrapCheckDoor = None;
-        log("[Cmd] trap_check team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "traps=" $ nTraps);
-        if (nTraps > 0)
-        {
-            NoteTrap(D);
-            TrapHold(nTraps);
-        }
-        else
-            Caption(TeamCaptionFor(m_Player.m_TeamManager, "no trap found"));
-        return;
-    }
-    if (nTraps > 0)
-        NoteTrap(D);
-    if (nTraps > 0)
-    {
-        log("[Cmd] stack_check team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "method=" $ sMethod
-            @ "contacts=0 crack_deg=" $ OpeningDeg(D) @ "traps=" $ nTraps);
-        TrapHold(nTraps);
-        return;
-    }
-    if (sMethod == "none")
-    {
-        log("[Cmd] stack_check team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "method=none locked traps=0");
-        Caption(sTeam $ ": locked, use the wheel");
-        return;
-    }
-    if (sMethod == "crack" && D.m_bIsDoorClosed && D.m_iMaxOpening > 0 && D.m_fMaxMouseMove > 0.0)
-    {
-        // To 20 deg from shut, an absolute angle (the shared crack of SmartTargetDoorKit): a second check never
-        // walks the door further open. The door swings to it over the next frames; the look comes
-        // 1 s later (CrackTick), then the crack is eased shut again.
-        class'SmartTargetDoorKit'.static.Crack(D, 20.0, 3.0, Front);
-        m_bCrackBumped = false;
-        m_CrackDoor = D;
-        m_fCrackAt = m_Player.Level.TimeSeconds;
-        m_sCrackMethod = sMethod;
-        return;
-    }
-    Look(D, sMethod);
+    if (R == None)
+        return false;
+    for (w = 0; w < 4; w++)
+        if (R.m_WeaponsCarried[w] != None && R.m_WeaponsCarried[w].IsA('R6HBSGadget'))
+            return true;
+    return false;
 }
 
-function CrackTick()
+// The front man stands beside door D: the trap scan's result (nTraps), then how he looks, "" when the check ends here:
+// a trap (the team is told and holds), the scan alone was ordered, a locked door, or the heartbeat sensor's count
+// (done here). "crack": he eases the door and looks (SmartTargetBreach, as its Peek).
+function string CheckAtDoor(R6RainbowTeam T, R6IORotatingDoor D, bool bTrapsOnly, int nTraps)
 {
-    local R6IORotatingDoor D;
+    local string sMethod;
 
-    if (m_ShutDoor != None && m_Player != None && m_Player.Level.TimeSeconds >= m_fShutAt)
+    if (bTrapsOnly)
+        log("[Cmd] trap_check team=" $ T.m_iRainbowTeamName @ "door=" $ D.Name @ "traps=" $ nTraps);
+    else
+        sMethod = class'SmartTargetCmdEntries'.static.CheckMethod(false, TeamHasHbs() && !m_bCheckForceCrack, D.m_bIsDoorLocked);
+    if (nTraps > 0)
     {
-        log("[Cmd] stack_check_close door=" $ m_ShutDoor.Name @ "deg=" $ OpeningDeg(m_ShutDoor));
-        m_ShutDoor = None;
+        if (!bTrapsOnly)
+            CheckLine(T, D, sMethod, 0, nTraps);
+        NoteTrap(D);
+        TrapHold(T, nTraps);
+        return "";
     }
-    if (m_CrackDoor == None || m_Player == None || m_Player.Level.TimeSeconds - m_fCrackAt < 1.0)
-        return;
-    D = m_CrackDoor;
-    // The leaf met a pawn and was bumped wide (bug 5): set back to the crack once from where the check stands.
-    if (OpeningDeg(D) > 25 && !m_bCrackBumped)
+    if (bTrapsOnly)
+        Caption(TeamCaptionFor(T, "no trap found"));
+    else if (sMethod == "none")
     {
-        m_bCrackBumped = true;
-        log("[Cmd] warn door_bumped door=" $ D.Name @ "want=20 got=" $ OpeningDeg(D));
-        class'SmartTargetDoorKit'.static.Crack(D, 20.0, 1.0, None);
-        m_fCrackAt = m_Player.Level.TimeSeconds;
-        return;
+        CheckLine(T, D, sMethod, 0, 0);
+        Caption(TeamCaptionFor(T, "locked, use the wheel"));
     }
-    Look(D, m_sCrackMethod);
-    m_CrackDoor = None;
-    // The look is over: the crack is eased shut again, as the breach Peek does.
-    class'SmartTargetDoorKit'.static.Crack(D, 0.0, 1.0, None);
-    m_ShutDoor = D;
-    m_fShutAt = m_Player.Level.TimeSeconds + 1.5;
+    else if (sMethod == "crack")
+        return sMethod;
+    else
+        Look(T, D, sMethod);
+    return "";
+}
+
+// Stack & Check's log line.
+function CheckLine(R6RainbowTeam T, R6IORotatingDoor D, string sMethod, int nContacts, int nTraps)
+{
+    log("[Cmd] stack_check team=" $ T.m_iRainbowTeamName @ "door=" $ D.Name @ "method=" $ sMethod @ "contacts=" $ nContacts
+        @ "crack_deg=" $ OpeningDeg(D) @ "traps=" $ nTraps);
 }
 
 // The door's opening now, in degrees.
@@ -1457,15 +1624,12 @@ function int OpeningDeg(R6IORotatingDoor D)
 }
 
 // A trap on the checked door (Terrorism's TerrorismDoorTrap, RandomOps' DoorTripwire; the scan the breach Peek uses):
-// the team is told as the Peek tells it, and holds. True when there was one.
-function bool TrapHold(int nTraps)
+// the team is told as the Peek tells it, and holds.
+function TrapHold(R6RainbowTeam T, int nTraps)
 {
-    if (nTraps <= 0)
-        return false;
-    Caption(TeamCaptionFor(m_Player.m_TeamManager, "trap on the door"));
-    HoldTeam(m_Player.m_TeamManager);
+    Caption(TeamCaptionFor(T, "trap on the door"));
+    HoldTeam(T);
     log("[Cmd] stack_check_trap traps=" $ nTraps @ "hold=1");
-    return true;
 }
 
 // Dynamic Ops' Compliance key: the one its settings hold (DynamicSettings.ComplianceKey, config(DynamicOps);
@@ -1669,13 +1833,11 @@ function bool DoorHasTrap(R6IORotatingDoor D)
     return false;
 }
 
-// Check for Traps: Stack & Check's stack and arrival, then the trap scan only (no crack, no look).
+// The list's Check for Traps: what the first door tap does.
 function TrapCheckOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
 {
-    if (D == None)
-        return;
-    m_TrapCheckDoor = D;
-    StackCheckOrder(Q, D);
+    if (D != None)
+        CheckOrder(Q, D, true, "Check for Traps");
 }
 
 // Defuse Trap: the team works the trap at the door through its own query's first team action (the
@@ -1707,8 +1869,124 @@ function DefuseTrapOrder(R6IORotatingDoor D)
     Q.aQueryTarget = Trap;
     Q.iTeamActionID = Q.iTeamActionIDList[0];
     BreachCancel(m_Player.m_TeamManager, "order");
+    if (TrapWait(D))
+        return;
     TeamPick(0, -1, false, "Defuse Trap");
     StallWatch(Trap, Q.iTeamActionIDList[0], "Defuse Trap");
+}
+
+// The stock order walks the man to a spot 80 uu from the trap, between the door and its path node. With the player in
+// the doorway that spot is his: the man would stop short or look for another one through the trapped door. So the team
+// asks him out first and goes to work by itself when he is.
+function bool TrapWait(R6IORotatingDoor D)
+{
+    local vector vSide;
+
+    vSide = m_Player.m_pawn.Location;
+    if (m_StackedDoor == D)
+        vSide = m_vStackPoint;
+    m_vTrapWaitInto = class'SmartTargetDoorKit'.static.IntoRoom(D, vSide);
+    if (!class'SmartTargetDoorKit'.static.InDoorway(m_Player.m_pawn, D, m_vTrapWaitInto))
+        return false;
+    m_TrapWaitDoor = D;
+    m_TrapWaitTeam = m_Player.m_TeamManager;
+    m_TrapWaitPawn = m_Player.m_pawn;
+    m_iTrapWaitAction = m_TrapWaitTeam.m_iTeamAction;
+    m_bTrapWaitApart = m_TrapWaitTeam.m_bTeamIsSeparatedFromLeader;
+    m_bTrapWaitZulu = m_TrapWaitTeam.m_bCAWaitingForZuluGoCode;
+    m_fTrapWaitAt = m_Player.Level.TimeSeconds;
+    m_fTrapWaitAsk = 0.0;
+    log("[Cmd] trap wait door=" $ D.Name @ "why=doorway");
+    TrapWaitTick();
+    return true;
+}
+
+function TrapWaitTick()
+{
+    local R6IORotatingDoor D;
+    local float fWaited;
+    local bool bInWay;
+    local string sWhy;
+
+    D = m_TrapWaitDoor;
+    if (D == None)
+        return;
+    fWaited = m_Player.Level.TimeSeconds - m_fTrapWaitAt;
+    sWhy = TrapWaitReplaced();
+    if (sWhy != "")
+    {
+        TrapWaitOver(sWhy);
+        return;
+    }
+    bInWay = class'SmartTargetDoorKit'.static.InDoorway(m_Player.m_pawn, D, m_vTrapWaitInto);
+    if (class'SmartTargetDoorKit'.static.FindTrap(D, TrapClasses) == None)
+        TrapWaitOver("no_trap");
+    // The order goes through the query an open menu shows: not under his hand.
+    else if (!bInWay && !CmdListUp() && !m_Player.m_bAMenuIsDisplayed)
+    {
+        TrapWaitOver("free");
+        DefuseTrapOrder(D);
+    }
+    else if (fWaited >= class'SmartTargetBreach'.default.m_fDoorwaySecs)
+    {
+        if (bInWay)
+            TrapWaitOver("doorway");
+        else
+            TrapWaitOver("menu");
+        Caption(TeamCaptionFor(m_Player.m_TeamManager, "Defuse Trap stopped"));
+        class'SmartTargetVoice'.static.CantDo(self, m_Player.m_TeamManager);
+    }
+    else if (bInWay && m_Player.Level.TimeSeconds >= m_fTrapWaitAsk)
+    {
+        m_fTrapWaitAsk = m_Player.Level.TimeSeconds + 4.0;
+        Caption(TeamCaptionFor(m_Player.m_TeamManager, DoorwayText()));
+    }
+}
+
+// Why a waiting Defuse Trap must not go out any more ("" while it may): the player took another team, is dead or is
+// another man now, or the team has an order the mod did not see go out (the mod's own end the wait as they go:
+// EndTrapWait).
+function string TrapWaitReplaced()
+{
+    local R6RainbowTeam T;
+
+    T = m_TrapWaitTeam;
+    if (T == None || T != m_Player.m_TeamManager)
+        return "team_switch";
+    if (m_Player.m_pawn == None || !m_Player.m_pawn.IsAlive())
+        return "dead";
+    if (m_Player.m_pawn != m_TrapWaitPawn)
+        return "new_pawn";
+    // (The bits go to 0 when an order from before the wait is done.)
+    if (T.m_iTeamAction == 0)
+        m_iTrapWaitAction = 0;
+    else if (T.m_iTeamAction != m_iTrapWaitAction)
+        return "team_action";
+    if (T.m_bTeamIsSeparatedFromLeader != m_bTrapWaitApart)
+    {
+        if (m_bTrapWaitApart)
+            return "follow";
+        return "hold";
+    }
+    if (m_bTrapWaitZulu && !T.m_bCAWaitingForZuluGoCode && T.m_iTeamAction != 0)
+        return "zulu";
+    return "";
+}
+
+// Team T has another order: a Defuse Trap that waits is not sent after it.
+function EndTrapWait(R6RainbowTeam T, string sWhy)
+{
+    if (T != None && T == m_TrapWaitTeam)
+        TrapWaitOver(sWhy);
+}
+
+function TrapWaitOver(string sWhy)
+{
+    log("[Cmd] trap wait over door=" $ m_TrapWaitDoor.Name @ "why=" $ sWhy @ "secs="
+        $ class'SmartTargetDoorKit'.static.Secs(m_Player.Level.TimeSeconds - m_fTrapWaitAt));
+    m_TrapWaitDoor = None;
+    m_TrapWaitTeam = None;
+    m_TrapWaitPawn = None;
 }
 
 // Starts the stall watch on an object order (the spec's contingency for Dynamic Ops objects: the AI
@@ -1757,40 +2035,36 @@ function StallTick()
         log("[Cmd] stall target=" $ m_StallTarget.Class.Name @ "order=" $ m_sStallLabel);
 }
 
-// Counts the live terrorists past the door within 1200 uu (through a crack, only those in sight),
-// logs the check and captions it.
-function Look(R6IORotatingDoor D, string sMethod)
+// The heartbeat sensor's look: counts the live terrorists past the door within 1200 uu, logs the check and captions it.
+function Look(R6RainbowTeam T, R6IORotatingDoor D, string sMethod)
 {
-    local R6Pawn Front;
-    local Actor Far;
-    local vector vFarDir, vEye;
-    local R6Terrorist T;
-    local int n;
-    local string sTeam;
+    local int k;
 
-    Front = m_Player.m_TeamManager.m_Team[1];
-    if (D == None || Front == None)
-        return;
-    sTeam = class'SmartTargetDecide'.static.TeamLabel(m_Player.m_TeamManager.m_iRainbowTeamName);
-    Far = D.m_DoorActorA;
-    if (VSize(D.m_DoorActorB.Location - m_vStackPoint) > VSize(D.m_DoorActorA.Location - m_vStackPoint))
-        Far = D.m_DoorActorB;
-    vFarDir = Normal(Far.Location - D.Location);
-    vEye = Front.Location + vect(0,0,48);   // about eye height over a standing pawn's centre
-    foreach m_Player.DynamicActors(class'R6Terrorist', T)
-    {
-        if (!T.IsAlive() || VSize(T.Location - D.Location) > 1200.0 || (T.Location - D.Location) Dot vFarDir < 0.0)
-            continue;
-        if (sMethod == "crack" && !m_Player.FastTrace(T.Location, vEye))
-            continue;
-        n++;
-    }
-    log("[Cmd] stack_check team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "method=" $ sMethod @ "contacts=" $ n @ "crack_deg=" $ OpeningDeg(D)
-        @ "traps=0");
-    if (n == 0)
-        Caption(sTeam $ ": door clear");
+    k = HbsContacts(D, m_vStackPoint);
+    CheckLine(T, D, sMethod, k, 0);
+    ContactCaption(T, k);
+}
+
+// The live terrorists the sensor finds past door D, seen from vFrom.
+function int HbsContacts(R6IORotatingDoor D, vector vFrom)
+{
+    local vector n;
+    local R6Terrorist X;
+    local int k;
+
+    n = class'SmartTargetDoorKit'.static.IntoRoom(D, vFrom);
+    foreach m_Player.DynamicActors(class'R6Terrorist', X)
+        if (X.IsAlive() && VSize(X.Location - D.Location) <= 1200.0 && class'SmartTargetDoorKit'.static.Depth(D, n, X.Location) >= 0.0)
+            k++;
+    return k;
+}
+
+function ContactCaption(R6RainbowTeam T, int nContacts)
+{
+    if (nContacts == 0)
+        Caption(TeamCaptionFor(T, "door clear"));
     else
-        Caption(sTeam $ ":" @ n @ "contacts behind the door");
+        Caption(TeamCaptionFor(T, nContacts @ "contacts behind the door"));
 }
 
 
@@ -1959,6 +2233,7 @@ function GroupClear(string sWhy)
     log("[SmartTarget] group: cleared (" $ sWhy $ "), was" @ GroupText());
     m_Group.Length = 0;
     m_bGroupSent = false;
+    m_GroupScanDoor = None;
 }
 
 // Drop members that died or were swapped to the player. The group is the mod's own: nothing outside
@@ -2030,6 +2305,7 @@ function GroupToggle(R6Rainbow R)
         m_Group.Length = 0;
     }
     m_bGroupSent = false;
+    m_GroupScanDoor = None;
     m_Group[m_Group.Length] = AI;
     log("[SmartTarget] group: selected" @ R $ ", now" @ m_Group.Length @ "selected:" $ GroupText());
     ShowHud("Selected " $ m_Group.Length);
@@ -2047,6 +2323,7 @@ function HoldMembers(R6RainbowTeam T, R6RainbowAI bOnly)
         return;
     if (m_Search != None)
         m_Search.CancelTeam(T, "order");
+    EndTrapWait(T, "hold");
     T.TeamIsSeparatedFromLead(true);
     T.m_bTeamIsHoldingPosition = true;
     T.m_bPlayerRequestedTeamReform = false;
@@ -2179,6 +2456,8 @@ function GroupStackAt(R6IORotatingDoor D)
     local int i, n, k, iBest;
     local float fD, fBest;
 
+    GroupCheckDrop("order");
+    m_GroupScanDoor = None;
     n = Min(m_Group.Length, 16);
     if (!StackPointFor(D, vPoint))
     {
@@ -2282,6 +2561,92 @@ function GroupBreach(R6IORotatingDoor D)
     m_fBreachAt = m_Player.Level.TimeSeconds + 1.5;
 }
 
+// The list's checks for a selected group, and its first tap at a door (bTrapsOnly): it stacks at door D, unless it
+// stands there, and its front member scans the door for traps; without bTrapsOnly a heartbeat sensor one of them carries then looks. The door is never touched, so
+// without a sensor there is no look (the team's crack needs the steps of its breach runner).
+function GroupCheck(R6IORotatingDoor D, bool bTrapsOnly)
+{
+    BreachCancel(m_Player.m_TeamManager, "order");
+    m_bBreachPending = false;
+    if (!GroupStackedAt(D))
+    {
+        GroupStackAt(D);
+        if (m_GroupDoor != D)
+            return;
+    }
+    m_GroupCheckDoor = D;
+    m_bGroupCheckTraps = bTrapsOnly;
+    m_fGroupCheckAt = m_Player.Level.TimeSeconds;
+}
+
+// Every frame: the group's check waits for its front member to stand at the door, and ends when the group is another
+// one or has another order, when the door is opened, or when he never gets there.
+function GroupCheckTick()
+{
+    local R6IORotatingDoor D;
+
+    D = m_GroupCheckDoor;
+    if (D == None)
+        return;
+    if (!GroupActive() || !m_bGroupSent || D != m_GroupDoor)
+        GroupCheckDrop("selection");
+    else if (D.bDeleteMe || D.m_bBroken || !D.m_bIsDoorClosed)
+        GroupCheckDrop("door_open");
+    else if (GroupStackedAt(D) && VSize(GroupFront(m_vGroupStack).Pawn.Velocity) < 10.0)
+    {
+        m_GroupCheckDoor = None;
+        GroupLook(D);
+    }
+    else if (m_Player.Level.TimeSeconds - m_fGroupCheckAt > 30.0)
+    {
+        GroupCheckDrop("not_at_door");
+        ShowHud("Not at the door");
+    }
+}
+
+function GroupCheckDrop(string sWhy)
+{
+    if (m_GroupCheckDoor == None)
+        return;
+    log("[Cmd] group_check dropped door=" $ m_GroupCheckDoor.Name @ "why=" $ sWhy);
+    m_GroupCheckDoor = None;
+}
+
+// The check itself, reported in the word of the front member's team.
+function GroupLook(R6IORotatingDoor D)
+{
+    local R6RainbowAI F;
+    local int i, nTraps, nContacts;
+    local string sMethod;
+
+    F = GroupFront(m_vGroupStack);
+    m_GroupScanDoor = D;
+    nTraps = class'SmartTargetDoorKit'.static.ScanTraps(D, TrapClasses);
+    sMethod = "traps";
+    if (nTraps == 0 && !m_bGroupCheckTraps)
+    {
+        sMethod = "none";
+        for (i = 0; i < m_Group.Length; i++)
+            if (m_Group[i] != None && HasHbs(R6Rainbow(m_Group[i].Pawn)))
+                sMethod = "hbs";
+    }
+    if (sMethod == "hbs")
+        nContacts = HbsContacts(D, m_vGroupStack);
+    log("[Cmd] group_check door=" $ D.Name @ "by=" $ F.Pawn.Name @ "method=" $ sMethod @ "contacts=" $ nContacts
+        @ "door_deg=" $ OpeningDeg(D) @ "traps=" $ nTraps);
+    if (nTraps > 0)
+    {
+        NoteTrap(D);
+        Caption(TeamCaptionFor(F.m_TeamManager, "trap on the door"));
+    }
+    else if (sMethod == "hbs")
+        ContactCaption(F.m_TeamManager, nContacts);
+    else if (sMethod == "none")
+        Caption(TeamCaptionFor(F.m_TeamManager, "no trap found, no sensor"));
+    else
+        Caption(TeamCaptionFor(F.m_TeamManager, "no trap found"));
+}
+
 function GroupBreachTick()
 {
     if (m_bBreachPending && m_Player != None && m_Player.Level.TimeSeconds >= m_fBreachAt)
@@ -2362,6 +2727,7 @@ function GroupMoveTo()
         ShowHud("No target");
         return;
     }
+    GroupCheckDrop("order");
     n = m_Group.Length;
     vDir = vFloor - m_Player.m_pawn.Location;
     vDir.Z = 0.0;
@@ -2552,26 +2918,87 @@ function DrawSniperTag(Canvas C)
     DrawTag(C, "T", X, Y, bw, bh, Col, 1.0);
 }
 
-// The door tap (Stack & Check; with a group selected, the group's stack or breach). The smart command
-// and the command list's Investigate >> Stack & Check both run it.
-function DoorTap(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
+// The door tap (the team key's tap, the smart command's key). First tap: the team stacks and checks the door for
+// traps, which stays shut. Second tap while it stands there: Ease Open & Clear; one that comes during the check is
+// remembered and goes in when the check ends without a trap. At a trapped door the team says so and holds.
+// With a group selected: the group's stack or breach.
+function DoorTap(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bFast)
 {
-    BreachCancel(m_Player.m_TeamManager, "order");
-    if (GroupActive() && GroupStackedAt(D))
-        GroupBreach(D);
-    else if (GroupActive())
-        GroupStackAt(D);
-    else
-        StackAt(Q, D);
+    if (GroupActive())
+    {
+        GroupDoorTap(D);
+        return;
+    }
+    if (m_CheckDoor == D && m_CheckTeam == m_Player.m_TeamManager)
+    {
+        m_bTapNext = true;
+        m_bTapNextFast = bFast;
+        log("[Cmd] tap next door=" $ D.Name @ "order=EaseClear fast=" $ bFast);
+        CaptionOrder(class'SmartTargetBreach'.static.MethodLabel(class'SmartTargetBreach'.static.MethodByKey("EaseClear")) @ "next", "Stack & Check");
+        return;
+    }
+    if (StackedAt(D))
+    {
+        if (DoorHasTrap(D))
+            TrapHold(m_Player.m_TeamManager, class'SmartTargetDoorKit'.static.ScanTraps(D, TrapClasses));
+        else
+            EaseClearOrder(D, bFast);
+        return;
+    }
+    if (GoingIn(D))
+    {
+        TapGoingIn(D);
+        return;
+    }
+    FastBegin(m_Player.m_TeamManager, "tap", bFast);
+    StackAt(Q, D, true);
 }
 
-// The command list's Stack & Check: the door tap at the list's door, and its [Cmd] order line.
+// The door tap of a selected group: its stack and the trap scan, or its breach once it stands there. It never goes in
+// at a trap it has found. A tap with no scan of this door by this group, because it is still to come or was given up
+// (GroupCheckDrop), does the scan and leaves the door shut; the next tap goes in.
+function GroupDoorTap(R6IORotatingDoor D)
+{
+    if (m_bBreachPending && D == m_GroupDoor)
+        return;   // they are going in
+    BreachCancel(m_Player.m_TeamManager, "order");
+    if (GroupStackedAt(D))
+    {
+        if (m_GroupScanDoor != D || m_GroupCheckDoor == D)
+        {
+            if (m_GroupCheckDoor != D)
+                m_bGroupCheckTraps = true;
+            m_GroupCheckDoor = None;
+            GroupLook(D);
+            return;
+        }
+        GroupCheckDrop("order");
+        if (DoorHasTrap(D))
+            Caption(TeamCaptionFor(GroupFront(m_vGroupStack).m_TeamManager, "trap on the door"));
+        else
+            GroupBreach(D);
+    }
+    else
+        GroupCheck(D, true);
+}
+
+// The command list's Stack & Check: the stack, the trap scan and a look, also when the team is stacked there already.
 function StackCheckOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
+{
+    CheckOrder(Q, D, false, "Stack & Check");
+}
+
+// A check from the command list at the list's door, and its [Cmd] order line. It never opens the door to go in: that is
+// the tap's second step, for the team and for a selected group.
+function CheckOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D, bool bTrapsOnly, string sLabel)
 {
     m_Player.m_RequestedCircumstantialAction = Q;
     GroupSync();
-    DoorTap(Q, D);
-    OrderLine(string(D.Name), "Stack & Check");
+    if (GroupActive())
+        GroupCheck(D, bTrapsOnly);
+    else
+        StackAt(Q, D, bTrapsOnly);
+    OrderLine(string(D.Name), sLabel);
 }
 
 // The one-tap command. The pad sends it a double-tap window after the LB tap; the tap itself sent
@@ -2643,11 +3070,15 @@ function SmartCommandNow()
     if (bHave)
     {
         D = R6IORotatingDoor(Q.aQueryTarget);
+        // The door the team is going in by: the game calls it open past 90 deg, and its default order would close it.
+        if (D != None && !GroupActive() && GoingIn(D))
+        {
+            TapGoingIn(D);
+            return;
+        }
         if (D != None && D.m_bIsDoorClosed && !D.m_bTreatDoorAsWindow)
         {
-            if (!GroupActive())
-                FastBegin(m_Player.m_TeamManager, "tap", bFast);
-            DoorTap(Q, D);
+            DoorTap(Q, D, bFast);
             return;
         }
         // 2. Another object with team orders: the game's default order for it.
@@ -2661,6 +3092,7 @@ function SmartCommandNow()
                 return;
             }
             ShowHud("Orders");
+            BreachCancel(m_Player.m_TeamManager, "order");
             FastBegin(m_Player.m_TeamManager, "tap_order", bFast);
             m_Player.m_TeamManager.TeamActionRequest(Q);
             return;
@@ -2679,9 +3111,7 @@ function SmartCommandNow()
     D = DoorAhead();
     if (D != None && (Q != None || GroupActive()))
     {
-        if (!GroupActive())
-            FastBegin(m_Player.m_TeamManager, "tap", bFast);
-        DoorTap(Q, D);
+        DoorTap(Q, D, bFast);
         return;
     }
 
@@ -2701,6 +3131,7 @@ function SmartCommandNow()
         m_fOrderNextLog = m_fOrderAt;
         m_iOrderLogs = 0;
         log("[SmartTarget] smart command: move to" @ m_vOrderPoint);
+        BreachCancel(m_Player.m_TeamManager, "order");
         FastBegin(m_Player.m_TeamManager, "tap_move", bFast);
         m_Player.m_TeamManager.TeamActionRequest(Q);
         return;
@@ -2709,6 +3140,7 @@ function SmartCommandNow()
     // 5. Nothing valid (or a spot at the player's feet): fall in.
     ShowHud("Fall in");
     log("[SmartTarget] smart command: fall in");
+    BreachCancel(m_Player.m_TeamManager, "order");
     FastBegin(m_Player.m_TeamManager, "tap_fall_in", bFast);
     m_Player.RegroupOnMe();
 }
@@ -2831,6 +3263,8 @@ function DoorOrder(R6CircumstantialActionQuery Q, R6IORotatingDoor D, int iSecto
     if (iSector == 1)
     {
         CmdStack(Q, D);
+        if (m_StackedDoor != D)
+            return;
         log("[Cmd] order team=" $ m_Player.m_TeamManager.m_iRainbowTeamName @ "door=" $ D.Name @ "order=Stack Up action=-1 sub=-1 zulu=False");
         CaptionOrder(sLabel);
         return;
@@ -3075,19 +3509,12 @@ function CancelCheck(string sWhy)
 {
     // A later order drops a pending Close too: its shut would meet the next entry.
     CloseJobCancel(sWhy);
-    // A later team order replaces a running breach order of the player's team too.
-    if (m_Player != None && m_Player.m_TeamManager != None && m_Breach[TeamSlot(m_Player.m_TeamManager)] != None)
-        m_Breach[TeamSlot(m_Player.m_TeamManager)].Cancel(sWhy);
+    // And whatever else the player's team still has: its breach order, a Defuse Trap that waits.
+    if (m_Player != None)
+        BreachCancel(m_Player.m_TeamManager, sWhy);
     if (m_Cqb != None)
         m_Cqb.Cancel(sWhy);
-    if (m_CheckDoor == None && m_CrackDoor == None)
-        return;
-    if (m_CheckDoor != None)
-        log("[Cmd] check cancelled door=" $ m_CheckDoor.Name @ "by" @ sWhy);
-    else
-        log("[Cmd] check cancelled door=" $ m_CrackDoor.Name @ "by" @ sWhy);
-    m_CheckDoor = None;
-    m_CrackDoor = None;
+    ForgetStack(sWhy);
 }
 
 //-----------------------------------------------------------------------------
@@ -3182,7 +3609,8 @@ function R6IORotatingDoor BreachDoor()
 
 // Any other order to a team stops its running breach order first, so the player's order is the last
 // word: the stock rose's clicks (and the list's query lines, which go through them), the go codes but Zulu, team
-// holds and regroups, Stack & Check and Stack Up.
+// holds and regroups, the Action key's team order, Stack & Check and Stack Up; the door and breach orders come
+// through CancelCheck. Every order the mod sees passes here.
 function BreachCancel(R6RainbowTeam T, string sWhy)
 {
     FastDrop(T);
@@ -3190,6 +3618,9 @@ function BreachCancel(R6RainbowTeam T, string sWhy)
         m_Breach[TeamSlot(T)].Cancel(sWhy);
     if (T != None && T == m_CloseTeam)
         CloseJobCancel(sWhy);
+    EndTrapWait(T, sWhy);
+    if (T != None && T == m_ReadyTeam)
+        ForgetStack(sWhy);
 }
 
 // A pending Close (StartCloseJob) is dropped: a later order, a team switch or a group order took the team.
@@ -3300,6 +3731,8 @@ function BreachCancelAll(string sWhy)
     for (i = 0; i < 3; i++)
         if (m_Breach[i] != None)
             m_Breach[i].Cancel(sWhy);
+    if (m_TrapWaitDoor != None)
+        TrapWaitOver(sWhy);
 }
 
 // The Zulu go code, from whatever input gave it, before the stock reset runs.
@@ -3681,6 +4114,7 @@ function BreachTick()
     for (i = 0; i < 3; i++)
         if (m_Breach[i] != None && m_Breach[i].Active())
             m_Breach[i].Tick();
+    TrapWaitTick();
     if (m_iBreachTestKill != 0 || m_iBreachTestZulu != 0 || m_iBreachTestGo != 0 || m_iBreachTestStay != 0 || m_iBreachTestPossess != 0)
         class'SmartTargetBreachTest'.static.Tick(self);
 }
@@ -4064,23 +4498,22 @@ function CqbStart(R6IORotatingDoor D, R6CircumstantialActionQuery Q, int iSub)
     Cqb().Start(self, D, Q, iSub);
 }
 
-// The wheel's Stack Up: the stack half of the door tap.
+// The wheel's Stack Up: the stack half of the door tap. It never sends another order: the game's default one for a shut
+// door opens it.
 function CmdStack(R6CircumstantialActionQuery Q, R6IORotatingDoor D)
 {
     local vector vPoint;
 
-    BreachCancel(m_Player.m_TeamManager, "order");
-    CloseJobCancel("stack");
-    if (D != m_CheckDoor)
-        CancelCheck("stack at another door");
-
     if (!StackPointFor(D, vPoint))
     {
-        // No approach node: the game's default door order instead.
-        Q.aQueryTarget = D;
-        m_Player.m_TeamManager.TeamActionRequest(Q);
+        m_StackedDoor = None;   // what the callers look at
+        log("[Cmd] refused: no stack point at" @ D);
+        ShowHud("No stack point");
         return;
     }
+    BreachCancel(m_Player.m_TeamManager, "order");
+    CloseJobCancel("stack");
+    CancelCheck("stack");
     m_StackedDoor = D;
     m_vStackPoint = vPoint;
     log("[SmartTarget] smart command: stack up at" @ D @ "point" @ vPoint);
@@ -4119,7 +4552,7 @@ function Caption(string S)
     if (!bCaptions || S == "")
         return;
     ShowHud(S);
-    log("[SmartTarget] hud:" @ S);
+    log("[SmartTarget] hud:" @ m_sHud);
 }
 
 function string TeamCaption(string S)
@@ -4317,8 +4750,7 @@ function CaptionOrder(string sOrder, optional string sRing)
     RingPad(sRing);
     if (!bCaptions || sOrder == "")
         return;
-    m_sHud = TeamCaption(sOrder);
-    m_fHudUntil = m_Player.Level.TimeSeconds + 1.6;
+    SetHud(TeamCaption(sOrder));
     log("[SmartTarget] hud:" @ m_sHud);
 }
 
@@ -4550,10 +4982,17 @@ state MenuDisplayed
 {
     function bool KeyEvent(EInputKey eKey, EInputAction eAction, FLOAT fDelta)
     {
-        if (m_Player != None && eKey == m_Player.GetKey("SmartRoseCancel"))
+        // IK_F24: the engine closes a menu with it when the window loses the focus or the pad is gone, whatever key
+        // is bound to the cancel (rs3-pad keys.rs, MENU_CANCEL).
+        if (m_Player != None && (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel")))
         {
             if (eAction == IST_Press)
+            {
+                // A rose that the held Action key opened: its release would give the default order.
+                if (m_bActionKeyDown)
+                    m_bIgnoreNextActionKeyRelease = true;
                 DisplayMenu(false);
+            }
             return true;
         }
         if (m_bTeamRoseOpen && m_Player != None && m_sRoseAlias != "" && eKey == m_Player.GetKey(m_sRoseAlias))
@@ -4596,6 +5035,7 @@ defaultproperties
     bCaptions=True
     bVoiceSpy=False
     bMenuSpy=False
+    bFitCheck=False
     TrapClasses(0)="TerrorismDoorTrap"
     TrapClasses(1)="DoorTripwire"
     TrapClasses(2)="DynamicDoorTrap"

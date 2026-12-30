@@ -277,3 +277,28 @@ fn the_indicator_reach_is_the_rules_and_the_query_does_not_scan() {
     assert!(!q.contains("Index("), "the query scans for the door index:\n{q}");
     assert!(body(&z, "RefreshNear").contains("m_NearIdx"), "RefreshNear does not cache the index");
 }
+
+/// Every order the mod sees ends a Defuse Trap that waits for the player, in one place: the door and breach orders come
+/// to it through CancelCheck, the Action key's team order before it goes out.
+#[test]
+fn every_order_ends_a_defuse_trap_that_waits() {
+    let ca = src("SmartTargetCA.uc");
+    assert!(body(&ca, "BreachCancel").contains("EndTrapWait(T, sWhy)"));
+    assert!(body(&ca, "CancelCheck").contains("BreachCancel(m_Player.m_TeamManager, sWhy)"));
+    for f in ["DoorStockOrder", "BreachOrder", "CmdStack"] {
+        assert!(body(&ca, f).contains("CancelCheck("), "{f}");
+    }
+    assert!(body(&ca, "HoldMembers").contains("EndTrapWait(T, \"hold\")"));
+    let tap = body(&ca, "PerformCircumstantialAction");
+    let cancel = tap.find("if (ePerformer == CACTION_Team)\n        BreachCancel(").unwrap_or_else(|| panic!("{tap}"));
+    assert!(cancel < tap.find("Super.PerformCircumstantialAction").unwrap(), "{tap}");
+    let cmds = src("SmartTargetCmds.uc");
+    for f in ["Hold", "SnipersPost"] {
+        assert!(body(&cmds, f).contains("CA.EndTrapWait(AI.m_TeamManager, "), "{f}");
+    }
+    // A dead player, or none, is not a player who stepped out.
+    let gone = body(&ca, "TrapWaitReplaced");
+    assert!(gone.contains("m_Player.m_pawn == None || !m_Player.m_pawn.IsAlive()"), "{gone}");
+    let tick = body(&ca, "TrapWaitTick");
+    assert!(tick.find("TrapWaitReplaced()").unwrap() < tick.find("InDoorway(").unwrap(), "{tick}");
+}

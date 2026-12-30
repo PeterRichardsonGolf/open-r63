@@ -12,6 +12,7 @@
 //!
 //! Either way it binds the roses' keys.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::modprofile::{ModProfile, valid_name};
@@ -20,41 +21,52 @@ use crate::modprofile::{ModProfile, valid_name};
 pub const LAYER: &str = "smart-target";
 /// A layer with this file at its root is a smart-target layer.
 pub const MARKER_FILE: &str = "rs3-smart-target.txt";
+pub(crate) const MARKER_TEXT: &[u8] =
+    b"smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n";
 /// The section and key in the menu class defines file.
 pub const DEFINES_SECTION: &str = "UWindow.UWindowMenuClassDefines";
 pub const DEFINES_KEY: &str = "InGameSingleRoot";
 pub const VANILLA_ROOT: &str = "R6Menu.R6MenuInGameRootWindow";
 pub const ROOT: &str = "SmartTarget.SmartTargetRoot";
-/// The alias the go-code rose listens to; bound to [`rs3_pad::layout::GO_ROSE_KEY`].
+/// The alias the go-code rose listens to.
+/// The standard keys of these are in [`crate::keys::functions`].
 pub const GO_ROSE_ALIAS: &str = rs3_pad::layout::ROSE_ACTION;
-/// The alias of the team rose on its own key; bound to [`rs3_pad::layout::TEAM_ROSE_KEY`].
+/// The alias of the team rose on its own key.
 pub const TEAM_ROSE_ALIAS: &str = "SmartTeamRose";
-/// The one-tap context order alias, bound to [`rs3_pad::layout::COMMAND_KEY`].
+/// The one-tap context order alias.
 pub const COMMAND_ALIAS: &str = "SmartCommand";
 /// The aim sample an LB tap sends first, bound to [`rs3_pad::layout::AIM_KEY`].
 pub const AIM_ALIAS: &str = rs3_pad::layout::SMART_AIM_ACTION;
 /// What the game binds to the aim key: a multiplayer drawing tool. The key is ours while the layer is on.
 pub const AIM_KEY_STOCK: &str = "DrawingTool";
-/// The weapon rose alias, bound to [`rs3_pad::layout::GUN_ROSE_KEY`].
+/// The weapon rose alias.
 pub const GUN_ROSE_ALIAS: &str = "SmartGunRose";
 /// The point-aim toggle's alias (`TogglePointAim` in the gun rose), bound to its own key.
 pub const POINT_AIM_ALIAS: &str = rs3_pad::layout::POINT_AIM_ACTION;
-/// The equipment rose alias, bound to [`rs3_pad::layout::GEAR_ROSE_KEY`].
+/// The equipment rose alias.
 pub const GEAR_ROSE_ALIAS: &str = "SmartGearRose";
-/// Closes any open mod rose, bound to [`rs3_pad::layout::ROSE_CANCEL_KEY`].
+/// Closes any open mod rose.
 pub const ROSE_CANCEL_ALIAS: &str = "SmartRoseCancel";
 /// Held while the pad is in use (the mod's hints name pad inputs then).
 pub const PAD_HINT_ALIAS: &str = rs3_pad::layout::PAD_HINT_ACTION;
-/// The mod's ROE cycle (with a caption), bound to [`rs3_pad::layout::ROE_KEY`]: the pad's D-pad up
+/// The mod's ROE cycle (with a caption): the pad's D-pad up
 /// tap away from a door.
 pub const ROE_ALIAS: &str = rs3_pad::layout::ROE_ACTION;
+
+/// Whether a pack or the game folder has a SmartTarget package of its own, without our layer. One that the game
+/// folder does not show (`hidden`) is not loaded, so it does not count.
+pub fn in_pack(game: &Path, hidden: &HashSet<String>, layers: &[PathBuf]) -> bool {
+    const PACKAGE: [&str; 2] = ["system", "SmartTarget.u"];
+    let package = |d: &Path| crate::ini_seed::find_ci(d, &PACKAGE).is_some_and(|p| p.is_file());
+    let shown = || !win_api::Vfs::new(game, game).with_hidden_game(hidden.clone()).hides_game(&PACKAGE.join("/"));
+    layers.iter().any(|l| package(l)) || (package(game) && shown())
+}
 
 /// Dynamic Ops' Compliance key in our overlay (ruling 4, 2026-12-03): V, so H stays All Teams
 /// Hold. The mod sends it (SmartTargetCA.COMPLY_KEY); nothing binds it in the profile.
 pub const COMPLY_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::V;
 /// ECT's ToggleRadioSilence, bound in the overlay's profile when the ECT fix layer is on.
-pub const RADIO_SILENCE_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::NumPad8;
-pub const RADIO_SILENCE_ACTION: &str = "ToggleRadioSilence";
+pub const RADIO_SILENCE_ACTION: &str = crate::keys::functions::RADIO_SILENCE;
 /// Pre-Recorded Messages leaves V (Comply's key) for I.
 pub const PRE_REC_ACTION: &str = "PreRecMessages";
 pub const PRE_REC_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::I;
@@ -62,9 +74,9 @@ pub const PRE_REC_KEY: rs3_pad::keys::Key = rs3_pad::keys::Key::I;
 /// The actor OpenRVS spawns in single player from the active mod's `ServerActors`.
 pub const ACTOR: &str = "SmartTarget.SmartTargetActor";
 
-/// Whether any layer is a smart-target layer.
+/// Whether any layer is a smart-target layer that can play: with its marker and its package.
 pub fn enabled(layers: &[PathBuf]) -> bool {
-    layers.iter().any(|l| l.join(MARKER_FILE).is_file())
+    crate::builtin_layers::has_smart_target(layers)
 }
 
 /// Whether an `openrvs.ini` text turns on `bUseMPModsInSinglePlayer`, the OpenRVS switch that
@@ -206,12 +218,11 @@ pub fn with_root(text: &str) -> Result<Option<String>, String> {
 /// Writes the layer's files: the compiled package, its own strings (read with
 /// `Localize(..., "SmartTarget")`; without them an older copy is removed) and the marker, last.
 pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> std::io::Result<()> {
-    use crate::builtin_layers::replace_file;
+    use crate::builtin_layers::{place, replace_file};
     let layer = data.join("mods").join(LAYER);
-    let system = layer.join("system");
-    std::fs::create_dir_all(&system)?;
-    replace_file(&system.join("SmartTarget.u"), package)?;
-    let layer_int = system.join("SmartTarget.int");
+    let (file, layer_int) = (place(&layer, "SmartTarget.u")?, place(&layer, "SmartTarget.int")?);
+    std::fs::create_dir_all(file.parent().unwrap_or(&layer))?;
+    replace_file(&file, package)?;
     match int {
         Some(int) => replace_file(&layer_int, int)?,
         None => match std::fs::remove_file(&layer_int) {
@@ -219,10 +230,7 @@ pub(crate) fn write_layer(data: &Path, package: &[u8], int: Option<&[u8]>) -> st
             _ => {}
         },
     }
-    replace_file(
-        &layer.join(MARKER_FILE),
-        b"smart-target layer: the launcher points InGameSingleRoot at SmartTarget.SmartTargetRoot\n",
-    )
+    replace_file(&layer.join(MARKER_FILE), MARKER_TEXT)
 }
 
 /// Installs the layer from a compiled package and adds it to a profile. `base` is the profile
@@ -407,6 +415,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
         .save(&d)
         .unwrap();

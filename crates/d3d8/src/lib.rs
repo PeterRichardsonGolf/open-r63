@@ -23,7 +23,9 @@ use std::path::PathBuf;
 use win_api::com;
 use x86_jit::{ExecError, HostRet, Machine};
 
-pub use gpu::{WgpuRenderer, generate_wgsl};
+pub use gpu::{
+    GpuInUse, GpuTrouble, WgpuRenderer, generate_wgsl, gpu_in_use, software_notice, take_gpu_trouble,
+};
 pub use hitbatch::{HitBox, HitLock, back_read_backs, hit_batch_finish, hit_batch_next, hit_batch_ready};
 pub use objects::{index_range_fixes, stride_of};
 pub use renderer::{
@@ -357,6 +359,20 @@ pub fn set_card(m: &mut Machine, img: Option<&Image>, x: u32, y: u32) {
         s.card = img.map(|i| (x, y, i.w, i.h));
         s.renderer.set_card(img, x, y);
     }
+}
+
+/// Sets or clears the FPS counter at window pixel (`x`, `y`) ([`Renderer::set_counter`]).
+pub fn set_counter(m: &mut Machine, img: Option<&Image>, x: u32, y: u32) {
+    if let Some(s) = m.ext_mut::<D3dState>() {
+        s.renderer.set_counter(img, x, y);
+    }
+}
+
+/// The back buffer's size; `None` before the game has made its device.
+pub fn back_buffer_size(m: &Machine) -> Option<(u32, u32)> {
+    m.ext::<D3dState>()
+        .map(|s| s.backbuffer)
+        .filter(|&(w, h)| w > 0 && h > 0)
 }
 
 /// The test card on screen: x, y, width, height; `None` when there is none. Kept here, so it holds

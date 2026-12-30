@@ -16,11 +16,11 @@ use std::ptr::null_mut;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::run::{CTX_PAGE, STUB_PAGE};
-use super::stubs::{Ctx, USER_CS, USER32_CS};
+use super::watchdog;
+use crate::native::fault::{self, FAULT_EXIT};
+use crate::native::run::{CTX_PAGE, STUB_PAGE};
+use crate::native::stubs::{Ctx, Stubs, USER_CS, USER32_CS};
 
-/// `exit_eip` after a guest fault.
-pub(crate) const FAULT_EXIT: u32 = 0xFFFF_FFFC;
 /// `__USER_DS`, also the user stack segment.
 const USER_DS: u64 = 0x2B;
 
@@ -34,12 +34,22 @@ const SIGNALS: [libc::c_int; 6] = [
     libc::SIGXCPU,
 ];
 
+// The handler writes the signal's number as the kind of fault.
+const _: () = {
+    assert!(fault::ACCESS == libc::SIGSEGV);
+    assert!(fault::BUS == libc::SIGBUS);
+    assert!(fault::ARITHMETIC == libc::SIGFPE);
+    assert!(fault::ILLEGAL == libc::SIGILL);
+    assert!(fault::TRAP == libc::SIGTRAP);
+    assert!(fault::WATCHDOG == libc::SIGXCPU);
+};
+
 static mut PREVIOUS: [Option<libc::sigaction>; 6] = [None; 6];
 static LANDING: AtomicU32 = AtomicU32::new(0);
 
-/// Installs the fault handler once per process. `landing` is the 64-bit landing stub.
-pub(crate) fn install(landing: u32) {
-    LANDING.store(landing, Ordering::Release);
+/// Installs the fault handler once per process; it leaves through the 64-bit landing stub.
+pub(crate) fn install(stubs: &Stubs) -> Result<(), crate::ExecError> {
+    LANDING.store(stubs.landing, Ordering::Release);
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // SAFETY: plain sigaction setup; PREVIOUS is written before the handler can run.
@@ -63,6 +73,7 @@ pub(crate) fn install(landing: u32) {
             }
         }
     });
+    Ok(())
 }
 
 /// The interrupted code segment and instruction pointer.
@@ -76,6 +87,42 @@ unsafe fn cs_and_rip(uc: *const libc::ucontext_t) -> (u64, u64) {
         g[libc::REG_CSGSFS as usize] as u64 & 0xFFFF,
         g[libc::REG_RIP as usize] as u64,
     )
+}
+
+/// Trap numbers of the exceptions a trapped `cpuid` or `rdtsc` (general protection) and a
+/// patched `cpuid` site (invalid opcode) raise.
+const TRAP_UD: i64 = 6;
+const TRAP_GP: i64 = 13;
+
+/// The second byte of the `0F xx` instruction that raised this signal, or `None` when the signal
+/// is not one an instruction the handlers answer can raise.
+///
+/// Nothing is read unless the CPU fetched it. A page fault (which includes a jump to an unmapped
+/// address, where RIP itself cannot be read) never gets as far as the read, and the second byte
+/// is read only after a first byte that needs one: a one-byte instruction may end its page.
+///
+/// # Safety
+/// `uc` is the kernel's `ucontext_t` for the signal `sig`.
+pub(super) unsafe fn trapped_0f(sig: libc::c_int, uc: *const libc::ucontext_t) -> Option<u8> {
+    // SAFETY: caller contract.
+    let g = unsafe { &(*uc).uc_mcontext.gregs };
+    let trap = match sig {
+        libc::SIGSEGV => TRAP_GP,
+        libc::SIGILL => TRAP_UD,
+        _ => return None,
+    };
+    let rip = g[libc::REG_RIP as usize] as u64;
+    // Some CPUs report a jump to a non-canonical address at the target, as general protection.
+    if g[libc::REG_TRAPNO as usize] != trap || rip >> 47 != 0 {
+        return None;
+    }
+    // SAFETY: the instruction at RIP was fetched and decoded before it raised a general
+    // protection or invalid opcode exception, so its bytes are mapped; `0F` is never a whole
+    // instruction.
+    unsafe {
+        let p = rip as *const u8;
+        (p.read() == 0x0F).then(|| p.add(1).read())
+    }
 }
 
 /// Whether the interrupted code may run with the guest's FS base: 32-bit guest code, or the
@@ -162,7 +209,7 @@ unsafe extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ucv: 
             // The watchdog: the run loop ends the call at its next crossing. A guest spinning in
             // its own code is taken to the landing now; in the stubs (either stack may be loaded)
             // the next tick decides.
-            super::watchdog::FIRED.store(true, Ordering::Release);
+            watchdog::fire();
             if cs != u64::from(USER32_CS) || (u64::from(STUB_PAGE)..1 << 32).contains(&rip) {
                 return;
             }
@@ -232,41 +279,5 @@ unsafe fn chain(sig: libc::c_int, info: *mut libc::siginfo_t, uc: *mut libc::c_v
             let f: unsafe extern "C" fn(libc::c_int) = std::mem::transmute(h);
             f(sig);
         }
-    }
-}
-
-/// An LDT entry for a 32-bit data segment at `base` (4 KiB, byte granular), as FS for a guest
-/// thread's TEB. Returns its selector (`(entry << 3) | 7`: LDT, ring 3).
-pub(crate) fn ldt_set(entry: u32, base: u32) -> Result<u16, crate::ExecError> {
-    #[repr(C)]
-    struct UserDesc {
-        entry_number: u32,
-        base_addr: u32,
-        limit: u32,
-        flags: u32,
-    }
-    // seg_32bit (bit 0) | useable (bit 6); contents 0 (data), writable, present, byte limit.
-    let d = UserDesc {
-        entry_number: entry,
-        base_addr: base,
-        limit: 0xFFF,
-        flags: 1 | (1 << 6),
-    };
-    // SAFETY: modify_ldt(1, desc, sizeof desc) writes one LDT entry from our struct.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_modify_ldt,
-            1,
-            &raw const d,
-            std::mem::size_of::<UserDesc>(),
-        )
-    };
-    if rc == 0 {
-        Ok(((entry << 3) | 7) as u16)
-    } else {
-        Err(crate::ExecError::Host(format!(
-            "modify_ldt for a TEB at 0x{base:08x}: {}",
-            std::io::Error::last_os_error()
-        )))
     }
 }

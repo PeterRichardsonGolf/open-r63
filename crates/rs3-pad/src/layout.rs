@@ -4,6 +4,7 @@
 //! game's `DefUser.ini`); a test checks the key really is bound to that action by default.
 
 use crate::keys::Key;
+pub use crate::keys::{MOUSE_NAMES, WHEEL_NAMES};
 
 /// A digital input on the pad. Triggers are analog; the mapper thresholds them into
 /// `LTrigger` and `RTrigger`.
@@ -93,24 +94,18 @@ impl Btn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Key(Key),
-    /// 0 left, 1 right, 2 middle.
+    /// 0 left, 1 right, 2 middle, 3 and 4 the side buttons.
     Mouse(u8),
     /// The mouse wheel: up (true) or down. Held, it turns one notch at a time.
     Wheel(bool),
 }
-
-/// The wheel's `[Engine.Input]` names, down then up (indexed by [`Target::Wheel`]'s flag).
-pub const WHEEL_NAMES: [&str; 2] = ["MouseWheelDown", "MouseWheelUp"];
-
-/// Mouse buttons by their `[Engine.Input]` names, indexed like [`Target::Mouse`].
-pub const MOUSE_NAMES: [&str; 3] = ["LeftMouse", "RightMouse", "MiddleMouse"];
 
 impl Target {
     /// The name in the game's `[Engine.Input]` section.
     pub fn name(self) -> &'static str {
         match self {
             Target::Key(k) => k.ini_name(),
-            Target::Mouse(n) => MOUSE_NAMES[usize::from(n).min(2)],
+            Target::Mouse(n) => crate::keys::of_mouse(&MOUSE_NAMES, n),
             Target::Wheel(up) => WHEEL_NAMES[usize::from(up)],
         }
     }
@@ -193,7 +188,7 @@ pub struct Layout {
     /// `SmartPadHint`, when the profile binds it: held while the pad is in use (see [`PAD_HINT_KEY`]).
     pub pad_hint: Option<Binding>,
     /// `SmartRoe`, when the profile binds it: the mod's ROE cycle with a caption (D-pad up tapped
-    /// away from a door, see [`ROE_KEY`]). Without it the tap sends [`Layout::roe`].
+    /// away from a door). Without it the tap sends [`Layout::roe`].
     pub smart_roe: Option<Binding>,
     /// The faster door move (`SpeedUpDoor`, the middle mouse button). No pad input holds it now
     /// (door moves are D-pad taps and the right pad's slide); it stays resolved from the profile.
@@ -236,6 +231,10 @@ pub struct Layout {
     /// Zoom is held while aiming, not tapped (a mod such as the Community Edition's
     /// R6InputModes with `bHoldAim=True` aims only while the Zoom key is down).
     pub hold_aim: bool,
+    /// A press of a lean key toggles the lean and its release does nothing (R6InputModes with
+    /// `bTogglePeek=True`). False: the player leans while the key is down, as in the plain game.
+    /// The profile's value at the start; what the game has now is [`crate::mapper::LeanSnap`].
+    pub toggle_peek: bool,
     /// The Community Edition's Tactical Sprint (`R6ModernHandling`, a double tap of Run): its
     /// double-tap window in seconds (`RunDoubleTapSeconds`, as the script clamps it). An L3
     /// double-click then sends Run as a double tap the script sees. `None`: no such mod, and a
@@ -245,40 +244,12 @@ pub struct Layout {
 
 /// The key the launcher binds to `RegroupOnMe` in the overlay's `user.ini`.
 pub const REGROUP_KEY: Key = Key::Num0;
-
-/// The key the launcher binds to `SmartGoRose` (the smart-target mod's go-code rose): key down
-/// opens it, key up fires the highlighted entry.
-pub const GO_ROSE_KEY: Key = Key::F6;
-
-/// The key the launcher binds to `SmartCommand` (the smart-target mod's one-tap context order:
-/// stack up at a door, move, the game's order for an object, or fall in). Pad LB tap.
-pub const COMMAND_KEY: Key = Key::F5;
+/// The game's own fall-in order, which its default profile binds to no key.
+pub const REGROUP_ACTION: &str = "RegroupOnMe";
 
 /// The key the launcher binds to `SmartAim` (see [`SMART_AIM_ACTION`]). The Community Edition binds
 /// F4 to a multiplayer drawing tool; the launcher takes it over for this.
 pub const AIM_KEY: Key = Key::F4;
-
-/// The key the launcher binds to `SmartTeamRose` (the smart-target mod's team rose on its own
-/// key, for the pad's team-orders button): key down opens the game's team rose for whatever is
-/// under the crosshair, key up fires the highlighted entry. Not F7: the Community Edition's tuning
-/// panel opens on it ([`RAW_READ_KEYS`]).
-pub const TEAM_ROSE_KEY: Key = Key::SingleQuote;
-/// The default before that, for a profile where the player uses [`TEAM_ROSE_KEY`] for something else.
-pub const OLD_TEAM_ROSE_KEY: Key = Key::F7;
-
-/// The key the launcher binds to `SmartGunRose` (the weapon rose): key down opens it, key up
-/// fires the highlighted entry. Not F8: the Community Edition's sight alignment editor opens on it.
-pub const GUN_ROSE_KEY: Key = Key::GreyStar;
-/// The default before that, as [`OLD_TEAM_ROSE_KEY`].
-pub const OLD_GUN_ROSE_KEY: Key = Key::F8;
-
-/// The key the launcher binds to `SmartGearRose` (the equipment rose: primary, secondary and the
-/// two gadgets, labelled with what the operator carries). Pad Y hold.
-pub const GEAR_ROSE_KEY: Key = Key::NumPad0;
-
-/// The key the launcher binds to `SmartRoseCancel`: closes any of the mod's open roses with no
-/// action (the pad's B).
-pub const ROSE_CANCEL_KEY: Key = Key::F9;
 
 /// The key the launcher binds to `SmartPadHint`: held while the pad has been used lately (the
 /// last [`PAD_HINT_SECS`]), so the mod's on-screen hints name pad inputs; released after, so they
@@ -287,13 +258,7 @@ pub const PAD_HINT_KEY: Key = Key::NumPad3;
 pub const PAD_HINT_ACTION: &str = "SmartPadHint";
 pub const PAD_HINT_SECS: f64 = 5.0;
 
-/// The key the launcher binds to `SmartPointAim` (the mod's point-aim toggle): R3 from the hip
-/// taps it. Not NumPad1, which the pack's desktop tasks read raw ([`RAW_READ_KEYS`]).
-pub const POINT_AIM_KEY: Key = Key::F11;
-
-/// The key the launcher binds to `SmartRoe` (the mod's ROE cycle, with a caption): a D-pad up tap
-/// away from a door sends it. Free in the overhaul profile, not read raw.
-pub const ROE_KEY: Key = Key::NumPad4;
+/// The `[Engine.Input]` action of the mod's ROE cycle, with a caption: a D-pad up tap away from a door.
 pub const ROE_ACTION: &str = "SmartRoe";
 
 impl Layout {
@@ -499,7 +464,7 @@ impl Layout {
                 key(Key::R, "ToggleTeamHold"),
                 // Fall in. The default profile leaves its key unbound; the launcher writes the
                 // binding into the overlay's `user.ini`.
-                key(REGROUP_KEY, "RegroupOnMe"),
+                key(REGROUP_KEY, REGROUP_ACTION),
                 key(Key::PageUp, "NextTeam"),
             ],
             posture: [key(Key::X, "LowerPosture"), key(Key::C, "RaisePosture")],
@@ -539,6 +504,7 @@ impl Layout {
             gun_rose: None,
             gear_rose: None,
             hold_aim: false,
+            toggle_peek: false,
             tactical_sprint: None,
             wheel_queue: mouse(1, "Run"),
         }
@@ -586,8 +552,7 @@ pub const OUTER_ACTIONS: [&str; 8] = [
 ];
 
 /// The `[Engine.Input]` action of the rose key: the smart-target mod's go-code rose alias. A
-/// profile that binds it (the launcher binds [`GO_ROSE_KEY`] when the mod is on, or
-/// `RS3_PAD_ROSE_KEY`, see the launcher) turns the rose on.
+/// profile that binds it (the launcher does when the mod is on, or `RS3_PAD_ROSE_KEY` says so) turns the rose on.
 pub const ROSE_ACTION: &str = "SmartGoRose";
 
 /// The `[Engine.Input]` action of the team rose key (LB held). A placeholder name until the mod
@@ -610,22 +575,6 @@ pub const SMART_COMMAND_ACTION: &str = "SmartCommand";
 
 /// The `[Engine.Input]` action of the aim sample key (an LB tap presses it at once).
 pub const SMART_AIM_ACTION: &str = "SmartAim";
-
-/// The key `RS3_PAD_ROSE_KEY=default` stands for: the mod's own rose key.
-pub const ROSE_PLACEHOLDER_KEY: Key = GO_ROSE_KEY;
-
-/// Keys the pack's scripts read raw (`IK_*` in the source text embedded in its packages, found by
-/// scanning `R6*.u` of the Community Edition layers), so no ini binding of ours may take them: a
-/// key we bind to an exec still reaches those scripts, and the exec would fire with it.
-/// `I`: Weapon Inspect (R6ModernHandling). `H`: R6CinematicObserver. `1`, `5`, `Space`, `NumPad1`,
-/// `NumPad5`: the Intel and wire-defusal desktop tasks. `Minus`, `GreyMinus`: R6MenuSong. `F10`:
-/// R6SupplyHub. `Tilde`: the final kill cam. `Tab`: R6Terrorism. `Slash`: Modern Handling's
-/// point-aim key (`WeaponCantKey`, configurable). `F7`: Modern Handling's tuning panel. `F8`: the
-/// sight alignment editor, with a gun that has one. The whole list, with the keys read only inside a
-/// panel or by a mod's own game mode, is in `docs/re/keys-in-use.md`.
-pub const RAW_READ_KEYS: [&str; 14] = [
-    "I", "H", "1", "5", "Space", "NumPad1", "NumPad5", "Minus", "GreyMinus", "F10", "Tilde", "Tab", "F7", "F8",
-];
 
 /// Spare keys the launcher binds to those actions in the overlay's profile when the profile's
 /// console is AdvancedConsole (a key is only used when the profile leaves it empty).
@@ -801,11 +750,26 @@ mod tests {
     fn point_aim_is_its_own_key_not_the_handling_cant_key() {
         // The profile line the launcher seeds makes `cant` that key.
         let l = Layout::default_rs3().with_mods("[Engine.Input]\nF11=SmartPointAim\n");
-        assert_eq!(l.cant.map(|b| b.target), Some(Target::Key(POINT_AIM_KEY)));
+        assert_eq!(l.cant.map(|b| b.target), Some(Target::Key(Key::F11)));
         assert_eq!(l.cant.map(|b| b.action), Some(POINT_AIM_ACTION));
         // Modern Handling's own WeaponCantKey (`/`, which matches no key) is no longer used.
         let l = Layout::default_rs3().with_mods("[Engine.Input]\nSlash=WeaponCantKey\n");
         assert!(l.cant.is_none());
+    }
+
+    #[test]
+    fn the_pad_finds_its_button_on_every_key_and_mouse_button() {
+        use crate::keys::Input;
+        for i in Input::all() {
+            let l = Layout::default_rs3().with_mods(&format!("[Engine.Input]\n{}=SmartPointAim\n", i.ini_name()));
+            let want = match i {
+                Input::Key(k) => Target::Key(k),
+                Input::Mouse(b) => Target::Mouse(b),
+                Input::Wheel(up) => Target::Wheel(up),
+            };
+            assert_eq!(l.cant.map(|b| b.target), Some(want), "{i:?}");
+            assert_eq!(want.name(), i.ini_name());
+        }
     }
 
     #[test]
@@ -841,26 +805,6 @@ mod tests {
         assert_eq!(l.rose.map(|b| b.target), Some(Target::Key(Key::F6)));
         assert_eq!(l.rose.map(|b| b.action), Some(ROSE_ACTION));
         assert!(Layout::default_rs3().with_mods("[Engine.Input]\n").rose.is_none());
-    }
-
-    #[test]
-    fn no_key_we_bind_to_a_mod_exec_is_one_the_pack_reads_raw() {
-        let taken = |k: Key| RAW_READ_KEYS.iter().any(|r| r.eq_ignore_ascii_case(k.ini_name()));
-        for k in OUTER_KEYS {
-            assert!(!taken(k), "{} is read raw by the pack", k.ini_name());
-        }
-        for k in [GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, REGROUP_KEY, ROSE_PLACEHOLDER_KEY, POINT_AIM_KEY, ROE_KEY] {
-            assert!(!taken(k), "{} is read raw by the pack", k.ini_name());
-        }
-        // F10 is the dev overlay's and the supply hub's; the mod's F-keys stay clear of it.
-        assert!(RAW_READ_KEYS.contains(&"F10"));
-        // And the keys are all distinct.
-        let mut all: Vec<&str> = OUTER_KEYS.iter().map(|k| k.ini_name()).collect();
-        all.extend([GO_ROSE_KEY, TEAM_ROSE_KEY, GUN_ROSE_KEY, GEAR_ROSE_KEY, ROSE_CANCEL_KEY, COMMAND_KEY, AIM_KEY, POINT_AIM_KEY, ROE_KEY, PAD_HINT_KEY].map(|k| k.ini_name()));
-        let n = all.len();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), n, "a key is bound twice");
     }
 
     #[test]

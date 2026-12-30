@@ -284,11 +284,14 @@ fn threads(m: &mut Machine) -> &mut Threads {
 /// Creates a guest thread that will run `start(param)` on its own stack and TEB; returns its
 /// thread id.
 pub(crate) fn spawn(m: &mut Machine, start: u32, param: u32, flags: u32) -> Result<u32, ExecError> {
+    let spare = m.stack_spare();
     let base = m
         .mem()
-        .find_free(STACK_SIZE + 0x1000, 0x1_0000, THREAD_FLOOR)
+        .find_free(spare + STACK_SIZE + 0x1000, 0x1_0000, THREAD_FLOOR)
         .ok_or_else(|| ExecError::Host("no room for a guest thread stack".into()))?;
-    m.mem_mut().map(base, STACK_SIZE + 0x1000, Prot::RW)?;
+    m.mem_mut().map(base, spare + STACK_SIZE + 0x1000, Prot::RW)?;
+    let base = base + spare;
+    m.guard_guest_stack(base)?;
     let (stack_lo, stack_hi, teb) = (base, base + STACK_SIZE, base + STACK_SIZE);
     let mem = m.mem_mut();
     mem.write_u32(teb, SEH_CHAIN_END)?;

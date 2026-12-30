@@ -57,7 +57,7 @@ fn any_pad_is_read_plugged_and_unplugged() {
             "round {round}: a pad plugged in later"
         );
         let (_, now, state) = polled.iter().find(|p| p.0 == first.0).unwrap();
-        assert_eq!((now.kind, now.game_supports), (PadKind::Other, false));
+        assert_eq!(now.kind, PadKind::Other);
         assert!(state.is_none(), "it has reported nothing yet");
 
         let second = plug(0x28DE, 0x1302);
@@ -78,7 +78,6 @@ fn any_pad_is_read_plugged_and_unplugged() {
         assert_eq!(menu.update(0.1, &state), [Act::Activate]);
         let (_, now, state) = of(&polled, second);
         assert_eq!(now.kind, PadKind::SteamController);
-        assert!(now.game_supports);
         assert_eq!(state.unwrap().edges.len(), 1, "only its own");
 
         // Another window is in front: a Steam Controller is the desktop's mouse again.

@@ -210,6 +210,26 @@ fn virtual_alloc_reserve_commit() {
     assert_eq!(m.mem().read_u32(one).unwrap(), 0);
 }
 
+/// On Windows, native execution cannot have every page of the guest space.
+#[test]
+fn a_page_the_host_process_keeps_is_reserved_not_free() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let held = m.mem().find_free(0x10_0000, 0x1_0000, 0x5000_0000).unwrap() + 0x1_0000;
+    m.mem_mut().mark_taken(held / 0x1000..held / 0x1000 + 2);
+    let mbi = win_api::testing::scratch(&mut m, &[0u8; 28]);
+    let mut query = |at: u32| {
+        assert_eq!(k32(&mut m, "VirtualQuery", &[at, mbi, 28]), 28);
+        let f = |i: u32| m.mem().read_u32(mbi + 4 * i).unwrap();
+        (f(0), f(3), f(4))
+    };
+    assert_eq!(query(held - 0x1000), (held - 0x1000, 0x1000, 0x1_0000), "free up to it");
+    assert_eq!(query(held + 4), (held, 0x2000, MEM_RESERVE));
+    assert_eq!(k32(&mut m, "IsBadReadPtr", &[held, 4]), 1);
+    let want = [held, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE];
+    assert_eq!(k32(&mut m, "VirtualAlloc", &want), 0);
+}
+
 #[test]
 fn global_alloc_and_memory_status() {
     let d = common::dirs();

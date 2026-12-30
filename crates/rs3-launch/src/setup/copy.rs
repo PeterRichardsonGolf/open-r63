@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ue_package::PackageSummary;
 
+use super::run::canonical_lenient;
 use crate::launcher::staging::has_mark;
 
 /// What tells a file from another version of it: its size and, for a package, the GUID in its
@@ -237,36 +238,75 @@ fn space_at(dir: &Path) -> Option<u64> {
 
 /// Writes a file whole: whoever reads it, and a write that fails, finds the old file or the new one.
 /// The new one can be read and written by the same people as the old one.
-pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.writing"));
-    std::fs::File::create(&part)
-        .and_then(|mut f| {
-            // Before anything is in it. Some drives have no permissions.
-            #[cfg(unix)]
-            if let Ok(old) = std::fs::metadata(path) {
-                let _ = f.set_permissions(old.permissions());
-            }
-            f.write_all(bytes).and_then(|()| f.sync_all())
-        })
-        .and_then(|()| std::fs::rename(&part, path))
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let (part, mut f) = new_part(dir, path.file_name().unwrap_or_default(), "writing")?;
+    // Before anything is in it. Some drives have no permissions.
+    #[cfg(unix)]
+    if let Ok(old) = std::fs::metadata(path) {
+        let _ = f.set_permissions(old.permissions());
+    }
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    written
+        .and_then(|()| patiently(cfg!(windows), || std::fs::rename(&part, path)))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
         })
+}
+
+thread_local! {
+    static FAIL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests, also those outside the crate: `run` while files with this name cannot be written on this thread,
+/// as on a drive that is full.
+#[doc(hidden)]
+pub fn fail_writes_of<T>(name: &str, run: impl FnOnce() -> T) -> T {
+    FAIL.set(Some(name.into()));
+    let done = run();
+    FAIL.set(None);
+    done
+}
+
+/// How often [`patiently`] tries again, and how long it waits before each time: half a second in all.
+const AGAIN: u32 = 10;
+const WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// `rename`, tried again for a short time while access is denied, if `again`. On Windows a file that
+/// another program has open cannot be replaced, and a virus scanner opens a file that was written a
+/// moment ago.
+fn patiently(again: bool, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    // Another program has it open: "sharing violation", which is no `PermissionDenied`.
+    let busy = |e: &io::Error| {
+        e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32))
+    };
+    for _ in 0..if again { AGAIN } else { 0 } {
+        match rename() {
+            Err(e) if busy(&e) => std::thread::sleep(WAIT),
+            done => return done,
+        }
+    }
+    rename()
 }
 
 /// Writes a new file whole, and never over one that is there: whoever finds the file finds all of
 /// it, also after a power cut. Returns whether it wrote.
 pub(crate) fn write_new_whole(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     use std::io::Write;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.writing"));
-    std::fs::File::create(&part)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })?;
+    write_new_with(path, |f| f.write_all(bytes))
+}
+
+/// [`write_new_whole`], with `fill` to write what is in it.
+fn write_new_with(path: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<bool> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let (part, mut file) = new_part(dir, path.file_name().unwrap_or_default(), "writing")?;
+    let filled = fill(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    filled.inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
     let wrote = publish(&part, path)?;
     if let Some(dir) = path.parent() {
         sync_names(dir);
@@ -339,15 +379,32 @@ pub fn child_ci(dir: &Path, name: impl AsRef<OsStr>) -> Option<PathBuf> {
     hits.into_iter().next()
 }
 
+/// The `Save` folder in `root`, or a link in its place, also one that leads nowhere: the copy of it
+/// says so.
+pub(crate) fn save_in(root: &Path) -> Option<PathBuf> {
+    child_ci(root, "Save").filter(|s| s.is_dir() || s.is_symlink())
+}
+
+/// What a copy does with the links (and Windows junctions) in its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Links {
+    /// What they lead to is copied, files and folders. One that leads nowhere is an error (the
+    /// player's files may be behind it, on a drive that is not connected), and so is one that leads
+    /// round in a circle.
+    Follow,
+    /// They are passed over. Only for a caller that names them.
+    Leave,
+}
+
 /// Copies every file under `from` into `to` at the same relative path, making folders as needed.
 /// A file that already exists at the destination (its name in any case) is left as it is and
 /// listed in [`CopyReport::already_there`] when its bytes are the source's, else in
-/// [`CopyReport::skipped_existing`]. Symbolic links (and Windows junctions) are never
-/// followed: not in `from`, and not on the destination path below `base` (the folder the copy
-/// writes into, such as the data folder), where a link is left as it is and listed as skipped.
+/// [`CopyReport::skipped_existing`]. What links in `from` lead to is copied too, see
+/// [`Links::Follow`]. A link on the destination path below `base` (the folder the copy writes into,
+/// such as the data folder) is never followed: it is left as it is and listed as skipped.
 /// A missing `from` copies nothing.
 pub fn copy_missing(from: &Path, to: &Path, base: &Path) -> io::Result<CopyReport> {
-    copy_missing_while(from, to, base, &mut || Ok(()))
+    copy_missing_while(from, to, base, Links::Follow, &mut || Ok(()))
 }
 
 /// [`copy_missing`] that can be stopped. What it copied before that stays.
@@ -355,11 +412,22 @@ pub(crate) fn copy_missing_while(
     from: &Path,
     to: &Path,
     base: &Path,
+    links: Links,
     go_on: &mut GoOn<'_>,
 ) -> io::Result<CopyReport> {
-    let mut report = CopyReport::default();
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
-        return Ok(report);
+    let mut walk = Walk { links, around: Vec::new(), report: CopyReport::default(), go_on };
+    match links {
+        Links::Leave if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) => return Ok(walk.report),
+        Links::Leave => {}
+        Links::Follow => {
+            if let Some(dead) = dead_link(from, true) {
+                return Err(dead);
+            }
+            // The same folder by another way has nothing to copy.
+            if !from.is_dir() || canonical_lenient(from) == canonical_lenient(to) {
+                return Ok(walk.report);
+            }
+        }
     }
     // Every folder from `base` down to `to` that exists must be a real folder.
     if let Ok(below) = to.strip_prefix(base) {
@@ -368,88 +436,129 @@ pub(crate) fn copy_missing_while(
             at.push(c);
             match std::fs::symlink_metadata(&at) {
                 Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
-                    report.skipped_existing.push(at);
-                    return Ok(report);
+                    walk.report.skipped_existing.push(at);
+                    return Ok(walk.report);
                 }
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
     } else if std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink()) {
-        report.skipped_existing.push(to.to_path_buf());
-        return Ok(report);
+        walk.report.skipped_existing.push(to.to_path_buf());
+        return Ok(walk.report);
     }
-    copy_dir(from, to, &mut report, go_on)?;
-    Ok(report)
+    walk.copy_dir(from, to)?;
+    Ok(walk.report)
 }
 
-fn copy_dir(
-    from: &Path,
-    to: &Path,
-    report: &mut CopyReport,
-    go_on: &mut GoOn<'_>,
-) -> io::Result<()> {
-    let mut items = std::fs::read_dir(from)?.collect::<io::Result<Vec<_>>>()?;
-    items.sort_by_key(|e| e.file_name());
-    for item in items {
-        let src = item.path();
-        let meta = std::fs::symlink_metadata(&src)?;
-        let name = item.file_name();
-        if meta.is_file() && has_mark(Path::new(&name)) {
-            // The launcher's own, nobody's save.
-            continue;
+/// A [`copy_missing_while`] on its way.
+struct Walk<'a, 'g> {
+    links: Links,
+    /// The real names of the folders that the present one was reached through.
+    around: Vec<PathBuf>,
+    report: CopyReport,
+    go_on: &'a mut GoOn<'g>,
+}
+
+impl Walk<'_, '_> {
+    fn copy_dir(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.links == Links::Follow {
+            let (real, new) = (canonical_lenient(from), canonical_lenient(to));
+            if real == new {
+                return Ok(());
+            }
+            if new.starts_with(&real) || self.around.iter().any(|dir| dir.starts_with(&real)) {
+                return Err(no_end(from, &real, &new, self.around.is_empty()));
+            }
+            self.around.push(real);
         }
-        let dst = child_ci(to, &name).unwrap_or_else(|| to.join(&name));
+        let mut items = std::fs::read_dir(from)
+            .and_then(|items| items.collect::<io::Result<Vec<_>>>())
+            .map_err(|e| in_file(from, e))?;
+        items.sort_by_key(|e| e.file_name());
+        for item in items {
+            self.copy_item(&item.path(), &item.file_name(), to)?;
+        }
+        if self.links == Links::Follow {
+            self.around.pop();
+        }
+        Ok(())
+    }
+
+    fn copy_item(&mut self, src: &Path, name: &OsStr, to: &Path) -> io::Result<()> {
+        let meta = match self.links {
+            Links::Follow => std::fs::metadata(src).map_err(|e| dead_link(src, false).unwrap_or_else(|| in_file(src, e)))?,
+            Links::Leave => std::fs::symlink_metadata(src)?,
+        };
+        if meta.is_file() && has_mark(Path::new(name)) {
+            // The launcher's own, nobody's save.
+            return Ok(());
+        }
+        let dst = child_ci(to, name).unwrap_or_else(|| to.join(name));
         let there = std::fs::symlink_metadata(&dst).ok();
         if meta.is_dir() {
             if there.is_some_and(|m| m.file_type().is_symlink() || !m.is_dir()) {
                 // A file or a link where the folder would go: the player's, left as it is.
-                report.skipped_existing.push(dst);
-                continue;
+                self.report.skipped_existing.push(dst);
+                return Ok(());
             }
-            copy_dir(&src, &dst, report, go_on)?;
+            self.copy_dir(src, &dst)?;
         } else if meta.is_file() {
             if let Some(m) = there {
-                if m.is_file() && same_bytes(&src, &dst, go_on)? {
-                    report.already_there.push(dst);
+                if m.is_file() && same_bytes(src, &dst, self.go_on)? {
+                    self.report.already_there.push(dst);
                 } else {
-                    report.skipped_existing.push(dst);
+                    self.report.skipped_existing.push(dst);
                 }
-                continue;
+                return Ok(());
             }
             std::fs::create_dir_all(to)?;
-            let copied = copy_new(&src, to, &name, &dst, go_on)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+            let copied = copy_new(src, to, name, &dst, self.go_on).map_err(|e| in_file(src, e))?;
             if copied {
-                report.copied.push(dst);
+                self.report.copied.push(dst);
             } else {
-                report.skipped_existing.push(dst);
+                self.report.skipped_existing.push(dst);
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
-/// Copies `part` to `dst`, created exclusively (never replacing a file); a copy that fails part
-/// way removes what it wrote. Returns whether it copied (false: `dst` was there).
-fn write_new(part: &Path, dst: &Path) -> io::Result<bool> {
-    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(dst) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(e),
+/// Why the folder `from`, by its real name `real`, is not copied to `new`: that has no end. `top`: it is
+/// the whole folder of saves, and nobody is told to delete that, also when it is a link.
+fn no_end(from: &Path, real: &Path, new: &Path, top: bool) -> io::Error {
+    io::Error::other(if from.is_symlink() && !top {
+        format!(
+            "{} is a link to {}, and a copy of that would never end, because it leads back to \
+             where it began. Delete the link (not what it leads to) and try again.",
+            from.display(),
+            real.display()
+        )
+    } else {
+        format!("the new folder {} lies inside the old one, {}", new.display(), real.display())
+    })
+}
+
+/// What to say when `at` is a link that leads nowhere, or where nobody can look. `top`: it is in the
+/// place of a whole folder of saves, and nobody is told to delete that.
+pub(crate) fn dead_link(at: &Path, top: bool) -> Option<io::Error> {
+    let to = std::fs::read_link(at).ok()?;
+    let e = std::fs::metadata(at).err()?;
+    let (at, to) = (at.display(), to.display());
+    let text = if e.kind() == io::ErrorKind::NotFound {
+        let or = if top {
+            "If it is gone for good, give the link another name and try again."
+        } else {
+            "If you do not need what the link led to, delete the link and try again."
+        };
+        format!(
+            "{at} is a link to {to}, which is not there. If that is on a drive that is not connected, \
+             connect it and try again. {or}"
+        )
+    } else {
+        format!("{at} is a link to {to}, which cannot be opened: {e}")
     };
-    let copied = std::fs::File::open(part)
-        .and_then(|mut p| io::copy(&mut p, &mut f))
-        .and_then(|_| f.sync_all())
-        .and_then(|_| check_copy(dst, &FileId::read(part)?));
-    match copied {
-        Ok(()) => Ok(true),
-        Err(e) => {
-            drop(f);
-            let _ = std::fs::remove_file(dst);
-            Err(e)
-        }
-    }
+    Some(io::Error::new(e.kind(), text))
 }
 
 /// Both files hold the same bytes. It reads them piece by piece. An error, with the path, when one
@@ -494,6 +603,36 @@ pub(crate) fn in_file(p: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 
+/// Makes a temporary file in `dir` for the file `name`: always a new one, so nobody else writes to it
+/// and nothing that was there is touched.
+pub(crate) fn new_part(dir: &Path, name: &OsStr, end: &str) -> io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let of = |_| {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        dir.join(format!(".{}.{}-{n}.{end}", name.to_string_lossy(), std::process::id()))
+    };
+    first_free(name, (0..).map(of))
+}
+
+/// Makes the first of the files `names` that is not there, for the file `name`.
+pub(crate) fn first_free(
+    name: &OsStr,
+    names: impl Iterator<Item = PathBuf>,
+) -> io::Result<(PathBuf, std::fs::File)> {
+    if FAIL.with_borrow(|f| f.as_ref().is_some_and(|f| name == f.as_str())) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    for part in names {
+        match std::fs::File::create_new(&part) {
+            Ok(f) => return Ok((part, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 /// Copies `src` to `dst` (in the folder `to`) only if `dst` does not exist: the bytes go to a
 /// temporary file of its own first (so a copy cut short never looks like a finished file), which
 /// is then read back ([`check_copy`]) and published without replacing anything. Returns whether it
@@ -505,17 +644,7 @@ fn copy_new(
     dst: &Path,
     go_on: &mut GoOn<'_>,
 ) -> io::Result<bool> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let (part, mut file) = loop {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let part = to.join(format!(".{}.{}-{n}.copying", name.to_string_lossy(), std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(f) => break (part, f),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
+    let (part, mut file) = new_part(to, name, "copying")?;
     let want = FileId::read(src);
     let mut fill = || {
         use std::io::Read;
@@ -535,15 +664,68 @@ fn copy_new(
     publish(&part, dst)
 }
 
+/// Renames `part` to `dst` unless something is there. Returns whether it did.
+fn rename_if_free(part: &Path, dst: &Path) -> io::Result<bool> {
+    match rename_new(part, dst) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // The drive or the system knows no such rename: we look first. Only this program writes there now.
+        Err(_) if dst.symlink_metadata().is_ok() => Ok(false),
+        Err(_) => std::fs::rename(part, dst).map(|()| true),
+    }
+}
+
+/// A rename that fails when `to` is there.
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (from, to) = (path(from)?, path(to)?);
+    let here = libc::AT_FDCWD;
+    // SAFETY: both paths end with a zero byte.
+    match unsafe {
+        libc::syscall(libc::SYS_renameat2, here, from.as_ptr(), here, to.as_ptr(), libc::RENAME_NOREPLACE)
+    } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let path = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    // SAFETY: both paths end with a zero. Without a flag it never replaces a file.
+    match unsafe { MoveFileExW(path(from).as_ptr(), path(to).as_ptr(), 0) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Gives the finished temporary file `part` the name `dst` without replacing a file that is
 /// already there, then removes `part`. Returns whether `dst` is the copy now.
 fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
-    let linked = std::fs::hard_link(part, dst);
+    publish_with(part, dst, |a, b| std::fs::hard_link(a, b))
+}
+
+/// [`publish`] with `link` in the place of [`std::fs::hard_link`].
+fn publish_with(part: &Path, dst: &Path, link: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<bool> {
+    let linked = link(part, dst);
     let r = match linked {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // A file system without hard links: write the new name itself, created exclusively.
-        Err(_) => write_new(part, dst),
+        // A file system without hard links. Never a copy into the final name: one that is cut short would
+        // pass for the player's file.
+        Err(_) => rename_if_free(part, dst),
     };
     let _ = std::fs::remove_file(part);
     r
@@ -552,6 +734,115 @@ fn publish(part: &Path, dst: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_cannot_read_a_file_leaves_no_part_of_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        put(&from, "Plan/a.pln", "plan a");
+        put(&from, "Plan/b.pln", "plan b");
+        crate::test_fs::unreadable(&from.join("Plan/b.pln"), || {
+            assert!(copy_missing(&from, &to, d.path()).is_err());
+            let names: Vec<_> = fs::read_dir(to.join("Plan")).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(names, ["a.pln"]);
+            // The player's file there is kept, and that the two cannot be compared is said.
+            put(&to, "Plan/b.pln", "mine");
+            assert!(copy_missing(&from, &to, d.path()).is_err());
+            assert_eq!(fs::read_to_string(to.join("Plan/b.pln")).unwrap(), "mine");
+            fs::remove_file(to.join("Plan/b.pln")).unwrap();
+        });
+        copy_missing(&from, &to, d.path()).unwrap();
+        assert_eq!(fs::read_to_string(to.join("Plan/b.pln")).unwrap(), "plan b");
+    }
+
+    #[test]
+    fn a_file_that_is_written_whole_is_the_old_one_or_the_new_one() {
+        use crate::test_fs::blocks;
+        let start = || {
+            let d = tempfile::tempdir().unwrap();
+            put(d.path(), "setup.json", "old");
+            d
+        };
+        for at in ["", "setup.json"] {
+            for block in blocks(&start().path().join(at)) {
+                let d = start();
+                let file = d.path().join("setup.json");
+                let Some(blocked) = block.set(&d.path().join(at)) else { return };
+                let done = write_whole(&file, b"new");
+                drop(blocked);
+                let want = if done.is_ok() { "new" } else { "old" };
+                assert_eq!(fs::read_to_string(&file).unwrap(), want, "{block:?} at {at:?}");
+                write_whole(&file, b"newer").unwrap();
+                assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{block:?} at {at:?}");
+            }
+        }
+    }
+
+    /// What a player's own program left there, a link too, is not ours to write or to delete.
+    #[test]
+    fn a_file_with_a_name_like_ours_is_not_touched() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "user.ini", "old");
+        put(d.path(), ".user.ini.writing", "a backup");
+        write_whole(&d.path().join("user.ini"), b"new").unwrap();
+        assert_eq!(fs::read_to_string(d.path().join("user.ini")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(d.path().join(".user.ini.writing")).unwrap(), "a backup");
+        #[cfg(unix)]
+        {
+            let link = d.path().join(".keys.json.writing");
+            put(d.path(), "letter.txt", "dear");
+            std::os::unix::fs::symlink(d.path().join("letter.txt"), &link).unwrap();
+            write_whole(&d.path().join("keys.json"), b"{}").unwrap();
+            assert_eq!(fs::read_to_string(d.path().join("letter.txt")).unwrap(), "dear");
+            assert!(link.is_symlink());
+        }
+        let e = fail_writes_of("user.ini", || write_whole(&d.path().join("user.ini"), b"newer")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_to_string(d.path().join("user.ini")).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_rename_that_is_denied_is_tried_again_for_a_short_time() {
+        let tries = |again, denied, kind: io::ErrorKind| {
+            let mut n = 0;
+            let done = patiently(again, || {
+                n += 1;
+                if n <= denied { Err(kind.into()) } else { Ok(()) }
+            });
+            (n, done.is_ok())
+        };
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(tries(true, 0, denied), (1, true));
+        assert_eq!(tries(true, 3, denied), (4, true));
+        assert_eq!(tries(true, 1000, denied), (AGAIN + 1, false), "it ends");
+        assert_eq!(tries(true, 1000, io::ErrorKind::NotFound), (1, false), "another error");
+        assert_eq!(tries(false, 3, denied), (1, false), "not on this system");
+    }
+
+    /// As a virus scanner does with a file that was written a moment before.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_has_open_for_a_moment_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("p.json");
+        fs::write(&file, "old").unwrap();
+        let blocked = crate::test_fs::Block::Open(1).set(&file).unwrap();
+        assert!(fs::rename(&file, d.path().join("x")).is_err(), "it is in the way");
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(WAIT * 3);
+                drop(blocked);
+            });
+            write_whole(&file, b"new").unwrap();
+        });
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        // One that stays open: an error, and the old file is whole.
+        let blocked = crate::test_fs::Block::Open(1).set(&file).unwrap();
+        assert!(write_whole(&file, b"newer").is_err());
+        drop(blocked);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -589,6 +880,22 @@ mod tests {
         let mut on = |_: Progress<'_>| true;
         Meter::new(&mut on).copy(&src, &dst).unwrap();
         assert!(same_bytes(&src, &dst, &mut || Ok(())).unwrap());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_a_difference() {
+        let d = tempfile::tempdir().unwrap();
+        let (good, bad) = (d.path().join("good"), d.path().join("bad"));
+        for file in [&good, &bad] {
+            std::fs::write(file, "same").unwrap();
+        }
+        crate::test_fs::unreadable(&bad, || {
+            for (a, b) in [(&good, &bad), (&bad, &good)] {
+                let e = same_bytes(a, b, &mut || Ok(())).unwrap_err();
+                assert!(e.to_string().contains(&*bad.to_string_lossy()), "{e}");
+            }
+        });
+        assert!(same_bytes(&good, &bad, &mut || Ok(())).unwrap());
     }
 
     /// A folder opens like a file with a bad block: the size is known, and reading ends with an error.
@@ -647,11 +954,14 @@ mod tests {
         put(&from, "Profiles/user.ini", "theirs");
         put(&to, "profiles/USER.ini", "mine");
         let r = copy_missing(&from, &to, dir.path()).unwrap();
-        // Windows finds it under either name.
-        let there = if cfg!(windows) { "Profiles/user.ini" } else { "profiles/USER.ini" };
-        assert_eq!(r.skipped_existing, [to.join(there)]);
-        assert!(r.copied.is_empty());
-        assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "no second folder in another case");
+        // The same file; a disk that ignores case may name it as the source does.
+        assert_eq!(r.skipped_existing.len(), 1, "{r:?}");
+        let real = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(real(&r.skipped_existing[0]), real(&to.join("profiles/USER.ini")));
+        assert_eq!(fs::read_to_string(to.join("profiles/USER.ini")).unwrap(), "mine");
+        assert!(r.copied.is_empty() && r.already_there.is_empty(), "{r:?}");
+        let names: Vec<_> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["profiles"], "no second folder in another case");
     }
 
     #[test]
@@ -687,6 +997,38 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_is_written_whole_whoever_else_writes_it() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("user.ini");
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        // The device is full half-way.
+        let full = |f: &mut std::fs::File| f.write_all(b"R=").and(Err(io::ErrorKind::StorageFull.into()));
+        assert!(write_new_with(&file, full).is_err());
+        assert!(names().is_empty(), "{:?}", names());
+        // Another run is at the same file, and is done first.
+        let wrote = write_new_with(&file, |f| {
+            f.write_all(b"R=")?;
+            assert!(write_new_whole(&file, b"theirs").unwrap());
+            f.write_all(b"Reload")
+        });
+        assert!(!wrote.unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(names(), ["user.ini"]);
+        // What has the name that such a file once had stays.
+        fs::remove_file(&file).unwrap();
+        let stray = d.path().join(".user.ini.writing");
+        fs::write(&stray, "stray").unwrap();
+        assert!(write_new_whole(&file, b"R=Reload").unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "R=Reload");
+        assert_eq!(fs::read_to_string(&stray).unwrap(), "stray");
+    }
+
+    #[test]
     fn publishing_never_replaces_a_file_that_appeared() {
         let dir = tempfile::tempdir().unwrap();
         let (part, dst) = (dir.path().join(".a.copying"), dir.path().join("a"));
@@ -718,24 +1060,24 @@ mod tests {
         assert!(check_copy(&dir.path().join("none"), &want).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_linked_destination_is_not_followed() {
+        use crate::test_fs::link_dir;
         let dir = tempfile::tempdir().unwrap();
         let (from, data, elsewhere) = (dir.path().join("from"), dir.path().join("data"), dir.path().join("elsewhere"));
         put(&from, "Profiles/user.ini", "theirs");
         fs::create_dir_all(data.join("overlay")).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
         // The overlay's Save is a link to another folder (a game folder, say).
-        std::os::unix::fs::symlink(&elsewhere, data.join("overlay/Save")).unwrap();
+        link_dir(&elsewhere, &data.join("overlay/Save"));
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert!(r.copied.is_empty());
         assert_eq!(r.skipped_existing, [data.join("overlay/Save")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing written through the link");
         // A link deeper down is left as it is too.
-        fs::remove_file(data.join("overlay/Save")).unwrap();
+        fs::remove_dir_all(data.join("overlay/Save")).unwrap();
         fs::create_dir_all(data.join("overlay/Save")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, data.join("overlay/Save/Profiles")).unwrap();
+        link_dir(&elsewhere, &data.join("overlay/Save/Profiles"));
         let r = copy_missing(&from, &data.join("overlay/Save"), &data).unwrap();
         assert_eq!(r.skipped_existing, [data.join("overlay/Save/Profiles")]);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -757,21 +1099,33 @@ mod tests {
         }
     }
 
+    /// As on exFAT. A copy into the final name could be cut short there, and the next try would take the half
+    /// file for the player's.
     #[test]
-    fn a_copy_without_hard_links_that_fails_leaves_no_file() {
+    fn without_hard_links_the_finished_file_gets_its_name_in_one_step() {
         let dir = tempfile::tempdir().unwrap();
-        // A folder as the source: opening works, reading fails.
-        let (part, dst) = (dir.path().join("part"), dir.path().join("dst"));
-        fs::create_dir(&part).unwrap();
-        assert!(write_new(&part, &dst).is_err());
-        assert!(!dst.exists(), "the half-written file is removed");
-        fs::write(&dst, "theirs").unwrap();
-        assert!(!write_new(&part, &dst).unwrap(), "an existing file is never replaced");
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs");
-        let ok = dir.path().join("ok");
-        fs::write(&ok, "bytes").unwrap();
-        let dst2 = dir.path().join("dst2");
-        assert!(write_new(&ok, &dst2).unwrap());
-        assert_eq!(fs::read_to_string(&dst2).unwrap(), "bytes");
+        let (part, dst) = (dir.path().join(".a.copying"), dir.path().join("a"));
+        let no_links = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::Unsupported));
+        fs::write(&part, "ours").unwrap();
+        #[cfg(unix)]
+        let id = |p: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
+        #[cfg(unix)]
+        let was = id(&part);
+        assert!(publish_with(&part, &dst, no_links).unwrap());
+        #[cfg(unix)]
+        assert_eq!(id(&dst), was, "the very file, not a copy of it");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "ours");
+        assert!(!part.exists());
+        fs::write(&part, "newer").unwrap();
+        for by_name in [false, true] {
+            let done = if by_name { publish_with(&part, &dst, no_links) } else { rename_if_free(&part, &dst) };
+            assert!(!done.unwrap(), "an existing file is never replaced");
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "ours");
+        }
+        assert!(!part.exists());
+        assert!(publish_with(&part, &dir.path().join("b"), no_links).is_err(), "nothing to give a name");
+        fs::write(&part, "b").unwrap();
+        assert!(rename_if_free(&part, &dir.path().join("b")).unwrap());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

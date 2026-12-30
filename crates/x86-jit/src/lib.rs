@@ -483,7 +483,8 @@ impl Machine {
     }
 
     #[inline]
-    /// A machine that runs guest code natively, in 32-bit compatibility mode (Linux x86-64).
+    /// A machine that runs guest code natively, in 32-bit compatibility mode (x86-64
+    /// Linux and Windows).
     /// `mem` must be identity memory ([`GuestMemory::new_identity`]) and [`native::probe`] must
     /// pass. Host functions, SEH and everything else work as for [`Machine::new`].
     pub fn new_native(mem: GuestMemory) -> Result<Self, ExecError> {
@@ -498,7 +499,44 @@ impl Machine {
         native::check_available()?;
         let mut m = Self::new(mem)?;
         m.native = Some(native::NativeState::install(&mut m, opts)?);
+        let spare = m.stack_spare();
+        if spare != 0 {
+            m.mem.map(STACK_BASE - spare, spare, Prot::RW)?;
+            m.guard_guest_stack(STACK_BASE)?;
+        }
         Ok(m)
+    }
+
+    /// Bytes a guest stack needs below the limit the guest sees, mapped as the stack is: only for native
+    /// mode on Windows, whose reports of faults go on the guest's stack. No other mode's memory changes.
+    pub fn stack_spare(&self) -> u32 {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::STACK_SPARE;
+        }
+        0
+    }
+
+    /// Has an overflow of the stack that ends at `limit` reported as an error, once its
+    /// [`Self::stack_spare`] is mapped. Does nothing where there is no spare.
+    pub fn guard_guest_stack(&mut self, limit: u32) -> Result<(), ExecError> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::guard_stack(limit);
+        }
+        let _ = limit;
+        Ok(())
+    }
+
+    /// Runs a small guest function on a new native machine, before any module is loaded: whether it
+    /// computes, keeps its thread block and gets its faults. Linux tries 32-bit code in
+    /// [`native::probe`] already and does nothing here.
+    pub fn native_self_test(&mut self) -> Result<(), native::NativeUnavailable> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native.is_some() {
+            return native::self_test(self);
+        }
+        Ok(())
     }
 
     /// Sets the time-slice hook: every [`SLICE_EVERY`] hosted calls made while the outermost

@@ -1,5 +1,7 @@
 //! The dev environment around a real run: sessions, telemetry, recordings. Game-gated.
 
+mod common;
+
 use std::path::PathBuf;
 
 use rs3_launch::{Backend, PlayConfig, RendererKind, play};
@@ -10,12 +12,17 @@ fn root() -> PathBuf {
 
 fn game() -> Option<PathBuf> {
     if std::env::var("RS3_SKIP_GAME_TESTS").as_deref() == Ok("1") {
+        common::skipped("game_devenv", "RS3_SKIP_GAME_TESTS=1");
         return None;
     }
     let g = std::env::var_os("RS3_GAME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("game"));
-    g.join("system").is_dir().then_some(g)
+    if !g.join("system").is_dir() {
+        common::skipped("game_devenv", "no game folder (RS3_GAME_DIR)");
+        return None;
+    }
+    Some(g)
 }
 
 fn events(dir: &std::path::Path) -> Vec<serde_json::Value> {
@@ -43,6 +50,8 @@ fn headless_play_writes_live_json_and_events() {
     let live: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("live.json")).unwrap()).unwrap();
     assert!(live["frame"].as_u64().unwrap() > 0, "{live}");
+    // Also at the end of a session.
+    assert_eq!(live["keys"]["window"]["fullscreen"], "F11", "{}", live["keys"]);
     let kinds: Vec<String> = events(&dir)
         .iter()
         .map(|e| e["kind"].as_str().unwrap().to_owned())
@@ -76,8 +85,13 @@ fn control_file_mark_during_a_run() {
         std::thread::spawn(move || {
             // Once the run is live, ask for a mark the way a script would.
             for _ in 0..6000 {
-                if current.join("live.json").exists() {
-                    std::fs::write(current.join("control"), "mark\n").unwrap();
+                // Windows has no link to the newest session: `current.txt` names its folder.
+                let newest = match std::fs::read_to_string(current.with_extension("txt")) {
+                    Ok(dir) if cfg!(windows) => PathBuf::from(dir),
+                    _ => current.clone(),
+                };
+                if newest.join("live.json").exists() {
+                    std::fs::write(newest.join("control"), "mark\n").unwrap();
                     return true;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -194,6 +208,36 @@ fn a_crash_keeps_the_log_tail_the_guest_never_flushed() {
     // The overlay's own file is whole too, for anything that reads it directly.
     let file = std::fs::read_to_string(base.join("overlay/system/RavenShield.log")).unwrap();
     assert!(file.trim_end().ends_with(last.trim_end()));
+}
+
+/// A guest jump to an address nothing is mapped at (a call through a freed object's vtable) ends
+/// the run with a crash bundle, not the process.
+#[test]
+fn a_jump_to_an_unmapped_address_leaves_a_crash_bundle() {
+    const UNMAPPED: u32 = 0x0069_0074;
+    let Some(game) = game() else { return };
+    let base = root().join(".run/tests/devenv-wildjump");
+    let _ = std::fs::remove_dir_all(&base);
+    let mut cfg = PlayConfig::new(game, base.join("overlay"));
+    cfg.backend = Backend::Headless(640, 480);
+    cfg.renderer = RendererKind::Null;
+    cfg.audio = false;
+    cfg.data_dir = Some(base.join("data"));
+    cfg.max_frames = Some(120);
+    cfg.frame_probe = Some(rs3_launch::FrameProbe::new(|frame, m| {
+        if frame == 60 {
+            let engine = m.module_handle(Some("engine.dll")).expect("Engine.dll");
+            let tick = m.get_proc_address(engine, "?Tick@UGameEngine@@UAEXM@Z").expect("the engine's tick");
+            // push UNMAPPED; ret
+            let [a, b, c, d] = UNMAPPED.to_le_bytes();
+            m.mem_mut().write_bytes(tick, &[0x68, a, b, c, d, 0xC3]).unwrap();
+            m.forget_translations();
+        }
+    }));
+    let out = play(cfg);
+    assert!(out.exit.is_err(), "{:?}", out.exit);
+    let crash = std::fs::read_to_string(out.session.expect("a session").join("crash.txt")).expect("a crash bundle");
+    assert!(crash.contains("00690074"), "{crash}");
 }
 
 fn seed_of(out: &rs3_launch::PlayOutcome) -> u32 {

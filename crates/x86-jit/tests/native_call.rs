@@ -1,6 +1,6 @@
 //! Native execution core: guest code entered in 32-bit compatibility mode, crossing out to host
 //! functions through the thunk stubs and back. Guest code is assembled here (no game bytes).
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 
@@ -130,15 +130,20 @@ fn callee_saved_registers_survive_a_crossing() {
     );
 }
 
-/// The host's own x87 control word and MXCSR, read inside a host function.
-fn host_fp_state(m: &mut Machine) -> Result<HostRet, ExecError> {
+/// The x87 control word and MXCSR of the host code running now.
+fn fp_state() -> (u32, u32) {
     let mut cw: u16 = 0;
     let mut mxcsr: u32 = 0;
     // SAFETY: stores the x87 control word and MXCSR to locals.
     unsafe {
         std::arch::asm!("fnstcw [{0}]", "stmxcsr [{1}]", in(reg) &mut cw, in(reg) &mut mxcsr);
     }
-    m.mem_mut().write_u32(DATA + 0x20, u32::from(cw))?;
+    (u32::from(cw), mxcsr)
+}
+
+fn host_fp_state(m: &mut Machine) -> Result<HostRet, ExecError> {
+    let (cw, mxcsr) = fp_state();
+    m.mem_mut().write_u32(DATA + 0x20, cw)?;
     m.mem_mut().write_u32(DATA + 0x24, mxcsr)?;
     Ok(HostRet::Ret)
 }
@@ -146,6 +151,9 @@ fn host_fp_state(m: &mut Machine) -> Result<HostRet, ExecError> {
 #[test]
 fn host_fn_sees_host_fp_state() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Which control word a program starts with is the system's choice.
+    let (own_cw, own_mxcsr) = fp_state();
+    assert_ne!(own_cw, 0x007F, "the guest's word must differ, or this test says nothing");
     let mut m = machine(&[]);
     let host = m.register_host("test.dll", "host_fp_state", host_fp_state);
     let code = asm(|a| {
@@ -159,8 +167,8 @@ fn host_fn_sees_host_fp_state() {
     m.mem_mut().write_bytes(CODE, &code).unwrap();
     m.call(CODE, &[]).unwrap();
     let r = |o| m.mem().read_u32(DATA + o).unwrap();
-    assert_eq!(r(0x20), 0x037F, "the host sees its own x87 control word");
-    assert_eq!(r(0x24), 0x1F80, "the host sees its own MXCSR");
+    assert_eq!(r(0x20), own_cw, "the host sees its own x87 control word");
+    assert_eq!(r(0x24), own_mxcsr, "the host sees its own MXCSR");
     assert_eq!(
         r(0x34) & 0xFFFF,
         0x007F,

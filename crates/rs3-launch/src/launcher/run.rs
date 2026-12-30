@@ -41,6 +41,8 @@ pub enum Ended {
         report: Option<PathBuf>,
         reached_menu: bool,
     },
+    /// The graphics card was lost in play: what the player is told.
+    GraphicsLost(String),
     /// The game never started (no such profile, the program missing...): why, for the player.
     CouldNotStart(String),
 }
@@ -58,6 +60,12 @@ pub struct LastRun {
     pub report: Option<PathBuf>,
     /// Why the game never started, as `rs3 play` prints it.
     pub error: Option<String>,
+    /// What ran the game's code, `native` or `jit`, and why not natively when that was wanted.
+    pub exec: Option<String>,
+    pub exec_reason: Option<String>,
+    /// Why the game had to stop, for the player, when the graphics card was lost in play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_lost: Option<String>,
     /// The game was started: a failure from here on is a crash.
     #[serde(skip)]
     started: bool,
@@ -87,10 +95,22 @@ impl LastRun {
 
     /// Takes over how the game ended.
     pub fn record(&mut self, out: &PlayOutcome) {
+        self.ran_by(out.exec, out.exec_reason.as_deref());
         self.ok = out.exit.is_ok();
         self.restart = out.restart;
         self.reached_menu = out.reached_menu;
         self.report = out.crash.clone();
+        // Without a graphics device the game never got to run: that is a failed start.
+        match &out.gpu_trouble {
+            Some(t) if t.lost => self.graphics_lost = Some(t.text.clone()),
+            Some(t) => self.error = Some(t.text.clone()),
+            None => {}
+        }
+    }
+
+    fn ran_by(&mut self, exec: &str, reason: Option<&str>) {
+        self.exec = Some(exec.to_owned());
+        self.exec_reason = reason.map(str::to_owned);
     }
 
     /// Where it lives in the data folder.
@@ -100,13 +120,8 @@ impl LastRun {
 
     /// Writes it whole: a reader sees the old file or the new one.
     pub fn write(&self, data: &Path) -> io::Result<()> {
-        let part = data.join(".last-run.json.writing");
         let text = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        std::fs::write(&part, text)
-            .and_then(|()| std::fs::rename(&part, Self::path(data)))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&part);
-            })
+        crate::setup::copy::write_whole(&Self::path(data), &text)
     }
 
     /// Takes away what the last run wrote.
@@ -180,6 +195,10 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
             LastRun {
                 error: Some(why), ..
             } => Ended::CouldNotStart(why),
+            LastRun {
+                graphics_lost: Some(why),
+                ..
+            } => Ended::GraphicsLost(why),
             LastRun {
                 ok: false,
                 report,
@@ -299,6 +318,14 @@ mod tests {
                 std::process::exit(1);
             }
             "error-before-a-session" => {
+                last.write(&data).unwrap();
+                std::process::exit(1);
+            }
+            "graphics-lost" => {
+                last.game_started();
+                last.reached_menu = true;
+                last.graphics_lost = Some("the card is gone".into());
+                last.finish(&Err::<(), _>("it failed".into()));
                 last.write(&data).unwrap();
                 std::process::exit(1);
             }
@@ -425,6 +452,19 @@ mod tests {
     }
 
     #[test]
+    fn a_last_run_from_before_the_backend_was_noted_still_reads() {
+        let old = r#"{"run":"a","profile":null,"ok":true,"restart":false,"reached_menu":true,"report":null,"error":null}"#;
+        let last: LastRun = serde_json::from_str(old).unwrap();
+        assert!(last.ok && last.exec.is_none() && last.exec_reason.is_none());
+        let d = tempfile::tempdir().unwrap();
+        let mut now = LastRun::begin(None);
+        now.ran_by("jit", Some("no room"));
+        now.write(d.path()).unwrap();
+        let back: LastRun = serde_json::from_slice(&std::fs::read(LastRun::path(d.path())).unwrap()).unwrap();
+        assert_eq!((back.exec.as_deref(), back.exec_reason.as_deref()), (Some("jit"), Some("no room")));
+    }
+
+    #[test]
     fn an_old_last_run_is_not_read_as_this_runs() {
         let d = tempfile::tempdir().unwrap();
         let old = [
@@ -466,6 +506,15 @@ mod tests {
         assert_eq!(
             stand_in("never-started", d.path()),
             Ended::CouldNotStart("the reason".into())
+        );
+    }
+
+    #[test]
+    fn a_graphics_card_lost_in_play() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            stand_in("graphics-lost", d.path()),
+            Ended::GraphicsLost("the card is gone".into())
         );
     }
 

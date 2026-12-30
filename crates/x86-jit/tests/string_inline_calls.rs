@@ -34,9 +34,12 @@ fn calls(count: u32, std_flag: bool) -> u64 {
 
 #[test]
 fn short_runs_skip_the_helper_and_long_or_backward_runs_use_it() {
-    assert_eq!(calls(1, false), 0);
-    assert_eq!(calls(3, false), 0);
-    assert_eq!(calls(16, false), 0);
+    // The inline loop needs guest memory checked by the host's MMU (`hwfault`, Linux only). With
+    // the software checks of the other hosts every run goes through the helper.
+    let short = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 0 } else { 2 };
+    assert_eq!(calls(1, false), short);
+    assert_eq!(calls(3, false), short);
+    assert_eq!(calls(16, false), short);
     assert_eq!(calls(17, false), 2, "movsd and stosb");
     assert_eq!(calls(300, false), 2);
     assert_eq!(calls(3, true), 2, "DF set");

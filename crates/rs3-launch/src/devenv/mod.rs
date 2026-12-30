@@ -6,6 +6,7 @@ pub mod casualty;
 pub mod crash;
 pub mod engine_stats;
 pub mod features;
+pub mod fps_counter;
 pub mod frames;
 pub mod guest_reflect;
 pub mod hitch;
@@ -15,6 +16,8 @@ pub mod limiter;
 pub mod logtap;
 pub mod live;
 pub mod mark;
+pub mod native_death;
+pub mod native_marker;
 pub mod objects;
 pub mod overlay;
 pub mod pawn_count;
@@ -32,8 +35,9 @@ mod paths;
 mod session;
 
 pub use paths::{
-    Absent, NotChosen, absent_data_dir, absent_data_dir_from, can_choose_data_dir, choose_data_dir,
-    choose_data_dir_from, chosen_data_dir, data_dir, data_dir_from, how_to_use_a_copy,
+    Absent, NotChosen, OldSaves, absent_data_dir, absent_data_dir_from, can_choose_data_dir, can_choose_data_dir_from,
+    choose_data_dir, choose_data_dir_from, chosen_data_dir, data_dir, data_dir_from, how_to_use_a_copy,
     migrate_legacy,
 };
+pub(crate) use paths::migrate_legacy_while;
 pub use session::{InputRecorder, Session, local_date, local_time, stamp};

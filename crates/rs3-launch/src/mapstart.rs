@@ -489,7 +489,7 @@ fn set_bool(m: &mut Machine, r: &Reflect, obj: u32, name: &str, on: bool) -> Res
 
 /// Calls the script function `name` of `obj` through `UObject::ProcessEvent`, with these
 /// parameters (by name; ints, or bools as 0/1) and the rest zero.
-fn call(m: &mut Machine, r: &Reflect, obj: u32, name: &str, args: &[(&str, u32)]) -> Result<(), String> {
+pub fn call(m: &mut Machine, r: &Reflect, obj: u32, name: &str, args: &[(&str, u32)]) -> Result<(), String> {
     let class = read(m, obj + 0x24)?;
     let f = r.find_function(m, class, name).ok_or_else(|| format!("no function {name}"))?;
     let size = read(m, f + STRUCT_SIZE)?.clamp(4, 0x1000);

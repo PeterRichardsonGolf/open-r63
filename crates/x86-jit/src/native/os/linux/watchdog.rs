@@ -9,8 +9,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Set by SIGXCPU while an armed call runs; cleared when a call is armed.
-pub(crate) static FIRED: AtomicBool = AtomicBool::new(false);
+static FIRED: AtomicBool = AtomicBool::new(false);
 const REPEAT: Duration = Duration::from_millis(50);
+
+/// The signal handler's side: the armed call has used its allowance.
+pub(super) fn fire() {
+    FIRED.store(true, Ordering::Release);
+}
+
+/// Whether the watchdog went off since a call was last armed.
+pub(crate) fn fired() -> bool {
+    FIRED.load(Ordering::Acquire)
+}
 
 /// The watchdog's timer on the guest thread.
 #[derive(Debug)]

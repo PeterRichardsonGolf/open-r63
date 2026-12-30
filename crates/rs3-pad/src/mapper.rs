@@ -36,6 +36,11 @@ pub struct PadState {
     /// Button changes since the last snapshot with their real times (seconds), in order, as
     /// the reader's events report them. Empty: derived from `buttons` at `now`.
     pub edges: Vec<(Btn, bool, f64)>,
+    /// The sticks and the triggers on their way since the last snapshot, with their times, in
+    /// order. Empty: only where they are now is known.
+    pub moves: Vec<(f64, Move)>,
+    /// LT and the right stick at the last snapshot, if the reader knows.
+    pub before: Option<(f32, (f32, f32))>,
     /// The reader's clock (seconds); 0 means the mapper keeps time from `dt`.
     pub now: f64,
     /// A live hostile pawn is under the crosshair: the game's own auto-aim target, filtered to
@@ -68,6 +73,29 @@ pub struct PadState {
     /// `Some(true)`: the pad drives the menus ([`menu`]); `Some(false)` and `None` (unknown: no
     /// console, unreadable) are the game, and the output is exactly what it was before menu mode.
     pub menu_up: Option<bool>,
+    /// The lean as the pack's input hook has it ([`LeanSnap`]). `None`: unknown, or a game without
+    /// the hook, and the pad goes by the profile's setting and its own memory.
+    pub lean: Option<LeanSnap>,
+}
+
+/// The lean as the Community Edition's input hook (`R6InputModes`) has it, read by the launcher
+/// right before the pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeanSnap {
+    /// `bTogglePeek` as it is now: a key press toggles, and a release does nothing. False: the
+    /// player leans while the key is down.
+    pub toggle: bool,
+    /// The side the hook leans to: -1 left, 0 none, 1 right.
+    pub side: i8,
+}
+
+/// Where an analog control was at a moment ([`PadState::moves`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Move {
+    Lt(f32),
+    Rt(f32),
+    LStick(f32, f32),
+    RStick(f32, f32),
 }
 
 /// What the game says the player's pawn is doing, read from `APawn`'s bit field dword
@@ -288,6 +316,9 @@ fn dpad_bits(m: u32) -> u8 {
         .fold(0, |a, &(b, bit)| a | if m & b.bit() != 0 { bit } else { 0 })
 }
 
+/// How far the stick goes in a rose before it points anywhere.
+const ROSE_DEAD_ZONE: f32 = 0.2;
+
 /// The planning map is up (false when the signal is unknown).
 pub fn map_up(mask: Option<u32>) -> bool {
     mask.is_some_and(|m| m & STATE_MAP_UP != 0)
@@ -484,6 +515,8 @@ pub struct MapperCfg {
     /// How long Run stays down after an order UI closes, so it is still held when the order
     /// fires (the click goes out a few ticks after the release).
     pub run_hold_secs: f64,
+    /// What stands in for the grips on a pad without them.
+    pub chords: crate::chords::ChordCfg,
     /// Mouse counts of a wheel flick. The game picks an entry when one axis event passes 5.
     pub wheel_flick: i32,
     /// Seconds between the raise-posture taps of a stand-up from prone. The game ignores a raise
@@ -533,6 +566,7 @@ impl Default for MapperCfg {
             rose_throw: 40.0,
             rose_mode: RoseMode::Hold,
             run_hold_secs: 0.15,
+            chords: Default::default(),
             wheel_flick: 40,
             stand_retry_secs: 1.1,
             sprint_double_secs: 0.35,
@@ -555,6 +589,14 @@ pub struct Mapper {
     defuse_prev: u32,
     /// Controls that were down when the mode changed: dead until released, in both modes.
     dead: u32,
+    /// The pad was just taken up ([`Mapper::take_over`]), by a press of these controls.
+    taken_up: Option<u32>,
+    /// The left stick is dead until it is at rest.
+    stick_dead: bool,
+    /// The touches on the left and the right trackpad are dead until they are lifted.
+    touch_dead: [bool; 2],
+    /// Whether LT and RT were pulled at the end of the last frame.
+    pulled: [Hysteresis; 2],
     menu_log: Vec<MenuNote>,
     /// The pad holds the operative selector's key and the game's menu flag came up with it: the
     /// pad stays in the game's layout until the selector has closed ([`menu`]).
@@ -614,6 +656,8 @@ pub struct Mapper {
     /// A mod's rose let go of on its opener's release, and when: if the game keeps it open
     /// (released on a submenu entry), it is taken back as an external rose so B still cancels it.
     kept: Option<(Spec, f64)>,
+    /// See [`crate::chords`]. Asked only when they are on.
+    chords: crate::chords::Chords,
     /// The next LT edge is a rose handing the trigger back, not a fresh pull.
     lt_handed_back: bool,
     /// A rose was open last frame (to see it open and close).
@@ -650,6 +694,9 @@ pub struct Mapper {
     /// 1 right).
     weapon: usize,
     lean: i8,
+    /// When the pad last changed the lean, and the frames since: until the game has had time to
+    /// take the keys, what it says about the lean is old ([`Mapper::follow_lean`]).
+    lean_sent: Option<(f64, u8)>,
     /// How long X has been held, and whether this hold became an interact.
     x: TapHold,
     y: TapHold,
@@ -717,6 +764,8 @@ pub struct Mapper {
     dpad: DpadCtx,
     /// Whether the game is assumed zoomed by our LT press (so the release un-zooms).
     zoom_on: bool,
+    /// The same by the presses that have reached the game: some still wait in `seq`.
+    zoom_sent: bool,
     /// A wheel entry was picked this hold and nothing has executed it yet.
     wheel_chosen: bool,
     /// Times (the mapper's clock) at which a raise-posture tap is still due: a stand-up in
@@ -749,7 +798,7 @@ struct TacTap {
 }
 
 /// How long B, X or Y must be held for the hold action (prone, interact, inventory).
-const PRONE_HOLD_SECS: f64 = 0.35;
+pub(crate) const PRONE_HOLD_SECS: f64 = 0.35;
 
 /// What a tap/hold button did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -830,6 +879,10 @@ impl Mapper {
             defuse_prev: 0,
             menu: MenuState::new(cfg.aim),
             dead: 0,
+            taken_up: None,
+            stick_dead: false,
+            touch_dead: [false; 2],
+            pulled: Default::default(),
             menu_log: Vec::new(),
             selector_wait: false,
             selector_released: None,
@@ -861,6 +914,7 @@ impl Mapper {
             door_stale_since: None,
             door_dpad: None,
             kept: None,
+            chords: crate::chords::Chords::new(cfg.chords),
             lt_handed_back: false,
             toggle_close_at: None,
             rose_signal_lost_at: None,
@@ -900,6 +954,7 @@ impl Mapper {
             b: TapHold::default(),
             weapon: 0,
             lean: 0,
+            lean_sent: None,
             x: TapHold::default(),
             y: TapHold::default(),
             clock: 0.0,
@@ -918,6 +973,7 @@ impl Mapper {
             wheel_mask: 0,
             dpad: DpadCtx::default(),
             zoom_on: false,
+            zoom_sent: false,
             wheel_chosen: false,
             stand_q: Default::default(),
             standing_up: None,
@@ -971,6 +1027,9 @@ impl Mapper {
         self.toggle_close_at = None;
         let l = &c.layout;
         let (key, vanilla) = match kind {
+            // Observing, the mod opens no rose, and the host wheel is on the left trackpad. A pad
+            // without one has it here.
+            Kind::Go if c.chords.on && self.observing => (None, false),
             Kind::Go => (l.rose.map(|b| b.target), false),
             Kind::Team => match l.team_rose {
                 Some(b) => (Some(b.target), false),
@@ -1064,6 +1123,73 @@ impl Mapper {
         }
     }
 
+    /// In a slow frame an entry can be chosen and confirmed (or its rose's button let go) at once. What was
+    /// pointed at before the first of these counts for it, so that goes to the game first. `rt` and `lt`:
+    /// these are confirms of an open rose in this frame; LT only counts in a rose that queues with it. Returns the D-pad presses that are done with.
+    fn point_first(
+        &mut self,
+        s: &PadState,
+        edges: &[(Btn, bool, f64)],
+        (rt, lt): (bool, bool),
+        c: &MapperCfg,
+        out: &mut Vec<Out>,
+    ) -> u8 {
+        let Some(r) = self.rose.as_ref().filter(|r| r.ready(self.clock)) else { return 0 };
+        let confirms = |&&(b, down, _): &&(Btn, bool, f64)| {
+            if down {
+                matches!(b, Btn::LPadClick | Btn::RShoulder) || (b == Btn::South && r.spec.kind != Kind::Door)
+            } else {
+                r.spec.opener == Opener::Btn(b)
+            }
+        };
+        let mut times: Vec<f64> = edges.iter().filter(confirms).map(|e| e.2).collect();
+        let lt = lt && r.queues();
+        if rt || lt {
+            let counts = |b: Btn| (rt && b == Btn::RTrigger) || (lt && b == Btn::LTrigger);
+            let pulls = s.edges.iter().filter(|e| e.1 && counts(e.0));
+            let on_the_way = s.moves.iter().filter(|(_, m)| match m {
+                Move::Rt(v) => rt && *v >= c.trigger_on,
+                Move::Lt(v) => lt && *v >= c.trigger_on,
+                _ => false,
+            });
+            let at = pulls.map(|e| e.2).chain(on_the_way.map(|m| m.0)).min_by(f64::total_cmp);
+            times.push(at.unwrap_or(self.clock));
+        }
+        let Some(confirm) = times.into_iter().min_by(f64::total_cmp) else { return 0 };
+        let mut inp = Inputs { pad: s.left_pad, ..Inputs::default() };
+        let mut done = 0;
+        // The order wheel's left and right are keys and go another way.
+        let arrows = r.spec.kind == Kind::Team && s.rose_mask.is_some_and(|m| m & STATE_WHEEL != 0);
+        for &(b, down, _) in edges.iter().filter(|e| e.2 < confirm) {
+            let bit = dpad_bits(b.bit());
+            if bit == 0 || (arrows && matches!(b, Btn::DLeft | Btn::DRight)) {
+                continue;
+            }
+            if down {
+                inp.dpad_held |= bit;
+                inp.dpad_pressed = bit;
+                done |= bit;
+            } else {
+                inp.dpad_held &= !bit;
+            }
+        }
+        let stick = s.moves.iter().rev().find_map(|&(t, m)| match m {
+            Move::RStick(x, y) if t < confirm => Some((x, y)),
+            _ => None,
+        });
+        // Back in the centre it chooses nothing, and what was highlighted before is confirmed.
+        inp.stick = stick.filter(|(x, y)| x.hypot(*y) > ROSE_DEAD_ZONE).unwrap_or_default();
+        if done == 0 && inp.stick == (0.0, 0.0) {
+            return 0;
+        }
+        if let Some(mut r) = self.rose.take() {
+            let acts = r.step(self.clock, &inp, c.rose_throw, ROSE_DEAD_ZONE);
+            self.rose = Some(r);
+            self.apply(acts, c, out);
+        }
+        done
+    }
+
     /// Does what a rose asked for.
     fn apply(&mut self, acts: Vec<Act>, c: &MapperCfg, out: &mut Vec<Out>) {
         for a in acts {
@@ -1079,6 +1205,10 @@ impl Mapper {
                 Act::Tap(t) => {
                     self.set(t, true, out);
                     self.pulses.push((t, c.pulse_secs));
+                }
+                Act::CloseMenu => {
+                    let (vk, scan) = crate::keys::MENU_CANCEL;
+                    out.extend([true, false].map(|down| Out::Key { vk, scan, down }));
                 }
                 Act::Haptic(h) => self.haptic = Some(h),
                 Act::Fire(sel) => self.fire_sel(sel, c, out),
@@ -1244,12 +1374,46 @@ impl Mapper {
         });
     }
 
+    /// The pad takes over from another one, by a press of `fresh` ([`Btn::bit`]). That press counts,
+    /// in a menu too. What else is down on the pad is dead until it is let go, and so is a thumb
+    /// that rests on the left trackpad, or it would open a rose.
+    pub fn take_over(&mut self, fresh: u32) {
+        self.taken_up = Some(fresh);
+    }
+
+    /// The window lost the focus, or the pad is gone: lets go of everything. An open rose is
+    /// cancelled, as its key going up alone would give the order that is highlighted, and sights
+    /// that LT holds up go down. What is down on the pad, the move stick and the touches on the
+    /// trackpads are dead until they are let go.
+    pub fn let_go(&mut self) -> Vec<Out> {
+        let c = self.cfg.clone();
+        let mut out = Vec::new();
+        self.cancel_rose(&c, &mut out);
+        // The script may still show the door rose that was just cancelled when the focus is back.
+        let door_done = self.door_done;
+        // Without the hold-to-aim mod each press of Zoom switches the sights. What still waits for
+        // its turn has done nothing yet, and is dropped.
+        let zoom = c.layout.zoom.target;
+        if !c.layout.hold_aim && self.zoom_sent {
+            self.set(zoom, false, &mut out);
+            self.set(zoom, true, &mut out);
+        }
+        self.take_over(0);
+        self.stick_dead = true;
+        self.touch_dead = [true; 2];
+        out.extend(self.release_all());
+        self.door_done = door_done;
+        out
+    }
+
     /// Releases everything held (pad unplugged, window unfocused) and forgets motion state.
     pub fn release_all(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         for t in self.held.clone() {
             self.set(t, false, &mut out);
         }
+        // No snapshot comes while the pad rests, and what is held no longer looks around.
+        self.looked = (false, 0.0);
         self.pulses.clear();
         self.seq.clear();
         self.seq_wait = 0.0;
@@ -1270,6 +1434,7 @@ impl Mapper {
             self.note_rose(RoseEvent::Close, &r, "reset");
         }
         self.kept = None;
+        self.chords = crate::chords::Chords::new(self.cfg.chords);
         self.rose_pad_done = false;
         self.door_done = false;
         self.lt_was = false;
@@ -1291,6 +1456,7 @@ impl Mapper {
         self.dpad = DpadCtx::default();
         self.door_dpad = None;
         self.zoom_on = false;
+        self.zoom_sent = false;
         self.wheel_chosen = false;
         self.stand_q.clear();
         self.standing_up = None;
@@ -1299,6 +1465,7 @@ impl Mapper {
         self.sprint_click_at = None;
         self.tac = None;
         self.lean = 0;
+        self.lean_sent = None;
         self.prev_buttons = 0;
         self.lt_handed_back = true;
         self.move_h = Default::default();
@@ -1892,20 +2059,10 @@ impl Mapper {
             self.seq.push_back(cant.target);
             self.haptic = Some(Haptic::Tick);
         }
+        self.follow_lean(s.lean, out);
         for (b, side) in [(Btn::LStick, -1i8), (Btn::RStick, 1)] {
-            if pressed & b.bit() == 0 || !zoomed {
-                continue;
-            }
-            let key = |s: i8| l.lean[usize::from(s > 0)].target;
-            if self.lean == side {
-                self.set(key(side), false, out);
-                self.lean = 0;
-            } else {
-                if self.lean != 0 {
-                    self.set(key(self.lean), false, out);
-                }
-                self.set(key(side), true, out);
-                self.lean = side;
+            if pressed & b.bit() != 0 && zoomed {
+                self.lean_click(side, s.lean, out);
             }
         }
         // LT: hold to aim. Zoom is a toggle in the game, so tap it on press and on release
@@ -1978,14 +2135,105 @@ impl Mapper {
         if self.seq_wait <= 0.0
             && let Some(t) = self.seq.pop_front()
         {
+            if t == l.zoom.target {
+                self.zoom_sent = !self.zoom_sent;
+            } else if t == l.reload.target {
+                self.zoom_sent = false; // as in `on_x`
+            }
             self.set(t, true, out);
             self.pulses.push((t, c.pulse_secs));
             self.seq_wait = 2.0 * c.pulse_secs;
         }
     }
 
+    /// Takes over the lean the game has: it ends by itself (a run, a menu, another man, a death, the
+    /// setting changed), and the keyboard changes it too. Not right after a click of ours, which the
+    /// game has not taken yet.
+    fn follow_lean(&mut self, game: Option<LeanSnap>, out: &mut Vec<Out>) {
+        const TAKEN_FRAMES: u8 = 3;
+        const TAKEN_SECS: f64 = 0.1;
+        let Some(game) = game else { return };
+        if game.side != self.lean
+            && let Some((at, frames)) = &mut self.lean_sent
+        {
+            *frames += 1;
+            if *frames <= TAKEN_FRAMES || self.clock - *at < TAKEN_SECS {
+                return;
+            }
+        }
+        self.lean_sent = None;
+        if game.side != self.lean {
+            // A key held for a lean that is over would be in the way of the next one.
+            if !game.toggle {
+                self.release_lean_keys(out);
+            }
+            self.lean = game.side;
+        }
+    }
+
+    fn release_lean_keys(&mut self, out: &mut Vec<Out>) {
+        for b in self.cfg.layout.lean {
+            self.pulses.retain(|(t, _)| *t != b.target);
+            self.set(b.target, false, out);
+        }
+    }
+
+    /// L3 (-1) or R3 (1) while aiming: lean to that side, straighten from it, or change to it.
+    fn lean_click(&mut self, side: i8, game: Option<LeanSnap>, out: &mut Vec<Out>) {
+        let key = self.cfg.layout.lean[usize::from(side > 0)].target;
+        let was = self.lean;
+        self.lean = if was == side { 0 } else { side };
+        self.lean_sent = Some((self.clock, 0));
+        self.release_lean_keys(out);
+        // The hook hears no release while a menu is up, and takes no press of a key it still thinks is down.
+        if game.is_some()
+            && let Target::Key(k) = key
+        {
+            let (vk, scan) = k.codes();
+            out.push(Out::Key { vk, scan, down: false });
+        }
+        if game.map_or(self.cfg.layout.toggle_peek, |g| g.toggle) {
+            // Each press toggles, and one while leaning straightens, whichever the key. The other side takes
+            // two, in one frame, so that the man does not start to straighten in between.
+            if was == -side {
+                self.set(key, true, out);
+                self.set(key, false, out);
+            }
+            self.set(key, true, out);
+            self.pulses.push((key, self.cfg.pulse_secs));
+        } else if self.lean != 0 {
+            self.set(key, true, out);
+        }
+    }
+
     /// Maps one frame of `dt` seconds.
     /// The game's pass: every control as the layout says.
+    /// The door bit says that the A door rose (opened by the script on an Action hold) is open: the
+    /// pad points in it too. This comes before the frame's input, which is the rose's already.
+    fn adopt_door_rose(&mut self, mask: u32, c: &MapperCfg) -> bool {
+        if mask & ROSE_DOOR == 0 {
+            self.door_done = false;
+            return false;
+        }
+        if self.rose.is_some() || self.door_done {
+            return false;
+        }
+        let spec = Spec {
+            kind: Kind::Door,
+            opener: Opener::Btn(Btn::South),
+            key: Some(c.layout.interact.target),
+            vanilla: false,
+            outer: false,
+            cancel: c.layout.rose_cancel.map(|b| b.target),
+            external: true,
+        };
+        let (mut r, _) = Rose::open(spec, self.clock, c.regions);
+        r.seen_open = true;
+        self.note_rose(RoseEvent::Open, &r, "door");
+        self.rose = Some(r);
+        true
+    }
+
     fn update_game(&mut self, s: &PadState, dt: f32) -> Vec<Out> {
         let mut out = Vec::new();
         self.clock = if s.now > 0.0 {
@@ -1997,6 +2245,7 @@ impl Mapper {
         self.snap = s.posture;
         self.observing = s.observing;
         self.last_mask = s.rose_mask;
+        let door_adopted = s.rose_mask.is_some_and(|m| self.adopt_door_rose(m, &c));
         // Order acks: the script raises a bit for a moment; each rise is one pulse.
         let ack = s.rose_mask.map_or(0, |m| m & ACK_BITS);
         for (bit, haptic, name) in [
@@ -2052,10 +2301,24 @@ impl Mapper {
 
         // Buttons, with the analog triggers thresholded into two more.
         let mut buttons = s.buttons;
-        if self.trig_h[0].update(s.lt, c.trigger_on, c.trigger_off) {
+        if menu::follow(
+            &mut self.trig_h[0],
+            s,
+            Btn::LTrigger,
+            c.trigger_on,
+            c.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::LTrigger.bit();
         }
-        if self.trig_h[1].update(s.rt, c.trigger_on, c.trigger_off) {
+        if menu::follow(
+            &mut self.trig_h[1],
+            s,
+            Btn::RTrigger,
+            c.trigger_on,
+            c.trigger_off,
+            |_| (),
+        ) {
             buttons |= Btn::RTrigger.bit();
         }
         // A trigger pulled while a rose is open is a rose control: LT is the team rose's queue on
@@ -2074,7 +2337,9 @@ impl Mapper {
         let rt_raw = buttons & Btn::RTrigger.bit() != 0;
         let rt_rising = rt_raw && !self.rt_was;
         self.rt_was = rt_raw;
-        if rt_rising && self.y_open {
+        // A pull that was over before this frame comes as events only (`trigger_taps`).
+        let tapped = |b: Btn| s.edges.iter().any(|e| e.0 == b && e.1);
+        if (rt_rising || tapped(Btn::RTrigger)) && self.y_open {
             // RT's own left click is the wheel's confirm: the Y release must not click again.
             self.wheel_chosen = false;
         }
@@ -2084,8 +2349,8 @@ impl Mapper {
         if !rt_raw {
             self.rt_ctl = false;
         }
-        let lt_confirm = lt_rising && self.rose.is_some();
-        let rt_confirm = rt_rising && self.rose.is_some();
+        let lt_confirm = (lt_rising || tapped(Btn::LTrigger)) && self.rose.is_some();
+        let rt_confirm = (rt_rising || tapped(Btn::RTrigger)) && self.rose.is_some();
         self.lt_ctl |= lt_confirm;
         self.rt_ctl |= rt_confirm;
         if self.lt_ctl && self.rose.is_some() {
@@ -2099,6 +2364,9 @@ impl Mapper {
         // sampled only in the snapshot) are derived from the snapshot change, not dropped.
         let covered = s.edges.iter().fold(0, |m, e| m | e.0.bit());
         let mut edges: Vec<(Btn, bool, f64)> = s.edges.clone();
+        // LT that short is no aiming, and RT with a rose open is no shot.
+        let rt_ctl = self.rt_ctl;
+        edges.retain(|e| e.0 != Btn::LTrigger && !(rt_ctl && e.0 == Btn::RTrigger));
         edges.extend(
             Btn::ALL
                 .iter()
@@ -2125,6 +2393,7 @@ impl Mapper {
             self.note_rose(RoseEvent::Close, &r, "taken_over");
         }
 
+        let pointed = self.point_first(s, &edges, (rt_confirm, lt_confirm), &c, &mut out);
         // The roses: LB (team), RB (go-code) and X (gun) held open one, as does a finger on the
         // left pad (go-code). Their shared behaviour is in `rose.rs`; here the buttons feed it.
         for &(btn, down, t) in &edges {
@@ -2428,9 +2697,7 @@ impl Mapper {
 
         // The game's rose-open mask. A rose the script closed under us (damage, gunfire, or a
         // plain entry fired) is let go of: its key up, the triggers handed back, the stick back
-        // on the view. A rose that never opened is let go of too. And the door bit says the A door
-        // rose (opened by the script on an Action hold) is open: the pad points in it too.
-        let mut door_adopted = false;
+        // on the view. A rose that never opened is let go of too.
         if self.door_dpad.is_some_and(|(_, at)| self.clock - at > DOOR_DPAD_GRACE_SECS) {
             self.door_dpad = None;
         }
@@ -2473,9 +2740,6 @@ impl Mapper {
                     }
                 }
             }
-            if mask & ROSE_DOOR == 0 {
-                self.door_done = false;
-            }
             // The script closes the A door rose on A's release. A door rose still shown with A
             // up for this long lost that release (or the script's close): take it back the way B
             // does (the cancel key closes it in the game too), or it blocks the go-code rose and
@@ -2493,22 +2757,6 @@ impl Mapper {
                 }
             } else {
                 self.door_stale_since = None;
-            }
-            if mask & ROSE_DOOR != 0 && self.rose.is_none() && !self.door_done {
-                let spec = Spec {
-                    kind: Kind::Door,
-                    opener: Opener::Btn(Btn::South),
-                    key: Some(c.layout.interact.target),
-                    vanilla: false,
-                    outer: false,
-                    cancel: c.layout.rose_cancel.map(|b| b.target),
-                    external: true,
-                };
-                let (mut r, _) = Rose::open(spec, self.clock, c.regions);
-                r.seen_open = true;
-                self.note_rose(RoseEvent::Open, &r, "door");
-                self.rose = Some(r);
-                door_adopted = true;
             }
         }
         // Toggle mode, after a confirm: closed by now unless the game says it is still open (a
@@ -2530,12 +2778,13 @@ impl Mapper {
                 stick: (s.rx, s.ry),
                 pad: s.left_pad,
                 dpad_held: dpad_bits(buttons),
-                dpad_pressed: dpad_bits(pressed),
+                dpad_pressed: dpad_bits(pressed) & !pointed,
             };
             // A D-pad press made just before the pad learned of the door rose is its first pick.
             if door_adopted
                 && let Some((held, at)) = self.door_dpad.take()
                 && self.clock - at <= DOOR_DPAD_GRACE_SECS
+                && inp.dpad_pressed == 0
             {
                 inp.dpad_held |= held;
                 inp.dpad_pressed |= held;
@@ -2551,7 +2800,16 @@ impl Mapper {
                     inp.dpad_pressed &= !bit;
                 }
             }
-            let acts = r.step(self.clock, &inp, c.rose_throw, 0.2);
+            // Taps that are over within the frame: the last one tells where.
+            if inp.dpad_held & inp.dpad_pressed == 0
+                && let Some(last) = edges
+                    .iter()
+                    .rev()
+                    .find(|e| e.1 && dpad_bits(e.0.bit()) & inp.dpad_pressed != 0)
+            {
+                inp.dpad_pressed = dpad_bits(last.0.bit());
+            }
+            let acts = r.step(self.clock, &inp, c.rose_throw, ROSE_DEAD_ZONE);
             rose_look = r.ready(self.clock);
             self.rose = Some(r);
             self.apply(acts, &c, &mut out);
@@ -2626,6 +2884,8 @@ impl Mapper {
     }
 }
 
+#[cfg(test)]
+mod lean_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4174,6 +4434,10 @@ mod tests {
         assert_eq!(m.looked(), (false, 0.0), "the gyro and the move stick are no look");
         run(&mut m, &PadState { rx: 1.0, menu_up: Some(true), ..Default::default() });
         assert_eq!(m.looked(), (false, 0.0), "a menu");
+        run(&mut m, &PadState { rx: 1.0, menu_up: Some(false), ..Default::default() });
+        assert_eq!(m.looked(), (true, 0.0));
+        m.let_go();
+        assert_eq!(m.looked(), (false, 0.0), "the window lost the focus");
     }
 
     #[test]
@@ -6544,6 +6808,92 @@ mod tests {
         let (down, up) = (at(&ev, &key_ev(Key::Space, true)), at(&ev, &key_ev(Key::Space, false)));
         assert_eq!((down.len(), up.len()), (1, 1), "{ev:?}");
         assert!(down[0] < 0.2 && (up[0] - 1.6).abs() < 0.07, "{down:?} {up:?}");
+    }
+
+    /// All in one slow frame, by the times of the presses: a new entry and then the confirm, and the other way
+    /// round.
+    #[test]
+    fn a_slow_frame_confirms_the_entry_that_was_chosen_before_it() {
+        type Edge = (Btn, bool, f64);
+        let tap = |b: Btn, at: f64| [(b, true, at), (b, false, at + 0.01)];
+        let click = |o: &Out| matches!(o, Out::MouseButton { button: 0, down: true });
+        let right = |o: &Out| matches!(o, Out::MouseDelta { dx, .. } if *dx > 0);
+        for confirm in [Btn::RTrigger, Btn::South, Btn::LPadClick] {
+            for first in [true, false] {
+                let mut m = rose_mapper();
+                let (held, mask) = (Btn::RShoulder.bit(), Some(ROSE_GO));
+                frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+                frame_mask(&mut m, 1.5, held, mask, &[]);
+                let up = frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+                assert!(up.iter().any(|o| matches!(o, Out::MouseDelta { dy, .. } if *dy < 0)), "{up:?}");
+                let (dpad, pull) = if first { (1.75, 1.78) } else { (1.78, 1.75) };
+                let mut edges: Vec<Edge> = tap(Btn::DRight, dpad).into_iter().chain(tap(confirm, pull)).collect();
+                edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+                let out = frame_mask(&mut m, 1.9, held, mask, &edges);
+                let at = |f: &dyn Fn(&Out) -> bool| out.iter().position(f);
+                let (moved, fired) = (at(&right).expect("the flick"), at(&click).expect("the click"));
+                assert_eq!(moved < fired, first, "{confirm:?}: {out:?}");
+                assert_eq!(out.iter().filter(|o| right(o)).count(), 1, "{out:?}");
+            }
+        }
+        // The rose's own button let go is its confirm too.
+        let mut m = rose_mapper();
+        let (held, mask) = (Btn::RShoulder.bit(), Some(ROSE_GO));
+        frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+        frame_mask(&mut m, 1.5, held, mask, &[]);
+        frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+        let mut edges = tap(Btn::DRight, 1.75).to_vec();
+        edges.push((Btn::RShoulder, false, 1.8));
+        let out = frame_mask(&mut m, 1.9, 0, mask, &edges);
+        assert!(out.iter().any(right), "{out:?}");
+        assert!(out.iter().any(|o| *o == key_ev(Key::F6, false)), "{out:?}");
+        // The stick, by its times.
+        let mut m = rose_mapper();
+        frame_mask(&mut m, 1.0, held, Some(0), &[(Btn::RShoulder, true, 0.99)]);
+        frame_mask(&mut m, 1.5, held, mask, &[]);
+        frame_mask(&mut m, 1.7, held, mask, &tap(Btn::DUp, 1.6));
+        let s = PadState {
+            buttons: held,
+            now: 1.9,
+            edges: tap(Btn::RTrigger, 1.78).to_vec(),
+            moves: vec![(1.75, Move::RStick(1.0, 0.0)), (1.85, Move::RStick(0.0, 0.0))],
+            rose_mask: mask,
+            ..PadState::default()
+        };
+        let out = m.update(&s, 0.125);
+        let (moved, fired) = (out.iter().position(right), out.iter().position(click));
+        assert!(moved.is_some() && moved < fired, "{out:?}");
+    }
+
+    /// LT queues in the team's rose and does nothing in the others: there a pull of it is no confirm, and what is
+    /// chosen between it and RT counts for RT.
+    #[test]
+    fn lt_ends_no_choice_in_a_rose_where_it_does_nothing() {
+        let tap = |b: Btn, at: f64| [(b, true, at), (b, false, at + 0.01)];
+        let right = |o: &Out| matches!(o, Out::MouseDelta { dx, .. } if *dx > 0);
+        let click = |o: &Out| matches!(o, Out::MouseButton { button: 0, down: true });
+        for (name, opener, mk, bit) in all_roses() {
+            // The pull as an event, and as a trigger's way.
+            for by_edge in [true, false] {
+                let mut m = mk();
+                frame_mask(&mut m, 1.0, opener.bit(), Some(0), &[(opener, true, 0.99)]);
+                frame_mask(&mut m, 1.5, opener.bit(), Some(bit), &[]);
+                frame_mask(&mut m, 1.7, opener.bit(), Some(bit), &tap(Btn::DUp, 1.6));
+                let mut edges = [tap(Btn::DRight, 1.75), tap(Btn::RTrigger, 1.78)].concat();
+                let mut moves = vec![(1.72, Move::Lt(1.0))];
+                if by_edge {
+                    edges.insert(0, (Btn::LTrigger, true, 1.72));
+                    moves.clear();
+                }
+                let buttons = opener.bit() | Btn::LTrigger.bit();
+                let s = PadState { buttons, now: 1.9, edges, moves, rose_mask: Some(bit), ..PadState::default() };
+                let out = m.update(&s, 0.125);
+                let (moved, fired) = (out.iter().position(right), out.iter().position(click));
+                let (Some(moved), Some(fired)) = (moved, fired) else { panic!("{name}: {out:?}") };
+                // The team's right click was for the entry before.
+                assert_eq!(moved < fired, name != "team", "{name} {by_edge}: {out:?}");
+            }
+        }
     }
 
     /// The mask bit of each rose in `roses()`.

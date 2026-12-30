@@ -1,8 +1,12 @@
 //! `rs3 play`: Raven Shield translated, in a window (or headless for tests and diagnostics).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rs3_launch::devenv::OldSaves;
+use rs3_launch::keys::Keys;
+use rs3_launch::keys::choices::recorded_window;
 use rs3_launch::launcher::profiles::finish_interrupted;
 use rs3_launch::launcher::{ALREADY_RUNNING_EXIT, GameLock, LastRun};
 use rs3_launch::modprofile::ModProfile;
@@ -23,8 +27,10 @@ pub struct Options {
     pub window: Option<String>,
     pub record_audio: Option<PathBuf>,
     pub screenshot_after_frames: Vec<u64>,
-    /// `--pad`, `--gyro`, `--aim-assist`; without one, the settings file's key counts.
+    /// `--pad`, `--pad-device`, `--gyro`, `--aim-assist`; without one, the settings file's key
+    /// counts.
     pub pad: Option<String>,
+    pub pad_device: Option<String>,
     pub gyro: Option<String>,
     pub aim_assist: Option<u8>,
     pub vsync: Option<String>,
@@ -123,27 +129,34 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         Some(dir) => Some(prepare_replay(&mut o, &dir)?),
         None => None,
     };
+    let mut notice = None;
+    let by_hand = std::env::var_os("RS3_OVERLAY_DIR");
+    let own_folder = !o.headless && o.overlay.is_none() && (o.profile.is_some() || by_hand.is_none());
     let (overlay, layers, start_mod) = if let Some(r) = &replay {
         (r.overlay.clone(), r.layers.clone(), r.start_mod.clone())
     } else {
+        let data = rs3_launch::devenv::data_dir();
+        // Diagnostic runs never touch the player's saves.
+        if own_folder {
+            // What cannot start moves nothing: nobody would see which files stayed.
+            if let Some(name) = o.profile.as_deref() {
+                ModProfile::load(&data, name)?;
+            }
+            game_is_there(&game.game_dir)?;
+            notice = move_old_saves(std::path::Path::new(".run/overlay"), &data, &game.game_dir)?;
+            notice.iter().for_each(|text| eprintln!("{text}"));
+        }
         resolve_overlay(
             o.profile.as_deref(),
             o.overlay,
-            &rs3_launch::devenv::data_dir(),
-            &game.game_dir,
-            squad_orders(&rs3_launch::devenv::data_dir()),
+            &data,
+            (&game.game_dir, &game.hidden_game_paths),
+            squad_orders(&data),
             o.headless.then(|| std::path::Path::new(".run")),
-            || {
-                std::env::var_os("RS3_OVERLAY_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        if o.headless {
-                            // Diagnostic runs never touch the player's saves.
-                            PathBuf::from(".run/overlay")
-                        } else {
-                            default_overlay(&game.game_dir)
-                        }
-                    })
+            || match by_hand {
+                Some(dir) => dir.into(),
+                None if o.headless => ".run/overlay".into(),
+                None => ModProfile::vanilla().overlay_dir(&data),
             },
         )?
     };
@@ -157,15 +170,28 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         start_mod.as_deref().unwrap_or("-"),
         overlay.display()
     );
-    if !o.headless && !game.game_dir.is_dir() {
-        return Err(format!("The game folder `{}` is gone.", game.game_dir.display()));
+    if !o.headless {
+        game_is_there(&game.game_dir)?;
     }
     let mut cfg = PlayConfig::new(&game.game_dir, &overlay);
     cfg.hidden_game_paths = game.hidden_game_paths;
     cfg.layers = layers;
     cfg.start_mod = start_mod;
+    cfg.notice = notice;
     if let Some(name) = o.profile.as_deref() {
         add_profile_extras(&mut cfg, &rs3_launch::devenv::data_dir(), name);
+    }
+    if let Some(r) = &replay {
+        cfg.original_hud = r.original_hud;
+    }
+    let as_is = std::env::var("RS3_KEYS").is_ok_and(|v| v.eq_ignore_ascii_case("standard"));
+    let name = o.profile.as_deref().unwrap_or("vanilla");
+    let recorded = replay.as_ref().map(|r| r.window_keys.as_ref());
+    let (keys, message) = whose_keys(recorded, as_is, own_folder, &rs3_launch::devenv::data_dir(), name);
+    cfg.keys = keys;
+    cfg.notice = cfg.notice.into_iter().chain(message).reduce(|a, b| format!("{a} {b}"));
+    if cfg.original_hud {
+        eprintln!("launch: {}", rs3_launch::original_hud::said_at_the_start(&cfg.game_dir));
     }
     // `--window WxH` also sizes a headless run's in-memory window (diagnostics at 1080p).
     let headless_size = o
@@ -266,7 +292,14 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         cfg.window_size = Some(size);
     }
     cfg.record_audio = o.record_audio.clone();
-    apply_pad_flags(&mut cfg.settings, o.pad.as_deref(), o.gyro.as_deref(), o.aim_assist)?;
+    apply_pad_flags(
+        &mut cfg.settings,
+        o.pad.as_deref(),
+        o.pad_device.as_deref(),
+        o.gyro.as_deref(),
+        o.aim_assist,
+    )?;
+    cfg.pad_device = cfg.settings.pad_device;
     (cfg.pad, cfg.pad_gyro, cfg.pad_aim_assist) = (cfg.settings.pad, cfg.settings.gyro, cfg.settings.aim_assist);
     cfg.settings.vsync = vsync(cfg.settings.vsync, o.vsync.as_deref(), std::env::var("RS3_VSYNC").ok().as_deref())?;
     if o.headless {
@@ -295,7 +328,7 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     } else {
         rs3_launch::devenv::data_dir()
     });
-    cfg.build = format!("{} {}", env!("CARGO_PKG_VERSION"), env!("RS3_GIT"));
+    cfg.build = rs3_launch::build_text!().into();
     cfg.max_frames = o.frames;
     if let Some(r) = replay {
         cfg.replay_dt = r.dt;
@@ -391,6 +424,8 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
     match out.exit {
         Ok(code) => Ok(ExitCode::from((code & 0xFF) as u8)),
+        // The player's own words: what the game was doing says nothing about the graphics card.
+        Err(e) if out.gpu_trouble.is_some() => Err(e.to_string()),
         Err(e) => {
             let recent: Vec<String> = out
                 .recent_blocks
@@ -406,11 +441,33 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     }
 }
 
-/// The profile's hidden gadget descriptions (the gear menus do not offer them) and its feature
-/// list, a file next to it if the player has one.
+/// Whose keys a run plays with, and what to tell the player when they cannot be read. A replay changes none
+/// and has the window's keys of its recording (`recorded`); one from before those were in it has the
+/// standard keys. `as_is` is
+/// `RS3_KEYS=standard`, for a player who cannot play with the keys that were chosen. Only a run in the
+/// profile's own folder has the player's.
+fn whose_keys(
+    recorded: Option<Option<&BTreeMap<String, Option<String>>>>,
+    as_is: bool,
+    own_folder: bool,
+    data: &std::path::Path,
+    profile: &str,
+) -> (Keys, Option<String>) {
+    match recorded {
+        Some(Some(window)) => (Keys::AsIs(recorded_window(window)), None),
+        Some(None) => (Keys::Standard, None),
+        None if as_is => (Keys::AsIs(BTreeMap::new()), None),
+        None if own_folder => Keys::read(data, profile),
+        None => (Keys::Standard, None),
+    }
+}
+
+/// The profile's hidden gadget descriptions (the gear menus do not offer them), whether it plays
+/// with the original HUD, and its feature list, a file next to it if the player has one.
 fn add_profile_extras(cfg: &mut PlayConfig, data: &std::path::Path, name: &str) {
     if let Ok(p) = ModProfile::load(data, name) {
         cfg.hidden_gadgets = p.hidden_gadgets;
+        cfg.original_hud = p.original_hud;
         cfg.features = p.features;
         cfg.features_from = Some(data.to_path_buf());
     }
@@ -422,19 +479,35 @@ fn squad_orders(data: &std::path::Path) -> bool {
     rs3_launch::settings::load(data, |k| std::env::var(k).ok()).settings.squad_orders
 }
 
-/// `<data>/overlay`; on first use, the saves of the old in-repo `.run/overlay` move there, unless
-/// it leads into the game folder, which the caller refuses.
-fn default_overlay(game: &std::path::Path) -> PathBuf {
-    let overlay = rs3_launch::devenv::data_dir().join("overlay");
+fn game_is_there(game: &std::path::Path) -> Result<(), String> {
+    match game.is_dir() {
+        true => Ok(()),
+        false => Err(format!("The game folder `{}` is gone.", game.display())),
+    }
+}
+
+/// The saves of the old in-repo folder `old` move into the plain game's overlay before any profile
+/// makes one or takes its key binds from there, unless that leads into the game folder, which a start
+/// of the plain game refuses. When they cannot be moved the game must not start. Returns what to tell
+/// the player about files that stayed where they were.
+fn move_old_saves(old: &std::path::Path, data: &std::path::Path, game: &std::path::Path) -> Result<Option<String>, String> {
+    let overlay = ModProfile::vanilla().overlay_dir(data);
     if guard_overlay(&overlay, game).is_err() {
-        return overlay;
+        return Ok(None);
     }
-    match rs3_launch::devenv::migrate_legacy(std::path::Path::new(".run/overlay"), &overlay) {
-        Ok(true) => eprintln!("moved saves from .run/overlay to {}", overlay.display()),
-        Ok(false) => {}
-        Err(e) => eprintln!("[rs3] moving saves from .run/overlay: {e}"),
+    let done = rs3_launch::devenv::migrate_legacy(old, &overlay).map_err(|e| {
+        format!(
+            "The game did not start, because your saves in {} could not be moved. They are still there. {e}",
+            old.display()
+        )
+    })?;
+    if !done.moved.is_empty() {
+        eprintln!("moved saves from {} to {}", old.display(), overlay.display());
     }
-    overlay
+    if done.kept.len() > OldSaves::NAMED {
+        done.kept.iter().for_each(|p| eprintln!("not moved: {}", p.display()));
+    }
+    Ok(done.notice(old))
 }
 
 fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), String> {
@@ -448,13 +521,14 @@ fn save_png(path: &std::path::Path, img: &rs3_launch::Image) -> Result<(), Strin
 
 /// The overlay, layers and start mod for a run. `--profile` and `--overlay` are exclusive. A
 /// profile resolves under `data` (its layers, with our squad orders in or out as `squad_orders` says,
-/// its own overlay, its mod keyword), and is refused before anything is written when a folder of it
-/// leads into a game folder; without one the overlay is `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
+/// its own overlay, its mod keyword; `game` is the game folder and what it hides), and is refused before
+/// anything is written when a folder of it leads into a game folder; without one the overlay is
+/// `overlay`, else `RS3_OVERLAY_DIR`, else `fallback`, with no layers and no start mod.
 fn resolve_overlay(
     profile: Option<&str>,
     overlay: Option<PathBuf>,
     data: &std::path::Path,
-    game: &std::path::Path,
+    game: (&std::path::Path, &std::collections::HashSet<String>),
     squad_orders: bool,
     headless_run_dir: Option<&std::path::Path>,
     fallback: impl FnOnce() -> PathBuf,
@@ -472,12 +546,15 @@ fn resolve_overlay(
                 Some(_) if name == "vanilla" => fallback(),
                 Some(run) => run.join("overlays").join(name),
             };
-            guard_overlay(&overlay, game)?;
-            let layers = rs3_launch::builtin_layers::play_layers(&p, data, squad_orders)?;
+            guard_overlay(&overlay, game.0)?;
+            // The other way round too: a game folder in the overlay.
+            win_api::run::check_overlay(game.0, &overlay)?;
+            let around = rs3_launch::builtin_layers::Around { overlay: &overlay, game: Some(game) };
+            let layers = rs3_launch::builtin_layers::play_layers_in(&p, data, squad_orders, around)?;
             if headless_run_dir.is_some() {
                 return Ok((overlay, layers, Some(p.mod_keyword)));
             }
-            let r = p.resolve_with(data, layers)?;
+            let r = p.resolve_with(data, layers, game.0)?;
             Ok((r.overlay, r.layers, Some(r.mod_keyword)))
         }
         (None, o) => Ok((o.unwrap_or_else(fallback), Vec::new(), None)),
@@ -592,6 +669,10 @@ pub fn mods_import(
         );
     }
     replaced(&names, &r.profiles);
+    for (name, links) in &r.left_out {
+        println!("Links are not copied, so the new {} lacks these, and the old one has them:", names.shown(name));
+        links.iter().for_each(|link| println!("  {link}"));
+    }
     for name in others.borrow().iter().filter(|_| !replace) {
         let name = names.shown(name);
         println!(
@@ -631,12 +712,12 @@ pub fn reseed_ini(
     apply: bool,
 ) -> Result<ExitCode, String> {
     let data = rs3_launch::devenv::data_dir();
-    let game = rs3_launch::setup::run::resolve_game(game, &data)?.game_dir;
-    let game = game.as_path();
+    let game = rs3_launch::setup::run::resolve_game(game, &data)?;
+    let game = (game.game_dir.as_path(), &game.hidden_game_paths);
     let p = ModProfile::load(&data, profile)?;
     let overlay = overlay.map_or_else(|| p.overlay_dir(&data), std::path::Path::to_path_buf);
     let _lock = if apply {
-        guard_overlay(&overlay, game)?;
+        guard_overlay(&overlay, game.0)?;
         if profile != "vanilla" {
             guard_place(&data)?;
         }
@@ -663,15 +744,21 @@ fn reseed_profile_ini(
     p: &ModProfile,
     data: &std::path::Path,
     squad_orders: bool,
-    game: &std::path::Path,
+    (game, hidden): (&std::path::Path, &std::collections::HashSet<String>),
     overlay: &std::path::Path,
     apply: bool,
 ) -> Result<Vec<String>, String> {
-    use rs3_launch::builtin_layers;
-    if apply {
-        builtin_layers::play_layers(p, data, squad_orders)?;
-    }
-    let (layers, smart_target) = builtin_layers::preview_layers(p, data, squad_orders)?;
+    use rs3_launch::builtin_layers::{self, Around};
+    let around = Around { overlay, game: Some((game, hidden)) };
+    let (layers, smart_target) = if apply {
+        // What a start plays with, not what it would like to write: a layer may not be writable.
+        let layers = builtin_layers::play_layers_in(p, data, squad_orders, around)?;
+        let smart_target = rs3_launch::smarttarget::enabled(&layers);
+        (layers, smart_target)
+    } else {
+        let with = builtin_layers::preview_layers(p, data, squad_orders, around)?;
+        (with.layers, with.smart_target)
+    };
     reseed_ini_report(game, &layers, overlay, smart_target, apply)
 }
 
@@ -742,6 +829,9 @@ struct Replay {
     overlay: PathBuf,
     layers: Vec<PathBuf>,
     start_mod: Option<String>,
+    original_hud: bool,
+    /// The window's keys that the session had; an older recording has none.
+    window_keys: Option<BTreeMap<String, Option<String>>>,
     dt: Vec<Option<f32>>,
     wall: Option<u64>,
     seed: Option<u32>,
@@ -795,6 +885,8 @@ fn prepare_replay(o: &mut Options, dir: &std::path::Path) -> Result<Replay, Stri
         overlay,
         layers,
         start_mod: rec.manifest.start_mod.clone(),
+        original_hud: rec.manifest.original_hud,
+        window_keys: rec.manifest.window_keys.clone(),
         frames: (last + 1).max(rec.dt.len() as u64),
         dt: rec.dt,
         wall: rec.wall,
@@ -814,15 +906,20 @@ fn vsync(set: bool, flag: Option<&str>, var: Option<&str>) -> Result<bool, Strin
     Ok(if var.and_then(rs3_launch::settings::parse_bool).is_some() { set } else { on })
 }
 
-/// Puts the `--pad`, `--gyro` and `--aim-assist` given over the settings.
+/// Puts the `--pad`, `--pad-device`, `--gyro` and `--aim-assist` given over the settings.
 fn apply_pad_flags(
     s: &mut rs3_launch::settings::Settings,
     pad: Option<&str>,
+    pad_device: Option<&str>,
     gyro: Option<&str>,
     aim_assist: Option<u8>,
 ) -> Result<(), String> {
     if let Some(v) = pad {
         s.pad = PadMode::parse(v).ok_or_else(|| format!("unknown --pad {v:?} (auto, on or off)"))?;
+    }
+    if let Some(v) = pad_device {
+        s.pad_device = rs3_pad::choose::PadPin::parse(v)
+            .ok_or_else(|| format!("unknown --pad-device {v:?} (auto, steam or gamepad)"))?;
     }
     if let Some(v) = gyro {
         s.gyro = rs3_pad::gyro::GyroMode::parse(v)
@@ -847,16 +944,47 @@ mod tests {
         use rs3_pad::gyro::GyroMode;
         let (file, _) = rs3_launch::settings::parse("pad = off\ngyro = always\naim_assist = 3\n");
         let mut s = file;
-        apply_pad_flags(&mut s, None, None, None).unwrap();
+        apply_pad_flags(&mut s, None, None, None, None).unwrap();
         assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::Off, GyroMode::Always, 3));
-        apply_pad_flags(&mut s, Some("on"), Some("off"), Some(0)).unwrap();
+        apply_pad_flags(&mut s, Some("on"), Some("steam"), Some("off"), Some(0)).unwrap();
+        assert_eq!(s.pad_device, rs3_pad::choose::PadPin::Steam);
         assert_eq!((s.pad, s.gyro, s.aim_assist), (PadMode::On, GyroMode::Off, 0));
-        let e = apply_pad_flags(&mut s, Some("maybe"), None, None).unwrap_err();
+        let e = apply_pad_flags(&mut s, Some("maybe"), None, None, None).unwrap_err();
         assert_eq!(e, "unknown --pad \"maybe\" (auto, on or off)");
-        let e = apply_pad_flags(&mut s, None, Some("on"), None).unwrap_err();
+        let e = apply_pad_flags(&mut s, None, None, Some("on"), None).unwrap_err();
         assert_eq!(e, "unknown --gyro \"on\" (zoomed, always or off)");
-        let e = apply_pad_flags(&mut s, None, None, Some(4)).unwrap_err();
+        let e = apply_pad_flags(&mut s, None, None, None, Some(4)).unwrap_err();
         assert_eq!(e, "--aim-assist 4 (0 to 3)");
+        let e = apply_pad_flags(&mut s, None, Some("xbox"), None, None).unwrap_err();
+        assert_eq!(e, "unknown --pad-device \"xbox\" (auto, steam or gamepad)");
+    }
+
+    #[test]
+    fn a_run_has_the_players_keys_only_in_the_profiles_own_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let of = |recorded, as_is, own| whose_keys(recorded, as_is, own, d.path(), "vanilla");
+        assert!(matches!(of(None, false, true), (Keys::Player { .. }, None)));
+        assert_eq!(of(None, false, false), (Keys::Standard, None));
+        let as_is = || Keys::AsIs(BTreeMap::new());
+        assert_eq!(of(None, true, true), (as_is(), None));
+        // A recording has them in its own folder, or is older.
+        let window = [("panel".into(), Some("F9".into())), ("screenshot".into(), None), ("zoom".into(), None)].into();
+        let want = [("panel", Some(rs3_pad::Key::F9)), ("screenshot", None)].into();
+        assert_eq!(of(Some(Some(&window)), false, true), (Keys::AsIs(want), None));
+        // A key that types, and one that this version does not know: none, and not the standard one.
+        let window = [("panel".into(), Some("N".into())), ("fullscreen".into(), Some("Strange".into()))].into();
+        let got: Vec<_> = of(Some(Some(&window)), false, true).0.of_window().into_iter().map(|(_, k)| k).collect();
+        assert_eq!(got, [None, Some(rs3_pad::Key::F12), None]);
+        assert_eq!(of(Some(None), false, true), (Keys::Standard, None));
+        // The way out for a player who chose keys that do not work has the standard ones in the window too.
+        std::fs::write(d.path().join("keys.json"), r#"{"version": 1, "window": {"fullscreen": "F9"}}"#).unwrap();
+        let full = |k: Keys| k.of_window()[0].1;
+        assert_eq!(full(of(None, false, true).0), Some(rs3_pad::Key::F9));
+        assert_eq!(full(of(None, true, true).0), Some(rs3_pad::Key::F11));
+        std::fs::write(d.path().join("keys.json"), "{").unwrap();
+        let (keys, message) = of(None, false, true);
+        assert_eq!(keys, as_is());
+        assert!(message.unwrap().contains("cannot be read"));
     }
 
     #[test]
@@ -875,14 +1003,16 @@ mod tests {
         assert_eq!(e, "unknown --vsync \"maybe\" (on or off)");
     }
 
-    /// A game folder that is not there.
-    const GAME: &str = "/no/game";
+    /// A game folder that is not there, and hides nothing.
+    fn no_game() -> (&'static std::path::Path, &'static std::collections::HashSet<String>) {
+        static HIDDEN: std::sync::LazyLock<std::collections::HashSet<String>> =
+            std::sync::LazyLock::new(Default::default);
+        ("/no/game".as_ref(), &HIDDEN)
+    }
 
     /// Refused before our own layers and the key binds are written.
-    #[cfg(unix)]
     #[test]
     fn nothing_is_written_through_a_link_into_the_game() {
-        use std::os::unix::fs::symlink;
         for (link, to) in [
             ("mods", "Mods"),
             ("overlays", "Mods"),
@@ -906,7 +1036,7 @@ mod tests {
                 std::fs::create_dir_all(data.join("mods/base")).unwrap();
             }
             std::fs::create_dir_all(data.join(link).parent().unwrap()).unwrap();
-            symlink(game.join(to), data.join(link)).unwrap();
+            crate::test_fs::link_dir(&game.join(to), &data.join(link));
             ModProfile {
                 name: "sd".into(),
                 layers: vec!["base".into()],
@@ -916,7 +1046,15 @@ mod tests {
             .unwrap();
             let run = data.join("run");
             let run = link.starts_with("run/").then_some(&*run);
-            let e = resolve_overlay(Some("sd"), None, &data, &game, true, run, || "dflt".into());
+            let e = resolve_overlay(
+                Some("sd"),
+                None,
+                &data,
+                (&game, no_game().1),
+                true,
+                run,
+                || "dflt".into(),
+            );
             assert!(
                 e.as_ref().is_err_and(|e| e.contains("never writes there")),
                 "{link}: {e:?}"
@@ -939,7 +1077,7 @@ mod tests {
             Some("x"),
             Some("o".into()),
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -948,10 +1086,29 @@ mod tests {
         assert_eq!(e, "--profile and --overlay are exclusive");
     }
 
+    /// Also with long names, and with the one about a software driver before it.
+    #[test]
+    fn the_notice_about_old_saves_fits_a_small_window() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, data) = (d.path().join("old"), d.path().join("data"));
+        for i in 0..9 {
+            for at in [&old, &data.join("overlay")] {
+                let plan = at.join(format!("Save/Plan/Mission_Name_Long/my plan with a long name {i}.pln"));
+                std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+                std::fs::write(plan, at.to_string_lossy().as_bytes()).unwrap();
+            }
+        }
+        let text = move_old_saves(&old, &data, &d.path().join("game")).unwrap().unwrap();
+        assert!(text.contains(" and 4 more"), "{text}");
+        let text = format!("{}{text}", "word ".repeat(50));
+        let img = rs3_launch::devenv::overlay::notice(&text, (800, 600));
+        assert!(img.w <= 800 - 32 && img.h <= 600 - 32, "{} {}", img.w, img.h);
+    }
+
     #[test]
     fn no_profile_keeps_the_default_overlay() {
         let d = tempfile::tempdir().unwrap();
-        let (o, l, m) = resolve_overlay(None, None, d.path(), GAME.as_ref(), false, None, || {
+        let (o, l, m) = resolve_overlay(None, None, d.path(), no_game(), false, None, || {
             "dflt".into()
         })
         .unwrap();
@@ -962,7 +1119,7 @@ mod tests {
             None,
             Some("mine".into()),
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -984,6 +1141,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
         .save(d.path())
         .unwrap();
@@ -991,7 +1150,7 @@ mod tests {
             Some("sd"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -1004,7 +1163,7 @@ mod tests {
             Some("vanilla"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),
@@ -1013,6 +1172,20 @@ mod tests {
         assert_eq!(o, d.path().join("overlay"));
         assert!(l.is_empty());
         assert_eq!(m.as_deref(), Some("RavenShield"));
+    }
+
+    /// A data folder in the game folder: the start is refused before our layers are written there.
+    #[test]
+    fn a_profile_whose_overlay_is_in_the_game_folder_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, data) = (d.path().join("game"), d.path().join("game/data"));
+        std::fs::create_dir_all(data.join("mods/base")).unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        p.save(&data).unwrap();
+        let hidden = Default::default();
+        let e = resolve_overlay(Some("sd"), None, &data, (&game, &hidden), true, None, || "dflt".into());
+        assert!(!data.join("mods/smart-target").exists(), "written to the game folder");
+        assert!(e.unwrap_err().contains("inside the game folder"));
     }
 
     #[test]
@@ -1052,7 +1225,7 @@ mod tests {
         std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
         std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
         let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
-        let run = |apply| reseed_profile_ini(&p, d.path(), true, &game, &overlay, apply).unwrap();
+        let run = |apply| reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, apply).unwrap();
         let shown = run(false);
         assert!(!d.path().join("mods/smart-target").exists() && !d.path().join("mods/ect-fix").exists());
         assert!(!overlay.exists());
@@ -1061,6 +1234,28 @@ mod tests {
         let done = run(true);
         assert!(d.path().join("mods/smart-target/system/SmartTarget.u").is_file());
         assert_eq!(shown[..shown.len() - 1], done[..done.len() - 1], "the same diff");
+    }
+
+    /// `--apply` with a layer of ours that cannot be written: the file fits the start that follows, without it.
+    #[test]
+    fn a_reseed_uses_the_layers_a_start_has_not_those_it_would_like() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, layer, overlay) = (d.path().join("game"), d.path().join("mods/base"), d.path().join("ov"));
+        for dir in [&game, &layer] {
+            std::fs::create_dir_all(dir.join("system")).unwrap();
+        }
+        let ini = |console: &str| format!("[Engine.Engine]\nPlayerConsole={console}\n");
+        std::fs::write(game.join("system/RavenShield.ini"), ini("R6Game.R6Console")).unwrap();
+        std::fs::write(layer.join("system/RavenShield.ini"), ini("AdvancedCommands.AdvancedConsole")).unwrap();
+        // A write that was cut short, with a plain file where its `system` folder goes.
+        let ours = d.path().join("mods/smart-target");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::write(ours.join("rs3-built-in.txt"), "version 0\n").unwrap();
+        std::fs::write(ours.join("system"), "in the way").unwrap();
+        let p = ModProfile { name: "sd".into(), mod_keyword: "X".into(), layers: vec!["base".into()], ..ModProfile::vanilla() };
+        reseed_profile_ini(&p, d.path(), true, (&game, &Default::default()), &overlay, true).unwrap();
+        let text = std::fs::read_to_string(overlay.join("system/RavenShield.ini")).unwrap();
+        assert!(text.contains("PlayerConsole=AdvancedCommands.AdvancedConsole"), "{text}");
     }
 
     #[test]
@@ -1074,6 +1269,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
         .save(d.path())
         .unwrap();
@@ -1167,6 +1364,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
         .save(d.path())
         .unwrap();
@@ -1175,7 +1374,7 @@ mod tests {
             Some("sd"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             Some(run),
             || ".run/overlay".into(),
@@ -1192,7 +1391,7 @@ mod tests {
             Some("vanilla"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             Some(run),
             || ".run/overlay".into(),
@@ -1211,7 +1410,7 @@ mod tests {
             .unwrap();
         for run in [None, Some(std::path::Path::new(".run"))] {
             let layers = |on| {
-                resolve_overlay(Some("sd"), None, d.path(), GAME.as_ref(), on, run, || {
+                resolve_overlay(Some("sd"), None, d.path(), no_game(), on, run, || {
                     "dflt".into()
                 })
                 .unwrap()
@@ -1232,11 +1431,12 @@ mod tests {
     }
 
     #[test]
-    fn a_profiles_hidden_gadgets_and_feature_list_reach_the_run() {
+    fn a_profiles_own_choices_reach_the_run() {
         let d = tempfile::tempdir().unwrap();
         ModProfile {
             name: "sd".into(),
             hidden_gadgets: vec!["LegacyDescHolo".into()],
+            original_hud: true,
             features: Some("ce-2.6".into()),
             ..ModProfile::vanilla()
         }
@@ -1245,8 +1445,10 @@ mod tests {
         let mut cfg = PlayConfig::new("game", "overlay");
         add_profile_extras(&mut cfg, d.path(), "nope");
         assert!(cfg.hidden_gadgets.is_empty() && cfg.features.is_none() && cfg.features_from.is_none());
+        assert!(!cfg.original_hud);
         add_profile_extras(&mut cfg, d.path(), "sd");
         assert_eq!(cfg.hidden_gadgets, ["LegacyDescHolo"]);
+        assert!(cfg.original_hud);
         assert_eq!(cfg.features.as_deref(), Some("ce-2.6"));
         assert_eq!(cfg.features_from.as_deref(), Some(d.path()));
     }
@@ -1258,7 +1460,7 @@ mod tests {
             Some("nope"),
             None,
             d.path(),
-            GAME.as_ref(),
+            no_game(),
             false,
             None,
             || "dflt".into(),

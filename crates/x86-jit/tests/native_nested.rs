@@ -1,5 +1,5 @@
 //! Native execution: host functions that call back into guest code, nested several levels.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 

@@ -43,6 +43,10 @@ impl Staging {
     /// Takes a folder that the launcher made, and that is not needed any more, out of use in one
     /// step.
     pub(crate) fn retire(dir: &Path) -> io::Result<Self> {
+        if !dir.symlink_metadata()?.is_dir() {
+            // Our file would get to where the link leads.
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         match mark(dir) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_ours(dir) => {}
             marked => marked?,
@@ -68,6 +72,22 @@ impl Staging {
     /// It stays when this is dropped, for the next start.
     pub(crate) fn keep(&mut self) {
         self.keep = true;
+    }
+
+    /// Whether folders beside this one can be renamed now: it gets another name of ours and its own
+    /// back.
+    pub(crate) fn try_rename(&mut self) -> io::Result<()> {
+        let own = self.dir.clone();
+        let name = own.file_name().unwrap_or_default().to_string_lossy();
+        let to = numbered(&name)
+            .map(|n| own.with_file_name(n))
+            .find(|p| p.symlink_metadata().is_err())
+            .expect("the numbers do not run out");
+        std::fs::rename(&own, &to)?;
+        self.dir.clone_from(&to);
+        std::fs::rename(&to, &own)?;
+        self.dir = own;
+        Ok(())
     }
 
     /// Gives the finished folder its real name, never in the place of something. On an error the
@@ -166,6 +186,7 @@ pub(crate) fn take_back(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs::link_dir;
     use std::fs;
 
     #[test]
@@ -181,6 +202,20 @@ mod tests {
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2);
         assert!(delete(&d.path().join(".x")).is_err());
         assert!(d.path().join(".x/theirs").is_dir());
+    }
+
+    #[test]
+    fn a_folder_that_was_renamed_to_try_it_is_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Staging::make(d.path(), ".x").unwrap();
+        fs::write(s.path().join("a.u"), "a").unwrap();
+        fs::write(d.path().join(".x 2"), "a file").unwrap();
+        s.try_rename().unwrap();
+        assert_eq!(s.path(), d.path().join(".x"));
+        assert!(s.path().join("a.u").exists());
+        assert_eq!(left_in(d.path()), [s.path()]);
+        drop(s);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -204,6 +239,22 @@ mod tests {
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
+    #[test]
+    fn a_read_only_file_does_not_keep_a_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Staging::make(d.path(), ".x").unwrap();
+        s.keep();
+        fs::create_dir(s.path().join("Maps")).unwrap();
+        for file in ["a.u", "Maps/a.rsm"].map(|f| s.path().join(f)) {
+            fs::write(&file, "a").unwrap();
+            let mut p = fs::metadata(&file).unwrap().permissions();
+            p.set_readonly(true);
+            fs::set_permissions(&file, p).unwrap();
+        }
+        delete(s.path()).unwrap();
+        assert!(!s.path().exists());
+    }
+
     /// Something of the player's has the name of our file, so the folder cannot be marked.
     #[test]
     fn a_folder_that_cannot_be_retired_stays() {
@@ -215,7 +266,6 @@ mod tests {
         assert!(dir.join("a.u").is_file());
     }
 
-    #[cfg(unix)]
     #[test]
     fn what_a_link_leads_to_stays() {
         let d = tempfile::tempdir().unwrap();
@@ -224,11 +274,17 @@ mod tests {
         fs::write(theirs.join("a"), "a").unwrap();
         let mut s = Staging::make(&d.path().join("in"), ".x").unwrap();
         s.keep();
-        std::os::unix::fs::symlink(&theirs, s.path().join("link")).unwrap();
+        link_dir(&theirs, &s.path().join("link"));
         let link = d.path().join(".y");
-        std::os::unix::fs::symlink(s.path(), &link).unwrap();
+        link_dir(s.path(), &link);
         assert!(left_in(d.path()).is_empty() && delete(&link).is_err());
         delete(s.path()).unwrap();
         assert!(theirs.join("a").is_file() && !s.path().exists());
+        // A link in the place of a folder that a run made: nothing is written where it leads.
+        let link = d.path().join("x");
+        link_dir(&theirs, &link);
+        assert!(Staging::retire(&link).is_err());
+        assert_eq!(fs::read_dir(&theirs).unwrap().count(), 1);
+        assert!(link.join("a").is_file(), "it stays");
     }
 }

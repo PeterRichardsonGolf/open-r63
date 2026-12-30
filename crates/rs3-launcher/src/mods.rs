@@ -10,6 +10,7 @@ use rs3_launch::launcher::profiles::{
 };
 use rs3_launch::modimport::ImportReport;
 use rs3_launch::names;
+use rs3_launch::original_hud::GameFile;
 use rs3_launch::settings;
 use rs3_launch::setup::run::{Amount, SetupError};
 use rs3_launch::setup::size_text;
@@ -37,6 +38,11 @@ pub enum Job {
     },
     Restore(Removed),
     DeleteNow(Removed),
+    /// The game's own HUD pictures for this profile, or the mod's.
+    OriginalHud {
+        name: String,
+        on: bool,
+    },
     /// Look at a pack folder.
     Look(PathBuf),
     /// The free space on the drive of the player's data, again.
@@ -56,6 +62,8 @@ pub enum Job {
 
 /// What became of a [`Job`].
 #[derive(Debug)]
+// There is one at a time.
+#[allow(clippy::large_enum_variant)]
 pub enum Did {
     Renamed(Result<String, RenameError>),
     /// The plans that Vanilla did not get.
@@ -63,6 +71,7 @@ pub enum Did {
     /// The name it got.
     Restored(Result<String, String>),
     Deleted(Result<(), String>),
+    HudSet(Result<(), String>),
     /// And the free space on the drive of the player's data.
     Looked(Result<(PackLook, Option<u64>), String>),
     Space(Option<u64>),
@@ -123,6 +132,26 @@ impl Do {
 
 type But = (Do, String, bool);
 
+/// How the game looks with a profile: what is turned on or off beside the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    OriginalHud,
+}
+
+/// One of them, as it is shown.
+struct Switch {
+    look: Look,
+    label: &'static str,
+    on: bool,
+    /// What it does, in one line, and all of it.
+    short: &'static str,
+    about: &'static str,
+    /// Why it cannot be turned on.
+    why_not: Option<&'static str>,
+    /// It can be pressed. One that is on can always be turned off.
+    works: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Spot {
     /// The selected row of the list.
@@ -131,6 +160,8 @@ enum Spot {
     Import,
     /// The selected row of the table beside the list.
     Table,
+    /// One of the [`Switch`]es between the text and the buttons.
+    Switch(usize),
     Button(usize),
     /// The text between the list and the buttons, in the one-column layout.
     Text,
@@ -334,6 +365,7 @@ impl Mods {
         let ok = match self.spot {
             Spot::Row => !self.import && Self::rows(f) > 0,
             Spot::Table => self.has_table(f),
+            Spot::Switch(i) => self.switches(f).get(i).is_some_and(|s| s.works),
             Spot::Button(i) => self.buttons(f).get(i).is_some_and(|b| b.2),
             Spot::Import | Spot::Text | Spot::Return => true,
         };
@@ -383,7 +415,9 @@ impl Mods {
     fn back(&mut self, f: &Facts) {
         match self.spot {
             _ if self.import && self.is_copying() => self.ask_stop(false),
-            Spot::Button(_) | Spot::Table | Spot::Text if !self.import => self.spot = Spot::Row,
+            Spot::Button(_) | Spot::Switch(_) | Spot::Table | Spot::Text if !self.import => {
+                self.spot = Spot::Row;
+            }
             _ if self.import => self.close_import(f),
             _ => self.out.leave = true,
         }
@@ -399,6 +433,7 @@ impl Mods {
         if self.has_table(f) {
             out.push(Spot::Table);
         }
+        out.extend(self.next_switch(f, None, true));
         out.extend(self.first_button(f));
         out.push(Spot::Return);
         out
@@ -408,6 +443,7 @@ impl Mods {
         let areas = self.areas(f);
         let here = match self.spot {
             Spot::Button(_) => self.first_button(f).unwrap_or(Spot::Return),
+            Spot::Switch(_) => self.next_switch(f, None, true).unwrap_or(Spot::Import),
             Spot::Text => Spot::Import,
             s => s,
         };
@@ -429,6 +465,19 @@ impl Mods {
         (0..buttons.len()).find(|i| on(*i)).map(Spot::Button)
     }
 
+    /// The switch that can be pressed after this one, or before it. From none: the first or last.
+    fn next_switch(&self, f: &Facts, from: Option<usize>, down: bool) -> Option<Spot> {
+        let all = self.switches(f);
+        let mut works = (0..all.len()).filter(|i| all[*i].works);
+        let i = match from {
+            None if down => works.next(),
+            None => works.next_back(),
+            Some(at) if down => works.find(|i| *i > at),
+            Some(at) => works.rfind(|i| *i < at),
+        };
+        i.map(Spot::Switch)
+    }
+
     fn step(&mut self, act: Act, f: &Facts, lie: Lie, stacked: bool) {
         let down = act == Act::Down;
         let rows = Self::rows(f);
@@ -437,6 +486,9 @@ impl Mods {
         } else {
             self.first_button(f)
         };
+        // What is right under the text, and what is right above the buttons.
+        let under = self.next_switch(f, None, true).or(beside);
+        let above = self.next_switch(f, None, false);
         let buttons: Vec<usize> = {
             let all = self.buttons(f);
             (0..all.len()).filter(|i| all[*i].2).collect()
@@ -462,7 +514,7 @@ impl Mods {
                         self.out.effects.push(e);
                         Spot::Text
                     }
-                    None => beside.unwrap_or(Spot::Return),
+                    None => under.unwrap_or(Spot::Return),
                 }
             }
             (Spot::Text, Act::Up) => match lie.read_past(false) {
@@ -498,6 +550,25 @@ impl Mods {
             }
             (Spot::Table, Act::Left) => Spot::Row,
             (Spot::Table, Act::Right) => self.first_button(f).unwrap_or(Spot::Table),
+            (Spot::Switch(i), Act::Up | Act::Down) => match self.next_switch(f, Some(i), down) {
+                Some(next) => next,
+                // Beside a list the last one reads the text, as the buttons do without one.
+                None if !stacked => match lie.read(down) {
+                    Some(e) => return self.out.effects.push(e),
+                    None if down => self.first_button(f).unwrap_or(Spot::Return),
+                    None => self.spot,
+                },
+                None if down => self.first_button(f).unwrap_or(Spot::Return),
+                None => match lie.read_past(false) {
+                    Some(e) => {
+                        self.out.effects.push(e);
+                        Spot::Text
+                    }
+                    None => Spot::Import,
+                },
+            },
+            (Spot::Switch(_), Act::Left) if !stacked => Spot::Row,
+            (Spot::Switch(_), Act::Right) if !stacked => self.first_button(f).unwrap_or(self.spot),
             (Spot::Button(i), Act::Left | Act::Right) => {
                 let at = buttons.iter().position(|b| *b == i).unwrap_or(0);
                 match at.checked_add_signed(if act == Act::Right { 1 } else { -1 }) {
@@ -516,6 +587,7 @@ impl Mods {
                 let before = buttons.iter().rev().find(|b| **b < i);
                 before.map_or(self.spot, |b| Spot::Button(*b))
             }
+            (Spot::Button(_), Act::Up) if above.is_some() => above.unwrap_or(self.spot),
             (Spot::Button(_), Act::Up | Act::Down) => {
                 // In the one column the text is above the buttons, and only their end is below.
                 let read = if stacked && !down {
@@ -537,7 +609,8 @@ impl Mods {
                 }
             }
             (Spot::Return, Act::Up) if stacked => {
-                buttons.last().map_or(Spot::Import, |b| Spot::Button(*b))
+                let last = buttons.last().map(|b| Spot::Button(*b));
+                last.or(above).unwrap_or(Spot::Import)
             }
             (Spot::Return, Act::Up) => Spot::Import,
             (Spot::Return, Act::Right) => beside.unwrap_or(self.spot),
@@ -568,6 +641,7 @@ impl Mods {
             }
             Spot::Import => self.start_import(from, f),
             Spot::Text => self.spot = self.first_button(f).unwrap_or(Spot::Return),
+            Spot::Switch(i) => self.turn_over(i, f),
             Spot::Table if self.import => {
                 if let Some(to) = self.folders.chosen() {
                     self.open_folder(to);
@@ -608,6 +682,10 @@ impl Mods {
                     self.spot = Spot::Table;
                 }
             }
+            ui::Area::Switch if self.switches(f).get(i).is_some_and(|s| s.works) => {
+                self.spot = Spot::Switch(i);
+                self.turn_over(i, f);
+            }
             ui::Area::Preview => {
                 if let Some((d, _, true)) = self.buttons(f).get(i) {
                     self.spot = Spot::Button(i);
@@ -646,6 +724,56 @@ impl Mods {
 
     pub(crate) fn scroll(&mut self, by: isize) {
         self.folders.scroll(by);
+    }
+
+    // ---- The switches of a profile
+
+    fn switches(&self, f: &Facts) -> Vec<Switch> {
+        let Some(p) = self.profile(f).filter(|_| !f.unread) else {
+            return Vec::new();
+        };
+        // While one is saved it stays as it is, with the focus on it.
+        let saves = self.doing.is_some() && matches!(self.changing, Some(Job::OriginalHud { .. }));
+        let waits = self.waits_for().is_some() && !saves;
+        let why_not = match f.game_hud {
+            _ if !p.own_hud => Some("This mod already uses the original HUD."),
+            GameFile::Changed => {
+                Some("Your game folder has a changed HUD file. Verify the game in Steam.")
+            }
+            GameFile::NoFolder => Some("Your game folder is not there."),
+            GameFile::Original => None,
+        };
+        vec![Switch {
+            look: Look::OriginalHud,
+            label: "Original HUD",
+            on: p.original_hud,
+            short: "The game's own HUD pictures in place of the mod's.",
+            about: "The game's own HUD pictures in place of the mod's. They come from your game \
+                    folder. Takes effect at the next start.",
+            why_not,
+            works: !waits && (p.original_hud || why_not.is_none()),
+        }]
+    }
+
+    fn turn_over(&mut self, i: usize, f: &Facts) {
+        let all = self.switches(f);
+        let Some(s) = all.get(i).filter(|s| s.works) else {
+            return;
+        };
+        let Some(p) = self.profile(f).filter(|_| self.waits_for().is_none()) else {
+            return;
+        };
+        let (name, on) = (p.name.clone(), !s.on);
+        let word = if on { "on" } else { "off" };
+        let said = format!(
+            "{} is {word} for {} from its next start.",
+            s.label,
+            p.title()
+        );
+        let job = match s.look {
+            Look::OriginalHud => Job::OriginalHud { name, on },
+        };
+        self.change("Saving...", said, job);
     }
 
     // ---- What the buttons do
@@ -1215,6 +1343,8 @@ impl Mods {
             Did::Restored(Err(why)) => self.failed("THE PROFILE WAS NOT RESTORED", why),
             Did::Deleted(Ok(())) => drop(self.done(None)),
             Did::Deleted(Err(why)) => self.failed("THE PROFILE WAS NOT DELETED", why),
+            Did::HudSet(Ok(())) => drop(self.done(None)),
+            Did::HudSet(Err(why)) => self.failed("NOT SAVED", why),
             Did::Imported(result) => {
                 if let Stage::Copying(p, _) = std::mem::take(&mut self.stage) {
                     self.stage = match result {
@@ -1312,6 +1442,12 @@ impl Mods {
             (Did::Deleted(Ok(())), Some(Job::DeleteNow(r))) => {
                 f.removed.retain(|now| !is_same(now, r));
             }
+            (Did::HudSet(Ok(())), Some(Job::OriginalHud { name, on })) => {
+                let mut all = f.profiles.iter_mut();
+                if let Some(p) = all.find(|p| p.name == *name) {
+                    p.original_hud = *on;
+                }
+            }
             (Did::Imported(Ok(r)), _) => new = &r.profiles,
             (Did::Imported(Err(e)), _) => new = &e.made,
             _ => return None,
@@ -1386,6 +1522,7 @@ impl Mods {
                 (ui::Area::Table, i)
             }
             Spot::Table => (ui::Area::Table, self.removed),
+            Spot::Switch(i) => (ui::Area::Switch, i),
             Spot::Button(i) => (ui::Area::Preview, i),
             Spot::Text => (ui::Area::Text, 0),
             Spot::Return => (ui::Area::Quit, 0),
@@ -1402,6 +1539,7 @@ impl Mods {
         let mut out = vec![match self.spot {
             Spot::Table if self.import => hint('A', "Open the folder"),
             Spot::Text => hint('A', "To the buttons"),
+            Spot::Switch(_) => hint('A', "Turn on/off"),
             _ => hint('A', "Select"),
         }];
         if self.in_folders() {
@@ -1420,7 +1558,7 @@ impl Mods {
         let back = match self.spot {
             _ if self.import && self.is_copying() => "Stop import",
             _ if self.import => "Close the import",
-            Spot::Button(_) | Spot::Table | Spot::Text => "Back to list",
+            Spot::Button(_) | Spot::Switch(_) | Spot::Table | Spot::Text => "Back to list",
             _ => "Back",
         };
         out.push(hint('B', back));
@@ -1454,6 +1592,19 @@ impl Mods {
                 ..sheet("LAYERS AND SAVES", "No mod profiles yet")
             }
         };
+        let switches = self.switches(f).into_iter().map(|s| ui::SwitchRow {
+            label: s.label.into(),
+            // The one column has no help box for the rest of it.
+            note: match s.why_not {
+                Some(why) => why,
+                None if stacked => s.about,
+                None => s.short,
+            }
+            .into(),
+            on: s.on,
+            off: !s.works,
+        });
+        detail.switches = model(switches.collect());
         let buttons = self.buttons(f);
         detail.buttons = strings(buttons.iter().map(|b| b.1.as_str()));
         detail.off = model(buttons.iter().map(|b| !b.2).collect());
@@ -1549,6 +1700,11 @@ impl Mods {
                 _ => "The pack folder is only read.",
             }
             .into();
+        }
+        if let Spot::Switch(i) = self.spot
+            && let Some(s) = self.switches(f).get(i)
+        {
+            return s.about.into();
         }
         if let Some((_, name)) = self.gone(f) {
             return format!(
@@ -1785,6 +1941,22 @@ impl Mods {
                 if !r.renamed.is_empty() {
                     let lines: Vec<String> = r.renamed.iter().map(ToString::to_string).collect();
                     more.push(("OTHER NAME", lines.join("\n")));
+                }
+                if !r.left_out.is_empty() {
+                    let lines = r.left_out.iter().map(|(name, links)| {
+                        let more = match links.len().saturating_sub(5) {
+                            0 => String::new(),
+                            n => format!(" and {n} more"),
+                        };
+                        let named = &links[..links.len().min(5)];
+                        format!(
+                            "{}: links are not copied: {}{more}. The old profile, in Removed profiles for \
+                             30 days, has them.",
+                            f.shown(name),
+                            named.join(", ")
+                        )
+                    });
+                    more.push(("LEFT OUT", lines.collect::<Vec<_>>().join("\n")));
                 }
                 ui::SheetView {
                     pairs: pairs(more),

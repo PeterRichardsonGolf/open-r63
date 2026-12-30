@@ -85,6 +85,24 @@ fn keyboard_state_follows_events() {
 }
 
 #[test]
+fn the_host_windows_focus_can_be_asked_for() {
+    let (_d, mut m) = setup();
+    let take_focus = win_api::window::take_focus;
+    assert!(take_focus(&mut m), "until told otherwise");
+    for on in [false, true] {
+        push_event(&mut m, HostEvent::Focus(on));
+        win_api::window::pump_input(&mut m);
+        assert_eq!(take_focus(&mut m), on);
+    }
+    // Lost and back between two questions: it was lost, once.
+    push_event(&mut m, HostEvent::Focus(false));
+    push_event(&mut m, HostEvent::Focus(true));
+    win_api::window::pump_input(&mut m);
+    assert!(!take_focus(&mut m));
+    assert!(take_focus(&mut m));
+}
+
+#[test]
 fn mouse_deltas_and_buttons() {
     let (_d, mut m) = setup();
     let mouse = device(&mut m, 0x6F1D_2B60);

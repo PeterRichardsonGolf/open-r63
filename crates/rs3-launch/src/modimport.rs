@@ -15,7 +15,7 @@ use crate::launcher::staging::{Staging, has_mark, take_back};
 use crate::modprofile::ModProfile;
 use crate::setup::check::{STOCK_INI_KEYS, ini_mod_keys_differ, ini_text, proven_stock_or_player};
 use crate::setup::copy::{
-    CopyReport, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, stopped,
+    CopyReport, Links, Meter, check_copy, child_ci, copy_missing_while, readable, same_bytes, save_in, stopped,
     sync_files, sync_names, write_whole,
 };
 use crate::setup::stocklist::{StockList, is_player_written_path};
@@ -43,6 +43,9 @@ pub struct ImportReport {
     pub saves: CopyReport,
     /// See [`ImportPlan::renamed`].
     pub renamed: Vec<Renamed>,
+    /// Each profile that was replaced, with the links in its plans and key binds. The new one has none
+    /// of what they lead to; they are in the removed profile.
+    pub left_out: Vec<(String, Vec<String>)>,
 }
 
 /// A mod of a pack of which no profile was made.
@@ -171,7 +174,7 @@ pub(crate) fn copy_save(
     meter: &mut Meter<'_>,
 ) -> Result<CopyReport, String> {
     let to = child_ci(overlay, "Save").unwrap_or_else(|| overlay.join("Save"));
-    copy_missing_while(from, &to, data, &mut || meter.tell())
+    copy_missing_while(from, &to, data, Links::Follow, &mut || meter.tell())
         .inspect_err(|e| meter.write_failed(e))
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
@@ -727,6 +730,8 @@ pub(crate) fn plan_checked(
             features,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         });
     }
     // Mod folders no enabled `.mod` names (a disabled mod's, or a game type's): base files. The
@@ -773,9 +778,11 @@ pub(crate) fn plan_checked(
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         });
     }
-    let saves = child_ci(pack, "Save").filter(|s| s.is_dir()).into_iter().collect();
+    let saves = save_in(pack).into_iter().collect();
     Ok(ImportPlan { layers, profiles, skipped, vanilla_dropped, changed_ini, saves, with_ect: ect.is_some(), renamed: Vec::new() })
 }
 
@@ -904,6 +911,10 @@ fn copy_layer_with<'a>(
     // A record without its layer may be there. None is better than that one beside the new layer,
     // should this stop here.
     let dest = mods_dir.join(&layer.name);
+    // But the record of a layer that is there after all is that layer's.
+    if dest.symlink_metadata().is_ok() {
+        return Err(io(&dest, std::io::ErrorKind::AlreadyExists.into()));
+    }
     let record_file = SourceRecord::path(mods_dir, &layer.name);
     let old_record = std::fs::read(&record_file).ok();
     let _ = std::fs::remove_file(&record_file);
@@ -1032,6 +1043,7 @@ pub(crate) fn import_metered(
         bytes_copied,
         saves,
         renamed: plan.renamed,
+        left_out: Vec::new(),
     })
 }
 
@@ -1208,18 +1220,153 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drive_that_is_full_in_the_middle_of_a_layer_leaves_nothing_of_it() {
+        let (pack, data) = (tmp("middle-pack"), tmp("middle-data"));
+        let mut l = PlannedLayer::new("x");
+        for rel in ["a.uax", "b.uax"] {
+            put(&pack, rel, "sound");
+            l.add(&pack.join(rel), Path::new(rel), &mut Vec::new());
+        }
+        put(&data, "y/mine.txt", "mine");
+        // What the system says then: of the disk, and on Windows of a file and of a quota too.
+        let codes: &[i32] = if cfg!(windows) { &[112, 39, 1295] } else { &[28] };
+        for code in codes {
+            let mut always = |_: crate::setup::copy::Progress<'_>| true;
+            let mut meter = Meter::new(&mut always);
+            let mut copy = |m: &mut Meter<'_>, src: &Path, dst: &Path| {
+                if src.ends_with("a.uax") {
+                    return m.copy(src, dst);
+                }
+                fs::write(dst, "so")?;
+                let e = std::io::Error::from_raw_os_error(*code);
+                m.write_failed(&e);
+                Err(e)
+            };
+            assert!(copy_layer_with(&l, &data, &mut meter, &mut copy).is_err());
+            assert!(meter.full, "{code}");
+            assert_eq!(fs::read_to_string(data.join("y/mine.txt")).unwrap(), "mine");
+            assert_eq!(fs::read_dir(&data).unwrap().count(), 1, "nothing half-copied is left");
+        }
+    }
+
+    /// A layer is copied while something is in the way of each file and folder there, and of the
+    /// pack.
+    #[test]
+    fn a_layer_with_something_in_its_way_is_there_whole_or_not_at_all() {
+        use crate::test_fs::blocks;
+        let start = || {
+            let d = tempfile::tempdir().unwrap();
+            put(d.path(), "pack/Mods/X/a.u", "new");
+            put(d.path(), "pack/Mods/X.mod", "new");
+            put(d.path(), "mods/y/Mods/Y.mod", "another");
+            put(d.path(), "mods/.x.importing/Mods/X.mod", "not ours");
+            d
+        };
+        let copy = |root: &Path| {
+            let mut l = PlannedLayer::new("x");
+            for rel in ["Mods/X/a.u", "Mods/X.mod"] {
+                l.add(&root.join("pack").join(rel), Path::new(rel), &mut Vec::new());
+            }
+            copy_layer(&l, &root.join("mods"), &mut Meter::new(&mut |_| true))
+        };
+        let d = start();
+        for (rel, at) in all(d.path()) {
+            for block in blocks(&at) {
+                let d = start();
+                let mods = d.path().join("mods");
+                let what = format!("{block:?} at {}", rel.display());
+                let Some(blocked) = block.set(&d.path().join(&rel)) else { return };
+                let done = copy(d.path());
+                drop(blocked);
+                if done.is_err() {
+                    assert_eq!(fs::read_dir(&mods).unwrap().count(), 2, "{what}: {done:?}");
+                    copy(d.path()).unwrap_or_else(|e| panic!("{what}, again: {e}"));
+                }
+                let read = |rel: &str| fs::read_to_string(mods.join(rel)).unwrap();
+                assert_eq!((read("x/Mods/X.mod"), read("x/Mods/X/a.u")), ("new".into(), "new".into()), "{what}");
+                assert_eq!(read("y/Mods/Y.mod"), "another", "{what}");
+                assert_eq!(read(".x.importing/Mods/X.mod"), "not ours", "{what}");
+                assert_eq!(fs::read_dir(&mods).unwrap().count(), 4, "{what}: and the record of the layer");
+                assert!(copy(d.path()).is_err(), "{what}: never over one that is there");
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_copy_left_does_not_join_the_new_layer() {
+        let (pack, d) = (tmp("stray-pack"), tempfile::tempdir().unwrap());
+        let data = d.path();
+        put(&pack, "a.u", "new");
+        let mut l = PlannedLayer::new("x");
+        l.add(&pack.join("a.u"), Path::new("a.u"), &mut Vec::new());
+        let mut left = Staging::make(data, ".x.importing").unwrap();
+        left.keep();
+        put(left.path(), "Mods/stray.u", "of another version");
+        let dir = left.path().join("Mods");
+        crate::test_fs::stuck(&dir, &dir.join("stray.u"), || {
+            assert!(crate::launcher::staging::delete(left.path()).is_err());
+            copy_layer(&l, data, &mut Meter::new(&mut |_| true)).unwrap();
+            assert_eq!(fs::read_dir(data.join("x")).unwrap().count(), 1);
+            assert_eq!(fs::read_to_string(data.join("x/a.u")).unwrap(), "new");
+        });
+        crate::launcher::staging::delete(left.path()).expect("still known as ours");
+    }
+
+    /// Every file and folder under `root`.
+    fn all(root: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for at in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if at.symlink_metadata().unwrap().is_dir() {
+                    todo.push(at.clone());
+                }
+                out.push((at.strip_prefix(root).unwrap().to_path_buf(), at));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn what_a_link_leads_to_outlives_the_layer_it_is_in() {
+        use crate::test_fs::link_dir;
+        let (pack, outside) = (tmp("link-pack"), tmp("link-outside"));
+        put(&outside, "Maps/mine.rsm", "mine");
+        put(&pack, "a.u", "a");
+        let mut l = PlannedLayer::new("x");
+        l.add(&pack.join("a.u"), Path::new("a.u"), &mut Vec::new());
+        for failed in [false, true] {
+            // In the folder of an earlier copy, and in the place of it or of the layer.
+            for at in [".x.importing/link", ".x.importing", "x"] {
+                let d = tempfile::tempdir().unwrap();
+                let data = d.path();
+                fs::create_dir_all(data.join(at).parent().unwrap()).unwrap();
+                link_dir(&outside, &data.join(at));
+                let mut copy = |m: &mut Meter<'_>, src: &Path, dst: &Path| {
+                    if failed { Err(std::io::Error::other("no")) } else { m.copy(src, dst) }
+                };
+                let done = copy_layer_with(&l, data, &mut Meter::new(&mut |_| true), &mut copy);
+                assert_eq!(done.is_err(), failed || at == "x", "{at}: {done:?}");
+                assert_eq!(fs::read_to_string(outside.join("Maps/mine.rsm")).unwrap(), "mine", "{at}");
+                assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "{at}: nothing was written there");
+                assert!(data.join(at).join("Maps/mine.rsm").is_file(), "{at}: the link stays");
+                assert_eq!(data.join("x/a.u").is_file(), done.is_ok(), "{at}");
+                assert!(data.join(".x.importing 2").symlink_metadata().is_err(), "{at}");
+            }
+        }
+    }
+
     #[test]
     fn a_drive_that_is_full_at_the_end_of_a_layer_is_noticed() {
         let (pack, data) = (tmp("full-pack"), tmp("full-data"));
         put(&pack, "Sounds/a.uax", "sound");
         let mut l = PlannedLayer::new("x");
         l.add(&pack.join("Sounds/a.uax"), Path::new("Sounds/a.uax"), &mut Vec::new());
-        // What is written there meets a full device.
-        std::os::unix::fs::symlink("/dev/full", data.join(".x.source.json.writing")).unwrap();
         let mut always = |_: crate::setup::copy::Progress<'_>| true;
         let mut meter = Meter::new(&mut always);
-        let e = copy_layer(&l, &data, &mut meter).unwrap_err();
+        let copy = || copy_layer(&l, &data, &mut meter).unwrap_err();
+        let e = crate::setup::copy::fail_writes_of("x.source.json", copy);
         assert!(meter.full && e.contains("x.source.json"), "{e}");
     }
 
@@ -1525,7 +1672,10 @@ mod tests {
         put(&pack, &format!("Mods/{other}/Vanilla.u"), "v");
         put(&pack, "Mods/NewOperative/custom.u", "c");
         let plan = plan_import(&pack, &game, None).unwrap();
-        assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/NewOperative/custom.u"]);
+        // (A disk that ignores case has one folder, spelled as it was made first.)
+        let got = rels(layer(&plan, "ce-base"));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].eq_ignore_ascii_case("Mods/NewOperative/custom.u"), "{got:?}");
         assert_eq!(plan.vanilla_dropped, 1);
     }
 
@@ -1562,6 +1712,12 @@ mod tests {
         put(&pack, "textures/A.utx", "3");
         let plan = plan_import(&pack, &game, None).unwrap();
         assert_eq!(rels(layer(&plan, "ce-base")), ["Textures/a.utx", "Textures/b.utx"]);
+        if pack.join("TEXTURES").exists() {
+            // This disk ignores case: the pack has one folder and one `a.utx`, so there is no
+            // second file to leave out.
+            assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+            return;
+        }
         assert_eq!(plan.skipped.len(), 1);
         assert!(plan.skipped[0].ends_with("textures/A.utx"));
     }
@@ -1597,20 +1753,14 @@ mod tests {
         assert_eq!(rels(layer(&plan, "ce-base")), ["Mods/Unused/c.u"]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_copy_leaves_no_layer_and_no_temp_dir() {
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
         let (pack, game, data) = (tmp("f-pack"), game_dir("f-game"), tmp("f-data"));
         put(&pack, "system/A.u", "a");
         put(&pack, "system/B.u", "b");
-        fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o000)).unwrap();
-        let e = import_pack(&pack, &game, &data, None);
-        fs::set_permissions(pack.join("system/B.u"), fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(e.is_err());
+        crate::test_fs::unreadable(&pack.join("system/B.u"), || {
+            assert!(import_pack(&pack, &game, &data, None).is_err());
+        });
         assert_eq!(fs::read_dir(data.join("mods")).unwrap().count(), 0);
     }
 
@@ -1879,7 +2029,9 @@ mod tests {
         assert_eq!(r.kept_profiles, ["zombies"], "Zombies.json is the planned zombies");
         assert!(r.kept.contains(&"zombies".to_string()), "{:?}", r.kept);
         assert_eq!(fs::read_to_string(data.join("mod-profiles/Zombies.json")).unwrap(), theirs);
-        assert_eq!(fs::read_dir(data.join("mod-profiles")).unwrap().count(), 1);
+        // By the names in the folder: a disk that ignores case finds it under the other name too.
+        let names: Vec<_> = fs::read_dir(data.join("mod-profiles")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["Zombies.json"]);
         assert_eq!(fs::read_to_string(data.join("mods/Zombies/mine.txt")).unwrap(), "mine");
     }
 
@@ -1894,6 +2046,8 @@ mod tests {
             features: None,
             made_by_setup: true,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         assert!(p.save_new(&data).unwrap());
         put(&data, "mod-profiles/x.json", "theirs");
@@ -1924,20 +2078,15 @@ mod tests {
         // all): a mod's same-size change cannot be told from stock, so they are copied.
         let (dir, list) = steam_dir_with(
             "np-steam",
-            &[("sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
+            &[("Sounds/High/x.SB0", "aaaa"), ("System/R6Ammo.int", "x=1"), ("maps/Untouched.tga", "t")],
         );
-        put(&dir, "sounds/High/x.SB0", "bbbb");
+        put(&dir, "Sounds/High/x.SB0", "bbbb");
         put(&dir, "System/R6Ammo.int", "x=2");
         let plan = plan_import_with(&dir, &StockListRef { list: &list, folder: &dir }, None).unwrap();
-        // On Windows a folder keeps the spelling it was first made with.
-        let mut found = rels(layer(&plan, "ce-base"));
-        let mut want = ["maps/Untouched.tga", "sounds/High/x.SB0", "System/R6Ammo.int"].map(str::to_string);
-        if cfg!(windows) {
-            found.iter_mut().chain(&mut want).for_each(|r| r.make_ascii_lowercase());
-        }
-        found.sort();
-        want.sort();
-        assert_eq!(found, want);
+        assert_eq!(
+            rels(layer(&plan, "ce-base")),
+            ["Sounds/High/x.SB0", "System/R6Ammo.int", "maps/Untouched.tga"]
+        );
         assert_eq!(plan.vanilla_dropped, STEAM_FILES);
     }
 

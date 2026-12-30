@@ -47,7 +47,7 @@ pub enum CardState {
 }
 
 /// `text` in lines of at most `cols` characters, broken at spaces where it can be.
-fn wrap(text: &str, cols: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, cols: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {

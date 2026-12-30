@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+use rs3_pad::choose::PadPin;
 use rs3_pad::gyro::GyroMode;
 use serde_json::{Value, json};
 
@@ -119,6 +120,9 @@ pub struct Settings {
     /// The widest aspect the HUD's left and right blocks spread to, in thousandths
     /// (`hud_max_aspect = 1.778` in the file is 1778); 0: the whole screen.
     pub hud_max_aspect_milli: u32,
+    /// The small FPS counter at the top right, from the start of the run (Shift+F10 shows or
+    /// hides it while playing).
+    pub fps_counter: bool,
     /// Twi's Tango AI (a Community Edition mod): the chance, in percent, that a terrorist of
     /// that difficulty tries to suicide bomb the team. `None` leaves the pack's own value (8,
     /// 26 and 44). A profile whose layers have no `system/TangoAI.ini` ignores it.
@@ -153,6 +157,9 @@ pub struct Settings {
     /// We offer EAX to the game (the EAX 3 reverb in our audio layer); the game's own EAX box
     /// still decides. False greys the box, as a card without EAX would.
     pub eax: bool,
+    /// Room-aware echo: a sound in another of the map's sound zones than the listener sends less
+    /// to the reverb. Acts only while the game's EAX is on.
+    pub eax_rooms: bool,
     /// `display_mode`: borderless (default) or windowed.
     pub display_mode: DisplayMode,
     /// `render_size`: game (default), native or a size.
@@ -162,6 +169,9 @@ pub struct Settings {
     /// `pad`: `auto` (use a pad if one is found), `on` (also say when none is) or `off`.
     /// `rs3 play --pad` wins.
     pub pad: PadMode,
+    /// `pad_device`: which pads may drive the game, `auto` (the one that is used), `steam` (Steam
+    /// Controllers) or `gamepad` (all others). `rs3 play --pad-device` wins.
+    pub pad_device: PadPin,
     /// `gyro`: aim with the pad's gyro, `off`, `zoomed` or `always`. `rs3 play --gyro` wins.
     pub gyro: GyroMode,
     /// `aim_assist`: the game's own auto-aim level while the pad aims, 0 (off) to 3.
@@ -173,6 +183,9 @@ pub struct Settings {
     /// Counter-Terror's squad AI) in every mod profile; see [`crate::builtin_layers`]. Off wins
     /// over a profile that lists the layers. Vanilla never has them.
     pub squad_orders: bool,
+    /// `exec`: how the game's code runs. `RS3_EXEC` has values of its own and wins; see
+    /// [`crate::backend::choice`].
+    pub exec: ExecSetting,
 }
 
 impl Default for Settings {
@@ -196,6 +209,7 @@ impl Default for Settings {
             widescreen_hud: true,
             hud_scale_pct: 100,
             hud_max_aspect_milli: 1778,
+            fps_counter: false,
             // Our choice (2026-11-28): the pack's 26% and 44% are too lethal for a stack.
             tango_suicide: [Some(3), Some(5), Some(10)],
             look_sensitivity_milli: 1000,
@@ -211,14 +225,36 @@ impl Default for Settings {
             shadow_resolution: 128,
             shadow_detail: true,
             eax: true,
+            eax_rooms: true,
             display_mode: DisplayMode::Borderless,
             render_size: RenderSize::Game,
             fps_limit_auto: false,
             pad: PadMode::Auto,
+            pad_device: PadPin::Auto,
             gyro: GyroMode::Off,
             aim_assist: 1,
             mouse_aim_snap: None,
             squad_orders: true,
+            exec: ExecSetting::Auto,
+        }
+    }
+}
+
+/// `exec`: how the game's code runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExecSetting {
+    /// Directly on the processor where that is this system's default and the machine allows it.
+    #[default]
+    Auto,
+    /// Always through the translator.
+    Safe,
+}
+
+impl ExecSetting {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Safe => "safe",
         }
     }
 }
@@ -234,7 +270,7 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 const MIN_FPS_LIMIT: u32 = 10;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 38] = [
+const KEYS: [&str; 42] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -252,6 +288,7 @@ const KEYS: [&str; 38] = [
     "widescreen_hud",
     "hud_scale",
     "hud_max_aspect",
+    "fps_counter",
     "tango_suicide_recruit",
     "tango_suicide_veteran",
     "tango_suicide_elite",
@@ -266,13 +303,16 @@ const KEYS: [&str; 38] = [
     "shadow_resolution",
     "shadow_detail",
     "eax",
+    "eax_rooms",
     "display_mode",
     "render_size",
     "pad",
+    "pad_device",
     "gyro",
     "aim_assist",
     "mouse_aim_snap",
     "squad_orders",
+    "exec",
 ];
 
 /// The largest `shadow_resolution` taken for now.
@@ -332,6 +372,14 @@ impl Settings {
                 };
                 Ok(None)
             }
+            "exec" => {
+                self.exec = match value.to_ascii_lowercase().as_str() {
+                    "auto" => ExecSetting::Auto,
+                    "safe" => ExecSetting::Safe,
+                    _ => return Err(format!("{key} = {value:?} is not auto or safe; ignored")),
+                };
+                Ok(None)
+            }
             "render_size" => {
                 self.render_size = match value.to_ascii_lowercase().as_str() {
                     "game" => RenderSize::Game,
@@ -371,7 +419,7 @@ impl Settings {
                 Ok(w)
             }
             "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
-            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "squad_orders" => {
+            | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "eax_rooms" | "squad_orders" | "fps_counter" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
                 match key {
@@ -381,10 +429,12 @@ impl Settings {
                     "widescreen_reticle" => self.widescreen_reticle = on,
                     "center_optics" => self.center_optics = on,
                     "widescreen_hud" => self.widescreen_hud = on,
+                    "fps_counter" => self.fps_counter = on,
                     "zoom_ramp" => self.zoom_ramp = on,
                     "own_shadow" => self.own_shadow = on,
                     "shadow_detail" => self.shadow_detail = on,
                     "eax" => self.eax = on,
+                    "eax_rooms" => self.eax_rooms = on,
                     "squad_orders" => self.squad_orders = on,
                     _ => self.hud_fit_weapon_name = on,
                 }
@@ -491,6 +541,12 @@ impl Settings {
                     .ok_or_else(|| format!("{key} = {value:?} is not auto, on or off; ignored"))?;
                 Ok(None)
             }
+            "pad_device" => {
+                self.pad_device = PadPin::parse(&value.to_ascii_lowercase()).ok_or_else(|| {
+                    format!("{key} = {value:?} is not auto, steam or gamepad; ignored")
+                })?;
+                Ok(None)
+            }
             "gyro" => {
                 self.gyro = GyroMode::parse(&value.to_ascii_lowercase())
                     .ok_or_else(|| format!("{key} = {value:?} is not off, zoomed or always; ignored"))?;
@@ -519,6 +575,7 @@ impl Settings {
         let mut warnings = Vec::new();
         let vars = KEYS
             .iter()
+            .filter(|key| **key != "exec") // `RS3_EXEC` is the backend's own
             .map(|key| (*key, format!("RS3_{}", key.to_ascii_uppercase())))
             .chain(ENV_ALIASES.iter().map(|(key, var)| (*key, (*var).to_owned())));
         for (key, var) in vars {
@@ -617,6 +674,7 @@ impl Settings {
             "widescreen_hud": self.widescreen_hud,
             "hud_scale": self.hud_scale(),
             "hud_max_aspect": self.hud_max_aspect(),
+            "fps_counter": self.fps_counter,
             "tango_suicide": self.tango_suicide,
             "look_sensitivity": self.look_sensitivity(),
             "pad_look_sensitivity": self.pad_look_sensitivity(),
@@ -629,21 +687,24 @@ impl Settings {
             "shadow_resolution": self.shadow_resolution,
             "shadow_detail": self.shadow_detail,
             "eax": self.eax,
+            "eax_rooms": self.eax_rooms,
             "display_mode": self.display_mode.name(),
             "render_size": self.render_size.name(),
             "fps_limit_auto": self.fps_limit_auto,
             "pad": self.pad.name(),
+            "pad_device": self.pad_device.name(),
             "gyro": self.gyro.name(),
             "aim_assist": self.aim_assist,
             "mouse_aim_snap": self.mouse_aim_snap_name(),
             "squad_orders": self.squad_orders,
+            "exec": self.exec.name(),
         })
     }
 
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} mouse_aim_snap={} squad_orders={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} pad_device={} mouse_aim_snap={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
             self.menu_fps_limit,
@@ -661,6 +722,7 @@ impl Settings {
             self.widescreen_hud,
             self.hud_scale(),
             self.hud_max_aspect(),
+            self.fps_counter,
             self.tango_suicide,
             self.look_sensitivity(),
             self.pad_look_sensitivity(),
@@ -673,14 +735,17 @@ impl Settings {
             self.shadow_resolution,
             self.shadow_detail,
             self.eax,
+            self.eax_rooms,
             self.display_mode.name(),
             self.render_size.name(),
             self.fps_limit_auto,
             self.pad.name(),
             self.gyro.name(),
             self.aim_assist,
+            self.pad_device.name(),
             self.mouse_aim_snap_name(),
-            self.squad_orders
+            self.squad_orders,
+            self.exec.name()
         )
     }
 }
@@ -1011,10 +1076,12 @@ mod tests {
                 (_, "false") => "true",
                 (_, "on") => "off",
                 ("pad", _) => "off",
+                ("pad_device", _) => "steam",
                 ("gyro", _) => "always",
                 ("rose_mode", _) => "toggle",
                 ("display_mode", _) => "windowed",
                 ("render_size", _) => "native",
+                ("exec", _) => "safe",
                 ("shadow_resolution", _) => "512",
                 ("fps_limit" | "menu_fps_limit" | "fov" | "zoom_rate" | "brightness" | "contrast" | "saturation", _) => "90",
                 ("hud_scale" | "look_sensitivity" | "pad_look_sensitivity" | "cursor_sensitivity", _) => "1.25",

@@ -3,15 +3,17 @@ Open-R63 for Windows (64-bit)
 
 Open-R63 runs your own copy of Rainbow Six 3: Raven Shield (Rainbow Six 3 Gold).
 
-This Windows build is a pre-release that has not been tested on real Windows PCs yet. It may not
-start, or may misbehave, on yours. Please tell us what happens, good or bad (see the end of this
-file).
+This Windows build is an early pre-release. Whole missions were played on one PC so far: Windows 11,
+an Intel processor, an NVIDIA graphics card and a DualSense pad. Windows 10 and AMD processors are not
+tested yet. It may not start, or may misbehave, on yours. Please tell us what happens, good or bad
+(see the end of this file).
 
 You need
 --------
 - Your own copy of Rainbow Six 3 Gold, version 1.60, installed. The Steam version is the one we
   support. No game files are included here.
-- 64-bit Windows 10 or 11 and an up-to-date graphics driver.
+- 64-bit Windows 10 or 11, and a graphics card with an up-to-date driver for Vulkan or
+  DirectX 12.
 
 Start
 -----
@@ -22,7 +24,24 @@ Start
    only read, never changed.
 3. Pick a mod profile and press PLAY.
 
-The programs are not signed, so Windows may warn you about them.
+The programs are not signed, so Windows or your security software may warn you about them. Please
+do not turn your security software off for them, and leave a file that it has locked away where it
+is. Check that you have the file we published: the release page has a file SHA256SUMS, and
+"Get-FileHash <the .zip file>" in PowerShell shows the checksum of yours. If they match, tell us
+which security software it was and what it said. If they do not, delete the download and tell us.
+
+If the game crashes
+-------------------
+The game's own code runs directly on your processor where it can (the fast mode). There is a slower
+way through a translator, the safe mode. To use it, open Settings, Gameplay, Game speed mode in the
+launcher and choose Safe, or put this line in settings.toml (see "Saves and settings"):
+
+    exec = safe
+
+When the fast mode ends without a report, the next start uses the safe mode by itself, and the
+launcher says so on the same page. The start after that tries the fast mode again. After a second
+such end the safe mode stays, until you choose Automatic again, or update Open-R63.
+Please tell us about it in any case, and send launcher.log.
 
 Without the launcher
 --------------------
@@ -38,6 +57,10 @@ instead of rs3):
 Run "rs3 setup" again after you add mods or Steam updates the game. "rs3 play --help" lists the
 options, for example --window 1600x1200; play.bat takes the same options. Online play is not
 built yet.
+
+A mission has the resolution set in the game's Options; the launcher's Settings can draw it at the
+size of your screen instead, or at one you choose. The game's menus are 4:3 and 640x480: they are
+made larger, with black bars beside them on a wide screen.
 
 The two script mods
 -------------------
@@ -81,7 +104,9 @@ folder. If you do not want the saves, delete that folder and data-folder.txt too
 
 Controllers
 -----------
-Use the mouse and keyboard. The Steam Controller support works only on Linux today.
+Xbox-style pads, the DualSense and the Steam Controller play through SDL3, which is part of the
+program. On Windows only a DualSense has played whole missions so far, so keep a mouse and keyboard
+at hand, and tell us how yours does. Turn Steam Input off for the game.
 
 Source code
 -----------

@@ -16,9 +16,10 @@ use winit::monitor::MonitorHandle;
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use super::{Covers, HostEvent, Picture, WindowBackend};
+use super::{Covers, Fate, HostEvent, Picture, WindowBackend, WindowKeys};
 
 mod keys;
+pub use keys::{sendable as sendable_keys, win32_key as key_codes};
 
 struct App {
     window: Option<Window>,
@@ -46,12 +47,13 @@ struct App {
     inside: bool,
     /// The size of a mission's picture (`render_size`): a window has it, as far as it fits.
     picture: Picture,
-    /// Borderless fullscreen (the default unless a window size was asked for); F11 or
-    /// Alt+Enter toggles it.
+    /// Borderless fullscreen (the default unless a window size was asked for); a key
+    /// ([`WindowKeys`]) or Alt+Enter toggles it.
     fullscreen: bool,
     /// `host` was told by the window system since the window covers the screen.
     covered: bool,
     modifiers: ModifiersState,
+    fresh: super::FreshKeys,
     /// Keys with no Win32 mapping, each reported once on stderr (the session log).
     dropped_keys: std::collections::HashSet<String>,
     /// The host's screens, once the event loop has told us.
@@ -69,6 +71,36 @@ fn first_screen(screens: impl Iterator<Item = MonitorHandle>) -> Option<(u32, u3
 }
 
 impl App {
+    /// Before there is a window. `host_wanted`: the size that was asked for on the command line.
+    fn new(host_wanted: Option<(u32, u32)>) -> Self {
+        Self {
+            window: None,
+            request: None,
+            events: Vec::new(),
+            size: (640, 480),
+            host: (640, 480),
+            host_wanted,
+            error: None,
+            grab_wanted: false,
+            grabbed: false,
+            focused: true,
+            motion: (0.0, 0.0),
+            gain: 1.0,
+            raw: 0.0,
+            inside: true,
+            picture: Picture::Game,
+            fullscreen: host_wanted.is_none(),
+            covered: false,
+            modifiers: ModifiersState::empty(),
+            fresh: super::FreshKeys::default(),
+            dropped_keys: std::collections::HashSet::new(),
+            screens: Vec::new(),
+            screens_settled: false,
+            screen_reads: 0,
+            refresh: None,
+        }
+    }
+
     /// The size of a window that was asked for: on the command line, or as the picture's.
     fn window_size(&self, monitor: Option<(u32, u32)>) -> (u32, u32) {
         self.host_wanted.unwrap_or_else(|| self.picture.window(monitor))
@@ -81,6 +113,8 @@ impl App {
         let Some(win) = &self.window else { return };
         if self.fullscreen {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            // Wherever the pointer is, it is inside now.
+            self.apply_grab();
         } else {
             win.set_fullscreen(None);
             let monitor = first_screen(
@@ -148,13 +182,20 @@ impl App {
             let known = screens.iter().any(|s| s.holds_window && super::screen_size([s.size]).is_some());
             self.screens_settled = known || self.screen_reads >= 50;
         }
+        // The largest screen's refresh rate, the fallback for `fps_limit = auto` before the window exists.
+        let refresh = el
+            .available_monitors()
+            .max_by_key(|m| u64::from(m.size().width) * u64::from(m.size().height))
+            .and_then(|m| m.refresh_rate_millihertz());
+        self.keep_screens(screens, refresh);
+    }
+
+    /// Takes over what was read, when a screen in it has a size: one that wakes up says 0x0.
+    fn keep_screens(&mut self, mut screens: Vec<super::Screen>, refresh: Option<u32>) {
+        screens.retain(|s| super::screen_size([s.size]).is_some());
         if !screens.is_empty() {
             self.screens = screens;
-            // The largest screen's refresh rate, the fallback for `fps_limit = auto` before the window exists.
-            self.refresh = el
-                .available_monitors()
-                .max_by_key(|m| u64::from(m.size().width) * u64::from(m.size().height))
-                .and_then(|m| m.refresh_rate_millihertz());
+            self.refresh = refresh;
         }
     }
 
@@ -227,6 +268,9 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(f) => {
                 self.focused = f;
                 self.apply_grab();
+                if !f {
+                    self.fresh.focus_lost();
+                }
                 HostEvent::Focus(f)
             }
             WindowEvent::CursorMoved {
@@ -264,7 +308,11 @@ impl ApplicationHandler for App {
                 self.modifiers = m.state();
                 return;
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let Some((vk, scan)) = keys::win32_key(event.physical_key, &event.logical_key)
                 else {
                     let what = format!("{:?} typing {:?}", event.physical_key, event.logical_key);
@@ -273,17 +321,14 @@ impl ApplicationHandler for App {
                     }
                     return;
                 };
-                if super::is_fullscreen_toggle(vk, self.modifiers.alt_key()) {
-                    if event.state == ElementState::Pressed && !event.repeat {
-                        self.toggle_fullscreen();
-                    }
-                    return;
+                let down = event.state == ElementState::Pressed;
+                let alt = self.modifiers.alt_key();
+                match self.fresh.key((vk, scan), down, alt, is_synthetic, event.repeat) {
+                    Fate::Pass => {}
+                    Fate::Drop => return,
+                    Fate::Fullscreen => return self.toggle_fullscreen(),
                 }
-                HostEvent::Key {
-                    vk,
-                    scan,
-                    down: event.state == ElementState::Pressed,
-                }
+                HostEvent::Key { vk, scan, down }
             }
             _ => return,
         };
@@ -303,13 +348,16 @@ impl WinitBackend {
 
     /// [`WinitBackend::with_host_size`], in a window when `windowed` (`display_mode = windowed`).
     /// Without a host size, a window has the size of `picture`, as far as it fits on the screen.
+    /// `keys`: those of the window's own functions.
     pub fn with_options(
         host: Option<(u32, u32)>,
         windowed: bool,
         picture: Picture,
+        keys: WindowKeys,
     ) -> Result<Self, String> {
         let mut b = Self::with_host_size(host)?;
         b.app.picture = picture;
+        b.app.fresh = super::FreshKeys::new(keys);
         b.app.fullscreen = host.is_none() && !windowed;
         Ok(b)
     }
@@ -317,34 +365,7 @@ impl WinitBackend {
     /// As [`Self::new`], with the host window's size (else fitted to the monitor).
     pub fn with_host_size(host: Option<(u32, u32)>) -> Result<Self, String> {
         let event_loop = EventLoop::new().map_err(|e| format!("no display: {e}"))?;
-        Ok(Self {
-            event_loop,
-            app: App {
-                window: None,
-                request: None,
-                events: Vec::new(),
-                size: (640, 480),
-                host: (640, 480),
-                host_wanted: host,
-                error: None,
-                grab_wanted: false,
-                grabbed: false,
-                focused: true,
-                motion: (0.0, 0.0),
-                gain: 1.0,
-                raw: 0.0,
-                inside: true,
-                picture: Picture::Game,
-                fullscreen: host.is_none(),
-                covered: false,
-                modifiers: ModifiersState::empty(),
-                dropped_keys: std::collections::HashSet::new(),
-                screens: Vec::new(),
-                screens_settled: false,
-                screen_reads: 0,
-                refresh: None,
-            },
-        })
+        Ok(Self { event_loop, app: App::new(host) })
     }
 
     fn pump_now(&mut self) {
@@ -368,7 +389,11 @@ impl WindowBackend for WinitBackend {
         if let Some(r) = self.app.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()) {
             return Some(r);
         }
-        let _ = self.screens(true);
+        // With a window the screens are read while it is pumped. This is asked again and again, so it does not
+        // wait then for one that says nothing.
+        if self.app.window.is_none() {
+            let _ = self.screens(true);
+        }
         self.app.refresh
     }
     fn create(&mut self, title: &str, w: u32, h: u32, borderless: bool) -> Result<(), String> {
@@ -426,9 +451,10 @@ impl WindowBackend for WinitBackend {
     }
 
     fn covers(&self) -> Option<Covers> {
-        self.app.window.as_ref()?;
+        let win = self.app.window.as_ref()?;
         Some(if self.app.fullscreen {
-            Covers::Screen(self.app.covered.then_some(self.app.host))
+            let screen = win.current_monitor().map(|m| (m.size().width, m.size().height));
+            Covers::Screen(super::covered_size(self.app.covered, self.app.host, screen))
         } else {
             Covers::Part
         })
@@ -478,5 +504,46 @@ mod button_tests {
         assert_eq!(button_index(MouseButton::Back), 3);
         assert_eq!(button_index(MouseButton::Forward), 4);
         assert_eq!(button_index(MouseButton::Other(7)), 2);
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::super::Screen;
+    use super::*;
+
+    /// A monitor that wakes up says 0x0 for a moment.
+    #[test]
+    fn a_screen_without_a_size_is_not_kept() {
+        let mut app = App::new(None);
+        app.keep_screens(vec![Screen::new("asleep", (0, 0))], Some(50_000));
+        assert_eq!((app.screens.len(), app.refresh), (0, None), "the wait for a screen goes on");
+        let good = Screen::new("awake", (1280, 800));
+        app.keep_screens(vec![Screen::new("asleep", (0, 1080)), good.clone()], Some(90_000));
+        assert_eq!((&app.screens[..], app.refresh), (&[good.clone()][..], Some(90_000)));
+        app.keep_screens(vec![Screen::new("awake", (0, 0))], None);
+        assert_eq!((&app.screens[..], app.refresh), (&[good][..], Some(90_000)), "what was known stays");
+    }
+
+    /// Needs an X11 display: `xvfb-run cargo test -p win-api --lib -- --ignored pointer`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window"]
+    fn the_pointer_is_held_from_the_change_to_fullscreen_on() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        let event_loop = EventLoop::builder().with_x11().with_any_thread(true).build().unwrap();
+        let mut b = WinitBackend { event_loop, app: App::new(Some((640, 480))) };
+        b.create("test", 640, 480, false).unwrap();
+        for _ in 0..40 {
+            b.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The pointer is over the title bar, or beside the window.
+        (b.app.focused, b.app.inside) = (true, false);
+        b.set_cursor_grab(true);
+        assert!(!b.app.grabbed);
+        b.app.toggle_fullscreen();
+        assert!(b.app.grabbed);
+        b.app.toggle_fullscreen();
     }
 }

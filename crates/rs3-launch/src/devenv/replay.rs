@@ -9,6 +9,7 @@
 //!
 //! `rs3 play --replay <session>` puts them back. See `docs/devenv.md` (Replay).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,10 +24,17 @@ pub struct Manifest {
     /// session's `start` event; a replay finds the same names under its own layers folder).
     pub layers: Vec<String>,
     pub start_mod: Option<String>,
+    /// The profile's choice of the original HUD.
+    #[serde(default)]
+    pub original_hud: bool,
     pub args: Vec<String>,
     /// The recorded host window, for the game's size.
     pub window: Option<(u32, u32)>,
     pub build: String,
+    /// The keys of the window's functions, by their names (`None`: no key). Not there: a recording from
+    /// before they could be chosen, which also has the keys of our functions from an older rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_keys: Option<BTreeMap<String, Option<String>>>,
 }
 
 pub const MANIFEST: &str = "replay.json";
@@ -44,9 +52,11 @@ impl Manifest {
                 .filter_map(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect(),
             start_mod: start_mod.map(str::to_owned),
+            original_hud: false,
             args: args.to_vec(),
             window,
             build: build.to_owned(),
+            window_keys: None,
         }
     }
 }
@@ -56,14 +66,14 @@ const FILE_MAX: u64 = 4 << 20;
 const TOTAL_MAX: u64 = 32 << 20;
 
 /// What of the overlay the game's start depends on: `Save/` and `Mods/` whole, and the ini files
-/// of `system/`. Logs, screenshots and the like are left out.
+/// of `system/` with our notes about them (`RavenShield.ini.rs3-console`, say). Logs, screenshots and the like are left out.
 fn wanted(rel: &Path) -> bool {
     let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
     match parts.next().as_deref() {
         Some("save" | "mods") => true,
         Some("system") => {
             rel.components().count() == 2
-                && rel.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+                && parts.next().is_some_and(|f| f.ends_with(".ini") || f.contains(".ini.rs3-"))
         }
         _ => false,
     }
@@ -99,6 +109,21 @@ fn copy_tree(root: &Path, dir: &Path, dest: &Path, total: &mut u64) -> io::Resul
             }
             fs::copy(&path, &to)?;
             *total += len;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the overlay's `user.ini` and its note into the snapshot at `dest`, over what is there: a start gives
+/// our functions their keys after the snapshot.
+pub fn snapshot_keys(overlay: &Path, dest: &Path) -> io::Result<()> {
+    let ini = crate::keys::start::user_ini(overlay)?;
+    for from in [ini.with_file_name(crate::keys::NOTE), ini] {
+        let rel = from.strip_prefix(overlay).expect("a file in the overlay");
+        if from.is_file() {
+            let to = dest.join(rel);
+            fs::create_dir_all(to.parent().expect("a file in a folder"))?;
+            fs::copy(&from, &to)?;
         }
     }
     Ok(())
@@ -218,12 +243,14 @@ fn legacy_manifest(dir: &Path) -> Option<Manifest> {
         version: 0,
         layers,
         start_mod: start["start_mod"].as_str().map(str::to_owned),
+        original_hud: start["original_hud"].as_bool().unwrap_or(false),
         args: start["args"]
             .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default(),
         window,
         build: String::new(),
+        window_keys: None,
     })
 }
 

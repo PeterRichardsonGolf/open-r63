@@ -1,14 +1,19 @@
 //! Native execution: guest faults in 32-bit mode reach guest SEH handlers (`fs:[0]` frames), and
 //! host timer signals that land in guest code are harmless. Guest code is assembled here.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
+mod deadline;
+
+#[cfg(target_os = "linux")]
 use std::cell::Cell;
 use std::sync::Mutex;
 
 use guest_mem::{GuestMemory, Prot};
 use iced_x86::code_asm::*;
 use iced_x86::{BlockEncoderOptions, IcedError};
-use x86_jit::{ExecError, HostRet, Machine, native, seh};
+#[cfg(target_os = "linux")]
+use x86_jit::native;
+use x86_jit::{ExecError, HostRet, Machine, seh};
 
 const CODE: u32 = 0x0040_0000;
 const HANDLER: u32 = 0x0040_1000;
@@ -26,11 +31,14 @@ const IAT: u32 = DATA + 0x100;
 
 const CTX_EAX: i32 = 0xB0;
 const CTX_EIP: i32 = 0xB8;
+const CTX_ESP: i32 = 0xC4;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+/// One test at a time, and none of them for ever.
+fn lock() -> (deadline::Deadline, std::sync::MutexGuard<'static, ()>) {
+    let turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (deadline::Deadline::new(), turn)
 }
 
 fn setup(mut mem: GuestMemory, native: bool) -> Machine {
@@ -132,6 +140,44 @@ fn access_violation_reaches_guest_handler() {
     assert_eq!(r(m.cpu().fs_base), seh::CHAIN_END, "chain restored");
 }
 
+/// Records code and address; returns from the call that faulted (the context's EIP from its
+/// stack); continues.
+fn returning_handler(a: &mut CodeAssembler) -> Result<Vec<CodeLabel>, IcedError> {
+    a.mov(edx, dword_ptr(esp + 4))?;
+    a.mov(ecx, dword_ptr(edx))?;
+    a.mov(dword_ptr(SEEN_CODE), ecx)?;
+    a.mov(ecx, dword_ptr(edx + 0xC))?;
+    a.mov(dword_ptr(SEEN_ADDR), ecx)?;
+    a.mov(edx, dword_ptr(esp + 12))?;
+    a.mov(ecx, dword_ptr(edx + CTX_ESP))?;
+    a.mov(ecx, dword_ptr(ecx))?;
+    a.mov(dword_ptr(edx + CTX_EIP), ecx)?;
+    a.add(dword_ptr(edx + CTX_ESP), 4)?;
+    a.xor(eax, eax)?;
+    a.ret()?;
+    Ok(vec![])
+}
+
+#[test]
+fn a_call_to_an_unmapped_address_reaches_guest_handler() {
+    const UNMAPPED: u32 = 0x0069_0074;
+    let _g = lock();
+    let mut m = machine();
+    place(&mut m, HANDLER, returning_handler);
+    place(&mut m, CODE, |a| {
+        push_frame(a, HANDLER)?;
+        a.mov(eax, UNMAPPED)?;
+        a.call(eax)?;
+        pop_frame(a)?;
+        a.mov(eax, 77)?;
+        a.ret()?;
+        Ok(vec![])
+    });
+    assert_eq!(m.call(CODE, &[]), Ok(77));
+    let r = |a| m.mem().read_u32(a).unwrap();
+    assert_eq!((r(SEEN_CODE), r(SEEN_ADDR)), (seh::EXCEPTION_ACCESS_VIOLATION, UNMAPPED));
+}
+
 /// Records the code; skips the 2-byte `div ecx` by moving the context's EIP; continues.
 fn skipping_handler(a: &mut CodeAssembler) -> Result<Vec<CodeLabel>, IcedError> {
     a.mov(edx, dword_ptr(esp + 4))?;
@@ -165,6 +211,31 @@ fn divide_by_zero_reaches_guest_handler() {
         m.mem().read_u32(SEEN_CODE).unwrap(),
         seh::EXCEPTION_INT_DIVIDE_BY_ZERO
     );
+}
+
+#[test]
+fn illegal_instruction_reaches_guest_handler() {
+    let _g = lock();
+    let mut m = machine();
+    place(&mut m, HANDLER, |a| {
+        a.mov(edx, dword_ptr(esp + 4))?;
+        a.mov(ecx, dword_ptr(edx + 0xC))?;
+        a.mov(dword_ptr(SEEN_ADDR), ecx)?;
+        skipping_handler(a)
+    });
+    let fault = place(&mut m, CODE, |a| {
+        let mut fault = a.create_label();
+        push_frame(a, HANDLER)?;
+        a.set_label(&mut fault)?;
+        a.ud2()?;
+        pop_frame(a)?;
+        a.mov(eax, 77)?;
+        a.ret()?;
+        Ok(vec![fault])
+    })[0];
+    assert_eq!(m.call(CODE, &[]), Ok(77));
+    let r = |a| m.mem().read_u32(a).unwrap();
+    assert_eq!((r(SEEN_CODE), r(SEEN_ADDR)), (seh::EXCEPTION_ILLEGAL_INSTRUCTION, fault));
 }
 
 /// H(x): calls INNER, which faults under its own frame.
@@ -235,10 +306,12 @@ fn unhandled_fault_returns_exec_error() {
     assert_eq!(native_err, jit_err);
 }
 
+#[cfg(target_os = "linux")]
 thread_local! {
     static TICKS: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(target_os = "linux")]
 unsafe extern "C" fn on_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mut libc::c_void) {
     // SAFETY: the kernel's ucontext; the guard puts the host FS base back for the TLS access
     // and gives the guest its own on the way out.
@@ -247,6 +320,7 @@ unsafe extern "C" fn on_prof(_: libc::c_int, _: *mut libc::siginfo_t, uc: *mut l
     }
 }
 
+#[cfg(target_os = "linux")]
 fn set_timer(us: i64) {
     let t = libc::timeval {
         tv_sec: 0,
@@ -260,6 +334,7 @@ fn set_timer(us: i64) {
     unsafe { libc::setitimer(libc::ITIMER_PROF, &it, std::ptr::null_mut()) };
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn sampler_signal_in_guest_code_is_harmless() {
     let _g = lock();
@@ -313,6 +388,7 @@ fn fault_with_direction_flag_set_leaves_host_flags_clean() {
 }
 
 /// A `ucontext_t` as the kernel would hand a handler interrupted at `cs:rip` with `rsp`.
+#[cfg(target_os = "linux")]
 fn uc(seg: u64, pc: u64, stack: u64) -> Box<libc::ucontext_t> {
     // SAFETY: an all-zero ucontext_t is a valid value.
     let mut u: Box<libc::ucontext_t> = Box::new(unsafe { std::mem::zeroed() });
@@ -325,6 +401,7 @@ fn uc(seg: u64, pc: u64, stack: u64) -> Box<libc::ucontext_t> {
 /// A sampler may read the word at the guest's ESP only where ESP is the guest's: in guest code
 /// and thunk slots, never in the stubs (`resume` runs with CS 0x23 and the host's RSP until it
 /// loads ESP; `landing` with CS 0x33 and the guest's ESP until it loads RSP).
+#[cfg(target_os = "linux")]
 #[test]
 fn guest_esp_is_offered_only_where_it_is_the_guests() {
     // SAFETY: each `u` is a whole ucontext_t.

@@ -1,0 +1,6 @@
+# The game's Options, page Controls: restore to default, and yes. 640x480.
+160 click 550 323             # OPTIONS
+270 click 50 206              # CONTROLS
+370 click 410 414             # RESTORE TO DEFAULT
+470 click 395 192             # the green tick
+580 quit

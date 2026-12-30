@@ -314,6 +314,8 @@ fn busy_main(m: &mut Machine, ms: u32) -> u32 {
     c.extend([0xFF, 0xD0, 0x29, 0xF0, 0x3D]); // call eax; sub eax, esi; cmp eax, ms
     c.extend(ms.to_le_bytes());
     c.extend([0x72, 0xF0, 0xC3]); // jb top (-16); ret
+    // The time ends it: a fast processor turns more often than the usual budget allows.
+    m.set_budget(u64::MAX);
     scratch(m, &c)
 }
 

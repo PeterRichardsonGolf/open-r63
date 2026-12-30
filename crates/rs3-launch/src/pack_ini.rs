@@ -7,9 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::keys::ini::{decoded, encoded};
 use crate::modprofile::ModProfile;
 use crate::profile_ini::with_ini_value;
-use crate::setup::check::ini_text;
 use crate::setup::copy::{Meter, child_ci, write_whole};
 
 const OPTIONS: &str = "Engine.R6GameOptions";
@@ -101,25 +101,6 @@ fn with_own_settings(pack: &str, own: Option<&str>) -> Option<String> {
         line.to_string()
     };
     Some(out.split_inclusive('\n').map(blank).collect())
-}
-
-/// The text of a `user.ini`, and whether it is UTF-16: the game writes that when a name has letters
-/// that its code page lacks. Any other file is read byte for byte.
-fn decoded(bytes: &[u8]) -> (String, bool) {
-    if bytes.starts_with(&[0xff, 0xfe]) {
-        (ini_text(bytes), true)
-    } else {
-        (bytes.iter().copied().map(char::from).collect(), false)
-    }
-}
-
-/// The bytes of the file, as [`decoded`] found it.
-fn encoded(text: &str, utf16: bool) -> Vec<u8> {
-    if utf16 {
-        [0xfe_ff].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
-    } else {
-        text.chars().map(|c| c as u8).collect() // each of them was a byte
-    }
 }
 
 /// `text` without the lines that have other letters than ASCII ones.
@@ -295,10 +276,9 @@ mod tests {
         assert_eq!(with_own_settings(text, Some(own)).as_deref(), Some(want));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_is_left_alone_with_what_it_leads_to() {
-        use std::os::unix::fs::symlink;
+        use crate::test_fs::link_dir;
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("pack/Save");
         std::fs::create_dir_all(from.join("Profiles")).unwrap();
@@ -311,8 +291,8 @@ mod tests {
             if link.is_empty() {
                 // The folder of all overlays: this one is in what it leads to.
                 std::fs::create_dir_all(&data).unwrap();
-                symlink(dir.path().join("elsewhere"), at.parent().unwrap()).unwrap();
                 std::fs::create_dir_all(dir.path().join("elsewhere/merc/Save/Profiles")).unwrap();
+                link_dir(&dir.path().join("elsewhere"), at.parent().unwrap());
                 let there = dir.path().join("elsewhere/merc/Save/Profiles/user.ini");
                 std::fs::write(&there, pack()).unwrap();
                 keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
@@ -321,7 +301,16 @@ mod tests {
             }
             at.push(link);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            symlink(from.parent().unwrap().join(link), &at).unwrap();
+            let to = from.parent().unwrap().join(link);
+            if to.is_dir() {
+                link_dir(&to, &at);
+            } else {
+                // On Windows a link to a file needs a special right.
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+                #[cfg(windows)]
+                continue;
+            }
             keep_own_settings(&data, &p, std::slice::from_ref(&from), &mut Meter::new(&mut |_| true)).unwrap();
             assert_eq!(std::fs::read_to_string(&file).unwrap(), pack(), "{link}");
             assert!(std::fs::symlink_metadata(&at).unwrap().file_type().is_symlink(), "{link}");

@@ -54,10 +54,11 @@ var bool  m_bLoggedDraw;
 var float m_fDartX[4], m_fDartY[4];   // the cursor dart's polygon (tip, corner, notch, corner)
 
 var SmartTargetCascadeLayout m_L;  // the last draw's geometry (SmartTargetCascadeRows' numbers file, real fonts)
+var bool  m_bMeasured;        // m_L is measured for the columns as they were last built (Rebuild)
 var bool  m_bSmall;           // small mode at the last draw: the rail and the short forms
 var bool  m_bLoggedGeom;      // the geometry line is logged once per open
 var bool  m_bLoggedBand;      // the band's geometry line, once per open
-var bool  m_bFitChecked;      // the fit check, once per open
+var bool  m_bFitChecked;      // the fit check, once per open (SmartTargetCA.bFitCheck)
 var float m_ColX[3], m_ColW[3];   // the last draw's columns, for hovering and clicks
 var float m_LineY[36];            // each column's line tops (column * 12 + line)
 var int   m_ColLines[3];
@@ -252,6 +253,7 @@ function Rebuild()
     for (k = 0; k < 3; k++)
         if (m_P[k] == None)
             m_P[k] = new(None) class'SmartTargetCmdPage';
+    m_bMeasured = false;
     m_X.iTicks = m_iTicks;
     for (k = 0; k <= Depth() && k < 3; k++)
     {
@@ -894,7 +896,7 @@ state MenuDisplayed
             CloseList(MenuOver());
             return false;
         }
-        if (eKey == m_Player.GetKey("SmartRoseCancel"))
+        if (eKey == IK_F24 || eKey == m_Player.GetKey("SmartRoseCancel"))
         {
             if (eAction == IST_Press)
                 CloseList("cancel");
@@ -1160,15 +1162,21 @@ function MeasureLayout(Canvas C, SmartTargetCascadeLayout L)
     }
 }
 
+// The geometry of the page that is up: every submenu's rows are built and measured for it, more than a frame's
+// time, so only when the columns were built anew or the canvas has another size.
 function MeasureView(Canvas C)
 {
     if (m_L == None)
         m_L = new(None) class'SmartTargetCascadeLayout';
-    MeasureLayout(C, m_L);
-    if (m_bSmall != m_L.bSmall)
+    if (!m_bMeasured || m_L.fW != C.SizeX || m_L.fH != C.SizeY)
     {
-        m_bSmall = m_L.bSmall;
-        Rebuild();
+        MeasureLayout(C, m_L);
+        if (m_bSmall != m_L.bSmall)
+        {
+            m_bSmall = m_L.bSmall;
+            Rebuild();
+        }
+        m_bMeasured = true;
     }
     if (!m_bLoggedGeom)
     {
@@ -1745,7 +1753,8 @@ function DrawCascade(Canvas C)
 }
 
 
-// The fit check, once per open: over every self-test context and every path with a third
+// The fit check, once per open with the test aid SmartTargetCA.bFitCheck (it takes many times a frame's time, so never
+// in play): over every self-test context and every path with a third
 // column at this canvas, every label fits its label space, and every column-2 label on a row under
 // column 3 ends left of it. Logs `[Cmd] cascade fit ...` and one `[Cmd] cascade overlap ...` per failing label.
 function FitCheck(Canvas C)
@@ -2007,7 +2016,7 @@ function PostRender(Canvas C)
     C.Style = 5;   // STY_Alpha
     m_fScale = C.SizeY / 1080.0;
     DrawCascade(C);
-    if (!m_bFitChecked)
+    if (!m_bFitChecked && OrdersCA() != None && OrdersCA().bFitCheck)
     {
         m_bFitChecked = true;
         FitCheck(C);

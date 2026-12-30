@@ -27,8 +27,18 @@ fn the_card_leaves_the_other_panels_alone() {
     d3d8::set_overlay(&mut e.m, Some(&img(16, 8)));
     d3d8::set_wheel(&mut e.m, Some(&img(32, 32)), 10, 10);
     assert_eq!(d3d8::card_state(&e.m), None, "the overlay and the wheel are not the card");
+    d3d8::set_counter(&mut e.m, Some(&img(60, 10)), 700, 20);
+    assert_eq!(d3d8::card_state(&e.m), None, "nor is the FPS counter");
     d3d8::set_card(&mut e.m, Some(&img(100, 40)), 500, 20);
     d3d8::set_card(&mut e.m, None, 0, 0);
     let log = e.log.borrow();
-    assert_eq!((log.overlay_sets, log.wheel_sets, log.card_sets), (1, 1, 2));
+    assert_eq!(
+        (
+            log.overlay_sets,
+            log.wheel_sets,
+            log.counter_sets,
+            log.card_sets
+        ),
+        (1, 1, 1, 2)
+    );
 }

@@ -5,6 +5,7 @@
 pub mod devenv;
 pub mod backend;
 pub mod aim;
+mod lean;
 pub mod aimdevice;
 pub mod crouchtest;
 pub mod interactions;
@@ -17,10 +18,12 @@ pub mod mapstart;
 mod modstate;
 mod obscam;
 mod media;
+pub mod keys;
 pub mod launcher;
 pub mod modimport;
 pub mod modprofile;
 pub mod names;
+pub mod original_hud;
 mod pad;
 mod parity;
 mod pack_ini;
@@ -34,6 +37,7 @@ pub mod hudfit;
 pub mod center_optics;
 pub mod reticle;
 pub mod reticle_watch;
+pub mod runaway;
 pub mod class_default_fix;
 pub mod gadget_hide;
 pub mod settings;
@@ -45,19 +49,35 @@ pub mod ers3;
 pub mod zoomramp;
 pub mod ownshadow;
 pub mod shadowres;
+pub mod soundzones;
 pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
+mod voicebank;
+pub mod staticbatch;
 pub mod setup;
+#[cfg(test)]
+mod test_fs;
 
 pub use media::{HIDDEN, HidingSource, host_exports, install_media_stubs};
 pub use parity::{Parity, parity, parity_excluding};
 pub use script::Script;
 
+/// The program's version and commit, as crash bundles and the count of native crashes know a build.
+/// The game and the launcher both use it, and the launcher shows what the game will do: so both must
+/// have the same version, and get `RS3_GIT` from the same build script code.
+#[macro_export]
+macro_rules! build_text {
+    () => {
+        concat!(env!("CARGO_PKG_VERSION"), " ", env!("RS3_GIT"))
+    };
+}
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use builtin_layers::read_file;
 use devenv::features::recorder::Recorder;
 use x86_jit::{DirSource, ExecError, Machine, ModuleSource};
 
@@ -85,6 +105,8 @@ pub enum RendererKind {
 pub struct PlayConfig {
     pub game_dir: PathBuf,
     pub overlay_dir: PathBuf,
+    /// Shown to the player on the game's picture for a short time after the start.
+    pub notice: Option<String>,
     /// Read-only mod layers between the game and the overlay; later ones win.
     pub layers: Vec<PathBuf>,
     /// The profile's mod keyword (`m_szKeyword`). The game starts in it through OpenRVS's
@@ -93,12 +115,17 @@ pub struct PlayConfig {
     /// Weapon attachment descriptions the gear menus must not offer (class names, see
     /// [`gadget_hide`]): the profile's `hidden_gadgets`; `RS3_HIDE_GADGETS` replaces them.
     pub hidden_gadgets: Vec<String>,
+    /// The game folder's HUD pictures come ahead of a layer's (see [`original_hud`]): the profile's
+    /// `original_hud`.
+    pub original_hud: bool,
     /// The feature list the session records the use of (see `devenv::features`): the profile's
     /// `features`. `RS3_FEATURES=0` turns it off, and it needs [`PlayConfig::data_dir`].
     pub features: Option<String>,
     /// The data folder the profile came from, whose `features/` can hold the list. None:
     /// [`PlayConfig::data_dir`].
     pub features_from: Option<PathBuf>,
+    /// Whose keys our functions and the window have.
+    pub keys: keys::Keys,
     pub backend: Backend,
     pub renderer: RendererKind,
     /// Stop after this many frames (None: until the game exits).
@@ -126,12 +153,14 @@ pub struct PlayConfig {
     pub events: Vec<(u64, win_api::window::HostEvent)>,
     /// Frames after which the back buffer is captured.
     pub screenshot_frames: Vec<u64>,
-    /// Steam Controller input (needs the `steam-controller` feature).
     /// Also write the mixed audio to this WAV file.
     pub record_audio: Option<PathBuf>,
     /// The host window's size (`None`: fitted to the monitor); the game is scaled into it.
     pub window_size: Option<(u32, u32)>,
+    /// Pad input (needs the `steam-controller` feature).
     pub pad: PadMode,
+    /// Which pads may drive the game.
+    pub pad_device: rs3_pad::choose::PadPin,
     /// A scripted pad (see `rs3_pad::script`) instead of a real one, for headless runs; the
     /// `RS3_PAD_SCRIPT` environment variable sets it when this is `None`.
     pub pad_script: Option<PathBuf>,
@@ -232,11 +261,14 @@ impl PlayConfig {
         Self {
             game_dir: game_dir.as_ref().to_path_buf(),
             overlay_dir: overlay_dir.as_ref().to_path_buf(),
+            notice: None,
             layers: Vec::new(),
             start_mod: None,
             hidden_gadgets: Vec::new(),
+            original_hud: false,
             features: None,
             features_from: None,
+            keys: keys::Keys::Standard,
             backend: Backend::Winit,
             renderer: RendererKind::Null,
             max_frames: None,
@@ -253,6 +285,7 @@ impl PlayConfig {
             window_size: None,
             record_audio: None,
             pad: PadMode::Off,
+            pad_device: Default::default(),
             pad_script: None,
             pad_gyro: rs3_pad::gyro::GyroMode::default(),
             pad_aim_assist: 1,
@@ -309,10 +342,15 @@ pub struct PlayOutcome {
     pub session: Option<PathBuf>,
     /// The crash bundle (`crash.txt`) when the run ended in an error.
     pub crash: Option<PathBuf>,
+    /// The error is the graphics card's: none could be opened, or it was lost in play.
+    pub gpu_trouble: Option<d3d8::GpuTrouble>,
     /// What the TEST RUN did (with `PlayConfig::test_run`).
     pub test_run: Option<testrun::drive::TestRunOutcome>,
     /// The game asked the system to start it again (a mod's Save & Restart). Nothing was started.
     pub restart: bool,
+    /// What ran the game's code, `native` or `jit`, and why not natively when that was wanted.
+    pub exec: &'static str,
+    pub exec_reason: Option<String>,
     /// The main menu came up, in the profile's mod (only looked for with `data_dir`, or when the
     /// run reads the menu signal for something else).
     pub reached_menu: bool,
@@ -355,14 +393,14 @@ fn seed_start_mod(cfg: &PlayConfig) -> Result<(), ExecError> {
         return Ok(());
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay openrvs.ini: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
+    let old = ectfix::GameText::read(&src).map_err(io)?;
     let value = own.as_deref().unwrap_or("");
-    let new = profile_ini::with_ini_value(&old, "OpenRVS.OpenMods", "ForceStartMod", value);
-    if new != old {
+    let new = profile_ini::with_ini_value(&old.text, "OpenRVS.OpenMods", "ForceStartMod", value);
+    if new != old.text {
         let out = vfs
             .resolve_write(&guest)
             .map_err(|e| ExecError::Host(format!("overlay openrvs.ini: {e:?}")))?;
-        std::fs::write(out, new).map_err(io)?;
+        old.write(&out, &new).map_err(io)?;
     }
     Ok(())
 }
@@ -379,17 +417,18 @@ fn seed_tango_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
     let Some(shipped) = cfg.layers.iter().rev().find_map(|l| ini_in(l, "TangoAI.ini")) else {
         return Ok(());
     };
-    let shipped = String::from_utf8_lossy(&shipped).into_owned();
+    let shipped_bytes = shipped;
+    let shipped = ectfix::GameText::of(&shipped_bytes).text;
     let io = |e: std::io::Error| ExecError::Host(format!("overlay TangoAI.ini: {e}"));
-    let current = match vfs.resolve_read(&guest) {
-        Some(p) => String::from_utf8_lossy(&std::fs::read(p).map_err(io)?).into_owned(),
-        None => shipped.clone(),
+    let old = match vfs.resolve_read(&guest) {
+        Some(p) => ectfix::GameText::read(&p).map_err(io)?,
+        None => ectfix::GameText::of(&shipped_bytes),
     };
-    if let Some(new) = tango::with_suicide(&current, &shipped, cfg.settings.tango_suicide) {
+    if let Some(new) = tango::with_suicide(&old.text, &shipped, cfg.settings.tango_suicide) {
         let out = vfs
             .resolve_write(&guest)
             .map_err(|e| ExecError::Host(format!("overlay TangoAI.ini: {e:?}")))?;
-        std::fs::write(out, new).map_err(io)?;
+        old.write(&out, &new).map_err(io)?;
         eprintln!("launch: Tango AI suicide chances {:?} written to the overlay's TangoAI.ini", cfg.settings.tango_suicide);
     }
     Ok(())
@@ -412,14 +451,14 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some(src) = vfs.resolve_read(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
-    match ectfix::with_ai_class(&old) {
+    let old = ectfix::GameText::read(&src).map_err(io)?;
+    match ectfix::with_ai_class(&old.text) {
         Ok(None) => {}
         Ok(Some(new)) => {
             let out = vfs
                 .resolve_write(&guest)
                 .map_err(|e| ExecError::Host(format!("overlay {guest}: {e:?}")))?;
-            std::fs::write(out, new).map_err(io)?;
+            old.write(&out, &new).map_err(io)?;
             eprintln!("launch: ect-fix: {kw}.mod now builds the team AI from {}", ectfix::FIX_AI);
         }
         Err(other) => eprintln!(
@@ -428,6 +467,30 @@ fn seed_ect_fix(cfg: &PlayConfig) -> Result<(), ExecError> {
         ),
     }
     Ok(())
+}
+
+/// Before the squads' part of the start: an overlay copy of the active `.mod` that an older pack left behind takes
+/// the squad AI the pack names now (see [`ectfix::squad_ai`]). Its other lines stay.
+fn follow_pack_squad_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
+    let host = |e: String| ExecError::Host(format!("overlay .mod: {e}"));
+    let Some(ai) = active_squad_ai(cfg)? else { return Ok(()) };
+    if ectfix::follow_pack(&ai).map_err(|e| host(e.to_string()))? {
+        let class = ai.wanted.as_deref().unwrap_or("the game's own");
+        eprintln!("launch: the pack's .mod has another squad AI now, and the overlay's copy too: {class}");
+    }
+    Ok(())
+}
+
+/// After it: notes the pack's squad AI for the next start.
+fn note_pack_squad_ai(cfg: &PlayConfig) -> Result<(), ExecError> {
+    let Some(ai) = active_squad_ai(cfg)? else { return Ok(()) };
+    ectfix::note_pack(&ai).map_err(|e| ExecError::Host(format!("overlay .mod note: {e}")))
+}
+
+fn active_squad_ai(cfg: &PlayConfig) -> Result<Option<ectfix::SquadAi>, ExecError> {
+    let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .with_hidden_game(cfg.hidden_game_paths.clone());
+    ectfix::squad_ai(&vfs, cfg.start_mod.as_deref().unwrap_or("RavenShield")).map_err(ExecError::Host)
 }
 
 /// The ECT-fix layer is off: a launch with it on rewrote the overlay's copy of the `.mod`, and the
@@ -439,9 +502,9 @@ fn unseed_ect_fix(vfs: &win_api::Vfs, kw: &str) -> Result<(), ExecError> {
     let guest = format!(r"C:\RS3\Mods\{file}");
     let Some((src, win_api::Origin::Overlay)) = vfs.resolve_read_origin(&guest) else { return Ok(()) };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-    let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
-    if let Some(new) = ectfix::without_fix_ai(&old) {
-        std::fs::write(&src, new).map_err(io)?;
+    let old = ectfix::GameText::read(&src).map_err(io)?;
+    if let Some(new) = ectfix::without_fix_ai(&old.text) {
+        old.write(&src, &new).map_err(io)?;
         eprintln!("launch: ect-fix layer is off: {file} in the overlay builds the team AI from {} again", ectfix::ECT_AI);
     }
     Ok(())
@@ -457,12 +520,12 @@ fn ini_in(layer: &Path, name: &str) -> Option<Vec<u8>> {
         .ok()?
         .flatten()
         .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        .and_then(|e| std::fs::read(e.path()).ok())
+        .and_then(|e| read_file(&e.path()).ok())
 }
 
 /// Turns the smart-target layer on (see [`smarttarget`]): points `InGameSingleRoot` at its root
 /// window in the overlay's copy of the active mod's menu defines file (`m_szMenuDefinesFile` of
-/// its `.mod`, default `R6ClassDefines`), and binds the go-code rose's key. Does nothing when no
+/// its `.mod`, default `R6ClassDefines`). Does nothing when no
 /// layer is a smart-target layer. An entry another mod already owns is left alone, with a
 /// warning.
 fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
@@ -474,7 +537,8 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
         .with_hidden_game(cfg.hidden_game_paths.clone());
     let mod_text = mod_file_name(&vfs, kw)
         .and_then(|f| vfs.resolve_read(&format!(r"C:\RS3\Mods\{f}")))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_file(&p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let defines = menu_defines_name(&mod_text);
     let system = win_api::run::system_dir(&cfg.game_dir);
@@ -484,20 +548,21 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // starts the mod without touching any menu class. It reads `Mods/<keyword>.mod`.
     let openrvs = vfs
         .resolve_read(&format!(r"C:\RS3\{dir}\openrvs.ini"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_file(&p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .is_some_and(|t| smarttarget::openrvs_runs_server_actors(&t));
     let mod_guest = format!(r"C:\RS3\Mods\{kw}.mod");
     let mut started = false;
     if openrvs && let Some(src) = vfs.resolve_read(&mod_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {mod_guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
-        match smarttarget::with_server_actor(&old) {
+        let old = ectfix::GameText::read(&src).map_err(io)?;
+        match smarttarget::with_server_actor(&old.text) {
             None => started = true,
             Some(new) => {
                 let out = vfs
                     .resolve_write(&mod_guest)
                     .map_err(|e| ExecError::Host(format!("overlay {mod_guest}: {e:?}")))?;
-                std::fs::write(out, new).map_err(io)?;
+                old.write(&out, &new).map_err(io)?;
                 eprintln!("launch: smart-target started as a ServerActor of {kw}.mod (OpenRVS runs it in single player)");
                 started = true;
             }
@@ -510,12 +575,12 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     let desc_guest = mod_file_name(&vfs, kw).map_or_else(|| mod_guest.clone(), |f| format!(r"C:\RS3\Mods\{f}"));
     if let Some(src) = vfs.resolve_read(&desc_guest) {
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {desc_guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
-        if let Some(new) = smarttarget::with_desc_package(&old) {
+        let old = ectfix::GameText::read(&src).map_err(io)?;
+        if let Some(new) = smarttarget::with_desc_package(&old.text) {
             let out = vfs
                 .resolve_write(&desc_guest)
                 .map_err(|e| ExecError::Host(format!("overlay {desc_guest}: {e:?}")))?;
-            std::fs::write(out, new).map_err(io)?;
+            old.write(&out, &new).map_err(io)?;
             eprintln!("launch: smart-target: SmartTarget added to {kw}.mod description packages and loc files");
         }
     }
@@ -523,14 +588,10 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     // `UObject::execLocalize`), so the layer's `SmartTarget.int` gets a copy there, in the overlay.
     if let Some(src) = vfs.resolve_read(&format!(r"C:\RS3\{dir}\SmartTarget.int")) {
         let guest = format!(r"C:\RS3\Mods\{kw}\System\SmartTarget.int");
-        let out = vfs.resolve_write(&guest).unwrap_or_else(|_| {
-            let d = cfg.overlay_dir.join("Mods").join(kw).join("System");
-            let _ = std::fs::create_dir_all(&d);
-            d.join("SmartTarget.int")
-        });
-        match std::fs::copy(&src, &out) {
-            Ok(_) => eprintln!("launch: smart-target: SmartTarget.int copied to {}", out.display()),
-            Err(e) => eprintln!("warning: smart-target: SmartTarget.int to {}: {e}", out.display()),
+        match copy_strings(&vfs, &src, &guest, &cfg.overlay_dir.join("Mods").join(kw).join("System")) {
+            Ok(Some(out)) => eprintln!("launch: smart-target: SmartTarget.int copied to {}", out.display()),
+            Ok(None) => {}
+            Err(e) => eprintln!("warning: smart-target: SmartTarget.int to {guest}: {e}"),
         }
     }
     // Fallback: the in-game menu root, in the first copy of the defines file on the mod's path
@@ -546,14 +607,14 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             Some(guest) => {
                 let src = vfs.resolve_read(&guest).expect("found above");
                 let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-                let old = String::from_utf8_lossy(&std::fs::read(&src).map_err(io)?).into_owned();
-                match smarttarget::with_root(&old) {
+                let old = ectfix::GameText::read(&src).map_err(io)?;
+                match smarttarget::with_root(&old.text) {
                     Ok(None) => {}
                     Ok(Some(new)) => {
                         let out = vfs
                             .resolve_write(&guest)
                             .map_err(|e| ExecError::Host(format!("overlay {guest}: {e:?}")))?;
-                        std::fs::write(out, new).map_err(io)?;
+                        old.write(&out, &new).map_err(io)?;
                         eprintln!("launch: smart-target started through {guest}");
                     }
                     Err(other) => eprintln!(
@@ -563,114 +624,118 @@ fn seed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
             }
         }
     }
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::GO_ROSE_KEY.ini_name(),
-        smarttarget::GO_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The team and gun menus: each on its key, or on its old one when the player uses the new one. A
-    // profile that already has the menu on any key is left as it is: an old default of ours there
-    // reads the same as the player's own choice.
+    Ok(())
+}
+
+/// Gives our functions their keys in the overlay's `user.ini` (see [`keys`]), and then fills in the keys that
+/// only the program itself uses. What cannot be written is reported, and the start goes on.
+fn seed_keys(cfg: &PlayConfig) -> keys::start::Outcome {
+    let place =
+        keys::start::Place { game: &cfg.game_dir, layers: &cfg.layers, overlay: &cfg.overlay_dir, vanilla: None };
+    let parts = keys::start::Parts::of(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers);
+    let mut done = keys::start::apply(&place, &cfg.keys, parts);
+    if !done.untouched
+        && let Err(e) = seed_internal_keys(cfg)
     {
-        use rs3_pad::layout::{GUN_ROSE_KEY, OLD_GUN_ROSE_KEY, OLD_TEAM_ROSE_KEY, TEAM_ROSE_KEY};
-        for (keys, alias) in [
-            ([TEAM_ROSE_KEY, OLD_TEAM_ROSE_KEY], smarttarget::TEAM_ROSE_ALIAS),
-            ([GUN_ROSE_KEY, OLD_GUN_ROSE_KEY], smarttarget::GUN_ROSE_ALIAS),
-        ] {
-            for key in keys {
-                profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), alias)
-                    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-            }
-        }
+        done.errors.push(format!("{}: {e}", cfg.overlay_dir.display()));
     }
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::COMMAND_KEY.ini_name(),
-        smarttarget::COMMAND_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The aim sample an LB tap sends before its command (the Community Edition's F4 is a
-    // multiplayer drawing tool: free for this).
-    profile_ini::seed_bindings_over(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::AIM_KEY.ini_name(),
-        smarttarget::AIM_ALIAS,
-        &[smarttarget::AIM_KEY_STOCK],
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::GEAR_ROSE_KEY.ini_name(),
-        smarttarget::GEAR_ROSE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::ROSE_CANCEL_KEY.ini_name(),
-        smarttarget::ROSE_CANCEL_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::POINT_AIM_KEY.ini_name(),
-        smarttarget::POINT_AIM_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::PAD_HINT_KEY.ini_name(),
-        smarttarget::PAD_HINT_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::ROE_KEY.ini_name(),
-        smarttarget::ROE_ALIAS,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // ECT's radio silence has no key in the pack's profile (inventory E2): ours binds it.
-    if ectfix::enabled(&cfg.layers) {
-        profile_ini::seed_bindings(
+    done.lines().iter().for_each(|l| eprintln!("[keys] {l}"));
+    done
+}
+
+/// The keys that no player presses: they carry what the pad does to the mods. Only on keys that do nothing.
+fn seed_internal_keys(cfg: &PlayConfig) -> std::io::Result<()> {
+    use rs3_pad::layout::{AIM_KEY, OUTER_ACTIONS, OUTER_KEYS, PAD_HINT_KEY};
+    let bind = |key: rs3_pad::Key, action: &str, over: &[&str]| {
+        profile_ini::seed_bindings(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir, key.ini_name(), action, over)
+    };
+    let aim = AIM_KEY.ini_name();
+    if smarttarget::enabled(&cfg.layers) {
+        // The aim sample an LB tap sends before its command (the Community Edition's F4 is a
+        // multiplayer drawing tool: free for this).
+        bind(AIM_KEY, smarttarget::AIM_ALIAS, &[smarttarget::AIM_KEY_STOCK])?;
+        bind(PAD_HINT_KEY, smarttarget::PAD_HINT_ALIAS, &[])?;
+        // Dynamic Ops' Compliance takes V: Pre-Recorded Messages, multiplayer only, moves
+        // to I when V still holds it and I is free; anything else is the player's and stays.
+        if profile_ini::seed_move_binding(
             &cfg.game_dir,
             &cfg.layers,
             &cfg.overlay_dir,
-            smarttarget::RADIO_SILENCE_KEY.ini_name(),
-            smarttarget::RADIO_SILENCE_ACTION,
-        )
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
+            smarttarget::COMPLY_KEY.ini_name(),
+            smarttarget::PRE_REC_KEY.ini_name(),
+            smarttarget::PRE_REC_ACTION,
+        )? {
+            eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
+        }
+    } else if !smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers)
+        && profile_ini::seed_give_back(&cfg.game_dir, &cfg.overlay_dir, aim, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)?
+    {
+        eprintln!("launch: smart-target layer is off: {aim} is {} again", smarttarget::AIM_KEY_STOCK);
     }
-    // Dynamic Ops' Compliance takes V: Pre-Recorded Messages, multiplayer only, moves
-    // to I when V still holds it and I is free; anything else is the player's and stays.
-    let moved = profile_ini::seed_move_binding(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        smarttarget::COMPLY_KEY.ini_name(),
-        smarttarget::PRE_REC_KEY.ini_name(),
-        smarttarget::PRE_REC_ACTION,
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    if moved {
-        eprintln!("launch: smart-target: PreRecMessages moved from V to I (Dynamic Ops Comply uses V)");
+    // The squad commands need keys for the pad: spare ones.
+    if cfg.pad != PadMode::Off && squad_commands(cfg) {
+        for (&key, action) in OUTER_KEYS.iter().zip(OUTER_ACTIONS) {
+            bind(key, action, &[])?;
+        }
     }
     Ok(())
+}
+
+/// The suffix of the note beside the overlay's `SmartTarget.int`: the fingerprints of the texts we wrote there.
+const STRINGS_NOTE: &str = ".rs3-seed";
+
+/// Puts the strings of `src` at `guest` in the overlay (in `folder` when no tree has that folder yet). Only our own
+/// unchanged copy is replaced: one that the note beside it names or, from before the note, one that we shipped.
+/// Anything else is the player's and stays, and so does a link, also one to nothing. The note comes first, so a
+/// write that is cut short is still known as ours; then it names the new text only. Returns the file when it wrote it.
+fn copy_strings(vfs: &win_api::Vfs, src: &Path, guest: &str, folder: &Path) -> std::io::Result<Option<PathBuf>> {
+    use builtin_layers::replace_file;
+    let new = read_file(src)?;
+    let print = |text: &[u8]| format!("{:016x}\n", ini_seed::fingerprint(text));
+    let note_of = |file: &Path| file.with_file_name(format!("SmartTarget.int{STRINGS_NOTE}"));
+    if let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) {
+        if file.is_symlink() {
+            return Ok(None);
+        }
+        let have = read_file(&file)?;
+        let ours = match read_file(&note_of(&file)) {
+            Ok(note) => String::from_utf8_lossy(&note).contains(&print(&have)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => have == new || builtin_layers::is_shipped_int(&have),
+            Err(e) => return Err(e),
+        };
+        let last = print(&new);
+        if !ours {
+            return Ok(None);
+        }
+        if have == new {
+            if read_file(&note_of(&file)).is_ok_and(|n| n != last.as_bytes()) {
+                replace_file(&note_of(&file), last.as_bytes())?;
+            }
+            return Ok(None);
+        }
+        replace_file(&note_of(&file), format!("{}{last}", print(&have)).as_bytes())?;
+        replace_file(&file, &new)?;
+        replace_file(&note_of(&file), last.as_bytes())?;
+        return Ok(Some(file));
+    }
+    // A link to nothing does not resolve. Looked for first: `resolve_write` could write through it.
+    let rel: Vec<&str> = guest.trim_start_matches(r"C:\RS3\").split('\\').collect();
+    if let Some((name, folders)) = rel.split_last()
+        && let Some(dir) = ini_seed::find_ci(vfs.overlay_dir(), folders)
+        && std::fs::read_dir(&dir)?.flatten().any(|e| e.file_name().eq_ignore_ascii_case(name))
+    {
+        return Ok(None);
+    }
+    let out = match vfs.resolve_write(guest) {
+        Ok(out) => out,
+        Err(_) => {
+            std::fs::create_dir_all(folder)?;
+            folder.join("SmartTarget.int")
+        }
+    };
+    replace_file(&note_of(&out), print(&new).as_bytes())?;
+    replace_file(&out, &new)?;
+    Ok(Some(out))
 }
 
 /// The menu defines file a `.mod` names (`m_szMenuDefinesFile`, default `R6ClassDefines`), without
@@ -681,35 +746,29 @@ fn menu_defines_name(mod_text: &str) -> String {
         .unwrap_or_else(|| "R6ClassDefines".into())
 }
 
-/// Whether the game can load a SmartTarget package: our layer's, or one that a pack or the game
-/// folder has.
-fn has_smart_target(cfg: &PlayConfig) -> bool {
-    let package = |d: &PathBuf| ini_seed::find_ci(d, &["system", "SmartTarget.u"]).is_some();
-    smarttarget::enabled(&cfg.layers) || cfg.layers.iter().any(package) || package(&cfg.game_dir)
-}
-
 /// The smart-target layer is off: an earlier start with it left its entries in the overlay's copies
 /// of the `.mod` and the menu defines file, and those name classes that are no longer on the path
-/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only.
+/// (the in-game menu would have no window class). Takes them out, in the overlay's own copies only. A pack that has
+/// the package itself keeps what its own files name.
 fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
-    if has_smart_target(cfg) {
-        return Ok(());
-    }
-    let aim_key = rs3_pad::layout::AIM_KEY.ini_name();
-    if profile_ini::seed_give_back(&cfg.overlay_dir, aim_key, smarttarget::AIM_ALIAS, smarttarget::AIM_KEY_STOCK)
-        .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?
-    {
-        eprintln!("launch: smart-target layer is off: {aim_key} is {} again", smarttarget::AIM_KEY_STOCK);
-    }
+    let theirs = smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers);
     let kw = cfg.start_mod.as_deref().unwrap_or("RavenShield");
     let vfs = win_api::Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
         .with_hidden_game(cfg.hidden_game_paths.clone());
     let undo = |guest: &str, without: fn(&str) -> Option<String>| -> Result<(), ExecError> {
         let Some((file, win_api::Origin::Overlay)) = vfs.resolve_read_origin(guest) else { return Ok(()) };
         let io = |e: std::io::Error| ExecError::Host(format!("overlay {guest}: {e}"));
-        let old = String::from_utf8_lossy(&std::fs::read(&file).map_err(io)?).into_owned();
-        if let Some(new) = without(&old) {
-            std::fs::write(&file, new).map_err(io)?;
+        let old = ectfix::GameText::read(&file).map_err(io)?;
+        let packs_own = || {
+            let rel: Vec<&str> = guest.trim_start_matches(r"C:\RS3\").split('\\').collect();
+            ini_seed::seed_source(&cfg.game_dir, &cfg.layers, &rel)
+                .and_then(|(p, _)| read_file(&p).ok())
+                .is_none_or(|b| without(&String::from_utf8_lossy(&b)).is_some())
+        };
+        if let Some(new) = without(&old.text)
+            && !(theirs && packs_own())
+        {
+            old.write(&file, &new).map_err(io)?;
             eprintln!("launch: smart-target layer is off: its entries are out of the overlay's {guest}");
         }
         Ok(())
@@ -719,7 +778,7 @@ fn unseed_smart_target(cfg: &PlayConfig) -> Result<(), ExecError> {
     undo(&mod_guest, smarttarget::without_mod_entries)?;
     let mod_text = vfs
         .resolve_read(&mod_guest)
-        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|p| read_file(&p).ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let system = win_api::run::system_dir(&cfg.game_dir);
@@ -763,16 +822,16 @@ fn seed_dynamic_ops(cfg: &PlayConfig) -> Result<(), ExecError> {
         },
     };
     let io = |e: std::io::Error| ExecError::Host(format!("overlay DynamicOps.ini: {e}"));
-    let text = String::from_utf8_lossy(&std::fs::read(&source).map_err(io)?).into_owned();
-    if !key_of(&text).is_some_and(|k| k.eq_ignore_ascii_case("IK_H")) {
+    let old = ectfix::GameText::read(&source).map_err(io)?;
+    if !key_of(&old.text).is_some_and(|k| k.eq_ignore_ascii_case("IK_H")) {
         return Ok(());
     }
-    let new = profile_ini::with_ini_value(&text, "R6DynamicOps.DynamicSettings", "ComplianceKey", &want);
+    let new = profile_ini::with_ini_value(&old.text, "R6DynamicOps.DynamicSettings", "ComplianceKey", &want);
     let out = overlay_copy.unwrap_or_else(|| cfg.overlay_dir.join(&dir).join("DynamicOps.ini"));
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(io)?;
     }
-    std::fs::write(&out, new).map_err(io)?;
+    old.write(&out, &new).map_err(io)?;
     eprintln!("launch: Dynamic Ops Compliance moved from H to V in the overlay (H stays All Teams Hold)");
     Ok(())
 }
@@ -816,7 +875,7 @@ fn mod_file_name(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
         return None;
     }
     let keyword_of = |path: &Path| -> Option<String> {
-        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+        let text = String::from_utf8_lossy(&read_file(path).ok()?).into_owned();
         text.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
             k.trim().eq_ignore_ascii_case("m_szKeyword").then(|| v.trim().to_string())
@@ -844,7 +903,7 @@ fn mod_file_keyword(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
         return None;
     }
     let keyword_of = |path: &Path| -> Option<String> {
-        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+        let text = String::from_utf8_lossy(&read_file(path).ok()?).into_owned();
         text.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
             k.trim().eq_ignore_ascii_case("m_szKeyword").then(|| v.trim().to_string())
@@ -868,19 +927,21 @@ fn mod_file_keyword(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
 /// works. The differences from the defaults are logged.
 fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     use rs3_pad::layout::{Layout, input_section};
-    let rel = Path::new("Save").join("Profiles").join("user.ini");
     let text = std::iter::once(&cfg.overlay_dir)
         .chain(cfg.layers.iter().rev())
         .chain(std::iter::once(&cfg.game_dir))
-        .map(|d| d.join(&rel))
-        .find_map(|p| std::fs::read(p).ok())
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .find_map(|d| read_file(&keys::start::user_ini(d).ok()?).ok())
+        .map(|b| keys::ini::decoded(&b).0)
         .unwrap_or_default();
     let default = Layout::default_rs3();
     let mut layout = default.resolve(&input_section(&text));
     layout.hold_aim = hold_aim(cfg);
     if layout.hold_aim {
         eprintln!("[pad] the profile aims while Zoom is held (R6InputModes bHoldAim)");
+    }
+    layout.toggle_peek = toggle_peek(cfg);
+    if layout.toggle_peek {
+        eprintln!("[pad] a press of a lean key toggles the lean (R6InputModes bTogglePeek)");
     }
     layout.tactical_sprint = layer_ini(cfg, "R6ModernHandling.ini").and_then(|t| tactical_sprint_in(&t));
     if let Some(w) = layout.tactical_sprint {
@@ -900,7 +961,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
     // (the squad commands only when the smart-target layer or Twi's console is the one running them).
     let advanced = squad_commands(cfg);
     let mut layout = layout.with_mods(&text);
-    if !has_smart_target(cfg) {
+    if !(smarttarget::enabled(&cfg.layers) || smarttarget::in_pack(&cfg.game_dir, &cfg.hidden_game_paths, &cfg.layers)) {
         // The profile keeps the mod's keys for the next start with it, but nothing listens to them
         // now, so the pad's holds stay the game's own.
         layout.clear_smart_target();
@@ -962,7 +1023,7 @@ fn pad_layout(cfg: &PlayConfig) -> rs3_pad::layout::Layout {
 /// The rose key an `RS3_PAD_ROSE_KEY` value names.
 fn rose_key_from(v: &str) -> Option<rs3_pad::Key> {
     if v.trim().eq_ignore_ascii_case("default") {
-        return Some(rs3_pad::layout::ROSE_PLACEHOLDER_KEY);
+        return Some(keys::functions::standard(smarttarget::GO_ROSE_ALIAS));
     }
     rs3_pad::Key::from_mod_name(v)
 }
@@ -979,7 +1040,7 @@ fn layer_ini(cfg: &PlayConfig, name: &str) -> Option<String> {
             .ok()?
             .flatten()
             .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-            .and_then(|e| std::fs::read(e.path()).ok())
+            .and_then(|e| read_file(&e.path()).ok())
     };
     std::iter::once(&cfg.overlay_dir)
         .chain(cfg.layers.iter().rev())
@@ -1024,12 +1085,27 @@ fn hold_aim(cfg: &PlayConfig) -> bool {
     layer_ini(cfg, "R6InputModes.ini").is_some_and(|t| hold_aim_in(&t))
 }
 
+/// Whether the pack's lean keys toggle (`bTogglePeek=True` in the same file and section), found the same way.
+fn toggle_peek(cfg: &PlayConfig) -> bool {
+    layer_ini(cfg, "R6InputModes.ini").is_some_and(|t| toggle_peek_in(&t))
+}
+
 /// `bHoldAim` in an `R6InputModes.ini`.
 fn hold_aim_in(ini: &str) -> bool {
+    switched_on(ini, "bHoldAim")
+}
+
+/// `bTogglePeek` in an `R6InputModes.ini`.
+fn toggle_peek_in(ini: &str) -> bool {
+    switched_on(ini, "bTogglePeek")
+}
+
+/// Whether a line of an ini text says `key=True`.
+fn switched_on(ini: &str, key: &str) -> bool {
     ini.lines().any(|l| {
         let l = l.trim();
         l.split_once('=').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("bHoldAim") && v.trim().eq_ignore_ascii_case("true")
+            k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case("true")
         })
     })
 }
@@ -1125,7 +1201,22 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let virtual_clock = std::env::var("RS3_FIXED_FPS").ok().and_then(|v| fixed_dt_from(&v)).is_some();
     let virtual_tsc = backend::virtual_tsc(std::env::var("RS3_NATIVE_TSC").ok().as_deref(), virtual_clock);
     let opts = backend::native_options(std::env::var("RS3_NATIVE_CPUID").ok().as_deref(), virtual_tsc);
-    let (mut m, exec_fallback) = backend::new_machine(backend::choice_from_env(), opts);
+    let choice = backend::choice_from_env(cfg.settings.exec);
+    if let Some(data) = cfg.data_dir.as_deref().filter(|_| backend::marks_native())
+        && cfg.settings.exec == settings::ExecSetting::Safe
+        && choice == backend::Choice::Jit
+    {
+        // Who goes back to `auto` later starts with a clean record.
+        devenv::native_marker::forget(data);
+    }
+    // Before anything of native mode runs: its first steps count too.
+    let (mut m, exec_fallback, marker) = backend::marked_machine(
+        choice,
+        opts,
+        cfg.data_dir.as_deref(),
+        &cfg.build,
+        backend::marks_native(),
+    );
     win_api::reset_wall_clock(cfg.replay_wall);
     let mut frames = 0;
     let mut screenshots = Vec::new();
@@ -1147,7 +1238,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
                 "audio": cfg.audio,
                 "args": cfg.args,
                 "layers": cfg.layers,
+                "notice": cfg.notice,
                 "start_mod": cfg.start_mod,
+                "original_hud": cfg.original_hud,
                 "settings": cfg.settings.to_json(),
                 "jit_chain": m.chain_mode(),
                 "exec": format!("{:?}", m.exec_mode()),
@@ -1171,6 +1264,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
     let mut feature_log = Recorder::open(cfg.features.as_deref(), lists, session.as_ref());
     devenv::crash::install_panic_capture();
     let _ = devenv::crash::take_panic_info();
+    let _ = d3d8::take_gpu_trouble();
     let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(
             &mut m,
@@ -1194,6 +1288,7 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         let detail = devenv::crash::take_panic_info().unwrap_or(msg);
         Err(ExecError::Host(format!("host panic: {detail}")))
     });
+    let (exit, gpu_trouble) = with_gpu_trouble(exit, d3d8::take_gpu_trouble());
     // What the engine's log writer still buffers (a crash, a panic, a close on a busy game never
     // gives it the chance to flush) goes into the file first, so every reader sees the true end.
     if let Some(log) = &feature_log {
@@ -1219,7 +1314,9 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
             let samples = devenv::sampler::stop();
             s.write_atomic("samples.txt", devenv::sampler::format(&samples).as_bytes());
             let stacks = devenv::sampler::stacks();
-            s.write_atomic("stacks.txt", devenv::sampler::format_stacks(&stacks).as_bytes());
+            if cfg!(target_os = "linux") {
+                s.write_atomic("stacks.txt", devenv::sampler::format_stacks(&stacks).as_bytes());
+            }
             let guest = devenv::sampler::guest_stacks();
             if !guest.is_empty() {
                 s.write_atomic("guest-stacks.txt", devenv::sampler::format_guest_stacks(&guest).as_bytes());
@@ -1259,6 +1356,13 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         }
         _ => None,
     };
+    // An error without a bundle on the disk is as good as no word at all.
+    if let Some(marker) = marker
+        // The game's own `ExitProcess` is an end in order too.
+        && (matches!(exit, Ok(_) | Err(ExecError::Exit(_))) || crash.as_ref().is_some_and(|c| c.is_file()))
+    {
+        marker.finish();
+    }
     let (presents, draws) = d3d8::counters(&m);
     let movie_frames = d3d8::back_writes(&m);
     d3d8::flush_trace(&mut m);
@@ -1287,11 +1391,37 @@ pub fn play(cfg: PlayConfig) -> PlayOutcome {
         loop_time: times.1,
         session: session.map(|s| s.dir),
         crash,
+        gpu_trouble,
         test_run: test_out,
         restart: win_api::restart_requested(&m),
+        exec: backend::name(m.exec_mode()),
+        exec_reason: exec_fallback,
         reached_menu,
     }
 }
+
+/// A run that failed for the graphics card's sake has that as its error, in the player's words: not
+/// the call or the panic that brought it up.
+fn with_gpu_trouble(
+    exit: Result<u32, ExecError>,
+    trouble: Option<d3d8::GpuTrouble>,
+) -> (Result<u32, ExecError>, Option<d3d8::GpuTrouble>) {
+    match (exit, trouble) {
+        (Err(_), Some(t)) => (Err(ExecError::Host(t.to_string())), Some(t)),
+        (exit, _) => (exit, None),
+    }
+}
+
+/// The graphics card in the crash bundle's configuration line and in the session's `gpu` event.
+fn gpu_json(cfg: &PlayConfig) -> serde_json::Value {
+    let used = d3d8::gpu_in_use().filter(|_| cfg.renderer == RendererKind::Wgpu);
+    used.map_or(serde_json::Value::Null, |g| {
+        serde_json::json!({ "card": g.card, "driver": g.driver, "backend": g.backend, "software": g.software })
+    })
+}
+
+/// How long a notice for the player stays on the game's picture.
+const NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Runs a step of the feature log after the run. A panic in it must not escape `play`, which
 /// still has the crash bundle to write.
@@ -1415,6 +1545,7 @@ fn live_now(
     pawns: Option<&devenv::pawn_count::Counts>,
     objects: Option<&serde_json::Value>,
     features: Option<(usize, usize)>,
+    keys: &serde_json::Value,
 ) -> serde_json::Value {
     let mut v = devenv::live::snapshot(
         frame,
@@ -1425,12 +1556,22 @@ fn live_now(
         &pad.status(),
         pad.input_stats(),
     );
+    v["keys"] = keys.clone();
     v["audio"]["waveout"] = devenv::live::waveout(&win_api::wave_stats(m));
     let eax = dsound::eax_status(m);
     v["audio"]["eax"] = serde_json::json!({
         "offered": eax.offered, "enabled": eax.enabled, "environment": eax.environment,
         "decay_time": eax.decay_time, "room": eax.room, "voices_sending": eax.voices_sending,
+        "playing_sending_3d": eax.playing_sending_3d, "playing_sending_2d": eax.playing_sending_2d,
+        // Room-aware echo (`eax_rooms`): the listener's sound zone, and the playing voices in the
+        // same one, in another, and where it is not known.
+        "rooms": eax.rooms, "listener_sound_zone": eax.listener_room,
+        "playing_same_room": eax.playing_same_room, "playing_other_room": eax.playing_other_room,
+        "playing_unknown_room": eax.playing_unknown_room,
+        "room_lookups": eax.room_lookups, "room_us": eax.room_us,
+        "room_frame_us_max": eax.room_frame_us_max,
         "listener_sets": eax.listener_sets, "reverb_us": eax.reverb_us,
+        "reverb_cpu_us": eax.reverb_cpu_us,
     });
     // The menu signal the pad sees now: true (a menu is up), false, or null (unknown: the game).
     v["pad_menu"] = pad::menu_up_now().into();
@@ -1693,10 +1834,12 @@ fn live_now(
     }
     // Reachable's crouch test: tests the fix had to put back (crouchtest.rs).
     v["crouch_test"] = serde_json::json!({ "restored": crouchtest::restored() });
+    // The script loop limit set in Core.dll; null: 1.60's (runaway.rs).
+    v["runaway_limit"] = runaway::limit(m).into();
     // Pawnless terrorist AIs CallVisibleTerrorist skipped instead of crashing (visible_terrorist.rs).
     v["visible_terrorist_skipped"] = visible_terrorist::skipped(m).into();
     let (changes, delivered) = interactions::stats();
-    v["interactions"] = serde_json::json!({ "level_changes": changes, "notified": delivered });
+    v["interactions"] = serde_json::json!({ "level_changes": changes, "notified": delivered, "scan_ms": interactions::scan_ms() });
     if let Some((ticks, held)) = aim::reticle_stats(m) {
         let (lock, locked_ticks) = aim::lock_stats(m).unwrap_or_default();
         v["aim"] = serde_json::json!({
@@ -1718,20 +1861,17 @@ fn live_now(
     v["input"]["pad_factor"] = rs3_pad::mapper::slider_factor(game_speed).into();
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
+    v["voice_banks_kept"] = voicebank::kept(m).into();
+    // Actors whose stale render batches were emptied (staticbatch.rs).
+    if let Some(b) = staticbatch::stats(m) {
+        v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials, "collections": b.collections });
+    }
     v["hit_test"] = hitbatch::json(m);
     let host = win_api::window::host_size(m);
     let ns = nativesize::stats(m);
-    v["display"] = serde_json::json!({
-        "host": [host.0, host.1],
-        "native": ns.is_some(),
-        "set_res_calls": ns.map_or(0, |s| s.calls),
-        "asked": ns.map(|s| [s.asked.0, s.asked.1]),
-        "given": ns.map(|s| [s.given.0, s.given.1]),
-        "mission": ns.map(|s| s.shows == nativesize::Shows::Mission),
-        "followed": ns.map_or(0, |s| s.followed),
-        "vsync": d3d8::tuning::vsync(),
-        "present_mode": d3d8::tuning::present_mode(),
-    });
+    v["display"] = nativesize::json(host, ns);
+    v["display"]["vsync"] = d3d8::tuning::vsync().into();
+    v["display"]["present_mode"] = d3d8::tuning::present_mode().into();
     if let Some(r) = shadowres::stats(m) {
         v["shadow"]["resolution"] = serde_json::json!({
             "size": r.size, "pairs": r.pairs, "materials": r.materials, "blurs": r.blurs,
@@ -1869,8 +2009,8 @@ fn write_crash(
     frame: u64,
 ) -> PathBuf {
     let config = format!(
-        "backend {:?}, renderer {:?}, audio {}, window {:?}, pad {:?}, frames {:?}, args {:?}",
-        cfg.backend, cfg.renderer, cfg.audio, cfg.window_size, cfg.pad, cfg.max_frames, cfg.args
+        "backend {:?}, renderer {:?}, audio {}, window {:?}, pad {:?}, frames {:?}, args {:?}\ngraphics {}",
+        cfg.backend, cfg.renderer, cfg.audio, cfg.window_size, cfg.pad, cfg.max_frames, cfg.args, gpu_json(cfg)
     );
     let mut text = devenv::crash::report(
         error,
@@ -1894,6 +2034,16 @@ fn write_crash(
         text.push_str(&devenv::crash::native_context_section(c.signal, c.eip, c.eflags, &c.gpr, |a| {
             mem.read_u32(a).ok()
         }));
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if m.exec_mode() == x86_jit::native::ExecMode::Native {
+        let modules: Vec<(&str, u32, u32)> =
+            m.modules().iter().map(|i| (i.name.as_str(), i.base, i.size)).collect();
+        text.push_str(&devenv::crash::native_run_section(
+            &format!("Windows {}", devenv::native_marker::windows_build()),
+            x86_jit::native::fs_repairs(),
+            &modules,
+        ));
     }
     // The script VM's frames and the objects the registers hold at the fault (a crash in a
     // script then names its function, bytecode position and objects).
@@ -1955,10 +2105,11 @@ fn write_crash(
         }
     }
     rec.flush();
+    s.event("crash", serde_json::json!({"error": error}));
+    // Last: a renderer that is broken panics here.
     if let Some(img) = d3d8::read_back(m) {
         let _ = save_png(&s.path("crash.png"), &img);
     }
-    s.event("crash", serde_json::json!({"error": error}));
     s.path("crash.txt")
 }
 
@@ -1976,6 +2127,19 @@ impl Drop for LogTapGuard {
     }
 }
 
+/// The first steps in the overlay. Its place is checked before anything is written there: one that overlaps the game
+/// folder is refused.
+fn open_overlay(cfg: &PlayConfig, session: Option<&devenv::Session>) -> Result<(), ExecError> {
+    win_api::run::check_overlay(&cfg.game_dir, &cfg.overlay_dir).map_err(ExecError::Host)?;
+    ini_seed::note_old_console(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
+        .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?;
+    if let Some(s) = session {
+        // What the game starts from, before anything below seeds it: a replay puts it back.
+        let _ = devenv::replay::snapshot_overlay(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // the run's outputs, as `play` collects them
 fn run(
     m: &mut Machine,
@@ -1990,11 +2154,7 @@ fn run(
     feature_log: &mut Option<Recorder>,
 ) -> Result<u32, ExecError> {
     let started = Instant::now();
-    if let Some(s) = session {
-        // What the game starts from, before anything below seeds it: a replay puts it back.
-        let _ = devenv::replay::snapshot_overlay(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
-    }
-    win_api::run::check_overlay(&cfg.game_dir, &cfg.overlay_dir).map_err(ExecError::Host)?;
+    open_overlay(cfg, session)?;
     ini_seed::log_seeded(
         &ini_seed::seed_overlay_ini(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
             .map_err(|e| ExecError::Host(format!("overlay ini: {e}")))?,
@@ -2013,10 +2173,12 @@ fn run(
         eprintln!("[ini] the smart-target layer is off: PlayerConsole is Twi's again");
     }
     seed_start_mod(cfg)?;
+    follow_pack_squad_ai(cfg)?;
     seed_smart_target(cfg)?;
     seed_dynamic_ops(cfg)?;
     seed_tango_ai(cfg)?;
     seed_ect_fix(cfg)?;
+    note_pack_squad_ai(cfg)?;
     // `--map`: the plan goes into the overlay before boot (the game reads it at the start).
     let mut map_chain: std::collections::VecDeque<mapstart::Chain> = cfg.map_chain.iter().cloned().collect();
     let mut map_start = match &cfg.map_start {
@@ -2032,30 +2194,15 @@ fn run(
         }
         None => None,
     };
-    // The pad's Regroup button needs a key bound to RegroupOnMe; the default profile has none.
-    profile_ini::seed_bindings(
-        &cfg.game_dir,
-        &cfg.layers,
-        &cfg.overlay_dir,
-        rs3_pad::layout::REGROUP_KEY.ini_name(),
-        "RegroupOnMe",
-    )
-    .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-    // The squad commands need keys for the pad: bind spare ones in the overlay's profile (a key the
-    // player uses, or an action already bound, is left alone).
-    if cfg.pad != PadMode::Off && squad_commands(cfg) {
-        use rs3_pad::layout::{OUTER_ACTIONS, OUTER_KEYS};
-        for (key, action) in OUTER_KEYS.iter().zip(OUTER_ACTIONS) {
-            profile_ini::seed_bindings(
-                &cfg.game_dir,
-                &cfg.layers,
-                &cfg.overlay_dir,
-                key.ini_name(),
-                action,
-            )
-                .map_err(|e| ExecError::Host(format!("overlay user.ini: {e}")))?;
-        }
+    let keys_done = seed_keys(cfg);
+    let keys_json = keys_done.json(&cfg.keys);
+    if let Some(s) = session {
+        s.event("keys", keys_json.clone());
+        // The keys of this start, over the copy from before: a replay changes none.
+        let _ = devenv::replay::snapshot_keys(&cfg.overlay_dir, &s.path(devenv::replay::START_OVERLAY));
     }
+    // SDL starts here, before the game, the renderer and the sound, and stays until the end.
+    let pads = pad::Reader::start(cfg.pad, cfg.pad_device);
     let system = win_api::run::system_dir(&cfg.game_dir);
     let source = DirSource::new(&system);
     let ucc = source
@@ -2074,6 +2221,7 @@ fn run(
     pc.skip_movies = cfg.skip_movies;
     pc.skip_startup_movies = cfg.skip_startup_movies;
     pc.hidden_game_paths = cfg.hidden_game_paths.clone();
+    pc.game_first = original_hud::game_first(cfg.original_hud, &cfg.game_dir);
     // The game's log is scanned from its first line: the tap sees every `*.log` write.
     devenv::logtap::install();
     let _tap = LogTapGuard;
@@ -2091,6 +2239,8 @@ fn run(
     );
     m.set_ext(hle::FirstUse::new(hle::VERIFY_CALLS, verified));
     let headless_run = matches!(cfg.backend, Backend::Headless(..));
+    let window_keys = cfg.keys.of_window();
+    let host_keys = keys::start::for_window(&window_keys);
     let backend: Box<dyn win_api::window::WindowBackend> = match cfg.backend {
         Backend::Headless(w, h) => Box::new(win_api::window::HeadlessBackend::new(w, h)),
         Backend::Winit => Box::new(
@@ -2102,11 +2252,13 @@ fn run(
                     settings::RenderSize::Native => win_api::window::Picture::Screen,
                     settings::RenderSize::Game => win_api::window::Picture::Game,
                 },
+                host_keys,
             )
                 .map_err(ExecError::Host)?,
         ),
     };
     win_api::install_window(m, backend);
+    win_api::window::set_window_keys(m, host_keys);
     let asked = cfg.desktop.or_else(|| {
         let v = std::env::var("RS3_DESKTOP").ok()?;
         let (w, h) = v.split_once(['x', 'X'])?;
@@ -2253,7 +2405,14 @@ fn run(
         },
         None => None,
     };
-    let mut pad = pad::PadDriver::start(cfg.pad, cfg.pad_gyro, layout, cfg.settings.rose_mode, cfg.pad_aim_assist, pad_look);
+    let mut pad = pad::PadDriver::start(
+        pads,
+        cfg.pad_gyro,
+        layout,
+        cfg.settings.rose_mode,
+        cfg.pad_aim_assist,
+        pad_look,
+    );
     aim::set_levels(m, aim::Levels { pad: cfg.pad_aim_assist, mouse: cfg.settings.mouse_aim_snap });
     let mut aim_device = aimdevice::AimDevice::default();
     let mut last = Instant::now();
@@ -2267,6 +2426,19 @@ fn run(
         eprintln!("settings: fps_limit auto: {fps_limit} fps (refresh {:?} mHz)", refresh);
     }
     let mut limiter = devenv::limiter::FrameLimiter::new(fps_limit);
+    // The window is there by now, so this is the card that draws in it.
+    let gpu = gpu_json(cfg);
+    if let Some(s) = session {
+        s.event("gpu", gpu.clone());
+    }
+    // A TEST RUN has its own card in that place.
+    let software = (gpu["software"] == true).then(d3d8::software_notice);
+    let texts: Vec<String> = software.into_iter().chain(cfg.notice.clone()).chain(keys_done.message()).collect();
+    let mut notice = (!texts.is_empty() && cfg.test_run.is_none()).then(|| {
+        let img = devenv::overlay::notice(&texts.join(" "), win_api::window::host_size(m));
+        d3d8::set_card(m, Some(&img), devenv::overlay::NOTICE_AT, devenv::overlay::NOTICE_AT);
+        Instant::now()
+    });
     let second = std::time::Duration::from_secs(1);
     let mut last_live: Option<Instant> = None;
     let mut slow_frames = devenv::hitch::SlowFrames::default();
@@ -2287,7 +2459,12 @@ fn run(
     let mut frame_trace = std::env::var_os("RS3_FRAME_TRACE")
         .and_then(|p| std::fs::File::create(p).ok())
         .map(std::io::LineWriter::new);
-    let mut jitlist = devenv::jitlist::JitList::open(cfg.data_dir.as_deref(), &cfg.layers, cfg.start_mod.as_deref());
+    let mut jitlist = devenv::jitlist::JitList::open(
+        cfg.data_dir.as_deref(),
+        &cfg.layers,
+        cfg.start_mod.as_deref(),
+        m.exec_mode(),
+    );
     let mut gaps = 0;
     let mut marks = 0u32;
     let mut mark_wanted = false;
@@ -2302,19 +2479,24 @@ fn run(
     let mut debounce = devenv::mark::Debounce::new(std::time::Duration::from_millis(500));
     let mut overlay_on = false;
     let mut last_overlay: Option<Instant> = None;
+    let mut fps_counter = devenv::fps_counter::FpsCounter::new(cfg.settings.fps_counter);
     let mut input = devenv::InputRecorder::new(session);
     if input.is_on() {
         let (w, h) = win_api::window::host_size(m);
         input.push("# Recorded input: rs3 play --script <this file> replays it.");
         input.push(&format!("# window {w}x{h}"));
         if let Some(s) = session {
-            let manifest = devenv::replay::Manifest::new(
-                &cfg.layers,
-                cfg.start_mod.as_deref(),
-                &cfg.args,
-                Some((w, h)),
-                &cfg.build,
-            );
+            let manifest = devenv::replay::Manifest {
+                original_hud: cfg.original_hud,
+                window_keys: Some(keys::start::window_names(&window_keys)),
+                ..devenv::replay::Manifest::new(
+                    &cfg.layers,
+                    cfg.start_mod.as_deref(),
+                    &cfg.args,
+                    Some((w, h)),
+                    &cfg.build,
+                )
+            };
             if let Ok(json) = serde_json::to_string_pretty(&manifest) {
                 s.write_atomic(devenv::replay::MANIFEST, json.as_bytes());
             }
@@ -2350,27 +2532,42 @@ fn run(
     let mut cap_now = fps_limit;
     // The look and menu-cursor multipliers (`look_sensitivity`, `cursor_sensitivity`).
     ers3::install_input(m, cfg.settings.look_sensitivity(), cfg.settings.cursor_sensitivity());
+    match media::guard_bink_summary(m) {
+        Ok(true) => {}
+        Ok(false) => eprintln!("[bink] not the Bink we know: closing a video can stop the game on a fast disk"),
+        Err(e) => eprintln!("[bink] {e}"),
+    }
     // The zoom ramp at `zoom_rate` degrees a second (`zoom_ramp`); its FOV telemetry either way.
     zoomramp::install(m, cfg.settings.zoom_ramp, cfg.settings.zoom_rate as f32);
     let mut zoom_error_seen = false;
+    // Room-aware echo (`eax_rooms`): a sound in another sound zone than the listener echoes less.
+    if cfg.settings.eax
+        && cfg.settings.eax_rooms
+        && let Err(why) = soundzones::install(m, game.engine_obj)
+    {
+        eprintln!("[eax] room-aware echo is off: {why}");
+        if let Some(s) = session {
+            s.event(
+                "warn",
+                serde_json::json!({"frame": 0, "what": "eax_rooms", "error": why}),
+            );
+        }
+    }
     // The player's own shadow: watched always (telemetry), queued with `own_shadow`.
     let mut own_shadow_tried = false;
     // `render_size` as `native` or a size: a mission is rendered at the host window's size, or at that one.
-    let render_at = match cfg.settings.render_size {
-        settings::RenderSize::Game => None,
-        settings::RenderSize::Native
-            if cfg.settings.display_mode == settings::DisplayMode::Borderless =>
-        {
-            Some(nativesize::RenderAt::Screen)
-        }
-        settings::RenderSize::Native => Some(nativesize::RenderAt::Window),
-        settings::RenderSize::Size(w, h) => Some(nativesize::RenderAt::Size(w, h)),
-    };
+    let render_at = nativesize::RenderAt::from_settings(
+        cfg.settings.render_size,
+        cfg.settings.display_mode,
+        cfg.window_size.filter(|_| headless_run),
+    );
     let mut native_tried = render_at.is_none();
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
     let mut sparks_tried = false;
+    let mut voice_bank_tried = false;
+    let mut static_batch_tried = false;
     // Pawn shadow size (`shadow_resolution`; nothing at the stock 128).
     let mut shadow_res_tried = cfg.settings.shadow_resolution <= 128;
     // A TEST RUN (`rs3 testrun`): the runner, its card and its keys. None of it exists otherwise.
@@ -2392,6 +2589,7 @@ fn run(
         || cfg.pad != PadMode::Off
         || scripted.is_some()
         || session.is_some()
+        || smarttarget::enabled(&cfg.layers)
         || std::env::var_os("RS3_MENU_SIGNAL").is_some();
     let menu_print = std::env::var_os("RS3_MENU_SIGNAL").is_some();
     let mut menu_probe = modstate::MenuProbe::default();
@@ -2460,9 +2658,15 @@ fn run(
     // Drops (clearing the sampler's pointers into `m`) when `run` returns by any path, before
     // the caller's machine can drop.
     let mut _guest_guard: Option<devenv::sampler::GuestGuard> = None;
+    let death = std::env::var("RS3_TEST_NATIVE_DEATH").ok().and_then(|v| devenv::native_death::parse(&v));
     loop {
         if cfg.max_frames.is_some_and(|n| *frames >= n) {
             break;
+        }
+        if let Some((how, at)) = death
+            && at == *frames
+        {
+            devenv::native_death::die(m, how)?;
         }
         if session.is_some() && sample_at == Some(*frames) {
             // Drop any earlier guard first: its Drop would otherwise wipe the new pointers.
@@ -2830,6 +3034,17 @@ fn run(
                 Err(e) => eprintln!("[menu] key names failed: {e}"),
             }
         }
+        // A static mesh actor whose mesh a script swaps is drawn from its own mesh.
+        if !static_batch_tried
+            && let (Some(engine), Some(core)) = (m.module_handle(Some("engine.dll")), m.module_handle(Some("core.dll")))
+        {
+            static_batch_tried = true;
+            match staticbatch::install(m, engine, core) {
+                Ok(true) => eprintln!("[static-batch] an actor given another static mesh is drawn from it, and no batch keeps a freed material"),
+                Ok(false) => eprintln!("[static-batch] off, or Engine.dll or Core.dll is not 1.60 build 412: fix skipped"),
+                Err(e) => eprintln!("[static-batch] fix failed: {e}"),
+            }
+        }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             sparks_tried = true;
             match sparks::install(m, engine) {
@@ -2838,12 +3053,22 @@ fn run(
                 Err(e) => eprintln!("[sparks] spark timer reset failed: {e}"),
             }
         }
+        if !voice_bank_tried
+            && let (Some(dare), Some(core)) = (m.module_handle(Some("dareaudio.dll")), m.module_handle(Some("core.dll")))
+        {
+            voice_bank_tried = true;
+            match voicebank::install(m, dare, core) {
+                Ok(true) => eprintln!("[voice-bank] a briefing voice that is speaking keeps its sound bank"),
+                Ok(false) => eprintln!("[voice-bank] DareAudio.dll or Core.dll is not 1.60 build 412: fix skipped"),
+                Err(e) => eprintln!("[voice-bank] fix failed: {e}"),
+            }
+        }
         if !native_tried
             && let (Some(d3ddrv), Some(at)) = (m.module_handle(Some("d3ddrv.dll")), render_at)
         {
             native_tried = true;
             let name = cfg.settings.render_size.name();
-            match nativesize::install(m, d3ddrv, at) {
+            match nativesize::install(m, d3ddrv, at, cfg.settings.render_size == settings::RenderSize::Native) {
                 Ok(true) => eprintln!("[display] render size: {name}"),
                 Ok(false) => eprintln!(
                     "[display] D3DDrv.dll or Engine.dll is not 1.60 build 412: render size {name} skipped"
@@ -2851,7 +3076,7 @@ fn run(
                 Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
-        nativesize::follow_window(m)?;
+        guarded(m, nativesize::follow_window)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
             let (size, detail) = (cfg.settings.shadow_resolution, cfg.settings.shadow_detail);
@@ -2945,11 +3170,10 @@ fn run(
                 d.pad(testrun::drive::pad_verdict(v));
             }
         }
-        for e in pad.frame(dt) {
-            win_api::window::push_event(m, e);
-        }
+        let lean = if scripted.is_some() || cfg.pad != PadMode::Off { lean::now(m) } else { None };
+        pad::feed(&mut pad, m, dt, lean);
         if let Some(d) = scripted.as_mut() {
-            for e in d.frame(dt) {
+            for e in d.frame(dt, lean) {
                 win_api::window::push_event(m, e);
             }
         }
@@ -3180,6 +3404,9 @@ fn run(
             let r = menu_probe.read(m, rose_clock.elapsed().as_secs_f64());
             let up = menu_debounce.step(r.up);
             pad::set_menu_up(up);
+            // Not in the game's own menus: "press a key" there would take it.
+            let orders = up == Some(false) && smarttarget::enabled(&cfg.layers);
+            win_api::window::set_menu_cancel(m, orders.then_some(rs3_pad::keys::MENU_CANCEL));
             ers3::input_frame(m, up);
             // The first menu, once a profile's mod switch (which rebuilds the menus) is behind it.
             // The start-up movies are over by then: they play inside the first frame.
@@ -3459,7 +3686,7 @@ fn run(
                     }
                 }
                 let stats = stats_on.then(|| stats_second.last());
-                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
@@ -3557,7 +3784,7 @@ fn run(
             if let Some(s) = session {
                 marks += 1;
                 let stats = stats_on.then(|| stats_second.last());
-                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 let log = game_log_live(m, &cfg.overlay_dir).unwrap_or_default();
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = lines[lines.len().saturating_sub(200)..].join("\n");
@@ -3602,6 +3829,7 @@ fn run(
                     center_optics::status_line(m)
                 ),
                 (marks > 0).then_some(marks),
+                &window_keys,
             );
             lines.push(hudwide::status_line(m));
             lines.push(backend::panel_line(m, *frames));
@@ -3628,6 +3856,31 @@ fn run(
             }
             let scale = devenv::overlay::scale_for(&lines, win_api::window::host_size(m));
             d3d8::set_overlay(m, Some(&devenv::overlay::render(&lines, scale)));
+        }
+        if notice.is_some_and(|t| t.elapsed() >= NOTICE_TIME) {
+            notice = None;
+            d3d8::set_card(m, None, 0, 0);
+        }
+        if win_api::window::take_counter_toggle(m) && !fps_counter.toggle() {
+            d3d8::set_counter(m, None, 0, 0);
+        }
+        if fps_counter.is_on()
+            && let Some(back) = d3d8::back_buffer_size(m)
+        {
+            let screen = devenv::fps_counter::Screen {
+                back,
+                host: win_api::window::host_size(m),
+                wide: hudwide::stats(m)
+                    .map(|_| (cfg.settings.hud_scale(), cfg.settings.hud_max_aspect())),
+            };
+            if let Some(c) = fps_counter.frame(
+                t5 - started,
+                &frame_log,
+                win_api::window::is_minimized(m),
+                screen,
+            ) {
+                d3d8::set_counter(m, Some(&c.img), c.x, c.y);
+            }
         }
         // The pad's command wheel, redrawn when what it shows changes.
         let view = pad.wheel_view().filter(|v| v.visible);
@@ -3669,7 +3922,7 @@ fn run(
             s.event(&kind, fields);
         }
         let stats = stats_on.then(|| stats_second.last());
-        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts));
+        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
         s.write_atomic("live.json", live.to_string().as_bytes());
         // The script profile: the last part-second, then every level's tables.
         for (kind, ev) in script_prof.set_on(m, false, *frames) {
@@ -3901,6 +4154,13 @@ mod start_mod_tests {
     }
 
     #[test]
+    fn toggle_peek_reads_the_input_modes_ini() {
+        assert!(toggle_peek_in("[R6InputModes.R6InputSettings]\r\nbHoldAim=False\r\nbTogglePeek=True\r\n"));
+        assert!(!toggle_peek_in("[R6InputModes.R6InputSettings]\nbHoldAim=True\nbTogglePeek=False\n"));
+        assert!(!toggle_peek_in("bHoldAim=True"));
+    }
+
+    #[test]
     fn hold_aim_reads_the_input_modes_ini() {
         assert!(hold_aim_in("[R6InputModes.R6InputSettings]\r\nbHoldAim=True\r\n"));
         assert!(!hold_aim_in("[R6InputModes.R6InputSettings]\nbHoldAim=False\n"));
@@ -3945,7 +4205,7 @@ mod start_mod_tests {
         assert!(!squad_commands(&cfg));
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         cfg.layers = vec![layer];
         assert!(squad_commands(&cfg), "the smart-target layer has its own");
         assert!(!advanced_console(&cfg), "and the console is the game's");
@@ -3994,12 +4254,367 @@ mod start_mod_tests {
         assert_eq!(fs::read_to_string(game.join("System/openrvs.ini")).unwrap(), INI);
     }
 
+    /// What makes a folder one of our layers that can play: the marker and the package.
+    fn layer_of_ours(dir: &Path, marker: &str, package: &str) {
+        let system = ini_seed::find_ci(dir, &["system"]).unwrap_or_else(|| dir.join("System"));
+        fs::create_dir_all(&system).unwrap();
+        fs::write(system.join(package), "x").unwrap();
+        fs::write(dir.join(marker), "x").unwrap();
+    }
+
+    /// A game with `SupplyDrop.mod` and a smart-target layer with `strings` as its `SmartTarget.int`.
+    fn strings_cfg(tag: &str, strings: &[u8]) -> (PlayConfig, PathBuf) {
+        let (game, overlay) = dirs(tag);
+        fs::write(game.join("Mods/SupplyDrop.mod"), "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n").unwrap();
+        let layer = game.parent().unwrap().join("layer");
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::write(layer.join("System/SmartTarget.int"), strings).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.start_mod = Some("SupplyDrop".into());
+        (cfg, overlay.join("Mods/SupplyDrop/System/SmartTarget.int"))
+    }
+
+    #[test]
+    fn the_strings_a_player_changed_in_the_overlay_stay() {
+        let (cfg, file) = strings_cfg("int-kept", b"one");
+        let strings = cfg.layers[0].join("System/SmartTarget.int");
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one");
+        fs::write(&strings, "two").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two", "ours and unchanged: brought up to date");
+        fs::write(&file, "my words").unwrap();
+        for text in ["two", "three"] {
+            fs::write(&strings, text).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"my words", "the player's");
+        }
+        fs::remove_file(&file).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"three", "gone: written again");
+    }
+
+    #[test]
+    fn strings_from_before_the_note_are_ours_only_when_we_shipped_them() {
+        let shipped = include_bytes!("../../../data/prebuilt/SmartTarget.int");
+        let crlf = String::from_utf8_lossy(shipped).replace('\n', "\r\n").into_bytes();
+        for (old, ours) in [(shipped.to_vec(), true), (crlf, true), (b"my words".to_vec(), false)] {
+            let (cfg, file) = strings_cfg("int-old", b"new");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, &old).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap() == b"new", ours, "{}", String::from_utf8_lossy(&old[..8]));
+        }
+    }
+
+    /// The note names only the text we wrote last: an older one that the player puts back is his choice.
+    #[test]
+    fn an_older_text_that_the_player_puts_back_stays() {
+        let (cfg, file) = strings_cfg("int-back", b"one");
+        let strings = cfg.layers[0].join("System/SmartTarget.int");
+        for text in ["one", "two"] {
+            fs::write(&strings, text).unwrap();
+            seed_smart_target(&cfg).unwrap();
+        }
+        fs::write(&file, "one").unwrap();
+        fs::write(&strings, "three").unwrap();
+        seed_smart_target(&cfg).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one", "his");
+    }
+
+    /// A write that was cut short between the note and the text: the next start is done with both.
+    #[test]
+    fn a_note_that_names_two_texts_is_put_right() {
+        let (cfg, file) = strings_cfg("int-cut", b"new");
+        let print = |t: &str| format!("{:016x}\n", ini_seed::fingerprint(t.as_bytes()));
+        let note = file.with_file_name("SmartTarget.int.rs3-seed");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for there in ["old", "new"] {
+            fs::write(&file, there).unwrap();
+            fs::write(&note, print("old") + &print("new")).unwrap();
+            seed_smart_target(&cfg).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"new");
+            assert_eq!(fs::read_to_string(&note).unwrap(), print("new"), "{there}");
+        }
+    }
+
+    /// A link in the place of the strings is the player's, also in another letter case and when nothing is at its end.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_for_the_strings_is_never_replaced() {
+        for name in ["SmartTarget.int", "smarttarget.INT"] {
+            for (there, packs_own) in [(true, false), (false, false), (false, true)] {
+                let (mut cfg, file) = strings_cfg("int-link", b"one");
+                if packs_own {
+                    let pack = cfg.game_dir.parent().unwrap().join("pack");
+                    fs::create_dir_all(pack.join("Mods/SupplyDrop/System")).unwrap();
+                    fs::write(pack.join("Mods/SupplyDrop/System/SmartTarget.int"), "theirs").unwrap();
+                    cfg.layers.insert(0, pack);
+                }
+                let target = cfg.game_dir.parent().unwrap().join("my.int");
+                if there {
+                    // Even with our own text at its end.
+                    fs::write(&target, "one").unwrap();
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(file.with_file_name("SmartTarget.int.rs3-seed"), format!("{:016x}\n", ini_seed::fingerprint(b"one"))).unwrap();
+                    fs::write(cfg.layers[0].join("System/SmartTarget.int"), "two").unwrap();
+                }
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let link = file.with_file_name(name);
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                seed_smart_target(&cfg).unwrap();
+                let case = format!("{name}, target there: {there}, a pack's own: {packs_own}");
+                assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "replaced: {case}");
+                assert_eq!(target.exists(), there, "written through the link: {case}");
+                if name != "SmartTarget.int" {
+                    assert!(fs::symlink_metadata(&file).is_err(), "a second one beside it: {case}");
+                }
+            }
+        }
+    }
+
+    /// An overlay in the game folder, or around it, is refused before the first note or file goes there.
+    #[test]
+    fn nothing_is_written_to_an_overlay_that_overlaps_the_game() {
+        for overlay in ["game", "game/play", "."] {
+            let (game, _) = dirs("overlap");
+            let base = game.parent().unwrap().to_path_buf();
+            let mut cfg = PlayConfig::new(&game, base.join(overlay));
+            let system = cfg.overlay_dir.join("System");
+            fs::create_dir_all(&system).unwrap();
+            fs::write(system.join("RavenShield.ini"), "[Engine.Engine]\r\n").unwrap();
+            cfg.layers = vec![base.join("layer")];
+            let before = fs::read_dir(&system).unwrap().count();
+            assert!(open_overlay(&cfg, None).is_err(), "{overlay}");
+            assert_eq!(fs::read_dir(&system).unwrap().count(), before, "written before the check: {overlay}");
+        }
+    }
+
+    /// Opening a named pipe without a writer would wait for ever, in the layer and in the overlay.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_for_the_strings_does_not_hold_up_the_start() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for in_overlay in [false, true] {
+                let (cfg, file) = strings_cfg("int-pipe", b"new");
+                let pipe = if in_overlay { file } else { cfg.layers[0].join("System/SmartTarget.int") };
+                fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+                let _ = fs::remove_file(&pipe);
+                assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+                tx.send(seed_smart_target(&cfg).is_ok()).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the start waits for a pipe"));
+        }
+    }
+
+    /// A pack that has a SmartTarget package itself: off takes out what our layer put into the overlay, and leaves
+    /// what the pack's own files name.
+    #[test]
+    fn off_takes_our_entries_out_also_when_the_pack_has_the_package() {
+        for own in [false, true] {
+            let (game, overlay) = dirs(if own { "pack-own" } else { "pack-bare" });
+            let pack = game.parent().unwrap().join("pack");
+            for d in ["Mods", "System"] {
+                fs::create_dir_all(pack.join(d)).unwrap();
+            }
+            fs::write(pack.join("System/SmartTarget.u"), "theirs").unwrap();
+            let mut m = "[Engine.R6Mod]\r\nm_szKeyword=X\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n".to_string();
+            if own {
+                m = smarttarget::with_server_actor(&m).unwrap();
+            }
+            fs::write(pack.join("Mods/X.mod"), &m).unwrap();
+            fs::write(game.join("System/openrvs.ini"), "bUseMPModsInSinglePlayer=True\r\n").unwrap();
+            let layer = game.parent().unwrap().join("layer");
+            layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+            let mut cfg = PlayConfig::new(&game, &overlay);
+            cfg.start_mod = Some("X".into());
+            cfg.layers = vec![pack.clone(), layer];
+            seed_smart_target(&cfg).unwrap();
+            cfg.layers.pop();
+            seed_smart_target(&cfg).unwrap();
+            let left = fs::read_to_string(overlay.join("Mods/X.mod")).unwrap();
+            assert_eq!(left.contains(smarttarget::ACTOR), own, "{left}");
+        }
+    }
+
+    /// The squads' part of a start, with the layers that a start would mount.
+    fn squad_start(data: &Path, game: &Path, overlay: &Path) -> Vec<String> {
+        let p = modprofile::ModProfile {
+            name: "sd".into(),
+            mod_keyword: "SupplyDrop".into(),
+            layers: vec!["pack".into()],
+            ..modprofile::ModProfile::vanilla()
+        };
+        let none = Default::default();
+        let around = builtin_layers::Around { overlay, game: Some((game, &none)) };
+        let mut cfg = PlayConfig::new(game, overlay);
+        cfg.layers = builtin_layers::play_layers_in(&p, data, true, around).unwrap();
+        cfg.start_mod = Some("SupplyDrop".into());
+        follow_pack_squad_ai(&cfg).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        note_pack_squad_ai(&cfg).unwrap();
+        cfg.layers.iter().map(|l| l.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_packs_new_squad_ai_is_not_hidden_by_our_old_copy_of_its_mod_file() {
+        let (game, overlay) = dirs("new-ai");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: &str| {
+            format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI={ai}\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n")
+        };
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let ai = || {
+            let t = fs::read_to_string(&copy).unwrap();
+            t.lines().find_map(|l| l.strip_prefix("m_DefaultRainbowAI=").map(str::to_string)).unwrap()
+        };
+        let with_fix = ["pack", "smart-target", "ect-fix"];
+        fs::write(pack.join("SupplyDrop.mod"), text(ectfix::ECT_AI)).unwrap();
+        assert_eq!(squad_start(&data, &game, &overlay), with_fix);
+        assert_eq!(ai(), ectfix::FIX_AI);
+        let mine = fs::read_to_string(&copy).unwrap().replace("X.Y\r\n", "X.Y\r\nServerActors=My.Actor\r\n");
+        fs::write(&copy, mine).unwrap();
+        // The pack changes its squad AI, and back.
+        for (packs, wants, layers) in [
+            ("NewAI.Squad", "NewAI.Squad", &with_fix[..2]),
+            ("NewerAI.Squad", "NewerAI.Squad", &with_fix[..2]),
+            (ectfix::ECT_AI, ectfix::FIX_AI, &with_fix[..]),
+        ] {
+            fs::write(pack.join("SupplyDrop.mod"), text(packs)).unwrap();
+            assert_eq!(squad_start(&data, &game, &overlay), layers, "{packs}");
+            assert_eq!(ai(), wants);
+            assert!(fs::read_to_string(&copy).unwrap().contains("ServerActors=My.Actor"), "his other changes stay");
+        }
+        // Another class in the overlay is the player's own choice: the game reads it, so it decides.
+        fs::write(&copy, text("Mine.Squad")).unwrap();
+        for packs in [ectfix::ECT_AI, "NewAI.Squad"] {
+            fs::write(pack.join("SupplyDrop.mod"), text(packs)).unwrap();
+            assert_eq!(squad_start(&data, &game, &overlay), with_fix[..2], "{packs}");
+            assert_eq!(ai(), "Mine.Squad");
+        }
+        // Also when it is Elite Counter-Terror's on a pack that has another.
+        fs::write(&copy, text(ectfix::ECT_AI)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(squad_start(&data, &game, &overlay), with_fix);
+            assert_eq!(ai(), ectfix::FIX_AI);
+        }
+    }
+
+    /// The game's files are in the code page of the player's Windows, and the pack may write UTF-8 too: every byte
+    /// that is not in our lines stays, through starts with and without our layers.
+    #[test]
+    fn our_lines_in_a_mod_file_change_no_other_byte() {
+        let (game, overlay) = dirs("mod-bytes");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: &str| {
+            let t = format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_szDisplayName=Op\u{e9}ration\r\nm_DefaultRainbowAI={ai}\r\n[Engine.GameEngine]\r\nServerActors=X.Y\r\n");
+            keys::ini::encoded(&t, false)
+        };
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let has_name = |at: &str| {
+            let now = fs::read(&copy).unwrap();
+            assert!(now.windows(9).any(|w| w == b"Op\xe9ration"), "{at}: {}", String::from_utf8_lossy(&now));
+        };
+        fs::write(pack.join("SupplyDrop.mod"), text(ectfix::ECT_AI)).unwrap();
+        squad_start(&data, &game, &overlay);
+        has_name("our layers on");
+        fs::write(pack.join("SupplyDrop.mod"), text("NewAI.Squad")).unwrap();
+        // A write that fails leaves the old copy.
+        let old = fs::read(&copy).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![data.join("mods/pack")];
+        cfg.start_mod = Some("SupplyDrop".into());
+        assert!(setup::copy::fail_writes_of("SupplyDrop.mod", || follow_pack_squad_ai(&cfg)).is_err());
+        assert_eq!(fs::read(&copy).unwrap(), old);
+        squad_start(&data, &game, &overlay);
+        has_name("the pack has another squad AI");
+        fs::write(&copy, text(ectfix::FIX_AI)).unwrap();
+        seed_smart_target(&cfg).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), text(ectfix::ECT_AI), "our layers off");
+        // UTF-16, as the game writes a file with letters that the code page lacks.
+        let wide = |b: Vec<u8>| keys::ini::encoded(&keys::ini::decoded(&b).0.replace('\u{e9}', "\u{3ad}"), true);
+        fs::write(&copy, wide(text(ectfix::FIX_AI))).unwrap();
+        seed_ect_fix(&cfg).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), wide(text(ectfix::ECT_AI)));
+    }
+
+    /// The pack drops its squad AI line, and sets one again: our copy follows, also with ECT's, whose place our patch
+    /// had taken. A line that the player set or took out stays as he left it.
+    #[test]
+    fn a_pack_that_drops_or_newly_sets_its_squad_ai_is_followed() {
+        let (game, overlay) = dirs("drop-ai");
+        let data = game.parent().unwrap().join("data");
+        let pack = data.join("mods/pack/Mods");
+        fs::create_dir_all(&pack).unwrap();
+        let text = |ai: Option<&str>| {
+            let line = ai.map_or("//m_DefaultRainbowAI=Old.Squad\r\n".into(), |a| format!("m_DefaultRainbowAI={a}\r\n"));
+            format!("[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n{line}[Engine.GameEngine]\r\nServerActors=X.Y\r\n")
+        };
+        let packs = |ai: Option<&str>| fs::write(pack.join("SupplyDrop.mod"), text(ai)).unwrap();
+        let copy = overlay.join("Mods/SupplyDrop.mod");
+        let copys = || fs::read_to_string(&copy).unwrap();
+        let ai = || copys().lines().find_map(|l| l.strip_prefix("m_DefaultRainbowAI=").map(str::to_string));
+        let with_fix = ["pack", "smart-target", "ect-fix"];
+        let start = || squad_start(&data, &game, &overlay);
+        packs(None);
+        assert_eq!(start(), with_fix[..2]);
+        assert_eq!(ai(), None);
+        fs::write(&copy, copys().replace("X.Y\r\n", "X.Y\r\nServerActors=My.Actor\r\n")).unwrap();
+        for (now, wants, layers) in [
+            (Some(ectfix::ECT_AI), Some(ectfix::FIX_AI), &with_fix[..]),
+            (None, None, &with_fix[..2]),
+            (Some("NewAI.Squad"), Some("NewAI.Squad"), &with_fix[..2]),
+            (None, None, &with_fix[..2]),
+        ] {
+            packs(now);
+            for _ in 0..2 {
+                assert_eq!(start(), layers, "{now:?}");
+                assert_eq!(ai().as_deref(), wants, "{now:?}");
+            }
+            let t = copys();
+            assert!(t.contains("ServerActors=My.Actor") && t.contains("//m_DefaultRainbowAI=Old.Squad"), "{t}");
+            let section = &t[..t.find("[Engine.GameEngine]").unwrap()];
+            assert_eq!(section.contains("\nm_DefaultRainbowAI="), wants.is_some(), "in its section: {t}");
+        }
+        // He sets one himself on a pack that has none, then the pack gets one.
+        for his in ["Mine.Squad", ectfix::ECT_AI] {
+            packs(None);
+            fs::write(&copy, text(Some(his))).unwrap();
+            let set = if his == ectfix::ECT_AI { ectfix::FIX_AI } else { his };
+            for now in [None, None, Some("NewAI.Squad"), None] {
+                packs(now);
+                start();
+                assert_eq!(ai().as_deref(), Some(set), "{now:?}");
+            }
+        }
+        // He takes the pack's out.
+        packs(Some("NewAI.Squad"));
+        fs::write(&copy, text(Some("NewAI.Squad"))).unwrap();
+        start();
+        fs::write(&copy, text(None)).unwrap();
+        for now in ["NewAI.Squad", "NewerAI.Squad"] {
+            packs(Some(now));
+            start();
+            assert_eq!(ai(), None, "{now}");
+        }
+    }
+
     /// A smart-target layer plus a layer with the Community Edition's Dynamic Ops settings.
     fn dynops_cfg(tag: &str, key: &str) -> (PathBuf, PathBuf, PathBuf, PlayConfig) {
         let (game, overlay) = dirs(tag);
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let ce = game.parent().unwrap().join("ce");
         fs::create_dir_all(ce.join("system")).unwrap();
         fs::write(
@@ -4044,7 +4659,7 @@ mod start_mod_tests {
         let (game, overlay) = dirs("dynops-none");
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![st];
         seed_dynamic_ops(&cfg).unwrap();
@@ -4058,46 +4673,48 @@ mod start_mod_tests {
         let (game, overlay) = dirs("radio");
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         let fix = game.parent().unwrap().join("fix");
         fs::create_dir_all(fix.join("Save/Profiles")).unwrap();
-        fs::write(fix.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&fix, ectfix::MARKER_FILE, "ECTFix.u");
         fs::write(fix.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nI=\r\nNumPad8=\r\nV=PreRecMessages\r\n").unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![fix.clone(), st];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         let out = fs::read_to_string(overlay.join("Save/Profiles/user.ini")).unwrap();
         assert!(out.contains("NumPad8=ToggleRadioSilence\r\n"), "{out}");
         assert!(out.contains("I=PreRecMessages\r\n") && out.contains("V=\r\n"), "{out}");
-        assert_eq!(smarttarget::RADIO_SILENCE_KEY.ini_name(), "NumPad8");
+        assert_eq!(keys::functions::standard(smarttarget::RADIO_SILENCE_ACTION).ini_name(), "NumPad8");
         // Without the ECT fix layer: no radio silence bind.
         let (g2, o2) = dirs("radio-off");
         fs::create_dir_all(g2.join("Save/Profiles")).unwrap();
         fs::write(g2.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nI=\r\nNumPad8=\r\nV=PreRecMessages\r\n").unwrap();
         let st2 = g2.parent().unwrap().join("st");
         fs::create_dir_all(&st2).unwrap();
-        fs::write(st2.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st2, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut c2 = PlayConfig::new(&g2, &o2);
         c2.layers = vec![st2];
-        seed_smart_target(&c2).unwrap();
+        seed_keys(&c2);
         assert!(fs::read_to_string(o2.join("Save/Profiles/user.ini")).unwrap().contains("NumPad8=\r\n"));
     }
 
-    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_smart_target`] leaves in
-    /// a profile with `input` as its `[Engine.Input]`, and the ones the pad then sends.
+    /// The team and gun menu keys (F7 and F8 were the defaults) that [`seed_keys`] leaves in
+    /// a profile with `input` as its `[Engine.Input]` (of its lines only), and the ones the pad then sends.
     fn menu_keys(tag: &str, input: &str) -> (String, [Option<rs3_pad::layout::Target>; 2]) {
         let (game, overlay) = dirs(tag);
         let st = game.parent().unwrap().join("st");
         fs::create_dir_all(&st).unwrap();
-        fs::write(st.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&st, smarttarget::MARKER_FILE, "SmartTarget.u");
         fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
         let file = overlay.join("Save/Profiles/user.ini");
-        fs::write(&file, format!("[Engine.Input]\r\n{input}")).unwrap();
+        let old = format!("[Engine.Input]\r\n{input}");
+        fs::write(&file, &old).unwrap();
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![st];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         let text = fs::read_to_string(file).unwrap();
         let l = rs3_pad::layout::Layout::default_rs3().with_mods(&text);
+        let text = text.split_inclusive('\n').filter(|l| old.contains(l.split('=').next().unwrap())).collect();
         (text, [l.team_rose, l.gun_rose].map(|b| b.map(|b| b.target)))
     }
 
@@ -4124,12 +4741,12 @@ mod start_mod_tests {
         assert_eq!(pad, [key("F7"), key("F8")]);
     }
 
-    /// The player's own bindings on the new keys stay, and the menus still get a key.
+    /// The player's own bindings on the new keys stay. The menu then has no key: the pack reads the old one.
     #[test]
-    fn a_taken_menu_key_falls_back_to_the_old_one() {
+    fn a_taken_menu_key_leaves_the_menu_without_one() {
         let (text, pad) = menu_keys("menu-taken", "F7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=\r\n");
-        assert_eq!(text, "[Engine.Input]\r\nF7=SmartTeamRose\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
-        assert_eq!(pad, [key("F7"), key("GreyStar")]);
+        assert_eq!(text, "[Engine.Input]\r\nF7=\r\nF8=Talk\r\nSingleQuote=TeamTalk\r\nGreyStar=SmartGunRose\r\n");
+        assert_eq!(pad, [None, key("GreyStar")]);
     }
 
     /// Pre-Recorded Messages moves off V only when V still holds it and I is free; the player's own
@@ -4151,7 +4768,7 @@ mod start_mod_tests {
         fs::write(game.join("System/SDDefines.ini"), defs).unwrap();
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4179,7 +4796,7 @@ mod start_mod_tests {
             fs::write(game.join("System/openrvs.ini"), format!("bUseMPModsInSinglePlayer={openrvs}\r\n")).unwrap();
             let layer = game.parent().unwrap().join("layer");
             fs::create_dir_all(&layer).unwrap();
-            fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+            layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
             let mut cfg = PlayConfig::new(&game, &overlay);
             cfg.start_mod = Some("SupplyDrop".into());
             // Off from the start: nothing is written.
@@ -4207,24 +4824,137 @@ mod start_mod_tests {
         fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nF4=DrawingTool\r\nF5=\r\n").unwrap();
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         let user = overlay.join("Save/Profiles/user.ini");
-        seed_smart_target(&cfg).unwrap();
-        assert!(!user.exists(), "off from the start writes nothing");
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"), "off from the start");
         cfg.layers = vec![layer];
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"));
         let on = std::mem::take(&mut cfg.layers);
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"));
         cfg.layers = on;
-        seed_smart_target(&cfg).unwrap();
+        seed_keys(&cfg);
         assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "on again");
         cfg.layers.clear();
+        // A pack's own package in the game folder uses the key too, but not one that the folder does not show.
+        fs::write(game.join("System/SmartTarget.u"), "").unwrap();
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=SmartAim\r\n"), "the pack's");
+        cfg.hidden_game_paths = ["system/smarttarget.u".to_string()].into();
+        seed_keys(&cfg);
+        assert!(fs::read_to_string(&user).unwrap().contains("F4=DrawingTool\r\n"), "hidden");
         fs::write(&user, "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n").unwrap();
-        seed_smart_target(&cfg).unwrap();
-        assert_eq!(fs::read_to_string(&user).unwrap(), "[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n", "the player's");
+        seed_keys(&cfg);
+        let text = fs::read_to_string(&user).unwrap();
+        assert!(text.starts_with("[Engine.Input]\r\nF4=Jump\r\nF6=SmartAim\r\n"), "the player's: {text}");
+    }
+
+    /// A name with other letters makes the game write the file as UTF-16; its keys count all the same.
+    #[test]
+    fn a_utf_16_profile_gets_the_internal_keys_and_the_pad_its_layout() {
+        let (game, overlay) = dirs("keys-utf16");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let user = overlay.join("Save/Profiles/user.ini");
+        let old = "[Engine.Input]\r\nF4=DrawingTool\r\nNumPad3=\r\nI=\r\nT=Reload\r\nV=PreRecMessages\r\n\
+                   [Engine.R6GameOptions]\r\nCharacterName=\u{39b}\u{3ad}\u{3c9}\r\n";
+        fs::write(&user, keys::ini::encoded(old, true)).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.pad = PadMode::On;
+        assert_eq!(seed_keys(&cfg).errors, Vec::<String>::new());
+        let (text, utf16) = keys::ini::decoded(&fs::read(&user).unwrap());
+        assert!(utf16);
+        for line in ["F4=SmartAim", "NumPad3=SmartPadHint", "I=PreRecMessages", "V=", "T=Reload", "SingleQuote=SmartTeamRose"] {
+            assert!(text.lines().any(|l| l == line), "{line}: {text}");
+        }
+        assert!(text.ends_with("CharacterName=\u{39b}\u{3ad}\u{3c9}\r\n"));
+        let l = pad_layout(&cfg);
+        assert_eq!(l.reload.target, rs3_pad::layout::Target::Key(rs3_pad::Key::T));
+        assert!(l.gun_rose.is_some());
+    }
+
+    /// Nothing is written, and the pad's order keys come after ours.
+    #[test]
+    fn keys_as_they_are_and_the_pads_order_keys() {
+        let (game, overlay) = dirs("keys-as-is");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        fs::create_dir_all(overlay.join("Save/Profiles")).unwrap();
+        let user = overlay.join("Save/Profiles/user.ini");
+        let old = "[Engine.Input]\r\nM=\r\nO=\r\nF4=DrawingTool\r\n";
+        fs::write(&user, old).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        cfg.pad = PadMode::On;
+        cfg.keys = keys::Keys::AsIs(Default::default());
+        seed_keys(&cfg);
+        assert_eq!(fs::read_to_string(&user).unwrap(), old);
+        assert_eq!(fs::read_dir(user.parent().unwrap()).unwrap().count(), 1, "no note");
+        // The weapon menu on O: the pad's order that has O elsewhere goes without.
+        let gun = keys::choices::Word {
+            want: keys::choices::Want::Key { key: rs3_pad::Input::Key(rs3_pad::Key::O), over: vec![] },
+            n: 2,
+        };
+        let own = [("SmartGunRose", gun)].into();
+        cfg.keys = keys::Keys::Player { own, all: Default::default(), window: Default::default() };
+        seed_keys(&cfg);
+        let text = fs::read_to_string(&user).unwrap();
+        assert!(text.contains("O=SmartGunRose\r\n") && !text.contains("M=\r\n"), "{text}");
+        let first = fs::read(&user).unwrap();
+        seed_keys(&cfg);
+        assert_eq!(fs::read(&user).unwrap(), first, "a second start changes nothing");
+    }
+
+    /// The keys of the program itself are not set either: the game's keys are as they were.
+    #[test]
+    fn a_start_that_cannot_write_the_note_changes_no_key() {
+        let (game, overlay) = dirs("keys-no-note");
+        let layer = game.parent().unwrap().join("layer");
+        fs::create_dir_all(&layer).unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
+        let user = overlay.join("Save/Profiles/user.ini");
+        fs::create_dir_all(user.parent().unwrap()).unwrap();
+        let old = "[Engine.Input]\r\nF4=DrawingTool\r\nI=\r\nV=PreRecMessages\r\n";
+        fs::write(&user, old).unwrap();
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        cfg.layers = vec![layer];
+        let done = setup::copy::fail_writes_of(keys::NOTE, || seed_keys(&cfg));
+        assert!(done.errors.len() == 1 && done.message().is_some(), "{done:?}");
+        assert_eq!(fs::read_to_string(&user).unwrap(), old);
+    }
+
+    /// The keys are set after the copy of the overlay, so they are copied once more.
+    #[test]
+    fn a_recording_has_the_keys_that_the_session_had() {
+        let (game, overlay) = dirs("keys-recording");
+        fs::create_dir_all(game.join("Save/Profiles")).unwrap();
+        fs::write(game.join("Save/Profiles/user.ini"), "[Engine.Input]\r\nR=\r\n0=\r\n").unwrap();
+        let snap = game.parent().unwrap().join("snap");
+        let mut cfg = PlayConfig::new(&game, &overlay);
+        for key in [rs3_pad::Key::Num0, rs3_pad::Key::R] {
+            devenv::replay::snapshot_overlay(&overlay, &snap).unwrap();
+            let word = keys::choices::Word {
+                want: keys::choices::Want::Key { key: rs3_pad::Input::Key(key), over: vec![] },
+                n: 2,
+            };
+            let own = [("RegroupOnMe", word)].into();
+            cfg.keys = keys::Keys::Player { own, all: Default::default(), window: Default::default() };
+            seed_keys(&cfg);
+            devenv::replay::snapshot_keys(&overlay, &snap).unwrap();
+            for f in ["user.ini", keys::NOTE] {
+                let of = |root: &Path| fs::read(root.join("Save/Profiles").join(f)).unwrap();
+                assert_eq!(of(&snap), of(&overlay));
+            }
+            let text = fs::read_to_string(snap.join("Save/Profiles/user.ini")).unwrap();
+            assert!(text.contains(&format!("{}=RegroupOnMe\r\n", key.ini_name())), "{text}");
+        }
     }
 
     /// Without the mod its keys in the profile do nothing, so the pad must not send them.
@@ -4242,7 +4972,7 @@ mod start_mod_tests {
         assert!(l.rose.is_none() && l.gun_rose.is_none() && l.smart_command.is_none());
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         cfg.layers = vec![layer];
         let l = pad_layout(&cfg);
         assert!(l.rose.is_some() && l.gun_rose.is_some() && l.smart_command.is_some());
@@ -4255,7 +4985,7 @@ mod start_mod_tests {
         fs::create_dir_all(layer.join("Mods")).unwrap();
         let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\n//m_DefaultRainbowAI=ECT_Main.ECTRainbowAI\r\nm_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
         fs::write(layer.join("Mods/SupplyDrop.mod"), m).unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4281,7 +5011,7 @@ mod start_mod_tests {
         fs::create_dir_all(layer.join("Mods")).unwrap();
         let m = "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI=ECTPerformance.ECTOptimizedAI\r\n";
         fs::write(layer.join("Mods/SupplyDrop.mod"), m).unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut on = PlayConfig::new(&game, &overlay);
         on.layers = vec![layer.clone()];
         on.start_mod = Some("SupplyDrop".into());
@@ -4312,7 +5042,7 @@ mod start_mod_tests {
         let layer = game.parent().unwrap().join("layer");
         fs::create_dir_all(layer.join("Mods")).unwrap();
         fs::write(layer.join("Mods/SupplyDrop.mod"), "[Engine.R6Mod]\r\nm_szKeyword=SupplyDrop\r\nm_DefaultRainbowAI=Other.AI\r\n").unwrap();
-        fs::write(layer.join(ectfix::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, ectfix::MARKER_FILE, "ECTFix.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4334,7 +5064,7 @@ mod start_mod_tests {
         let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6Menu.R6MenuInGameRootWindow\r\n";
         fs::write(layer.join("Mods/SupplyDrop/system/SDClassDefines.ini"), defs).unwrap();
         fs::write(layer.join("Mods/RandomOps/System/SDClassDefines.ini"), "[x]\r\n").unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());
@@ -4360,7 +5090,7 @@ mod start_mod_tests {
         let defs = "[UWindow.UWindowMenuClassDefines]\r\nInGameSingleRoot=R6PMCCommand.PMCInGameRoot\r\n";
         fs::create_dir_all(layer.join("system")).unwrap();
         fs::write(layer.join("system/SDClassDefines.ini"), defs).unwrap();
-        fs::write(layer.join(smarttarget::MARKER_FILE), "x").unwrap();
+        layer_of_ours(&layer, smarttarget::MARKER_FILE, "SmartTarget.u");
         let mut cfg = PlayConfig::new(&game, &overlay);
         cfg.layers = vec![layer.clone()];
         cfg.start_mod = Some("SupplyDrop".into());

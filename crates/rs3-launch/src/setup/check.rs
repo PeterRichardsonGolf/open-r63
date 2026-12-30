@@ -815,12 +815,11 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlink_loop_does_not_hang() {
         let stock = stock_list();
         let dir = stock_tree();
-        std::os::unix::fs::symlink(dir.path(), dir.path().join("System/loop")).unwrap();
+        crate::test_fs::link_dir(dir.path(), &dir.path().join("System/loop"));
         assert_eq!(check_game(dir.path(), &stock), Ok(()));
         assert!(classify(dir.path(), &stock).unwrap().is_clean());
     }
@@ -893,8 +892,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_stock_file_counts_and_an_unreadable_ini_is_named() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_linked_stock_file_counts() {
         let stock = stock_list();
         let dir = stock_tree();
         let root = dir.path();
@@ -904,14 +902,17 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&map, root.join("Maps/Peaks.rsm")).unwrap();
         assert_eq!(check_game(root, &stock), Ok(()));
         assert!(classify(root, &stock).unwrap().is_clean());
-        let ini = root.join("System/RavenShield.ini");
-        fs::set_permissions(&ini, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read(&ini).is_ok() {
-            return; // running as root: every file reads
-        }
-        let r = classify(root, &stock).unwrap();
-        assert_eq!(r.unreadable, ["System/RavenShield.ini"]);
-        assert_eq!(r.changed, ["System/RavenShield.ini"]);
+    }
+
+    #[test]
+    fn an_unreadable_ini_is_named() {
+        let stock = stock_list();
+        let dir = stock_tree();
+        crate::test_fs::unreadable(&dir.path().join("System/RavenShield.ini"), || {
+            let r = classify(dir.path(), &stock).unwrap();
+            assert_eq!(r.unreadable, ["System/RavenShield.ini"]);
+            assert_eq!(r.changed, ["System/RavenShield.ini"]);
+        });
     }
 
     #[test]

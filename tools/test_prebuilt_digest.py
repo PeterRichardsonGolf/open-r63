@@ -34,6 +34,7 @@ class PrebuiltDigest(unittest.TestCase):
         for name in smart_files:
             self.write_uc(root, "smart-target", name, f"class {name[:-3]} extends Object;\n")
         self.write_file(root, "mods-src/smart-target/Textures/Art.dds", b"DDS synthetic")
+        self.write_file(root, "mods-src/smart-target/StaticMeshes/Part.ase", b"*GEOMOBJECT synthetic")
         self.write_file(root, "mods-src/smart-target/SmartTarget.int", b"[S]\nX=Y\n")
         self.write_uc(root, "ect-fix", "Fix.uc", "class Fix extends Object;\n")
         self.write_file(root, "mods-src/ect-fix/stubs/Base/Classes/Base.uc", b"class Base extends Object;\n")
@@ -73,6 +74,13 @@ class PrebuiltDigest(unittest.TestCase):
     def test_check_fails_after_texture_edit(self):
         run("--root", self.root, "--write")
         self.write_file(self.root, "mods-src/smart-target/Textures/Art.dds", b"DDS changed")
+        code, out = run("--root", self.root, "--check")
+        self.assertEqual(code, 1)
+        self.assertIn("stale: SmartTarget.u", out)
+
+    def test_check_fails_after_mesh_edit(self):
+        run("--root", self.root, "--write")
+        self.write_file(self.root, "mods-src/smart-target/StaticMeshes/Part.ase", b"*GEOMOBJECT changed")
         code, out = run("--root", self.root, "--check")
         self.assertEqual(code, 1)
         self.assertIn("stale: SmartTarget.u", out)

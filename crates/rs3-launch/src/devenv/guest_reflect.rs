@@ -626,6 +626,11 @@ impl Reflect {
         self.u32(m, obj.checked_add(p.offset)?).map(f32::from_bits)
     }
 
+    /// Whether the class object `class` is `name` or derives from it (any case).
+    pub fn class_is(&self, m: &mut Machine, class: u32, name: &str) -> bool {
+        self.supers(m, class).into_iter().any(|c| self.object_name(m, c).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    }
+
     /// The class object of `obj`.
     pub fn class_of(&self, m: &Machine, obj: u32) -> Option<u32> {
         self.u32(m, obj.checked_add(layout::OBJ_CLASS)?).filter(|&c| c != 0)

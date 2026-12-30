@@ -9,15 +9,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use rs3_launch::devenv::choose_data_dir;
+use rs3_launch::devenv::{choose_data_dir, native_marker};
+use rs3_launch::keys::choices::{self, Change};
+use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
+use rs3_launch::settings;
 use rs3_launch::setup::check::CheckError;
 use rs3_launch::setup::releases::{LastCheck, fetch_releases};
-use rs3_launch::setup::run::{SetupError, check_again};
+use rs3_launch::setup::run::{SetupError, check_again, resolve_game};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
-use slint::winit_030::WinitWindowAccessor as _;
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::{EventResult, WinitWindowAccessor as _};
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
 
 use crate::art::{self, Art, Ground};
@@ -25,12 +29,14 @@ use crate::caps::{self, Caps, Strikes};
 use crate::facts::{Facts, Trouble, trouble};
 use crate::fallback::Renderer;
 use crate::folder_pick::{Listing, Picked};
-use crate::input::{self, Act, Heard, PadReader, Pads, act_of_key};
+use crate::input::{self, Act, Chosen, Heard, PadReader, Pads, act_of_key};
+use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods;
 use crate::mods_work::{self, check_releases};
 use crate::setup_flow::{Did, Job, NoFolder, PageAt, Stage};
 use crate::setup_work::{self, Worker};
 use crate::single::First;
+use crate::speed::{self, Speed};
 use crate::state::{Effect, Input, Lie, State};
 use crate::{scale, system, ui};
 
@@ -208,6 +214,8 @@ struct Work {
     mods: fn(&mods_work::Worker, mods::Job, &mut dyn FnMut(mods::Did)),
     /// The one request that the launcher makes.
     releases: fn(Duration) -> Result<String, String>,
+    keys: fn(&Path) -> KeysView,
+    save_keys: fn(&Path, &[Change]) -> Result<(), String>,
     /// On the window's thread, as SDL needs it.
     pads: fn() -> Option<Box<dyn PadReader>>,
 }
@@ -225,6 +233,8 @@ const WORK: Work = Work {
     setup: |worker, job, tell| worker.work(job, tell),
     mods: |worker, job, tell| worker.work(job, tell),
     releases: fetch_releases,
+    keys: read_keys,
+    save_keys: choices::save,
     pads: input::open_pads,
 };
 
@@ -244,6 +254,17 @@ fn check_folder(data: &Path) -> Result<(), String> {
         return Ok(());
     }
     check_again(data, &StockList::load_builtin()).map(drop)
+}
+
+/// The keys of all profiles, as the next start of each gives them.
+fn read_keys(data: &Path) -> KeysView {
+    let text = settings_edit::read(data).unwrap_or_default();
+    let squad_orders = settings::parse(&text).0.squad_orders;
+    let game = resolve_game(None, data).ok();
+    let game = game
+        .as_ref()
+        .map(|g| (g.game_dir.as_path(), &g.hidden_game_paths));
+    view::all(data, game, squad_orders)
 }
 
 fn set_update_check(data: &Path, on: bool) -> Result<(), String> {
@@ -285,6 +306,8 @@ struct Launcher {
     tidying: RefCell<Option<JoinHandle<()>>>,
     /// The number of the newest read of the disk that is shown.
     read: Cell<u64>,
+    /// The same for the keys.
+    keys_read: Cell<u64>,
 }
 
 /// How often the pads are read, and how often it is looked for one when there is none.
@@ -346,6 +369,7 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
         since: Instant::now(),
         tidying: RefCell::new(None),
         read: Cell::new(0),
+        keys_read: Cell::new(0),
     });
     LAUNCHER.set(Some(launcher.clone()));
     launcher.listen();
@@ -399,6 +423,44 @@ impl Launcher {
             };
             l.input(|s| s.act(act, Input::Keys));
             true
+        });
+        // While a function waits for its key, the page hears of no key and no button that goes down.
+        // What comes up it hears: it may have gone down before.
+        let l = Rc::downgrade(self);
+        let mut chosen = Chosen::default();
+        self.view.app.window().on_winit_window_event(move |_, e| {
+            let Some(l) = l.upgrade() else {
+                return EventResult::Propagate;
+            };
+            // Another part of the launcher may be at work with it, below a call into the window.
+            let waits = l.state.try_borrow().is_ok_and(|s| s.waits_for_key());
+            if chosen.takes(e) {
+                return EventResult::PreventDefault;
+            }
+            if !waits {
+                return EventResult::Propagate;
+            }
+            if matches!(e, WindowEvent::Focused(false)) {
+                l.change(State::left);
+                return EventResult::Propagate;
+            }
+            let Some((p, repeat)) = input::pressed(e) else {
+                return EventResult::Propagate;
+            };
+            // A button of the mouse is a key like others here: the brackets stay for those who steer without a
+            // pointer. One that is still held from before says nothing about the player's hands.
+            let mouse = matches!(
+                p,
+                Pressed::Input(rs3_pad::Input::Mouse(_) | rs3_pad::Input::Wheel(_))
+            );
+            if !repeat && !mouse {
+                l.state.borrow_mut().input = Input::Keys;
+            }
+            l.input(|s| s.pressed(p, repeat));
+            if !repeat && l.state.try_borrow().is_ok_and(|s| !s.waits_for_key()) {
+                chosen.ends(e);
+            }
+            EventResult::PreventDefault
         });
         let l = Rc::downgrade(self);
         logic.on_in_front(move || {
@@ -623,6 +685,34 @@ impl Launcher {
         });
     }
 
+    /// Saves keys on a thread of its own, and shows what the keys are then.
+    fn save_keys(&self, save: KeySave) {
+        let (data, work) = (self.data.borrow().clone(), self.work);
+        // It holds the lock that the save needs.
+        let tidying = self.tidying.take();
+        let saving = std::thread::spawn(move || {
+            if let Some(t) = tidying {
+                let _ = t.join();
+            }
+            let begun = next_read();
+            let (how, view) = guarded(|| save_keys(work, &data, &save)).unwrap_or_else(|| {
+                let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
+                (KeysSaved::No(FAULT.into()), view)
+            });
+            // After a save it has what was saved: a read that began before that is older.
+            let at = match how {
+                KeysSaved::Yes => next_read(),
+                _ => begun,
+            };
+            on_window(move |l| {
+                let view = is_newest(&l.keys_read, at).then_some(view);
+                l.input(|s| s.keys_saved(how, view));
+            });
+        });
+        // What needs the lock next waits for this too.
+        self.tidying.replace(Some(saving));
+    }
+
     /// Reads what is in the profiles, and deletes what is not needed any more. The first does not
     /// wait for the second, but PLAY does.
     fn read_disk(&self) {
@@ -738,12 +828,33 @@ impl Launcher {
             Effect::Play(profile) => self.play(profile),
             Effect::Mods(turn, job) => self.mods_job(turn, job),
             // These are small files, and here one press cannot overtake another.
-            Effect::ReadSettings => self.change(|s| s.settings_read(settings_edit::read(&data))),
+            Effect::ReadSettings => {
+                self.change(|s| {
+                    s.settings_read(settings_edit::read(&data));
+                    s.speed_read(Speed::read(&data));
+                });
+                show_keys(work, data);
+            }
             Effect::SaveSettings(changes) => {
                 let changes: Vec<_> = changes.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 let saved = settings_edit::change(&data, &changes);
-                self.change(|s| s.settings_saved(saved));
+                // Automatic is also its default.
+                let automatic = |v: &Option<&str>| v.is_none_or(|v| v == speed::AUTO);
+                let mut all = changes.iter();
+                let chosen = all.any(|(k, v)| *k == speed::KEY && automatic(v));
+                if chosen && saved.is_ok() {
+                    native_marker::forget(&data);
+                }
+                self.change(|s| {
+                    s.settings_saved(saved);
+                    s.speed_read(Speed::read(&data));
+                });
+                // Without squad orders the profiles have other functions.
+                if changes.iter().any(|(k, _)| *k == "squad_orders") {
+                    show_keys(work, data.clone());
+                }
             }
+            Effect::SaveKeys(save) => self.save_keys(save),
             Effect::SetUpdateCheck(on) => {
                 let saved = set_update_check(&data, on);
                 self.input(|s| s.update_check_saved(on, saved));
@@ -896,6 +1007,7 @@ fn mods_failure(job: &mods::Job) -> Option<mods::Did> {
         Job::Remove { .. } => Did::Removed(Err(fault())),
         Job::Restore(_) => Did::Restored(Err(fault())),
         Job::DeleteNow(_) => Did::Deleted(Err(fault())),
+        Job::OriginalHud { .. } => Did::HudSet(Err(fault())),
         Job::Look(_) => Did::Looked(Err(fault())),
         Job::Space => Did::Space(None),
         Job::Import { .. } => Did::Imported(Err(SetupError {
@@ -940,6 +1052,48 @@ fn read_facts(work: Work, data: &Path) {
     }
 }
 
+/// The keys after a panic.
+fn no_keys() -> KeysView {
+    KeysView::unreadable(FAULT.trim_end_matches('.').into())
+}
+
+/// Saves the keys, unless that would do something else than what the player was told. And the keys then:
+/// all profiles are read once, and once more after a save that failed.
+fn save_keys(work: Work, data: &Path, save: &KeySave) -> (KeysSaved, KeysView) {
+    let read = || (work.keys)(data);
+    let now = save.told.as_ref().map(|told| (told, read()));
+    if let Some((told, now)) = &now
+        && now.unreadable.is_none()
+        && now.difference(&now.after(&save.changes)) != **told
+    {
+        return (KeysSaved::Changed, now.clone());
+    }
+    let now = now.map(|(_, now)| now);
+    match (work.save_keys)(data, &save.changes) {
+        Ok(()) => {
+            // One that could not be read is read again: something was saved.
+            let now = now.filter(|v| v.unreadable.is_none());
+            let after = now.map(|v| v.after(&save.changes));
+            (KeysSaved::Yes, after.unwrap_or_else(read))
+        }
+        // A part may be saved: what is on the disk now is shown.
+        Err(why) => (KeysSaved::No(why), read()),
+    }
+}
+
+/// Reads the keys on a thread of its own, and shows them when that is done.
+fn show_keys(work: Work, data: PathBuf) {
+    let at = next_read();
+    std::thread::spawn(move || {
+        let view = guarded(|| (work.keys)(&data)).unwrap_or_else(no_keys);
+        on_window(move |l| {
+            if is_newest(&l.keys_read, at) {
+                l.change(|s| s.keys_read(view));
+            }
+        });
+    });
+}
+
 fn play_until_it_ends(mut play: impl FnMut() -> Ended) -> Ended {
     loop {
         match play() {
@@ -965,14 +1119,17 @@ mod tests {
 
     use rs3_pad::PadState;
     use rs3_pad::layout::Btn;
+    use slint::platform::WindowEvent;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter, WindowEvent};
+    use slint::platform::{EventLoopProxy, Key, Platform, WindowAdapter};
     use slint::{EventLoopError, PlatformError, SharedString};
 
     use super::*;
     use crate::facts::{Profile, VANILLA};
     use crate::input::{PadNow, Polled};
     use crate::setup_flow::{Copied, Found};
+    use rs3_launch::devenv::native_marker::{Deaths, Key as Build, Marker, Verdict};
+    use rs3_launch::launcher::LastRun;
     use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 
     type Event = Box<dyn FnOnce() + Send>;
@@ -1012,6 +1169,8 @@ mod tests {
         setup: |_, _, _| panic!("setup"),
         mods: |_, _, _| panic!("mods"),
         releases: |_| panic!("a request"),
+        keys: |_| panic!("keys"),
+        save_keys: |_, _| panic!("save keys"),
         pads: || None,
     };
 
@@ -1048,6 +1207,7 @@ mod tests {
             since: Instant::now(),
             tidying: RefCell::new(None),
             read: Cell::new(0),
+            keys_read: Cell::new(0),
         });
         LAUNCHER.set(Some(l.clone()));
         l.view.app.show().unwrap();
@@ -1218,7 +1378,90 @@ mod tests {
         setup_works_beside_the_window(&events, &d);
         an_old_read_does_not_undo_setup(&events, &d);
         the_saves_are_read_before_the_tidying_ends(&events, &d);
+        a_change_waits_for_the_keys_and_an_old_read_replaces_nothing(&events, &d);
+        the_keys_are_read_once_for_a_save(d.path());
         the_window_does_not_wait_for_the_disk(&events, &d);
+        automatic_again_forgets_the_crashes();
+    }
+
+    /// The page shows what the files say, and choosing Automatic is the player's way to try the
+    /// fast mode again. A file of the last run that cannot be read is no reason to fail.
+    fn automatic_again_forgets_the_crashes() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let own = "# mine\nfov = 90\nnew_thing = 7\n";
+        std::fs::write(data.join(rs3_launch::settings::FILE), own).unwrap();
+        let l = launcher(FAILS, data);
+        let speed = || l.state.borrow().facts().speed.clone();
+        let save = |key, value: Option<&str>| {
+            l.do_it(Effect::SaveSettings(vec![(key, value.map(String::from))]));
+        };
+        let die = |n: u32| {
+            for _ in 0..n {
+                let key = speed::game();
+                drop(Marker::write(data, &key).unwrap());
+                native_marker::check(data, &key);
+            }
+            l.do_it(Effect::ReadSettings);
+            assert_eq!(speed().deaths.counted, n);
+        };
+        // The crashes of another build are not this one's: an update brings the fast mode back.
+        let old = Build::here("0.0.1 before");
+        for _ in 0..2 {
+            drop(Marker::write(data, &old).unwrap());
+            native_marker::check(data, &old);
+        }
+        l.do_it(Effect::ReadSettings);
+        assert_eq!(speed().deaths, Deaths::default());
+        assert_eq!(native_marker::check(data, &speed::game()), Verdict::Go);
+        let last = LastRun::path(data);
+        for (text, want) in [
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true}"#,
+                None,
+            ),
+            (r#"{"ok": true, "exec": 7}"#, None),
+            ("{", None),
+            ("", None),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "warp"}"#,
+                None,
+            ),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "native"}"#,
+                Some(true),
+            ),
+            (
+                r#"{"ok": true, "restart": false, "reached_menu": true, "exec": "jit"}"#,
+                Some(false),
+            ),
+        ] {
+            std::fs::write(&last, text).unwrap();
+            l.do_it(Effect::ReadSettings);
+            assert_eq!(speed().last.map(|l| l.fast), want, "{text}");
+        }
+        die(2);
+        // Another setting, and Safe, are no such choice.
+        save("fov", Some("95"));
+        save("exec", Some("safe"));
+        assert_eq!(speed().deaths.counted, 2);
+        save("exec", Some("auto"));
+        assert_eq!(speed().deaths, Deaths::default());
+        let key = speed::game();
+        assert_eq!(native_marker::check(data, &key), Verdict::Go);
+        // Its default is Automatic too.
+        die(2);
+        save("exec", None);
+        assert_eq!(speed().deaths, Deaths::default());
+        let text = settings_edit::read(data).unwrap();
+        assert_eq!(text, own.replace("90", "95"));
+        // What is not saved was not chosen.
+        die(2);
+        let file = data.join(rs3_launch::settings::FILE);
+        std::fs::write(&file, [0xFF, 0xFE, 0x00]).unwrap();
+        save("exec", Some("auto"));
+        assert_eq!(speed().deaths.counted, 2);
+        assert_eq!(std::fs::read(&file).unwrap(), [0xFF, 0xFE, 0x00]);
     }
 
     /// How far the made-up disk answers: a read with a higher number hangs.
@@ -1425,6 +1668,109 @@ mod tests {
         assert_eq!(l.state.borrow().facts().used, 2);
     }
 
+    /// The save of keys has the lock that a change of the profiles needs.
+    fn a_change_waits_for_the_keys_and_an_old_read_replaces_nothing(
+        events: &Receiver<Event>,
+        d: &tempfile::TempDir,
+    ) {
+        static SAVING: AtomicBool = AtomicBool::new(true);
+        static CHANGED_AFTER: AtomicBool = AtomicBool::new(false);
+        let work = Work {
+            save_keys: |_, _| {
+                while SAVING.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            keys: |_| KeysView::unreadable("an old read".into()),
+            mods: |_, _, tell| {
+                CHANGED_AFTER.store(!SAVING.load(Relaxed), Relaxed);
+                tell(mods::Did::HudSet(Ok(())));
+            },
+            facts: |_| Facts::default(),
+            ..FAILS
+        };
+        let l = launcher(work, d.path());
+        l.do_it(Effect::SaveKeys(KeySave {
+            changes: Vec::new(),
+            told: None,
+        }));
+        let hud = mods::Job::OriginalHud {
+            name: "Zombies".into(),
+            on: true,
+        };
+        l.mods_job(0, hud);
+        let early = events.recv_timeout(Duration::from_millis(100));
+        assert!(early.is_err(), "the change did not wait");
+        SAVING.store(false, Relaxed);
+        // A newer read is there before the answer of the save is heard.
+        let newer = events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(is_newest(&l.keys_read, next_read()));
+        l.change(|s| s.keys_read(KeysView::default()));
+        newer();
+        for a in [
+            Act::Tab(2),
+            Act::Down,
+            Act::Down,
+            Act::Down,
+            Act::Right,
+            Act::Down,
+        ] {
+            l.input(|s| s.act(a, Input::Keys));
+        }
+        let v = l.state.borrow().settings_view();
+        assert!(v.keys && !v.help.contains("cannot be read"), "{}", v.help);
+        for what in ["the change", "the facts after it", "the keys of the page"] {
+            answer_of(events, what);
+        }
+        assert!(CHANGED_AFTER.load(Relaxed));
+    }
+
+    /// PLAY waits for it, and each read opens every profile.
+    fn the_keys_are_read_once_for_a_save(data: &Path) {
+        static READS: AtomicU64 = AtomicU64::new(0);
+        let work = Work {
+            keys: |_| {
+                READS.fetch_add(1, Relaxed);
+                KeysView::default()
+            },
+            save_keys: |_, _| Ok(()),
+            ..FAILS
+        };
+        let fails = Work {
+            save_keys: |_, _| Err("made up".into()),
+            ..work
+        };
+        let same = Some(Default::default());
+        let mut other = same.clone();
+        let one = rs3_launch::keys::view::Moved {
+            profile: None,
+            function: &rs3_launch::keys::functions::FUNCTIONS[0],
+            from: None,
+            to: None,
+        };
+        if let Some(o) = &mut other {
+            let o: &mut rs3_launch::keys::view::Difference = o;
+            o.moved.push(one);
+        }
+        for (work, told, how) in [
+            (work, same.clone(), KeysSaved::Yes),
+            (work, None, KeysSaved::Yes),
+            (work, other, KeysSaved::Changed),
+            (fails, same, KeysSaved::No("made up".into())),
+        ] {
+            let save = KeySave {
+                changes: Vec::new(),
+                told,
+            };
+            READS.store(0, Relaxed);
+            assert_eq!(save_keys(work, data, &save).0, how);
+            // After a save that failed the disk is asked again: a part may be saved.
+            let failed = matches!(how, KeysSaved::No(_));
+            assert_eq!(READS.load(Relaxed), 1 + u64::from(failed), "{how:?}");
+        }
+    }
+
     /// Setup has a newer look at the disk than a slow read that began before it ended.
     fn an_old_read_does_not_undo_setup(events: &Receiver<Event>, d: &tempfile::TempDir) {
         static BEGUN: AtomicBool = AtomicBool::new(false);
@@ -1611,6 +1957,7 @@ mod tests {
 
         // A setting is in the file when the next key comes.
         act(&l, &[Act::Tab(2), Act::Right, Act::Activate]);
+        answer_of(events, "the keys");
         act(&l, &[Act::Down, Act::Activate]);
         let text = std::fs::read_to_string(d.path().join("settings.toml")).unwrap();
         assert!(text.contains("display_mode = windowed"), "{text}");

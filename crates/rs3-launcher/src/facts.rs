@@ -1,20 +1,24 @@
 //! What Home shows, read from the player's data folder. Nothing is changed here.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rs3_launch::builtin_layers::{is_built_in, own_build};
-use rs3_launch::devenv::{can_choose_data_dir, local_date};
+use rs3_launch::devenv::{can_choose_data_dir_from, local_date};
 use rs3_launch::launcher::profiles::Removed;
 use rs3_launch::launcher::{LastRun, last_played, log, profiles, settings_edit};
 use rs3_launch::modprofile::ModProfile;
 use rs3_launch::names;
+use rs3_launch::original_hud::{self, GameFile};
 use rs3_launch::setup::check::classify;
 use rs3_launch::setup::copy::{child_ci, free_space};
 use rs3_launch::setup::run::{Amount, stock_changed_since};
 use rs3_launch::setup::state::{SetupState, scan_folder};
 use rs3_launch::setup::stocklist::StockList;
+
+use crate::speed::Speed;
 
 pub const VANILLA: &str = "vanilla";
 
@@ -46,6 +50,9 @@ pub struct Profile {
     pub only_copy: bool,
     /// The folder with its saves; the player's data folder when it has none yet.
     pub folder: PathBuf,
+    /// Its mod brings HUD pictures, and whether the player has the game's own instead.
+    pub own_hud: bool,
+    pub original_hud: bool,
 }
 
 /// Mod files that are laid over the game.
@@ -126,6 +133,8 @@ pub struct Facts {
     pub has_files: bool,
     pub game_dir: PathBuf,
     pub game_missing: bool,
+    /// The game folder's own HUD pictures.
+    pub game_hud: GameFile,
     /// Vanilla first.
     pub profiles: Vec<Profile>,
     pub last_profile: Option<String>,
@@ -151,6 +160,8 @@ pub struct Facts {
     pub free: Option<u64>,
     /// The text of `settings.toml`, or why it cannot be read.
     pub settings: Result<String, String>,
+    /// How the game's code runs, for Game speed mode.
+    pub speed: Speed,
     /// Look for a newer release at each start.
     pub update_check: bool,
 }
@@ -166,6 +177,7 @@ impl Default for Facts {
             has_files: false,
             game_dir: PathBuf::new(),
             game_missing: false,
+            game_hud: GameFile::default(),
             profiles: Vec::new(),
             last_profile: None,
             vanilla_ready: false,
@@ -181,6 +193,7 @@ impl Default for Facts {
             used: 0,
             free: None,
             settings: Ok(String::new()),
+            speed: Speed::default(),
             update_check: false,
         }
     }
@@ -216,15 +229,21 @@ impl Facts {
 
     /// Only what a few small files say: enough for the first picture.
     pub fn quick(data: &Path) -> Self {
+        Self::quick_in(data, |k| std::env::var_os(k))
+    }
+
+    /// [`Self::quick`] in an environment.
+    pub fn quick_in(data: &Path, env: impl Fn(&str) -> Option<OsString>) -> Self {
         let names = ModProfile::list(data);
         // The list has Vanilla always, also without a file of it.
         let no_mods = names.iter().all(|n| n == VANILLA);
         let save = child_ci(&ModProfile::vanilla().overlay_dir(data), "Save");
         let facts = Self {
             data: data.to_path_buf(),
-            can_move_data: no_mods && can_choose_data_dir(),
+            can_move_data: no_mods && can_choose_data_dir_from(env),
             has_files: save.is_some() || data.join("settings.toml").is_file(),
             settings: settings_edit::read(data),
+            speed: Speed::read(data),
             ..Self::default()
         };
         let Some(state) = SetupState::load(data) else {
@@ -252,7 +271,12 @@ impl Facts {
 
     /// All of it. This reads the whole game folder's file list, so not for the window's thread.
     pub fn load(data: &Path) -> Self {
-        let mut f = Self::quick(data);
+        Self::load_in(data, |k| std::env::var_os(k))
+    }
+
+    /// [`Self::load`] in an environment.
+    pub fn load_in(data: &Path, env: impl Fn(&str) -> Option<OsString>) -> Self {
+        let mut f = Self::quick_in(data, env);
         let Some(state) = SetupState::load(data) else {
             return f;
         };
@@ -267,10 +291,11 @@ impl Facts {
         f.own_build = own_build(data);
         f.used = profiles::amount_in(data).bytes;
         f.free = free_space(data);
+        let stock = StockList::load_builtin();
+        f.game_hud = original_hud::game_file(&state.game_dir, &stock);
         if f.game_missing {
             return f;
         }
-        let stock = StockList::load_builtin();
         if let Ok(now) = scan_folder(&state.game_dir) {
             f.folder_changed = now != state.scan;
             let old: BTreeSet<String> = state.scan.keys().map(|k| k.to_lowercase()).collect();
@@ -304,7 +329,7 @@ fn mod_name(rel: &str) -> Option<String> {
 fn last_trouble(data: &Path) -> Option<(String, Trouble)> {
     let run = LastRun::read(data)?;
     let name = run.profile?;
-    if run.ok || run.reached_menu || run.error.is_some() {
+    if run.ok || run.reached_menu || run.error.is_some() || run.graphics_lost.is_some() {
         return None;
     }
     Some((name.clone(), trouble(data, &name, run.report)))
@@ -410,6 +435,8 @@ fn profile(data: &Path, name: &str) -> Profile {
         } else {
             data.to_path_buf()
         },
+        own_hud: original_hud::mod_has_own(data, &p),
+        original_hud: p.original_hud,
     }
 }
 
@@ -512,6 +539,22 @@ mod tests {
     }
 
     #[test]
+    fn a_profiles_hud_pictures_and_the_games() {
+        let d = data();
+        let f = Facts::load(d.path());
+        assert_eq!(f.game_hud, GameFile::Changed, "it has none");
+        assert!(!f.profiles[1].own_hud && !f.profiles[1].original_hud);
+        put(d.path(), "mods/ce-base/Textures/r6hud.utx", "");
+        profiles::set_original_hud(d.path(), "zombies", true).unwrap();
+        let f = Facts::load(d.path());
+        let hud = f.profiles.iter().map(|p| (p.own_hud, p.original_hud));
+        let hud: Vec<_> = hud.collect();
+        assert_eq!(hud, [(false, false), (true, true)]);
+        std::fs::remove_dir_all(d.path().join("game")).unwrap();
+        assert_eq!(Facts::load(d.path()).game_hud, GameFile::NoFolder);
+    }
+
+    #[test]
     fn a_mods_own_name_is_known_from_the_start() {
         let d = data();
         let mut p = ModProfile::load(d.path(), "zombies").unwrap();
@@ -593,5 +636,10 @@ mod tests {
         assert_eq!(run(false, true, None), None);
         assert_eq!(run(true, false, None), None);
         assert_eq!(run(false, false, Some("no such profile")), None);
+        let mut lost = LastRun::default();
+        lost.profile = Some("zombies".into());
+        lost.graphics_lost = Some("the card is gone".into());
+        lost.write(d.path()).unwrap();
+        assert_eq!(Facts::load(d.path()).trouble, None, "not the profile's fault");
     }
 }

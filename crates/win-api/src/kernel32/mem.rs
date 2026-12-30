@@ -251,10 +251,12 @@ pub(crate) fn virtual_query(m: &mut Machine) -> Result<HostRet, ExecError> {
         return Ok(HostRet::RetN(12));
     }
     let page = addr & !(PAGE - 1);
-    let mapped = m.mem().is_mapped(page, 1);
-    // The run of pages with the same mapped state, from `page` up.
+    // Mapped, or held by something else in the process: the guest can neither use nor get it.
+    let state = |at: u32| (m.mem().is_mapped(at, 1), m.mem().is_taken(at));
+    let (mapped, taken) = state(page);
+    // The run of pages with the same state, from `page` up.
     let mut end = u64::from(page) + u64::from(PAGE);
-    while end < 1 << 32 && m.mem().is_mapped(end as u32, 1) == mapped {
+    while end < 1 << 32 && state(end as u32) == (mapped, taken) {
         end += u64::from(PAGE);
     }
     let image = m
@@ -276,6 +278,16 @@ pub(crate) fn virtual_query(m: &mut Machine) -> Result<HostRet, ExecError> {
             MEM_COMMIT,
             PAGE_READWRITE,
             kind,
+        ]
+    } else if taken {
+        [
+            page,
+            page,
+            0x01,
+            (end - u64::from(page)) as u32,
+            MEM_RESERVE,
+            0,
+            MEM_PRIVATE,
         ]
     } else {
         [

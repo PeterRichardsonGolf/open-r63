@@ -49,6 +49,9 @@ windows_libraries='advapi32.dll api-ms-win-core-path-l1-1-0.dll api-ms-win-core-
   msvcrt.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll setupapi.dll
   shell32.dll shlwapi.dll uiautomationcore.dll user32.dll userenv.dll uxtheme.dll version.dll
   winmm.dll ws2_32.dll'
+# Calls that came with a later Windows 10.
+late_calls='IsWow64Process2 VirtualAlloc2 MapViewOfFile3 SetThreadDescription GetThreadDescription
+  GetDpiForWindow GetDpiForSystem SetProcessDpiAwarenessContext SetThreadDpiAwarenessContext'
 
 case $platform in
 linux-x64) target=x86_64-unknown-linux-gnu format=elf64-x86-64 allowed=$linux_libraries exe= ;;
@@ -59,7 +62,7 @@ esac
 programs=("rs3$exe" "open-r63$exe")
 
 check() {
-  local binary=$1 headers libraries library kind
+  local binary=$1 headers libraries library kind call
   [ -f "$binary" ] || die "no program at $binary"
   headers=$(LC_ALL=C objdump -p "$binary") || die "objdump cannot read $binary"
   grep -Eq "file format $format\$" <<<"$headers" || die "$binary is not in the $format format"
@@ -75,6 +78,10 @@ check() {
     libraries=$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$headers" | tr '[:upper:]' '[:lower:]')
     # A name that only SDL's own code has.
     grep -aq SDL_JOYSTICK_HIDAPI_GAMECUBE "$binary" || die "$binary was built without SDL3"
+    # Windows does not start a program with an import it lacks: calls newer than the first Windows 10 are looked up.
+    for call in $late_calls; do
+      if grep -Eq "[[:space:]]$call\$" <<<"$headers"; then die "$binary imports $call, which older versions of Windows 10 lack"; fi
+    done
     # The launcher must not open a terminal window, and the messages of rs3 belong in one.
     kind=$(awk '$1 == "Subsystem" { print $2 + 0 }' <<<"$headers")
     case $binary in

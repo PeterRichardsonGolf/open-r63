@@ -706,10 +706,11 @@ fn sources() -> Vec<PathBuf> {
 
 /// The byte runs and hex strings that are ours or public data, not game code: (file, how many,
 /// why). Anything else of 8 bytes or more written out in a source fails the test below.
-const ALLOWED_RUNS: [(&str, usize, &str); 17] = [
+const ALLOWED_RUNS: [(&str, usize, &str); 18] = [
     ("crates/d3d8/src/drawlog.rs", 1, "the hex digit alphabet, for printing"),
     ("crates/d3d8/src/gpu/texture.rs", 1, "a made-up DXT1 block in a decoder test"),
     ("crates/rs3-launch/src/hle.rs", 2, "our own guest stubs: BLOCK_COPY_STUB and vector_ctor_stub"),
+    ("crates/rs3-launch/src/media.rs", 2, "our own sum for the read rate of a video, and the test's frame round it"),
     ("crates/rs3-launch/src/script.rs", 1, "PC/AT set-1 scancodes of the letters"),
     ("crates/win-api/src/dinput8.rs", 1, "the DirectInput system-device GUID tail (public API)"),
     ("crates/win-api/src/kernel32/time.rs", 1, "our own guest stub for GetTickCount"),
@@ -745,13 +746,19 @@ const THIS_FILE: &str = "crates/rs3-launch/tests/hle_identity.rs";
 
 /// Our own test code, hand-assembled with its mnemonics: (file, exact value, function). It is let
 /// through in that file (and in this list) only.
-const OWN_CODE: [(&str, &[u8], &str); 3] = [
+const OWN_CODE: [(&str, &[u8], &str); 4] = [
     // mov eax, [eax+ecx*4]; mov ecx, [eax+4]; inc [eax]; mov eax, [eax]; add eax, ecx; ret (opcode)
     ("crates/win-api/tests/imports.rs", &[0x8B, 0x04, 0x88, 0x8B, 0x48, 0x04, 0xFF, 0x00, 0x8B, 0x00, 0x01, 0xC8, 0xC2], "bump_tls"),
     // call eax; mov eax, [esp+8]; inc [eax]
     ("crates/win-api/tests/srw.rs", &[0xFF, 0xD0, 0x8B, 0x44, 0x24, 0x08, 0xFF, 0x00], "once_routine"),
     // mov eax, [esp+0Ch]; mov [eax], 1230h (its first bytes)
     ("crates/win-api/tests/srw.rs", &[0x8B, 0x44, 0x24, 0x0C, 0xC7, 0x00, 0x30, 0x12], "once_routine"),
+    // mov ecx, 20000000; top: dec ecx; jnz top; ret
+    (
+        "crates/rs3-launch/src/devenv/sampler.rs",
+        &[0xB9, 0x00, 0x2D, 0x31, 0x01, 0x49, 0x75, 0xFD, 0xC3],
+        "a_native_guest_is_sampled_in_its_own_code",
+    ),
 ];
 
 /// Digit strings that are public wherever they are written, by their exact value.

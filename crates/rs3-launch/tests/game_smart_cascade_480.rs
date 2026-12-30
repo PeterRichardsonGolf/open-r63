@@ -1,6 +1,6 @@
 //! The cascade at 640x480 and other view sizes: small mode (the root shrinks to a digit rail, short forms), the real font's widths, and the
 //! crosshair keep-out. Geometry comes from `[Cmd] cascade drawn ...`, the fit from `[Cmd] cascade fit ...`
-//! (logged once per open). Game- and GPU-gated.
+//! (the test aid `bFitCheck`, once per open). Game- and GPU-gated.
 
 mod common;
 
@@ -14,7 +14,7 @@ fn run_at(cell: &'static OnceLock<Option<common::Run>>, name: &str, size: (u32, 
             common::skipped("game_smart_cascade_480", &why);
             return None;
         }
-        Some(common::run_full(name, include_str!("scripts/cascade_480.txt"), true, (640, 480), BINDS, Some(size)))
+        Some(common::run_full_ini(name, include_str!("scripts/cascade_480.txt"), true, (640, 480), BINDS, Some(size), Some(common::FIT_CHECK)))
     })
     .as_ref()
 }

@@ -14,6 +14,8 @@ pub enum Kind {
     Puck,
     /// Steam Input's virtual pad. Steam owns the trackpads and gyro, and this is not the pad.
     SteamVirtual,
+    /// Any other pad that SDL knows.
+    Gamepad,
 }
 
 impl Kind {
@@ -23,7 +25,13 @@ impl Kind {
             Kind::Bluetooth => "Bluetooth",
             Kind::Puck => "Puck receiver",
             Kind::SteamVirtual => "Steam Input virtual pad",
+            Kind::Gamepad => "gamepad",
         }
+    }
+
+    /// The pad itself and not Steam's copy: the only kind with grips and two trackpads.
+    pub fn is_steam_controller(self) -> bool {
+        matches!(self, Kind::Wired | Kind::Bluetooth | Kind::Puck)
     }
 }
 
@@ -39,6 +47,11 @@ pub fn classify(vendor: u16, product: u16) -> Option<Kind> {
         0x11FF => Some(Kind::SteamVirtual),
         _ => None,
     }
+}
+
+/// The kind of a pad that SDL lists: what [`classify`] knows, else [`Kind::Gamepad`].
+pub fn kind_of(vendor: u16, product: u16) -> Kind {
+    classify(vendor, product).unwrap_or(Kind::Gamepad)
 }
 
 /// Parses a uevent `HID_ID=BBBB:VVVVVVVV:PPPPPPPP` value into (bus, vendor, product).
@@ -145,6 +158,11 @@ pub fn detect() -> Presence {
     presence(&scan_hidraw(Path::new("/sys"), Path::new("/dev")), openable)
 }
 
+/// For a pad that the game does not get, or gets only as Steam's copy.
+pub const TAKEOVER_ADVICE: &str = "The game cannot take over the pad itself, so its trackpads and \
+     gyro may not work. If Steam is running: open the game's Properties in Steam, go to Controller, \
+     and choose \"Disable Steam Input\".";
+
 /// The line to show the player, if there is something to tell them.
 pub fn advice(p: &Presence) -> Option<String> {
     match p {
@@ -179,6 +197,17 @@ mod tests {
         assert_eq!(classify(0x28DE, 0x11FF), Some(Kind::SteamVirtual));
         assert_eq!(classify(0x28DE, 0x1142), None, "an older Valve device");
         assert_eq!(classify(0x045E, 0x1302), None, "wrong vendor");
+    }
+
+    #[test]
+    fn every_other_pad_is_a_gamepad() {
+        assert_eq!(kind_of(0x28DE, 0x1304), Kind::Puck);
+        assert_eq!(kind_of(0x28DE, 0x11FF), Kind::SteamVirtual);
+        for (v, p) in [(0x045E, 0x028E), (0x2DC8, 0x3106), (0x054C, 0x0CE6)] {
+            assert_eq!(kind_of(v, p), Kind::Gamepad);
+        }
+        assert!(Kind::Bluetooth.is_steam_controller());
+        assert!(!Kind::Gamepad.is_steam_controller() && !Kind::SteamVirtual.is_steam_controller());
     }
 
     #[test]

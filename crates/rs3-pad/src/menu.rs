@@ -32,6 +32,8 @@ pub enum Act {
     NextArea,
     PrevArea,
     AskQuit,
+    /// Del: the key of this function goes.
+    Delete,
 }
 
 /// How a pad's buttons are drawn, and whether it is the one that the game knows.
@@ -47,14 +49,15 @@ pub enum PadKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadNow {
     pub kind: PadKind,
-    /// The game can be played with it.
+    /// The game can be played with it. The menus do not read the `pad_device` setting, which may
+    /// exclude a pad: [`PadNow::new`] says yes to every one.
     pub game_supports: bool,
 }
 
 impl PadNow {
     /// By its USB ids, and whether its buttons have the PlayStation's shapes.
     pub fn new(vendor: u16, product: u16, shapes: bool) -> Self {
-        // Steam's virtual pad may have a Steam Controller behind it, but the game does not see it.
+        // Steam's virtual pad may have a Steam Controller behind it, but it is an Xbox pad here.
         let steam = classify(vendor, product).is_some_and(|k| k != Kind::SteamVirtual);
         Self {
             kind: match (steam, shapes) {
@@ -62,7 +65,7 @@ impl PadNow {
                 (_, true) => PadKind::PlayStation,
                 _ => PadKind::Other,
             },
-            game_supports: steam,
+            game_supports: true,
         }
     }
 }
@@ -310,19 +313,13 @@ mod tests {
     }
 
     #[test]
-    fn the_game_knows_the_steam_controller_only() {
-        let pad = |v, p, shapes| {
-            let n = PadNow::new(v, p, shapes);
-            (n.kind, n.game_supports)
-        };
+    fn a_pads_kind_is_told_by_its_ids_and_shapes() {
+        let kind = |v, p, shapes| PadNow::new(v, p, shapes).kind;
         for product in [0x1302, 0x1303, 0x1304, 0x1305] {
-            assert_eq!(
-                pad(0x28DE, product, false),
-                (PadKind::SteamController, true)
-            );
+            assert_eq!(kind(0x28DE, product, false), PadKind::SteamController);
         }
-        assert_eq!(pad(0x28DE, 0x11FF, false), (PadKind::Other, false));
-        assert_eq!(pad(0x054C, 0x0CE6, true), (PadKind::PlayStation, false));
-        assert_eq!(pad(0x045E, 0x0B12, false), (PadKind::Other, false));
+        assert_eq!(kind(0x28DE, 0x11FF, false), PadKind::Other);
+        assert_eq!(kind(0x054C, 0x0CE6, true), PadKind::PlayStation);
+        assert_eq!(kind(0x045E, 0x0B12, false), PadKind::Other);
     }
 }

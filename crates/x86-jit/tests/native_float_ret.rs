@@ -1,6 +1,6 @@
 //! Host functions that return a float in ST(0) (the CRT fallbacks `floor`, `ceil`, `sqrt`, the
 //! UCRT `atof`): natively the value reaches the CPU's x87 stack before the guest resumes.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 
 use std::sync::Mutex;
 

@@ -42,8 +42,8 @@ use crate::modimport::{
 use crate::modprofile::{ModProfile, valid_name};
 use crate::names;
 use crate::setup::copy::{
-    CopyReport, FileId, GoOn, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
-    same_bytes, write_whole,
+    CopyReport, FileId, GoOn, Links, Meter, Progress, check_copy, child_ci, copy_missing_while, in_file,
+    new_part, same_bytes, write_whole,
 };
 use crate::setup::run::{
     Amount, STEAM_PREFIX, SetupError, guard_place, layers_named, missing_from,
@@ -180,6 +180,20 @@ pub fn finish_interrupted(data: &Path) -> Result<(), String> {
     if is_half_refreshed(data) {
         return Err(HALF_REFRESHED.into());
     }
+    if let Some(r) = read_renaming(data)
+        && rename_moves(&r)
+            .iter()
+            .any(|(from, to)| exists(&data.join(to)) && !exists(&data.join(from)))
+        // All of it can be done, and only the note of it stay.
+        && finish_rename(data, &r).is_err()
+    {
+        // Played now, it would get a new, empty overlay, and the old one could never join it.
+        return Err(format!(
+            "{} has only half of its new name, {}, and the rest cannot be done yet. \
+             Close programs that use its files and try again.",
+            r.from, r.to
+        ));
+    }
     Ok(())
 }
 
@@ -202,10 +216,7 @@ fn settle(data: &Path) {
     {
         let _ = std::fs::remove_file(&journal);
     }
-    let journal = data.join(RENAMING);
-    if let Some(r) = read_json::<Renaming>(&journal)
-        && valid_name(&r.from).and(valid_name(&r.to)).is_ok()
-    {
+    if let Some(r) = read_renaming(data) {
         let _ = finish_rename(data, &r);
     }
     for (dir, entry) in entries(data) {
@@ -524,7 +535,7 @@ fn layer_taken(mods: &Path, name: &str) -> bool {
 }
 
 /// The profile, with every layer name checked to stay inside `mods/`.
-fn open_profile(data: &Path, name: &str) -> Result<ModProfile, String> {
+pub(crate) fn open_profile(data: &Path, name: &str) -> Result<ModProfile, String> {
     let p = ModProfile::load(data, name)?;
     check_names(&p)?;
     Ok(p)
@@ -557,6 +568,20 @@ fn overlay_folder(name: &str) -> PathBuf {
 /// old name, which only means that setup does not complete an interrupted copy.
 fn change_save_sources(data: &Path, change: impl FnOnce(&mut BTreeMap<String, Vec<PathBuf>>)) {
     let _ = SetupState::update(data, |s| change(&mut s.save_sources));
+}
+
+/// Turns the original HUD of a mod profile on or off, for its next start.
+pub fn set_original_hud(data: &Path, name: &str, on: bool) -> Result<(), String> {
+    let _lock = begin(data)?;
+    if is_vanilla(name) {
+        return Err("Vanilla always has the original HUD.".into());
+    }
+    let mut p = open_profile(data, name)?;
+    if p.original_hud == on {
+        return Ok(());
+    }
+    p.original_hud = on;
+    p.save(data).map_err(|e| format!("{name}: {e}"))
 }
 
 // ---- Rename
@@ -609,6 +634,12 @@ pub fn rename(data: &Path, from: &str, to: &str) -> Result<(), RenameError> {
     };
     write_json(&data.join(RENAMING), &r).map_err(RenameError::Io)?;
     finish_rename(data, &r).map_err(RenameError::Io)
+}
+
+/// The rename that was written down and is not done.
+fn read_renaming(data: &Path) -> Option<Renaming> {
+    read_json::<Renaming>(&data.join(RENAMING))
+        .filter(|r| valid_name(&r.from).and(valid_name(&r.to)).is_ok())
 }
 
 fn finish_rename(data: &Path, r: &Renaming) -> Result<(), String> {
@@ -825,7 +856,7 @@ fn copy_save_folder(
         child_ci(&save, part).unwrap_or_else(|| save.join(part))
     };
     let (from, to) = (folder(from), folder(to));
-    let report = copy_missing_while(&from, &to, data, go_on)
+    let report = copy_missing_while(&from, &to, data, Links::Leave, go_on)
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;
     let mut out: Vec<String> = report
         .skipped_existing
@@ -1739,22 +1770,31 @@ fn put_file(
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dir = dst.parent().unwrap_or(dst);
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let part = dir.join(format!(".{}.repairing", file_name(dst)));
-    let _ = std::fs::remove_file(&part);
+    // Two files of our own, whatever is there.
+    let own = |end| new_part(dir, dst.file_name().unwrap_or_default(), end).map(|(p, _)| p).map_err(|e| io(dst, e));
+    let part = own("repairing")?;
+    let whole = own("repaired").inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
+    let clean = || {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&whole);
+    };
     let mut put = || {
         meter.copy(src, &part).map_err(|e| io(src, e))?;
         check_copy(&part, id).map_err(|e| io(dst, e))?;
+        // While a program has the folder for itself, the old file could leave it, but neither of
+        // the two get in.
+        std::fs::rename(&part, &whole).map_err(|e| io(dst, e))?;
         let kept = free_file(kept, &exists);
         let moved = move_one(dst, &kept)?;
-        std::fs::rename(&part, dst).map_err(|e| {
+        std::fs::rename(&whole, dst).map_err(|e| {
             let _ = move_one(&kept, dst);
             io(dst, e)
         })?;
         Ok(moved.then_some(kept))
     };
-    put().inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+    put().inspect_err(|_| clean())
 }
 
 /// `p`, or the first of `name (2).ext`, `name (3).ext`... that is not taken.
@@ -2471,7 +2511,7 @@ fn import_with(
                             not_made.push(NotMade { name, title, why });
                             continue;
                         }
-                        p.keep_title_of(&old);
+                        p.keep_choices_of(&old);
                         p.name = old.name;
                         true
                     }
@@ -2527,6 +2567,7 @@ fn import_with(
         meter.expect(l.files.len(), l.bytes());
     }
     let mut saves_copied = CopyReport::default();
+    let mut left_out = Vec::new();
     let mut bytes_copied = 0;
     let mut copied: Vec<&String> = Vec::new();
     let result = (|| {
@@ -2571,7 +2612,10 @@ fn import_with(
             bytes_copied += l.bytes();
         }
         for (p, _) in replacing {
-            replace(data, &p, &all_layers, meter)?;
+            let left = replace(data, &p, &all_layers, meter)?;
+            if !left.is_empty() {
+                left_out.push((p.name.clone(), left));
+            }
             made.push(p.name);
         }
         Ok(())
@@ -2596,6 +2640,7 @@ fn import_with(
         bytes_copied,
         saves: saves_copied,
         renamed: plan.renamed,
+        left_out,
     })
 }
 
@@ -2645,27 +2690,51 @@ fn make_with_saves(
     Ok(made?.then_some(Made { overlay: new }))
 }
 
+/// Whether a file can get into the folder of `file` now: one of ours goes in, as `file` does when it is put
+/// back, and is deleted. While a program has the folder for itself, the old profile could leave it, but
+/// neither the new nor the old one get in.
+fn takes_a_file(data: &Path, file: &Path) -> Result<(), String> {
+    let name = file.file_name().unwrap_or_default();
+    let dir = file.parent().unwrap_or(data);
+    let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let (from, _) = new_part(data, name, "trying").map_err(io)?;
+    let to = dir.join(from.file_name().unwrap_or_default());
+    let went = std::fs::rename(&from, &to).map_err(io);
+    let _ = std::fs::remove_file(if went.is_ok() { &to } else { &from });
+    went
+}
+
 /// Puts `new` in the place of the profile of its name, which goes to the removed ones; `new`
 /// gets copies of its plans and key binds. On an error, or a stop before the old one goes, the old
-/// profile is there as it was.
+/// profile is there as it was. Returns the links in the old plans and key binds (paths in `Save/`), which
+/// `new` did not get.
 fn replace(
     data: &Path,
     new: &ModProfile,
     new_layers: &[String],
     meter: &mut Meter<'_>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let overlay = new.overlay_dir(data);
+    let mut left_out = Vec::new();
     let io = |e: std::io::Error| format!("{}: {e}", overlay.display());
     let mut staged = None;
     if let Some(overlays) = overlay.parent().filter(|_| exists(&overlay)) {
-        let to = Staging::make(overlays, &format!(".{}.new", new.name))
+        let mut to = Staging::make(overlays, &format!(".{}.new", new.name))
             .inspect_err(|e| meter.write_failed(e))
             .map_err(io)?;
         for part in ["Plan", "Profiles"] {
-            copy_save_folder(data, &overlay, to.path(), part, &mut || meter.tell())?;
+            let left = copy_save_folder(data, &overlay, to.path(), part, &mut || meter.tell())?;
+            left_out.extend(left.into_iter().map(|name| match Path::new(&name).is_absolute() {
+                true => name,
+                false => format!("{part}/{name}"),
+            }));
         }
+        // While a program has the folder of the saves for itself, the old saves could leave it but
+        // not come back.
+        to.try_rename().map_err(io)?;
         staged = Some(to);
     }
+    takes_a_file(data, &data.join(profile_file(&new.name)))?;
     // The last time that a stop is heard.
     meter.tell().map_err(|e| e.to_string())?;
     let entry = remove_locked(data, &new.name, SystemTime::now(), new_layers)?;
@@ -2686,7 +2755,8 @@ fn replace(
     made.or_else(|e| {
         restore_locked(data, &entry)?;
         Err(e)
-    })
+    })?;
+    Ok(left_out)
 }
 
 #[cfg(test)]
@@ -2695,6 +2765,7 @@ mod tests {
     use crate::builtin_layers::play_layers;
     use crate::modimport::plan_import;
     use crate::setup::check::tests::package;
+    use crate::test_fs::{blocks, link_dir, names, stuck, unlink_dir, unreadable};
     use std::cell::Cell;
     use std::fs;
 
@@ -2708,8 +2779,10 @@ mod tests {
         fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
     }
 
+    type Tree = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
     /// Every file and folder under `root` (but the game lock), with the files' bytes.
-    fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn tree(root: &Path) -> Tree {
         let mut out = BTreeMap::new();
         let mut todo = vec![root.to_path_buf()];
         while let Some(d) = todo.pop() {
@@ -2766,8 +2839,35 @@ mod tests {
         d
     }
 
+    /// The saves of the only removed profile.
+    fn saves_of_removed(data: &Path) -> PathBuf {
+        let (dir, _) = entries(data).remove(0);
+        dir.join(OVERLAY).join("Save/campaigns/me.cmp")
+    }
+
+    /// What differs between two [`tree`]s.
+    fn unlike(now: &Tree, want: &Tree) -> Vec<String> {
+        let all: std::collections::BTreeSet<_> = now.keys().chain(want.keys()).collect();
+        let text = |t: &Tree, at| match t.get(at) {
+            Some(Some(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+            Some(None) => "a folder".into(),
+            None => "nothing".into(),
+        };
+        all.into_iter()
+            .filter(|at| now.get(*at) != want.get(*at))
+            .map(|at| {
+                format!(
+                    "{}: {}, not {}",
+                    at.display(),
+                    text(now, at),
+                    text(want, at)
+                )
+            })
+            .collect()
+    }
+
     /// Makes `root` what [`tree`] saw.
-    fn plant(root: &Path, tree: &BTreeMap<PathBuf, Option<Vec<u8>>>) {
+    fn plant(root: &Path, tree: &Tree) {
         for (rel, bytes) in tree {
             match bytes {
                 Some(b) => put(root, &rel.to_string_lossy(), b),
@@ -2777,7 +2877,7 @@ mod tests {
     }
 
     /// The mod files, records and profile files, and what a refresh leaves beside them.
-    fn files_of(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn files_of(root: &Path) -> Tree {
         let mut t = tree(root);
         t.retain(|_, bytes| bytes.is_some());
         t
@@ -2785,7 +2885,7 @@ mod tests {
 
     /// A refresh of `zombies` and the base layer with everything copied, not finished: the data
     /// folder before it, and the refresh.
-    fn copied_refresh(d: &tempfile::TempDir) -> (BTreeMap<PathBuf, Option<Vec<u8>>>, Refresh<'_>) {
+    fn copied_refresh(d: &tempfile::TempDir) -> (Tree, Refresh<'_>) {
         let before = files_of(d.path());
         let src = d.path().with_extension("source");
         let mut r = Refresh::new(d.path(), &mut Meter::new(&mut |_| true)).unwrap();
@@ -2943,6 +3043,7 @@ mod tests {
     /// The pack has the mods Zombies and Merc and a base file.
     fn packs() -> Packs {
         let dir = tempfile::tempdir().unwrap();
+        // Without the `\\?\` that Windows puts before it: a source is remembered without it.
         let at = canonical(dir.path()).unwrap();
         let f = Packs {
             _dir: dir,
@@ -2991,6 +3092,87 @@ mod tests {
     }
 
     const ZOMBIES_U: &str = "mods/zombies/Mods/Zombies/System/Zombies.u";
+
+    // ---- the original HUD
+
+    /// One file is written, and turned off again it is the file it was.
+    #[test]
+    fn the_original_hud_is_turned_on_and_off_in_the_profile_file_alone() {
+        let d = two_profiles();
+        let data = d.path();
+        let file = Path::new("mod-profiles/zombies.json");
+        let before = tree(data);
+        set_original_hud(data, "zombies", true).unwrap();
+        assert!(ModProfile::load(data, "zombies").unwrap().original_hud);
+        assert!(!ModProfile::load(data, "merc").unwrap().original_hud);
+        let mut now = tree(data);
+        assert_ne!(now.get(file), before.get(file));
+        now.insert(file.into(), before[file].clone());
+        assert_eq!(unlike(&now, &before), Vec::<String>::new());
+        set_original_hud(data, "zombies", false).unwrap();
+        assert_eq!(unlike(&tree(data), &before), Vec::<String>::new());
+        assert!(set_original_hud(data, "vanilla", true).is_err());
+        assert!(set_original_hud(data, "nobody", true).is_err());
+        assert_eq!(unlike(&tree(data), &before), Vec::<String>::new());
+    }
+
+    /// Through a rename, a removal and a restore, and when a pack's newer files take its place.
+    /// The pack's profile beside it is a new one.
+    #[test]
+    fn the_original_hud_stays_chosen_whatever_happens_to_the_profile() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let on = |name: &str| ModProfile::load(&f.data, name).unwrap().original_hud;
+        assert!(!on("zombies") && !on("merc"), "off in new profiles");
+        set_original_hud(&f.data, "zombies", true).unwrap();
+        rename(&f.data, "zombies", "Undead").unwrap();
+        assert!(on("Undead"));
+        remove(&f.data, "Undead", false, SystemTime::now()).unwrap();
+        restore(&f.data, &removed(&f.data)[0]).unwrap();
+        assert!(on("Undead"));
+        import(&f, &not_asked).unwrap();
+        assert!(on("Undead"), "the same files");
+        // Another version of the mod belongs to the profile of its name.
+        rename(&f.data, "Undead", "Zombies").unwrap();
+        newer_zombies(&f);
+        let r = import(&f, &|_| Newer::KeepBoth).unwrap();
+        assert_eq!(r.profiles, ["Zombies (pack)"]);
+        assert!(on("Zombies") && !on("Zombies (pack)"));
+        remove(&f.data, "Zombies (pack)", false, SystemTime::now()).unwrap();
+        let r = import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(r.profiles, ["Zombies"], "it was replaced");
+        assert!(on("Zombies") && !on("merc"));
+    }
+
+    // ---- the player's keys
+
+    /// The keys of a profile go where it goes, and its other choice stays with them.
+    #[test]
+    fn a_profiles_own_keys_stay_whatever_happens_to_it() {
+        use crate::keys::choices::{Change, Scope, Want, save};
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let roe = crate::keys::functions::of_action("SmartRoe").unwrap();
+        let change = Change {
+            scope: Scope::Profile("zombies".into()),
+            function: roe,
+            want: Some(Want::NoKey),
+        };
+        save(&f.data, &[change]).unwrap();
+        let has = |name: &str| !ModProfile::load(&f.data, name).unwrap().keys.is_empty();
+        assert!(has("zombies") && !has("merc"));
+        rename(&f.data, "zombies", "Undead").unwrap();
+        assert!(has("Undead"));
+        remove(&f.data, "Undead", false, SystemTime::now()).unwrap();
+        restore(&f.data, &removed(&f.data)[0]).unwrap();
+        assert!(has("Undead"));
+        repair(&f.data, "Undead").unwrap();
+        assert!(has("Undead"));
+        rename(&f.data, "Undead", "Zombies").unwrap();
+        newer_zombies(&f);
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert!(has("Zombies"), "another version of the mod took its place");
+    }
 
     // ---- rename
 
@@ -3113,7 +3295,6 @@ mod tests {
     }
 
     /// The name to show is no reason to fail.
-    #[cfg(unix)]
     #[test]
     fn a_name_that_cannot_be_written_does_not_stop_an_import() {
         let f = packs();
@@ -3126,7 +3307,8 @@ mod tests {
         let mut p = ModProfile::load(&f.data, "merc").unwrap();
         p.title = None;
         p.save(&f.data).unwrap();
-        read_only(&f.data.join("mod-profiles"), || {
+        let file = f.data.join("mod-profiles/merc.json");
+        stuck(&f.data.join("mod-profiles"), &file, || {
             let r = import(&f, &not_asked).unwrap();
             assert!(r.kept_profiles.contains(&"merc".to_string()));
         });
@@ -3211,13 +3393,31 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn a_rename_that_is_done_is_not_half_done_because_its_note_stays() {
+        let d = two_profiles();
+        let data = d.path();
+        rename(data, "zombies", "undead").unwrap();
+        let r = Renaming { from: "zombies".into(), to: "undead".into() };
+        let note = data.join(RENAMING);
+        write_json(&note, &r).unwrap();
+        let after = tree(&data.join("overlays"));
+        stuck(data, &note, || {
+            finish_interrupted(data).unwrap();
+            assert!(note.exists());
+        });
+        assert_eq!(tree(&data.join("overlays")), after);
+        finish_interrupted(data).unwrap();
+        assert!(!note.exists());
+    }
+
     #[test]
     fn a_rename_that_fails_half_way_leaves_the_old_profile_whole() {
         let d = two_profiles();
         let data = d.path();
         let before = tree(data);
-        read_only(&data.join("mod-profiles"), || {
+        let file = data.join("mod-profiles/zombies.json");
+        stuck(&data.join("mod-profiles"), &file, || {
             assert!(matches!(
                 rename(data, "zombies", "undead"),
                 Err(RenameError::Io(_))
@@ -3521,19 +3721,19 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_removal_or_restore_that_fails_half_way_changes_nothing() {
         let d = two_profiles();
         let data = d.path();
         let before = tree(data);
-        read_only(&data.join("mods"), || {
+        let mod_file = data.join("mods/zombies/Mods/zombies.mod");
+        stuck(&data.join("mods"), &mod_file, || {
             assert!(remove(data, "zombies", false, at_day(0)).is_err())
         });
         assert_eq!(tree(data), before);
         remove(data, "zombies", false, at_day(0)).unwrap();
         let held = tree(data);
-        read_only(&data.join("overlays"), || {
+        stuck(&data.join("overlays"), &saves_of_removed(data), || {
             assert!(restore(data, &removed(data)[0]).is_err())
         });
         assert_eq!(tree(data), held);
@@ -3541,7 +3741,6 @@ mod tests {
         assert_eq!(tree(data), before);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_restore_under_other_names_that_fails_can_be_tried_again() {
         let d = two_profiles();
@@ -3550,7 +3749,7 @@ mod tests {
         profile("zombies", &["zombies"]).save(data).unwrap();
         put(data, "mods/zombies/new.txt", "new");
         let held = tree(data);
-        read_only(&data.join("overlays"), || {
+        stuck(&data.join("overlays"), &saves_of_removed(data), || {
             assert!(restore(data, &removed(data)[0]).is_err())
         });
         assert_eq!(tree(data), held);
@@ -3567,22 +3766,335 @@ mod tests {
         assert_eq!(read(data.join("mods/zombies/new.txt")), "new");
     }
 
-    /// Runs `f` while nothing can be made, renamed or deleted in the folder `dir`. Not as root,
-    /// whom the folder's mode does not stop.
-    #[cfg(unix)]
-    fn read_only(dir: &Path, f: impl FnOnce()) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let probe = dir.join("probe");
-        if fs::write(&probe, "").is_ok() {
-            fs::remove_file(&probe).unwrap();
-        } else {
-            f();
+    #[test]
+    fn a_half_renamed_profile_is_not_used_until_the_rename_can_go_on() {
+        let d = two_profiles();
+        let data = d.path();
+        let r = Renaming {
+            from: "zombies".into(),
+            to: "undead".into(),
+        };
+        write_json(&data.join(RENAMING), &r).unwrap();
+        // The program ended after the overlay had its new name.
+        let (from, to) = &rename_moves(&r)[0];
+        move_one(&data.join(from), &data.join(to)).unwrap();
+        let file = data.join("mod-profiles/zombies.json");
+        stuck(&data.join("mod-profiles"), &file, || {
+            // Played now, it would get an empty overlay, and its saves would be in nobody's.
+            assert!(finish_interrupted(data).is_err());
+            assert!(remove(data, "zombies", false, at_day(0)).is_err());
+        });
+        finish_interrupted(data).unwrap();
+        assert_eq!(ModProfile::list(data), ["vanilla", "merc", "undead"]);
+        let saves = data.join("overlays/undead/Save/campaigns/me.cmp");
+        assert_eq!(read(saves), "zombies saves");
+    }
+
+    /// A change is made while something is in the way of each file and folder of the data folder in
+    /// turn. It is done whole or not at all, and can be made once nothing is in the way. (An empty
+    /// folder may stay behind.)
+    #[test]
+    fn a_change_with_something_in_its_way_is_whole_or_not_at_all() {
+        type Change = (&'static str, bool, fn(&Path) -> Result<(), String>);
+        // An entry that cannot be read now is not in the list.
+        fn first(data: &Path) -> Result<Removed, String> {
+            removed(data).pop().ok_or_else(|| "not listed".into())
         }
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let changes: [Change; 4] = [
+            ("rename", false, |data| {
+                rename(data, "zombies", "undead").map_err(|e| format!("{e:?}"))
+            }),
+            ("remove", false, |data| {
+                remove(data, "zombies", false, at_day(0)).map(drop)
+            }),
+            ("restore", true, |data| {
+                restore(data, &first(data)?).map(drop)
+            }),
+            ("delete", true, |data| delete_now(data, &first(data)?)),
+        ];
+        for (what, on_removed, change) in changes {
+            let start = || {
+                let d = two_profiles();
+                if on_removed {
+                    remove(d.path(), "zombies", false, at_day(0)).unwrap();
+                }
+                d
+            };
+            let d = start();
+            let places = tree(d.path());
+            let before = files_of(d.path());
+            change(d.path()).unwrap();
+            let want = files_of(d.path());
+            for place in places.keys() {
+                for block in blocks(&start().path().join(place)) {
+                    let d = start();
+                    let data = d.path();
+                    let at = format!("{what}, {block:?} at {}", place.display());
+                    let Some(blocked) = block.set(&data.join(place)) else {
+                        return;
+                    };
+                    let done = change(data);
+                    drop(blocked);
+                    // A deletion that fails late has it out of the list all the same.
+                    let gone = what == "delete" && removed(data).is_empty();
+                    if done.is_ok() || gone {
+                        // The next change clears away what is left of it.
+                        drop(begin(data).unwrap());
+                    } else if let Err(e) = done {
+                        assert_eq!(unlike(&files_of(data), &before), [""; 0], "{at}: {e}");
+                        change(data).unwrap_or_else(|e| panic!("{at}, again: {e}"));
+                    }
+                    if what == "remove" && data.join("mods/zombies").exists() {
+                        // Another profile could not be read, so its layers stay for that one.
+                        let unread = ["mod-profiles", "mod-profiles/merc.json"];
+                        assert!(unread.iter().any(|p| place == Path::new(p)), "{at}");
+                        restore(data, &removed(data)[0]).unwrap();
+                        assert_eq!(unlike(&files_of(data), &before), [""; 0], "{at}");
+                        continue;
+                    }
+                    assert_eq!(unlike(&files_of(data), &want), [""; 0], "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refresh_with_something_in_its_way_is_whole_or_not_at_all() {
+        // The records tell when they were made.
+        let files = |data: &Path| {
+            let mut files = files_of(data);
+            for (rel, bytes) in &mut files {
+                if rel.to_string_lossy().ends_with(".source.json") {
+                    *bytes = None;
+                }
+            }
+            files
+        };
+        let d = two_profiles();
+        let before = files(d.path());
+        let (_, r) = copied_refresh(&d);
+        let places = tree(d.path());
+        r.finish(&mut Meter::new(&mut |_| true)).unwrap();
+        let want = files(d.path());
+        for place in places.keys() {
+            for block in blocks(&d.path().join(place)) {
+                let d = two_profiles();
+                let data = d.path();
+                let (_, r) = copied_refresh(&d);
+                let at = format!("{block:?} at {}", place.display());
+                let Some(blocked) = block.set(&data.join(place)) else {
+                    return;
+                };
+                let done = r.finish(&mut Meter::new(&mut |_| true));
+                drop(blocked);
+                finish_interrupted(data).unwrap();
+                // As the next change does.
+                for dir in leftovers(data) {
+                    staging::delete(&dir).unwrap();
+                }
+                let now = files(data);
+                match done {
+                    Ok(()) => assert_eq!(now, want, "{at}"),
+                    Err(e) => assert!(now == before || now == want, "{at}: {e}: {:?}", now.keys()),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_replacing_import_or_a_repair_with_something_in_its_way_loses_nothing() {
+        let start = || {
+            let f = packs();
+            put(&f.pack, "Save/Profiles/user.ini", "the pack's");
+            import(&f, &not_asked).unwrap();
+            put(&f.data, "overlays/zombies/Save/Plan/a.pln", "plan");
+            put(&f.data, "overlays/zombies/Save/Profiles/user.ini", "mine");
+            put(&f.data, "mods/zombies/mine.txt", "my mod");
+            f
+        };
+        let theirs = |data: &Path| {
+            let mut kept: Vec<_> = tree(data).into_values().flatten().collect();
+            kept.retain(|b| [&b"plan"[..], b"mine", b"my mod"].contains(&&b[..]));
+            kept.sort();
+            kept.dedup();
+            kept.len()
+        };
+        let f = start();
+        let mut places: Vec<(bool, PathBuf)> = Vec::new();
+        places.extend(tree(&f.data).into_keys().map(|p| (true, p)));
+        places.extend(tree(&f.pack).into_keys().map(|p| (false, p)));
+        for repairs in [false, true] {
+            for (in_data, place) in &places {
+                let root = |f: &Packs| {
+                    if *in_data {
+                        f.data.clone()
+                    } else {
+                        f.pack.clone()
+                    }
+                };
+                for block in blocks(&root(&f).join(place)) {
+                    let f = start();
+                    if repairs {
+                        put(&f.data, ZOMBIES_U, package(9, 5, 412, 300));
+                    } else {
+                        newer_zombies(&f);
+                    }
+                    let change = || {
+                        if repairs {
+                            let done = repair(&f.data, "zombies");
+                            return done.map(drop).map_err(|e| format!("{e:?}"));
+                        }
+                        let plan = plan_import(&f.pack, &f.game, None)?;
+                        import_choosing(plan, &f.data, &|_| Newer::Replace).map(drop)
+                    };
+                    let before = files_of(&f.data);
+                    let at = format!("repairs {repairs}: {block:?} at {}", place.display());
+                    let Some(blocked) = block.set(&root(&f).join(place)) else {
+                        return;
+                    };
+                    let done = change();
+                    drop(blocked);
+                    if let Err(e) = done {
+                        assert_eq!(files_of(&f.data), before, "{at}: {e}");
+                    }
+                    change().unwrap_or_else(|e| panic!("{at}, again: {e}"));
+                    assert_eq!(theirs(&f.data), 3, "{at}");
+                    let overlay = f.data.join("overlays/zombies/Save");
+                    assert_eq!(read(overlay.join("Plan/a.pln")), "plan", "{at}");
+                    assert_eq!(read(overlay.join("Profiles/user.ini")), "mine", "{at}");
+                    let p = ModProfile::load(&f.data, "zombies").unwrap();
+                    assert!(
+                        damaged(&f.data, "zombies").unwrap().is_empty(),
+                        "{at}: {:?}",
+                        p.layers
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_import_left_does_not_join_the_new_profile() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        put(&f.data, "overlays/zombies/Save/Profiles/user.ini", "mine");
+        newer_zombies(&f);
+        let left = f.data.join("overlays/.zombies.new/Save/Profiles");
+        put(&left, "user.ini", "of last month");
+        let binds = || read(f.data.join("overlays/zombies/Save/Profiles/user.ini"));
+        stuck(&left, &left.join("user.ini"), || {
+            import(&f, &|_| Newer::Replace).unwrap();
+            assert_eq!(binds(), "mine");
+        });
+        assert_eq!(read(left.join("user.ini")), "of last month", "not ours");
+    }
+
+    #[test]
+    fn profiles_in_a_folder_with_a_long_path_are_changed_whole() {
+        // More than the 260 characters that Windows had for a path.
+        let d = tempfile::tempdir().unwrap();
+        let deep = d
+            .path()
+            .join("a folder with a long name ".repeat(5).trim_end());
+        let data = &deep.join("and one more in it ".repeat(8).trim_end());
+        fs::create_dir_all(&deep).unwrap();
+        fs::rename(two_profiles().keep(), data).unwrap();
+        assert!(data.to_string_lossy().len() > 260);
+        let before = tree(data);
+        rename(data, "zombies", "undead").unwrap();
+        rename(data, "undead", "zombies").unwrap();
+        remove(data, "zombies", true, at_day(0)).unwrap();
+        let plan = data.join("overlay/Save/Plan/Peaks/Mission/zombies.pln");
+        assert_eq!(read(plan.clone()), "zombies plan");
+        restore(data, &removed(data)[0]).unwrap();
+        fs::remove_dir_all(data.join("overlay/Save/Plan")).unwrap();
+        // (`tree` has the bytes of the profile file too, which a rename writes anew.)
+        assert_eq!(
+            tree(data).into_keys().collect::<Vec<_>>(),
+            before.into_keys().collect::<Vec<_>>()
+        );
+        remove(data, "zombies", false, at_day(0)).unwrap();
+        delete_now(data, &removed(data)[0]).unwrap();
+        assert!(!data.join(HOLDING).exists());
+
+        let mut f = packs();
+        f.data = data.clone();
+        import(&f, &|_| Newer::Skip).unwrap();
+        fs::remove_file(data.join(ZOMBIES_U)).unwrap();
+        assert_eq!(
+            repair(data, "zombies").unwrap().copied,
+            [data.join(ZOMBIES_U)]
+        );
+        newer_zombies(&f);
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert!(damaged(data, "zombies").unwrap().is_empty());
+        assert!(removed(data).iter().any(|r| r.name == "zombies"));
     }
 
     // ---- delete
+
+    #[test]
+    fn what_a_link_leads_to_outlives_every_deletion() {
+        let outside = tempfile::tempdir().unwrap();
+        put(outside.path(), "System/Mine.u", "mine");
+        let theirs = tree(outside.path());
+        let link = |at: PathBuf| {
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            link_dir(outside.path(), &at);
+        };
+        let d = two_profiles();
+        let data = d.path();
+        let mods = data.join("mods");
+
+        // What runs that were cut short left, with a link in it.
+        let left = [
+            (mods.clone(), ".x.importing"),
+            (mods.clone(), REFRESH),
+            (data.join("overlays"), ".x.new"),
+            (data.join(HOLDING), ".deleting-1-1"),
+        ]
+        .map(|(parent, name)| left_by_us(parent, name));
+        for dir in &left {
+            link(dir.join("link"));
+            link(dir.join("deep/link"));
+        }
+        purge_old(data, at_day(0));
+        assert!(left.iter().all(|dir| !exists(dir)), "{left:?}");
+        // A link in the place of the folder of a refresh is not ours, and stays.
+        let mut always = |_: Progress<'_>| true;
+        let mut meter = Meter::new(&mut always);
+        link(mods.join(REFRESH));
+        let r = Refresh::new(data, &mut meter).unwrap();
+        let place = r.place.path().to_path_buf();
+        link(place.join("link"));
+        drop(r);
+        assert!(!exists(&place) && exists(&mods.join(REFRESH)));
+        // A layer, with a link in it. One that is a link is none that a run copied.
+        link(mods.join("zombies/link"));
+        remove_layer(&mods, "zombies");
+        assert!(!exists(&mods.join("zombies")));
+        link(mods.join("zombies"));
+        remove_layer(&mods, "zombies");
+        assert!(exists(&mods.join("zombies")));
+        assert_eq!(tree(outside.path()), theirs);
+
+        // The overlay of a profile that could not be made.
+        let from = data.join("from");
+        put(&from, "Profiles/user.ini", "binds");
+        link(from.join("Plan"));
+        let bad = profile("new", &["no/layer"]);
+        let mut copies = CopyReport::default();
+        assert!(make_with_saves(data, &bad, &[from], &mut copies, &mut meter).is_err());
+        assert!(!exists(&data.join("overlays/new")));
+        // A link where an import that replaces a profile makes the new overlay.
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        newer_zombies(&f);
+        link(f.data.join("overlays/.zombies.new"));
+        import(&f, &|_| Newer::Replace).unwrap();
+        assert!(exists(&f.data.join("overlays/.zombies.new")));
+        assert_eq!(tree(outside.path()), theirs);
+    }
 
     #[test]
     fn a_removed_profile_goes_a_day_after_it_was_first_seen_30_days_old() {
@@ -3678,30 +4190,28 @@ mod tests {
 
     /// The mods may be on another drive, through a link. A folder of ours is not known by its name,
     /// and a link to one is none.
-    #[cfg(unix)]
     #[test]
     fn what_only_looks_like_a_half_made_copy_stays() {
-        use std::os::unix::fs::symlink;
         let d = tempfile::tempdir().unwrap();
         let data = d.path().join("data");
         fs::rename(two_profiles().keep(), &data).unwrap();
         let ours = left_by_us(d.path().join("theirs"), ".x.importing");
         put(&data, "mods/.x.importing/a.txt", "x");
         put(&data, "mods/.importing.txt", "x");
-        let skip_lock = |mut t: BTreeMap<PathBuf, Option<Vec<u8>>>| {
+        let skip_lock = |mut t: Tree| {
             t.remove(Path::new("data/game.lock"));
             t
         };
         let before = skip_lock(tree(d.path()));
         let link = data.join("mods/.y.importing");
-        symlink(&ours, &link).unwrap();
+        link_dir(&ours, &link);
         purge_old(&data, at_day(0));
-        fs::remove_file(&link).expect("the link is still there");
+        unlink_dir(&link);
         assert_eq!(skip_lock(tree(d.path())), before);
         // The folder of the mods is a link.
         fs::rename(data.join("mods"), d.path().join("elsewhere")).unwrap();
         put(d.path(), "elsewhere/.z.importing/a.txt", "x");
-        symlink(d.path().join("elsewhere"), data.join("mods")).unwrap();
+        link_dir(&d.path().join("elsewhere"), &data.join("mods"));
         let ours = left_by_us(d.path().join("elsewhere"), ".z.importing");
         purge_old(&data, at_day(0));
         assert!(!ours.exists());
@@ -3721,12 +4231,9 @@ mod tests {
         profile(".my", &["base", ".My-Layer"]).save(data).unwrap();
         profile("gone", &["base", ".removed"]).save(data).unwrap();
         profile("too", &["base", ".removed"]).save(data).unwrap();
-        #[cfg(unix)]
-        {
-            used.push(left_by_us(data.join("mods"), ".behind"));
-            std::os::unix::fs::symlink(".behind", data.join("mods/link")).unwrap();
-            profile("linked", &["link"]).save(data).unwrap();
-        }
+        used.push(left_by_us(data.join("mods"), ".behind"));
+        link_dir(&data.join("mods/.behind"), &data.join("mods/link"));
+        profile("linked", &["link"]).save(data).unwrap();
         let unused = left_by_us(data.join("mods"), ".x.importing");
         remove(data, "gone", false, at_day(0)).unwrap();
         assert!(!unused.exists(), "a change cleans up too");
@@ -3916,7 +4423,7 @@ mod tests {
             let bad = bad.replace("ROOT", d.path().to_str().unwrap());
             fs::write(&file, text.replace("BAD", &bad)).unwrap();
             let before = tree(d.path());
-            let skip_lock = |mut t: BTreeMap<PathBuf, Option<Vec<u8>>>| {
+            let skip_lock = |mut t: Tree| {
                 t.remove(Path::new("data/game.lock"));
                 t
             };
@@ -4014,7 +4521,6 @@ mod tests {
         assert!(!ModProfile::list(data).contains(&"zombies".to_string()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_restore_that_cannot_be_finished_yet_is_not_forgotten_or_purged() {
         let d = two_profiles();
@@ -4029,7 +4535,7 @@ mod tests {
         // The crash comes after the layer is back.
         let (from, to) = &moves[0];
         move_one(&data.join(from), &data.join(to)).unwrap();
-        read_only(&data.join("overlays"), || {
+        stuck(&data.join("overlays"), &saves_of_removed(data), || {
             for day in [40, 42] {
                 purge_old(data, at_day(day));
             }
@@ -4040,7 +4546,6 @@ mod tests {
         assert_eq!(tree(data), before);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_half_moved_profile_is_neither_restored_without_its_saves_nor_deleted() {
         let d = two_profiles();
@@ -4053,7 +4558,8 @@ mod tests {
         let (from, to) = &moves[0];
         move_one(&data.join(from), &data.join(to)).unwrap();
         let r = removed(data).remove(0);
-        read_only(&data.join("overlays"), || {
+        let saves = data.join("overlays/zombies/Save/campaigns/me.cmp");
+        stuck(&data.join("overlays"), &saves, || {
             // The files: an empty folder may have been made for the layers.
             let files = || tree(data).into_iter().filter(|(_, b)| b.is_some());
             let stuck: Vec<_> = files().collect();
@@ -4088,28 +4594,21 @@ mod tests {
         let plans = data.join("overlays/zombies/Save/Plan");
         put(&plans, "Peaks/Mission/mine.pln", "zombies'");
         put(&plans, "Peaks/Mission/same.pln", "same");
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut want = vec!["Peaks/Mission/Mine.pln".to_string()];
-        #[cfg(unix)]
-        {
-            // A link is not followed, so what it leads to is not copied.
-            std::os::unix::fs::symlink(data.join("mods"), plans.join("linked")).unwrap();
-            want.push("linked".into());
-        }
-        let mut left = remove(data, "zombies", true, at_day(0)).unwrap();
-        if cfg!(windows) {
-            // There both spellings are the one file.
-            assert!(left[0].eq_ignore_ascii_case(&want[0]));
-            left[0].clone_from(&want[0]);
-        }
+        // A link is not followed, so what it leads to is not copied.
+        link_dir(&data.join("mods"), &plans.join("linked"));
+        let want = ["peaks/mission/mine.pln", "linked"];
+        // It is one plan in any case. A disk that ignores case finds vanilla's by the name of
+        // the other one, and that is the name that comes back.
+        let left = remove(data, "zombies", true, at_day(0)).unwrap();
+        let left: Vec<_> = left.iter().map(|p| p.to_ascii_lowercase()).collect();
         assert_eq!(left, want);
+        let vanillas = data.join("overlay/Save/Plan/Peaks/Mission/Mine.pln");
+        assert_eq!(fs::read_to_string(vanillas).unwrap(), "mine");
         assert!(remove(data, "merc", false, at_day(0)).unwrap().is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn deleting_never_follows_a_link_out_of_the_holding_folder() {
-        use std::os::unix::fs::symlink;
         let d = two_profiles();
         let data = d.path();
         let outside = tempfile::tempdir().unwrap();
@@ -4117,8 +4616,8 @@ mod tests {
         let theirs = tree(outside.path());
         // A layer and a folder of the overlay are links to somewhere else.
         fs::remove_dir_all(data.join("mods/zombies")).unwrap();
-        symlink(outside.path(), data.join("mods/zombies")).unwrap();
-        symlink(outside.path(), data.join("overlays/zombies/Save/linked")).unwrap();
+        link_dir(outside.path(), &data.join("mods/zombies"));
+        link_dir(outside.path(), &data.join("overlays/zombies/Save/linked"));
         remove(data, "zombies", false, at_day(0)).unwrap();
         let r = removed(data).remove(0);
         assert!(r.bytes < 5000, "what the links lead to is not counted");
@@ -4132,7 +4631,7 @@ mod tests {
         let id = removed(data).remove(0).id;
         let moved = outside.path().join("entry");
         fs::rename(holding.join(&id), &moved).unwrap();
-        symlink(&moved, holding.join(&id)).unwrap();
+        link_dir(&moved, &holding.join(&id));
         let theirs = tree(outside.path());
         let r = Removed {
             name: "merc".into(),
@@ -4150,7 +4649,7 @@ mod tests {
         }
         // Nor is anything in a holding folder that is a link, or named by a path.
         fs::remove_dir_all(&holding).unwrap();
-        symlink(outside.path(), &holding).unwrap();
+        link_dir(outside.path(), &holding);
         for id in ["entry", "../removed-profiles/entry", "."] {
             assert!(
                 delete_now(
@@ -4256,7 +4755,10 @@ mod tests {
         let data = &f.data;
         let p = ModProfile::load(data, "zombies").unwrap();
         let from = origin(data, &p).unwrap();
-        assert_eq!((from.folder.as_path(), from.is_game), (f.pack.as_path(), false));
+        assert_eq!(
+            (from.folder.as_path(), from.is_game),
+            (f.pack.as_path(), false)
+        );
         assert!(from.when >= before && from.when <= SystemTime::now());
         assert_eq!(origin(data, &ModProfile::vanilla()), None);
         assert!(
@@ -4335,6 +4837,24 @@ mod tests {
         );
     }
 
+    /// Whatever the player called them.
+    #[test]
+    fn a_repair_leaves_files_with_names_like_its_own() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        let dir = f.data.join(ZOMBIES_U).with_file_name("");
+        for end in ["repairing", "repaired"] {
+            fs::write(dir.join(format!(".Zombies.u.{end}")), "my backup").unwrap();
+        }
+        put(&f.data, ZOMBIES_U, "damaged");
+        let count = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(repair(&f.data, "zombies").unwrap().copied.len(), 1);
+        for end in ["repairing", "repaired"] {
+            assert_eq!(read(dir.join(format!(".Zombies.u.{end}"))), "my backup");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), count, "nothing of ours is left");
+    }
+
     #[test]
     fn a_repair_makes_a_missing_layer_again() {
         let f = packs();
@@ -4381,7 +4901,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_repair_does_not_write_through_a_link() {
         let f = packs();
@@ -4389,7 +4908,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let system = f.data.join("mods/ce-base/System");
         fs::remove_dir_all(&system).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), &system).unwrap();
+        link_dir(elsewhere.path(), &system);
         assert!(matches!(
             repair(&f.data, "zombies"),
             Err(RepairError::Io(_))
@@ -4419,7 +4938,7 @@ mod tests {
 
     /// The pack's profiles, with our own layers as a start writes them; `zombies` alone also names
     /// them, as `rs3 mods smart-target` and `ect-fix` leave it.
-    fn with_our_layers() -> (Packs, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+    fn with_our_layers() -> (Packs, Tree) {
         let f = packs();
         import(&f, &not_asked).unwrap();
         let mut p = ModProfile::load(&f.data, "zombies").unwrap();
@@ -4435,7 +4954,7 @@ mod tests {
     const OURS: [&str; 2] = ["smart-target", "ect-fix"];
 
     /// What [`tree`] sees of our own layers.
-    fn our_files(data: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn our_files(data: &Path) -> Tree {
         let mut t = tree(data);
         t.retain(|p, _| {
             OURS.iter()
@@ -4591,6 +5110,21 @@ mod tests {
     }
 
     #[test]
+    fn a_replacing_import_names_the_links_that_the_new_profile_did_not_get() {
+        let f = packs();
+        import(&f, &not_asked).unwrap();
+        put(&f.data, "overlays/zombies/Save/Plan/a.pln", "plan");
+        put(&f.data, "far/b.pln", "far");
+        link_dir(&f.data.join("far"), &f.data.join("overlays/zombies/Save/Plan/link"));
+        newer_zombies(&f);
+        let r = import(&f, &|_| Newer::Replace).unwrap();
+        assert_eq!(r.left_out, [("zombies".to_string(), vec!["Plan/link".to_string()])]);
+        let new = f.data.join("overlays/zombies/Save/Plan");
+        assert!(new.join("a.pln").is_file() && new.join("link").symlink_metadata().is_err());
+        assert_eq!(read(f.data.join("far/b.pln")), "far");
+    }
+
+    #[test]
     fn a_new_profile_gets_the_packs_key_binds_and_the_players_own_settings() {
         let f = packs();
         put(&f.pack, "Save/Profiles/user.ini", "[Engine.Input]\nR=Reload\n[Engine.R6GameOptions]\nCharacterName=XX\nHUDShowReticule=False\nHUDShowWeaponInfo=False\n");
@@ -4612,7 +5146,10 @@ mod tests {
         };
         put(&f.pack, "Save/Profiles/user.ini", "the pack's");
         import(&f, &not_asked).unwrap();
-        assert_eq!((&*ini("zombies"), &*ini("merc")), ("the pack's", "the pack's"));
+        assert_eq!(
+            (&*ini("zombies"), &*ini("merc")),
+            ("the pack's", "the pack's")
+        );
         put(&f.data, "overlays/zombies/Save/Profiles/user.ini", "mine");
         put(&f.pack, "Save/Profiles/user.ini", "newer");
         newer_zombies(&f);
@@ -4680,7 +5217,6 @@ mod tests {
         assert_eq!(folders(&f.data.join("overlays")).len(), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_replace_that_fails_after_the_copy_puts_the_old_profile_back() {
         let f = packs();
@@ -4688,7 +5224,8 @@ mod tests {
         put(&f.data, "overlays/zombies/Save/Plan/a.pln", "plan");
         newer_zombies(&f);
         let before = tree(&f.data);
-        read_only(&f.data.join("mod-profiles"), || {
+        let file = f.data.join("mod-profiles/zombies.json");
+        stuck(&f.data.join("mod-profiles"), &file, || {
             assert!(import(&f, &|_| Newer::Replace).is_err())
         });
         assert_eq!(tree(&f.data), before);
@@ -4908,19 +5445,20 @@ mod tests {
     // ---- the launcher deletes only what it made
 
     /// Another program, an older version or the player made a folder with such a name.
-    #[cfg(unix)]
     #[test]
     fn a_layer_that_a_profile_uses_through_a_link_is_not_deleted() {
         let d = two_profiles();
         let data = d.path();
         put(data, "mods/.legacy.importing/System/A.u", "mine");
-        std::os::unix::fs::symlink(".legacy.importing", data.join("mods/legacy")).unwrap();
+        link_dir(
+            &data.join("mods/.legacy.importing"),
+            &data.join("mods/legacy"),
+        );
         profile("old", &["legacy"]).save(data).unwrap();
         purge_old(data, at_day(0));
         assert_eq!(read(data.join("mods/legacy/System/A.u")), "mine");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_start_deletes_nothing_in_a_game_folder_that_mods_leads_into() {
         let d = tempfile::tempdir().unwrap();
@@ -4928,7 +5466,7 @@ mod tests {
         put(&game, "System/Core.u", "core");
         put(&game, "Mods/.refreshing/mine.txt", "mine");
         fs::create_dir(&data).unwrap();
-        std::os::unix::fs::symlink(game.join("Mods"), data.join("mods")).unwrap();
+        link_dir(&game.join("Mods"), &data.join("mods"));
         let before = tree(&game);
         purge_old(&data, at_day(0));
         assert_eq!(tree(&game), before);
@@ -5000,7 +5538,7 @@ mod tests {
             &not_asked,
         )
         .unwrap();
-        let ours = |t: BTreeMap<PathBuf, Option<Vec<u8>>>| -> Vec<PathBuf> {
+        let ours = |t: Tree| -> Vec<PathBuf> {
             let found = |p: &PathBuf| {
                 p.to_string_lossy()
                     .to_lowercase()
@@ -5049,18 +5587,6 @@ mod tests {
 
     // ---- files that cannot be read
 
-    /// Runs `f` while the file cannot be read. Not as root, whom its mode does not stop.
-    #[cfg(unix)]
-    fn unreadable(file: &Path, f: impl FnOnce()) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
-        if File::open(file).is_err() {
-            f();
-        }
-        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-
-    #[cfg(unix)]
     #[test]
     fn a_repair_leaves_a_file_that_cannot_be_read_where_it_is() {
         let f = packs();
@@ -5076,13 +5602,12 @@ mod tests {
                 let Err(RepairError::Io(e)) = repair(&f.data, "zombies") else {
                     panic!("{}", file.display())
                 };
-                assert!(e.contains(&*file.to_string_lossy()), "{e}");
+                assert!(names(&e, &file), "{e}");
             });
             assert_eq!(tree(&f.data), before);
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_mod_file_that_cannot_be_read_is_not_another_one() {
         let f = packs();
@@ -5092,7 +5617,7 @@ mod tests {
             unreadable(&file, || {
                 assert!(damaged(&f.data, "zombies").is_err());
                 let e = import(&f, &|n| panic!("asked about {n}")).unwrap_err();
-                assert!(e.contains(&*file.to_string_lossy()), "{e}");
+                assert!(names(&e, &file), "{e}");
             });
             assert_eq!(tree(&f.data), before);
         }
@@ -5138,14 +5663,17 @@ mod tests {
 
     // ---- names that Windows reads as another one
 
-    #[cfg(unix)]
     #[test]
     fn a_profile_whose_saves_are_another_ones_is_neither_moved_nor_removed() {
         let d = two_profiles();
         let data = d.path();
-        // What Windows does with the dot, this link does here.
         profile("zombies.", &["base"]).save(data).unwrap();
-        std::os::unix::fs::symlink("zombies", data.join("overlays/zombies.")).unwrap();
+        // What Windows does with the dot, this link does here.
+        #[cfg(unix)]
+        link_dir(
+            &data.join("overlays/zombies"),
+            &data.join("overlays/zombies."),
+        );
         let before = tree_with_links(data);
         let e = remove(data, "zombies.", true, at_day(0)).unwrap_err();
         assert!(e.contains("zombies") && e.contains("Rename"), "{e}");
@@ -5162,12 +5690,12 @@ mod tests {
                 .is_ok()
         );
         rename(data, "zombies", "undead").unwrap();
-        fs::remove_file(data.join("overlays/zombies.")).unwrap();
+        #[cfg(unix)]
+        unlink_dir(&data.join("overlays/zombies."));
         rename(data, "zombies.", "mine").unwrap();
     }
 
     /// The names of all there is, links too, without following them.
-    #[cfg(unix)]
     fn tree_with_links(root: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
         let mut todo = vec![root.to_path_buf()];
@@ -5430,10 +5958,8 @@ mod tests {
     }
 
     /// What a link leads to stays, so it is not among what would be deleted.
-    #[cfg(unix)]
     #[test]
     fn a_removed_profile_does_not_count_what_a_link_leads_to() {
-        use std::os::unix::fs::symlink;
         let d = two_profiles();
         let save = d.path().join("overlays/zombies/Save");
         for n in 0..3 {
@@ -5442,7 +5968,7 @@ mod tests {
         put(d.path(), "elsewhere/user.ini", "x");
         for (part, to) in [("Plan", "elsewhere"), ("Profiles", "elsewhere")] {
             std::fs::remove_dir_all(save.join(part)).unwrap();
-            symlink(d.path().join(to), save.join(part)).unwrap();
+            link_dir(&d.path().join(to), &save.join(part));
         }
         remove(d.path(), "zombies", false, SystemTime::now()).unwrap();
         let r = &removed(d.path())[0].saves;

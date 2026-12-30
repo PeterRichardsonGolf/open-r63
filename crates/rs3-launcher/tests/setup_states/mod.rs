@@ -16,7 +16,7 @@ use rs3_launcher::setup_flow::{Copied, Did, Do, Found, Job};
 use rs3_launcher::state::{Act, Effect, Input, State};
 
 /// Every state and dialog of Setup.
-pub const SETUP: [&str; 40] = [
+pub const SETUP: [&str; 41] = [
     "setup-finding",
     "setup-find",
     "setup-find-none",
@@ -57,6 +57,7 @@ pub const SETUP: [&str; 40] = [
     "setup-done",
     "setup-done-vanilla-only",
     "setup-done-renamed",
+    "setup-done-old-saves",
 ];
 
 const GAME: &str = "/data/player/Steam/steamapps/common/Rainbow Six 3 Gold";
@@ -507,7 +508,7 @@ pub fn setup_state(name: &str, from: Input) -> Desk {
                 })));
             }
         }
-        "done" | "done-vanilla-only" | "done-renamed" => {
+        "done" | "done-vanilla-only" | "done-renamed" | "done-old-saves" => {
             let mods = name != "done-vanilla-only";
             checked(&mut d, Ok(clean()));
             d.state.set_facts(if mods {
@@ -526,6 +527,11 @@ pub fn setup_state(name: &str, from: Input) -> Desk {
                 } else {
                     Vec::new()
                 },
+                old_saves: (name == "done-old-saves").then(|| {
+                    let kept = (0..9).map(|i| format!("Save/Plan/Mission_Name/my plan {i}.pln").into()).collect();
+                    let old = rs3_launch::devenv::OldSaves { kept, ..Default::default() };
+                    old.notice(&PathBuf::from(DATA).join(".run/overlay")).unwrap()
+                }),
                 ..SetupReport::default()
             })));
         }

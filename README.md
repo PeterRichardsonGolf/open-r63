@@ -1,6 +1,6 @@
 # Open-R63
 
-Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. Windows and macOS are planned.
+Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's Rainbow Six 3: Raven Shield* (Rainbow Six 3 Gold, 1.60) natively on Linux, with no Proton or Wine. The Windows version is early, and macOS is planned.
 
 It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
@@ -13,11 +13,11 @@ It runs the game's own code and files from your install, and replaces everything
 | **Single player and Terrorist Hunt** | Playable |
 | **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
 | **Linux** (x86-64 PC) | Tested |
-| **Steam Deck** | Should run, not tested yet. Its built-in controls are not supported yet |
-| **Windows** | Builds, not tested on a real PC yet |
+| **Steam Deck** | Should run, not tested yet. Its built-in controls were not tried either |
+| **Windows** | Early. Whole missions were played on one PC, with Windows 11, an Intel processor, an NVIDIA graphics card and a DualSense pad. Windows 10 and AMD processors are not tested yet, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **macOS** | Planned. [We need people with a Mac](#help-wanted) |
 | **Steam Controller** | Supported, with gyro aiming |
-| **Xbox and DualSense controllers** | Planned |
+| **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **Online play** | Not there yet. The first step is the original networking with OpenRVS servers |
 
 The full campaign loop (new campaign, save, reload) has no automated test yet.
@@ -55,7 +55,7 @@ There is no download yet: today you build Open-R63 from source (next section). W
 - Rust 1.96 or newer (the project builds and tests with 1.100).
 - A Vulkan driver.
 - `pkg-config` and the ALSA development files (for sound).
-- Optional, for the Steam Controller: the system SDL3 library and its development files.
+- Optional, for controllers: the system SDL3 library and its development files.
 
 **Build:**
 
@@ -84,9 +84,21 @@ target/release/rs3 mods list
 target/release/rs3 play --profile <name>
 ```
 
-[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
+[`docs/setup.md`](docs/setup.md) has the details: what setup does, where saves and settings go, what an import does with a mod you have already, the original HUD in a mod profile, Elite Counter-Terror, and how to turn off or replace our own script mods (SmartTarget and ECTFix).
 
-**Steam Controller** (optional, needs SDL3):
+**How the game's code runs.** The game's own program code is 32-bit. Open-R63 can run it directly on your processor (fast), or through a translator (slower, and it works in more places). On Linux and Windows (x86-64) it runs directly where it can. The launcher has a setting for it: **Settings**, **Gameplay**, **Game speed mode**, where Automatic is the usual way and Safe always uses the translator. It also shows how the last run ran, and why. Safe is this line in `settings.toml`:
+
+```toml
+exec = safe
+```
+
+Direct mode on Windows is new, and only one PC has played with it so far. If the game crashes there, choose Safe. If a run in direct mode ends without a report, the next start uses the translator by itself and says why in the log and in the launcher. The start after that tries direct mode again. After a second such end the translator stays, until you choose Automatic again in the launcher, or update Open-R63.
+
+The environment variable `RS3_EXEC` (`jit` is the translator) is there for tests. It wins over the launcher and `settings.toml`.
+
+Windows security software may object to a downloaded Open-R63: the program is not signed, and in direct mode it switches between 64-bit and 32-bit code, which few programs do. Please do not turn your security software off for it, and leave a file that it has locked away where it is. Check that you downloaded the file we published: each release has a file `SHA256SUMS` with the checksums of its downloads, and `Get-FileHash <the .zip file>` in PowerShell shows yours. If they match, [open an issue](https://github.com/PeterRichardsonGolf/open-r63/issues) that names the security software, what it said and the release. If they do not match, delete the download and tell us.
+
+**Controllers** (optional, needs SDL3):
 
 ```sh
 cargo build --release -p rs3-tools -p rs3-launcher --features steam-controller
@@ -99,17 +111,20 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 
 | | Original 1.60 | Open-R63 |
 |---|---|---|
-| **Runs on** | Windows | Linux natively; Windows and macOS planned |
-| **Controller** | Basic joystick input, off by default | Steam Controller, with its own layout, menu control and gyro aiming |
+| **Runs on** | Windows | Linux natively; Windows early, macOS planned |
+| **Controller** | Basic joystick input, off by default | Steam Controller and Xbox-style pads, with a layout of our own, menu control and gyro aiming |
 | **Widescreen** | Stretched 4:3 HUD | HUD in its original proportions on any screen shape, with a size setting |
+| **Menus** | 4:3, 640x480 | The same picture made as large as the screen allows, with black bars beside it on a wide screen |
 | **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering, shadows up to 1024 pixels |
 | **Field of view** | Fixed | Adjustable, with zoom and scopes kept in proportion |
 | **Squad orders** | One order rose | Order lists, team pages and roses, group select, Fast and Search orders |
 | **Doors** | Open, breach, grenade | More entries, plus shotgun breaching on latch and hinges |
-| **Mods** | Files go into the game folder | Each mod has its own profile; the game folder is never changed |
+| **Mods** | Files go into the game folder | Each mod has its own profile, with its own HUD pictures or the original ones; the game folder is never changed |
 
 ### Controller
-- **Steam Controller** today, through SDL3. Other gamepads, including Xbox, DualSense and the Steam Deck's own controls, are not supported yet.
+- **Steam Controller, and any pad that SDL3 knows as a gamepad**, such as Xbox and DualSense pads. We have not tried every pad, nor the Steam Deck's own controls. Trackpads work on the Steam Controller only, and gyro aiming on pads whose gyro SDL3 can read.
+- **One pad plays at a time:** press a button on another one and it takes over. The setting `pad_device` (`auto`, `steam` or `gamepad`) says which ones count.
+- **Pads without grips** have three chords for what sits on the Steam Controller's grips: hold B and move the right stick for the fluid posture, Y while LT is pulled for the sight's second function, and View with D-pad left or right to switch between teammates.
 - The layout covers moving, aiming, leaning, posture, reloading, gear and team orders.
 - **Order and gear roses** opened by holding a button, with quick taps for the orders you use most.
 - **Gyro aiming**, optional, for example only while zoomed.
@@ -117,9 +132,10 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 
 ### Squad command
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
-- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, `F9` closes an open menu. A key you already use is left alone.
-- **No keypad?** With the game closed, open `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)). Under `[Engine.Input]`, change `GreyStar=SmartGunRose` to `GreyStar=` and write `SmartGunRose` after the `=` of a key you don't use. The gear menu moves the same way (`NumPad0=SmartGearRose`).
-- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits.
+- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, keypad `/` point aiming, `F9` closes an open menu. A key you already use is left alone.
+- **Change any of these keys in the launcher**, under Settings, Keyboard & Mouse, Menus & orders: for all profiles or for one. It tells you when a key is in use, and by what. With the game closed; the change counts the next time a profile starts.
+- **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. The launcher shows such a key in amber; give the menu another one there.
+- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
 - **Search order:** AI teams sweep the map for the last terrorists.
@@ -130,7 +146,7 @@ These come from **SmartTarget**, our script mod, with mouse and keyboard or a pa
 **ECTFix**, our second script mod, fixes ladder and door stalls in Elite Counter-Terror's squad AI.
 
 ### Graphics, sound and feel
-- **Native speed on Linux:** the game's own 32-bit code runs directly on your CPU.
+- **Native speed on Linux and Windows:** the game's own 32-bit code runs directly on your CPU.
 - **EnhancedRS3's fixes, built in:** smooth zoom, mouse sensitivity for aiming and menus, an FPS limit, mouse buttons 4 and 5, and skipped intros.
 - **Picture settings:** brightness, contrast, saturation and centred optics.
 - **EAX 3 reverb** without special sound hardware.
@@ -138,13 +154,13 @@ These come from **SmartTarget**, our script mod, with mouse and keyboard or a pa
 ### For players and modders
 - **Start a mission directly** from the command line, without the menus.
 - **`rs3 plan`** reads, checks and writes planning files.
-- **Every session keeps a log** and a recording of your input, with screenshots on F12 and a crash report if something goes wrong. It all stays on your computer.
+- **Every session keeps a log** and a recording of your input, with screenshots on F12 (the launcher can change that key) and a crash report if something goes wrong. It all stays on your computer.
 
 Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](docs/devenv.md) lists them all.
 
 ## Help wanted
 
-- **Testers.** Windows, Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
+- **Testers.** Windows was played on one PC only, so reports from Windows 10, from AMD processors and from other PCs help most. Steam Deck and Mac are untested on real hardware. Reports from different graphics cards, older PCs and ultrawide screens help too, and so do your favourite mods and custom maps.
 - **Mac owners and developers.** We have no Mac to build or test on. Even "it fails here, with this error" is useful. For a port, the built-in x86 translator is the starting point, and Apple silicon is the biggest job.
 - **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
 - **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.

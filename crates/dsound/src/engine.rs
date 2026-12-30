@@ -2,6 +2,12 @@
 //! behind one lock so the audio device's callback thread can mix while the game's frame thread
 //! changes parameters. With a device, mixing runs on the device's clock and a slow game frame
 //! no longer starves the output; without one (tests, headless) the frame loop renders.
+//!
+//! `render` sets flush-to-zero and denormals-are-zero (MXCSR) for its own scope only, and puts
+//! the caller's MXCSR back before it returns. Rust and LLVM assume the default floating-point
+//! environment, so code run under FTZ/DAZ may differ from it in subnormal values; that is fine
+//! for mixing, but keep the scope to `render`: do not set them for longer or on other paths (the
+//! game thread, which renders in frame mode, needs its MXCSR exactly as the launcher pins it).
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -40,8 +46,14 @@ impl VoiceParams {
         self.gains.0.to_bits() == o.gains.0.to_bits()
             && self.gains.1.to_bits() == o.gains.1.to_bits()
             && self.send.to_bits() == o.send.to_bits()
+            && self.elsewhere.map(f32::to_bits) == o.elsewhere.map(f32::to_bits)
             && self.rate == o.rate
             && self.looping == o.looping
+    }
+
+    /// The gain into the reverb now, once no change of room is fading.
+    pub fn reverb_gain(&self) -> f32 {
+        self.elsewhere.unwrap_or(self.send)
     }
 }
 
@@ -52,16 +64,31 @@ pub struct VoiceParams {
     /// Source frames per second (`SetFrequency`, else the format's rate).
     pub rate: u32,
     pub looping: bool,
-    /// The EAX reverb send (the buffer's `Room` as a gain); 0 without a listener block.
+    /// The gain into the EAX reverb (volume, the buffer's `Room`, and for a 3D buffer the room
+    /// rolloff and automatic send decay; not the dry gains); 0 without a listener block.
     pub send: f32,
+    /// The gain into the reverb instead of `send` while the voice is in another room than the
+    /// listener (`None`: the same room, or unknown). A playing voice fades over [`ROOM_FADE`]
+    /// samples when it goes from one to the other.
+    pub elsewhere: Option<f32>,
 }
+
+/// Samples a playing voice's send takes from one room's level to the other's: 50 ms.
+const ROOM_FADE: u32 = mixer::RATE / 20;
+
+/// The most frames mixed at once (250 ms): the scratch buffers are made this long at the start, so
+/// that the audio device's callback thread never allocates. A longer block is mixed in pieces.
+const BLOCK: usize = mixer::RATE as usize / 4;
 
 /// Run-wide output telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EngineStats {
     pub mixed_frames: u64,
-    /// Time spent in the EAX reverb, all told (nanoseconds).
+    /// Time spent in the EAX reverb, all told (nanoseconds): wall time, and the rendering
+    /// thread's CPU time (without the time it was preempted; 0 where the platform has no
+    /// thread clock).
     pub reverb_ns: u64,
+    pub reverb_cpu_ns: u64,
     /// RMS of the last rendered span, and the largest sample so far (both before the limiter).
     pub rms: f32,
     pub peak: f32,
@@ -82,6 +109,8 @@ struct EVoice {
     /// load holds its stream thread), and replaying the stale loop sounds like a stuck record.
     streaming: bool,
     fresh_until: f64,
+    /// A change of room fading: the send it started from, and the samples left.
+    room_fade: (f32, u32),
 }
 
 impl EVoice {
@@ -95,15 +124,44 @@ impl EVoice {
             played: 0.0,
             streaming: false,
             fresh_until: 0.0,
+            room_fade: (0.0, 0),
         }
+    }
+
+    /// The send `i` samples from now: the parameters' own, or on the way there from the send
+    /// before a change of room.
+    fn send_at(&self, i: usize) -> f32 {
+        let (from, left) = self.room_fade;
+        let to = self.params.reverb_gain();
+        let left = left.saturating_sub(i as u32);
+        if left == 0 {
+            to
+        } else {
+            to + (from - to) * left as f32 / ROOM_FADE as f32
+        }
+    }
+
+    fn set_params(&mut self, p: VoiceParams) {
+        if p.elsewhere.is_some() != self.params.elsewhere.is_some() {
+            // Only a sound being heard fades; one not mixed yet has its level from the start.
+            let heard = self.playing && self.played > 0.0;
+            self.room_fade = if heard {
+                (self.send_at(0), ROOM_FADE)
+            } else {
+                (0.0, 0)
+            };
+        }
+        self.params = p;
     }
 }
 
 struct State {
     /// The EAX 3 listener reverb the game set (`None`: EAX off, the dry mix only), and the
-    /// send bus it reads.
+    /// send bus it reads ([`BLOCK`] frames, as `faded`).
     reverb: Option<crate::reverb::Reverb>,
     bus: Vec<f32>,
+    /// Scratch: a voice whose send is fading.
+    faded: Vec<f32>,
     voices: IdMap<EVoice>,
     /// Buffer bytes by data id (a duplicate's voice points at its parent's data).
     data: IdMap<Vec<u8>>,
@@ -151,6 +209,59 @@ impl BlockHashes {
     }
 }
 
+/// Flush to zero and denormals are zero (MXCSR bits 15 and 6) on the calling thread while it
+/// lives; the caller's MXCSR comes back on drop. Nothing on targets without SSE control.
+struct FlushToZero {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    saved: u32,
+}
+
+impl FlushToZero {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn new() -> Self {
+        let mut saved = 0u32;
+        // SAFETY: stores the calling thread's MXCSR to a local, then loads it with FTZ and DAZ
+        // set (valid on every SSE2 CPU); `drop` loads the saved value back.
+        unsafe {
+            std::arch::asm!("stmxcsr [{0}]", in(reg) &mut saved, options(nostack));
+            let ftz = saved | 0x8040;
+            std::arch::asm!("ldmxcsr [{0}]", in(reg) &ftz, options(nostack, readonly));
+        }
+        Self { saved }
+    }
+
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    fn new() -> Self {
+        Self {}
+    }
+}
+
+impl Drop for FlushToZero {
+    fn drop(&mut self) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: loads the value `new` stored from this thread's MXCSR.
+        unsafe {
+            std::arch::asm!("ldmxcsr [{0}]", in(reg) &self.saved, options(nostack, readonly));
+        }
+    }
+}
+
+/// The calling thread's CPU time so far in nanoseconds (0 without a thread clock).
+fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid out-pointer for the calling thread's clock.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0 {
+            return t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64;
+        }
+    }
+    0
+}
+
 /// Cheap to clone: every clone is the same engine.
 #[derive(Clone)]
 pub struct Engine(Arc<Mutex<State>>);
@@ -179,7 +290,8 @@ impl Engine {
             tap: None,
             hash: BlockHashes::from_env(),
             reverb: None,
-            bus: Vec::new(),
+            bus: vec![0.0; 2 * BLOCK],
+            faded: vec![0.0; 2 * BLOCK],
         })))
     }
 
@@ -189,11 +301,23 @@ impl Engine {
 
     /// The EAX 3 listener block to render (`None`: no reverb).
     pub fn set_reverb(&self, l: Option<crate::eax::Listener3>) {
+        use crate::reverb::Reverb;
+        // Its delay lines are large: they are made and freed without the lock, which the audio
+        // device's callback thread waits for.
+        let mut made =
+            (l.is_some() && self.lock().reverb.is_none()).then(|| Reverb::new(mixer::RATE));
         let mut s = self.lock();
-        match l {
-            Some(l) => s.reverb.get_or_insert_with(|| crate::reverb::Reverb::new(mixer::RATE)).set_target(&l),
-            None => s.reverb = None,
-        }
+        let gone = match &l {
+            Some(l) => {
+                s.reverb
+                    .get_or_insert_with(|| made.take().unwrap_or_else(|| Reverb::new(mixer::RATE)))
+                    .set_target(l);
+                None
+            }
+            None => s.reverb.take(),
+        };
+        drop(s);
+        drop(gone);
     }
 
     /// A new buffer of `len` zero bytes, stopped at frame 0.
@@ -205,6 +329,7 @@ impl Engine {
             rate: fmt.rate,
             looping: false,
             send: 0.0,
+            elsewhere: None,
         };
         s.voices.insert(id, EVoice::new(id, fmt, params));
     }
@@ -261,8 +386,16 @@ impl Engine {
 
     pub fn set_params(&self, id: u32, p: VoiceParams) {
         if let Some(v) = self.lock().voices.get_mut(&id) {
-            v.params = p;
+            v.set_params(p);
         }
+    }
+
+    /// New parameters for a voice that still plays: false, and nothing changed, if it does not. One
+    /// step, so the audio thread cannot end the voice between the answer and the change.
+    pub fn set_params_if_playing(&self, id: u32, p: VoiceParams) -> bool {
+        let mut s = self.lock();
+        let v = s.voices.get_mut(&id).filter(|v| v.playing);
+        v.map(|v| v.set_params(p)).is_some()
     }
 
     /// [`Self::set_params`] for several voices under one lock.
@@ -273,7 +406,7 @@ impl Engine {
         let mut s = self.lock();
         for &(id, p) in items {
             if let Some(v) = s.voices.get_mut(&id) {
-                v.params = p;
+                v.set_params(p);
             }
         }
     }
@@ -283,6 +416,7 @@ impl Engine {
             && !v.playing
         {
             v.playing = true;
+            v.room_fade = (0.0, 0);
             v.played = 0.0;
             v.streaming = false;
         }
@@ -307,6 +441,15 @@ impl Engine {
 
     pub fn playing(&self, id: u32) -> bool {
         self.lock().voices.get(&id).is_some_and(|v| v.playing)
+    }
+
+    /// Keeps the ids whose voice is playing (one lock for all of them).
+    pub(crate) fn retain_playing(&self, ids: &mut Vec<u32>) {
+        if ids.is_empty() {
+            return;
+        }
+        let s = self.lock();
+        ids.retain(|id| s.voices.get(id).is_some_and(|v| v.playing));
     }
 
     /// The parameters the voice mixes with now (tests and telemetry).
@@ -341,11 +484,22 @@ impl Engine {
     /// Mixes every playing voice into `out` (interleaved stereo at the mix rate, overwritten),
     /// advances their cursors, limits the result and records it.
     pub fn render(&self, out: &mut [f32]) {
+        for part in out.chunks_mut(2 * BLOCK) {
+            self.render_block(part);
+        }
+    }
+
+    /// [`Self::render`] for [`BLOCK`] frames at most.
+    fn render_block(&self, out: &mut [f32]) {
         out.fill(0.0);
         let frames = out.len() / 2;
         if frames == 0 {
             return;
         }
+        // The reverb's feedback decays into subnormal numbers after a sound, which cost a slow
+        // path per operation on x86: flush them to zero while mixing (the caller's mode returns
+        // when `_ftz` drops).
+        let _ftz = FlushToZero::new();
         let mut s = self.lock();
         let State {
             voices,
@@ -353,11 +507,12 @@ impl Engine {
             stats,
             reverb,
             bus,
+            faded,
             ..
         } = &mut *s;
+        let (bus, faded) = (&mut bus[..out.len()], &mut faded[..out.len()]);
         if reverb.is_some() {
-            bus.clear();
-            bus.resize(out.len(), 0.0);
+            bus.fill(0.0);
         }
         for v in voices.values_mut().filter(|v| v.playing) {
             let Some(bytes) = data.get(&v.data) else {
@@ -380,19 +535,41 @@ impl Engine {
                 gains: v.params.gains,
                 rate: v.params.rate,
             };
-            if reverb.is_some() && v.params.send > 0.0 {
-                // The send: the same span again, at the send's gain, into the reverb's bus.
+            let send = v.params.reverb_gain();
+            if reverb.is_some() && v.room_fade.1 > 0 {
+                // A change of room: the span at full level, then into the bus sample by sample
+                // at the fading send.
+                faded.fill(0.0);
                 let mut sent = voice;
-                sent.gains = (voice.gains.0 * v.params.send, voice.gains.1 * v.params.send);
+                sent.gains = (1.0, 1.0);
+                mixer::mix_voice(faded, bytes, &mut sent);
+                for (i, (b, f)) in bus
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(faded.as_chunks::<2>().0)
+                    .enumerate()
+                {
+                    let g = v.send_at(i);
+                    b[0] += f[0] * g;
+                    b[1] += f[1] * g;
+                }
+            } else if reverb.is_some() && send > 0.0 {
+                // The send: the same span again, at the send's own gain, into the reverb's bus.
+                let mut sent = voice;
+                sent.gains = (send, send);
                 mixer::mix_voice(bus, bytes, &mut sent);
             }
+            v.room_fade.1 = v.room_fade.1.saturating_sub(frames as u32);
             mixer::mix_voice(out, bytes, &mut voice);
             v.pos = voice.pos;
             v.playing = voice.playing;
         }
         if let Some(r) = reverb {
             let started = std::time::Instant::now();
+            let cpu = thread_cpu_ns();
             r.process(bus, out);
+            stats.reverb_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
             stats.reverb_ns += started.elapsed().as_nanos() as u64;
         }
         let sum: f32 = out.iter().map(|x| x * x).sum();
@@ -414,5 +591,54 @@ impl Engine {
         if let Some(t) = &mut s.tap {
             t.push(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sound that goes to another room and comes back before the fade is over turns round from the
+    /// level it is at.
+    #[test]
+    fn a_change_of_room_turned_back_in_mid_fade_does_not_jump() {
+        let fmt = Format {
+            channels: 1,
+            bits: 16,
+            rate: 48_000,
+        };
+        let here = VoiceParams {
+            gains: (1.0, 1.0),
+            rate: 48_000,
+            looping: true,
+            send: 1.0,
+            elsewhere: None,
+        };
+        let away = VoiceParams {
+            elsewhere: Some(0.2),
+            ..here
+        };
+        let mut v = EVoice::new(1, fmt, here);
+        (v.playing, v.played) = (true, 1.0);
+        let mut level = v.send_at(0);
+        let mut mix = |v: &mut EVoice, samples: u32| {
+            for i in 0..samples {
+                let now = v.send_at(i as usize);
+                let step = (now - level).abs();
+                assert!(
+                    step <= 0.81 / ROOM_FADE as f32,
+                    "a step of {step} at sample {i}"
+                );
+                level = now;
+            }
+            v.room_fade.1 = v.room_fade.1.saturating_sub(samples);
+            level
+        };
+        v.set_params(away);
+        let half = mix(&mut v, ROOM_FADE / 2);
+        assert!((half - 0.6).abs() < 0.01, "{half}");
+        v.set_params(here);
+        assert!(mix(&mut v, 10) < 0.61, "from where it was");
+        assert_eq!(mix(&mut v, ROOM_FADE), 1.0, "and all the way back");
     }
 }

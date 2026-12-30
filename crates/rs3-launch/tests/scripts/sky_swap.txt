@@ -1,0 +1,9 @@
+# game_sky_swap.rs: Island_Dawn with the pack, whose player controller swaps the map's sky mesh by
+# script, restarted twice: the collection of the second restart frees two textures of the old sky.
+# Key: F6 SearchRestart_EX (the menu's "restart action").
+520 map Island_Dawn plan Island Estate 2/Terrorist Hunt/IL2_TERRORIST_ACTION.pln
+900 key 0x75 down
+903 key 0x75 up
+1200 key 0x75 down
+1203 key 0x75 up
+1500 quit

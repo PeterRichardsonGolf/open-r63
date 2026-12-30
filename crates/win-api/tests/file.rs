@@ -89,10 +89,12 @@ fn only_listed_opens_are_kept() {
     assert_eq!(open(&mut m, "gone.utx"), INVALID_HANDLE_VALUE);
     let opened = win_api::Opened {
         name: "hands_ukx.ukx".into(),
-        host: layer.join("Animations/Hands_UKX.ukx"),
+        host: common::on_disk(layer.join("Animations/Hands_UKX.ukx")),
         bytes: 10,
     };
-    assert_eq!(win_api::take_opens(&mut m), [opened]);
+    let mut taken = win_api::take_opens(&mut m);
+    taken.iter_mut().for_each(|o| o.host = common::on_disk(std::mem::take(&mut o.host)));
+    assert_eq!(taken, [opened]);
     assert!(win_api::take_opens(&mut m).is_empty(), "taken once");
 }
 
@@ -218,7 +220,7 @@ fn current_directory_and_full_path() {
     let up = guest_str(&mut m, r"..\maps");
     assert_eq!(k32(&mut m, "SetCurrentDirectoryA", &[up]), 1);
     k32(&mut m, "GetCurrentDirectoryA", &[260, buf]);
-    assert_eq!(cstr_at(&m, buf), r"C:\RS3\Maps");
+    assert_eq!(common::spelled(&cstr_at(&m, buf)), common::spelled(r"C:\RS3\Maps"));
     let rel = guest_str(&mut m, r"..\System\Core.u");
     let fp = win_api::testing::scratch(&mut m, &[0u8; 4]);
     assert_eq!(k32(&mut m, "GetFullPathNameA", &[rel, 260, buf, fp]), 20);

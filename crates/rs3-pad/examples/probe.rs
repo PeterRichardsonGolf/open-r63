@@ -4,16 +4,55 @@
 //!
 //! `--ds5` probes a DualSense instead: what SDL gives for gyro, touchpad, touchpad click and
 //! mute, to decide which features need our own hidraw parser.
+//!
+//! `--pads` lists every pad that SDL knows: its ids, whether it opens and how often it reports.
+//!
+//! `--steam` (Windows) opens a window that asks for a few moves and writes down, with their times,
+//! the mouse and key events that reach it, who made them, and the pads' own state. `--real` asks for
+//! the real mouse and keyboard instead of the pad. `--log <name>` is the start of the log's name.
+//! The results are in `docs/re/pads-on-windows.md`.
+//!
+//! Without arguments they are read from `<program>.args` beside the program, if there is one: Steam
+//! then starts the probe with nothing to type.
+
+#[cfg(feature = "sdl")]
+#[path = "probe/pads.rs"]
+mod pads;
+#[cfg(all(feature = "sdl", windows))]
+#[path = "probe/steam.rs"]
+mod steam;
+
+#[cfg(feature = "sdl")]
+fn arguments() -> Vec<String> {
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if !given.is_empty() {
+        return given;
+    }
+    let file = std::env::current_exe().map(|p| p.with_extension("args"));
+    let text = file.and_then(std::fs::read_to_string).unwrap_or_default();
+    text.split_whitespace().map(str::to_string).collect()
+}
 
 #[cfg(feature = "sdl")]
 fn main() {
     use rs3_pad::detect;
-    let secs: f32 = std::env::args()
-        .skip(1)
-        .find_map(|s| s.parse().ok())
-        .unwrap_or(5.0);
-    if std::env::args().any(|a| a == "--ds5") {
+    let args = arguments();
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let secs: f32 = args.iter().find_map(|s| s.parse().ok()).unwrap_or(5.0);
+    if has("--ds5") {
         return ds5(secs);
+    }
+    if has("--pads") {
+        return pads::run(secs);
+    }
+    if has("--steam") {
+        #[cfg(windows)]
+        {
+            let name = args.iter().skip_while(|a| *a != "--log").nth(1);
+            return steam::run(secs, has("--real"), name.map_or("probe", String::as_str));
+        }
+        #[cfg(not(windows))]
+        return println!("--steam is for Windows");
     }
     let presence = detect::detect();
     println!("hidraw: {presence:?}");

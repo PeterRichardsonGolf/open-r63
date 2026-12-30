@@ -8,7 +8,7 @@ Sizes: S under a day, M a few days, L one to two weeks, XL several weeks.
 
 1. **Performance toward par with the original, with exact speed-ups only.** No nerfs: budgets or caps are opt-in settings, off
    by default, and named as nerfs. The cost that grows with pawn count is line checks, not shadows.
-   - Native execution is the default on Linux x86-64 (`RS3_EXEC=jit` runs the translator). The x87 control-word
+   - Native execution is the default on Linux and Windows x86-64 (`RS3_EXEC=jit` runs the translator). The x87 control-word
      specialisation is on by default.
    - The octree walk on the host is exact (check mode: 317,686 line checks, 0 mismatches) but slower on the fight scene.
      Next: profile a host run. The suspect is host-to-guest calls per box hit (`GetPrimitive`, `LineCheck`, `PushBytes`). If
@@ -62,14 +62,14 @@ function by function). The asset and map viewers were dropped.
 | Audio on the device clock | done | `crates/dsound/src/engine.rs`; winmm `waveOut` through the mixer |
 | Dev environment | done | `rs3-launch/src/devenv/`; crash bundles name the script stack, objects and heap blocks in registers; replay from launch (`replay.json`, seed, dt); object census; F12 `draws.jsonl` |
 | Translator v2 / perf | built; **par not met** | MMX/SSE lowering, x87 lazy, host skinning, Core math HLE, flat chaining, `RS3_SSE_FAST` (default on), inline MMX mixer ops, short REP strings, fast registers (default on), JIT seed. Exact register recovery at faults failed |
-| Steam Controller | done (SC only) | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1 |
-| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI, first-run flow, Windows hardware, macOS not done |
+| Controllers | done for the Steam Controller; other pads built | `rs3-pad`; controls (D-pad rule, acks, swipe), controller menu mode phase 1. Xbox-style and DualSense pads play through SDL3 with the same layout; tested with virtual pads, not with every real one |
+| R5 parity + mods + platforms | partial | Mod profiles; most EnhancedRS3 settings shipped (below). Widescreen UI and macOS not done. Windows: whole missions played on one PC (Windows 11, Intel, NVIDIA), directly on the processor; Windows 10 and AMD processors not tested |
 | R6 multiplayer (original 1.60 protocol) | not started | `win-api/src/winsock.rs` named traps; `WSASocketA/W` fail offline |
-| R7 distribution | started | Steam finder and build check in `rs3 setup`; release workflow (`.github/workflows/release.yml`), not run yet; `tools/check-glibc.sh`. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
+| R7 distribution | started | Steam finder and build check in `rs3 setup`; release workflow (`.github/workflows/release.yml`), run once by hand on 2026-12-22; `tools/check-glibc.sh`. GPL-3.0-or-later (`LICENSE`); CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux |
 | R7+ function-by-function rewrite | begun | On the host, exact under `RS3_HLE_CHECK`: skinning, Core math, triangle sort, `FConvexVolume` Box/SphereCheck, D3DDrv block copy and array constructor, the octree walk (slower, see Priorities). Collision leaves and the ray-box leaf alone lost (parked / reverted) |
 
 ## Design decisions
-- Par with the original and EnhancedRS3 parity come first, then other gamepads.
+- Par with the original and EnhancedRS3 parity come first, then what only some gamepads have.
 - ECT keeps its full-auto-only SMGs and LMGs; a client default-fire-mode setting covers weapons with more than one mode (open).
 - Stuck squad AI is fixed in the engine or AI, not with a pad binding.
 - VoiceMod stays in the pack's main mod profile; `bReticleGlassMask=False` in the overlay stays.
@@ -87,7 +87,7 @@ function by function). The asset and map viewers were dropped.
 - The Fast order goes out as a normal order, with a log line, when no ECT is loaded; a Fast token's run share counts only
   the Fast legs (the charge placement is exempt; the lead stays the pawn it was).
 - In a test scenario, teammates are on only when it needs them.
-- Native default on Linux first, then the JIT proposals. The JIT stays the Windows and macOS path.
+- Native default on Linux first, then on Windows (since 2026-12-28), then the JIT proposals. The JIT stays the way back on both, and the macOS path.
 - The navmesh is parked after its gate failed. The own AI continues without it; climbs only, not gated.
 
 ## Open work by area
@@ -119,7 +119,7 @@ Grouped by area, not by priority.
 | Widescreen hip reticle, HUD weapon-name fit, planning lag, alt-tab GPF | done | `reticle.rs`, `hudfit.rs` |
 | Centred optics (`CenterOptics`) | done | not checked in play; overlays stay 16:9-stretched (EnhancedRS3's 4:3 confinement is separate) |
 | Eotech 2018 sight | done (parity) | Ring oval fixed; at stock FOV it lines up as in retail; low glass at 106 FOV matches the original under Proton |
-| Native execution on x86-64 | steps 0-3 done; default on Linux x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it; the JIT stays for Windows and macOS |
+| Native execution on x86-64 | steps 0-3 done; default on Linux and Windows x86-64 | `RS3_EXEC` unset means `auto`. Runs the game's 32-bit code directly on the CPU in a 32-bit code segment, as Wine's WoW64 does under Proton, instead of translating it. On Windows, where one PC has played whole missions with it, a run that ends without a report sends the next one to the JIT. The JIT stays the way for macOS |
 | Exterior sweep order | idea | A Search variant for Terrorist Hunt: an AI-led team sweeps the map's outdoor areas, the most tedious part of big maps, while the player clears inside. Builds on the Search order (ECT-driven, no waypoints). Open: how the game marks outdoor space (zone or navigation-point flags in 1.60), the order of the sweep, what the team does when done (M) |
 | Rainbow count cost | not started | Measurement only (no nerf): bench series, Embassy observe, 1 team (4 operators) vs 3 teams (12), 10 pairs. Needs a 1-team copy of the observe plan. Prior evidence: AI scripts ~0.2 ms; per-pawn cost is shadows (projectors), skinning, line checks; terrorists and fights dominate (S) |
 | Map menu QoL | not started | The mission and map lists are long and flat (the CE pack plus custom maps: 170+ maps). Categories (campaign, pack, custom, Iron Wrath, Athena Sword, shoot house `[SH]`, Thunt-only), search by name, and filters (game mode, planning works, size), plus hiding maps without moving files. Pad and mouse and keyboard both. Script-side or launcher-side is open (M) |
@@ -141,6 +141,7 @@ Grouped by area, not by priority.
 | In-mission HUD at 640x480 proportions, sharp text, clean tile edges (EnhancedRS3 port) | done | `hudwide/`, `widescreen_hud` |
 | Stock rose round and at its 640x480 proportion; optics, device masks and NV cone confined to 4:3 | done | `game_hud_wide_rose`, `game_hud_wide_optics` |
 | HUD size (`hud_scale`) and the ultrawide area (`hud_max_aspect`) | done | `game_hud_wide_size` |
+| Original HUD: a switch per mod profile, the game folder's `textures/R6HUD.utx` in place of the mod's | done | the launcher's Mods page; `original_hud.rs` |
 | Automatic FOV for the aspect ratio | spec next | - |
 | Menus, cutscenes and the console window at the game's resolution | not started (display modes: every common resolution is listed and the desktop mode is always found) | L |
 
@@ -165,7 +166,7 @@ Grouped by area, not by priority.
 | Overlay ini seeding, `reseed-ini`, mod-switch return, modded-profile bench | done | `ini_seed.rs` |
 | Tango AI never loaded (class default copied down) | done | the original's behaviour not compared |
 | ECTFix companion patch and AI fixes | done | `mods-src/ect-fix/`; never run headless or played |
-| Mission leak (mod Interactions keep level actors; `NotifyLevelChange` delivered) | done | 8-mission accumulation not run |
+| Mission leak (mod Interactions keep level actors, `NotifyLevelChange` delivered; the server list page's `OS` emptied at a level change) | done | 8-mission accumulation not run |
 | Gadget hiding (`hidden_gadgets`) | mechanism kept, unused | parity chosen (Eotech 2018 unhidden) |
 | Boot into a third-party mod without OpenRVS | not started | still `ForceStartMod` (S-M) |
 | Missing-class safety (log, fall back to vanilla) | not started | (M) |
@@ -219,8 +220,8 @@ Grouped by area, not by priority.
 | Controller menu mode | phase 1 done | phase 2 focus model (Training/Campaign buttons) open (M) |
 | Team colour on the host wheel | open | (S) |
 | Controller prompts in help text | not started | (M) |
-| DualSense | probe and guest reader only | not in the player build; hidraw parser needed for gyro, touchpad, mute (M-L) |
-| Xbox, Steam Deck | not started | (M-L) |
+| Xbox-style pads and DualSense | built, through SDL3 | One pad plays at a time (`pad_device`); chords for what sits on the Steam Controller's grips; gyro aiming where SDL3 reads the gyro. Open: a test with real pads of each kind; the DualSense's touchpad and mute button (M) |
+| Steam Deck's own controls | not tried | (M) |
 | WM_CHAR | done (US layout) | no Caps/NumLock |
 
 ### AI commander (idea), opt-in, later
@@ -236,7 +237,7 @@ End goal: multiplayer-quality matches with bots, ECT-level squad AI on each side
 - Sockets over `std::net` (L); R6GameService and the 2020 patched-DLL decision, server list, join
   by IP (L-XL); dedicated server (L); interop with the original and community servers (M).
 - Steam library finder, 1.60 build 412 check (by facts, no hashes), first-run flow (M-L).
-- Windows hardware run and package (M); Steam Deck (M-L); macOS and ARM64 (XL).
+- Windows: reports from Windows 10, from AMD processors and from more PCs (S); Steam Deck (M-L); macOS and ARM64 (XL).
 - Licence: done (GPL-3.0-or-later). CI with clippy: written, first run on GitHub pending (S).
 
 ### Tests, docs, housekeeping

@@ -42,6 +42,7 @@ fn fails_to_start(mut cmd: Command, data: &Path, needle: &str) {
     let want = serde_json::json!({
         "run": "this-run", "profile": json["profile"], "ok": false, "restart": false,
         "reached_menu": false, "report": null, "error": reason,
+        "exec": null, "exec_reason": null,
     });
     assert_eq!(json, want);
     assert!(
@@ -164,4 +165,120 @@ fn a_headless_run_takes_no_lock_and_writes_no_last_run() {
         "{err}"
     );
     assert!(!d.path().join("last-run.json").exists());
+}
+
+/// The next start is only another try while there is no new overlay.
+#[cfg(unix)]
+#[test]
+fn saves_that_cannot_be_moved_stop_the_start_and_the_next_one_tries_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (data, game) = (d.path(), d.path().join("game"));
+    std::fs::create_dir(&game).unwrap();
+    remember(data, &game, true);
+    let old = data.join(".run/overlay/Save");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("a.pln"), "a").unwrap();
+    let link = old.join("Plan");
+    std::os::unix::fs::symlink(data.join("not connected"), &link).unwrap();
+    let play = || {
+        let mut c = Command::cargo_bin("rs3").unwrap();
+        c.env("RS3_DATA_DIR", data)
+            .env("RS3_RUN_ID", "this-run")
+            .env_remove("RS3_OVERLAY_DIR")
+            .current_dir(data)
+            .args(["play", "--pad", "off"])
+            .timeout(std::time::Duration::from_secs(120));
+        c
+    };
+    for _ in 0..2 {
+        fails_to_start(play(), data, ".run/overlay/Save/Plan is a link to ");
+        assert!(!data.join("overlay").exists(), "or the next start takes it for done");
+    }
+    std::fs::remove_file(&link).unwrap();
+    // There is no game in the folder, so the start fails still, but the saves are there.
+    play().assert().failure();
+    assert_eq!(std::fs::read_to_string(data.join("overlay/Save/a.pln")).unwrap(), "a");
+}
+
+/// A start with a window in a folder that has no game in it: it fails, but only after the saves.
+fn play_with(data: &Path, args: &[&str]) -> String {
+    let mut c = Command::cargo_bin("rs3").unwrap();
+    c.env("RS3_DATA_DIR", data)
+        .env_remove("RS3_OVERLAY_DIR")
+        .current_dir(data)
+        .args(["play", "--pad", "off"])
+        .args(args)
+        .timeout(std::time::Duration::from_secs(120));
+    let out = c.assert().failure().get_output().clone();
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// Whichever profile the first start is of, Vanilla by its name too.
+#[test]
+fn old_saves_are_moved_before_any_profile_plays() {
+    for args in [&[][..], &["--profile", "vanilla"], &["--profile", "mod"]] {
+        let d = tempfile::tempdir().unwrap();
+        let (data, game) = (d.path(), d.path().join("game"));
+        std::fs::create_dir(&game).unwrap();
+        remember(data, &game, true);
+        std::fs::create_dir(data.join("mod-profiles")).unwrap();
+        let profile = r#"{"name":"mod","layers":[],"mod_keyword":"RavenShield"}"#;
+        std::fs::write(data.join("mod-profiles/mod.json"), profile).unwrap();
+        let old = data.join(".run/overlay/Save/Profiles");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("user.ini"), "old binds").unwrap();
+        play_with(data, args);
+        let read = |rel: &str| std::fs::read_to_string(data.join(rel).join("Save/Profiles/user.ini")).ok();
+        assert_eq!(read("overlay").as_deref(), Some("old binds"), "{args:?}");
+        if args.contains(&"mod") {
+            assert_eq!(read("overlays/mod").as_deref(), Some("old binds"), "a new profile gets them");
+        }
+    }
+}
+
+/// The names of the files that stay are said once, so not by a start that ends before there is a window.
+#[test]
+fn a_start_without_a_game_or_a_profile_moves_no_old_saves() {
+    for args in [&["--profile", "none"][..], &["--game", "gone"]] {
+        let d = tempfile::tempdir().unwrap();
+        let (data, game) = (d.path(), d.path().join("game"));
+        std::fs::create_dir(&game).unwrap();
+        remember(data, &game, true);
+        std::fs::create_dir_all(data.join(".run/overlay/Save")).unwrap();
+        std::fs::write(data.join(".run/overlay/Save/a.pln"), "old").unwrap();
+        play_with(data, args);
+        assert!(!data.join("overlay").exists(), "{args:?}");
+        play_with(data, &[]);
+        assert!(data.join("overlay/Save/a.pln").is_file(), "{args:?}");
+    }
+}
+
+/// An overlay that was made in between keeps its own files, and the message comes once.
+#[test]
+fn old_saves_that_cannot_be_moved_beside_newer_ones_are_named_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (data, game) = (d.path(), d.path().join("game"));
+    std::fs::create_dir(&game).unwrap();
+    remember(data, &game, true);
+    for (rel, text) in [
+        (".run/overlay/Save/a.pln", "old"),
+        (".run/overlay/Save/b.pln", "old"),
+        ("overlay/Save/a.pln", "new"),
+    ] {
+        std::fs::create_dir_all(data.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(data.join(rel), text).unwrap();
+    }
+    let read = |rel: &str| std::fs::read_to_string(data.join(rel)).unwrap();
+    let said = |err: &str| err.lines().filter(|l| l.contains("a.pln")).count();
+    // Runs of other kinds do not touch the player's saves.
+    play_with(data, &["--headless"]);
+    play_with(data, &["--overlay", "elsewhere"]);
+    assert!(!data.join("overlay/Save/b.pln").exists());
+    let err = play_with(data, &["--profile", "vanilla"]);
+    assert_eq!(said(&err), 1, "{err}");
+    assert!(err.contains("still in") && !err.contains("b.pln"), "{err}");
+    assert_eq!((read("overlay/Save/a.pln"), read("overlay/Save/b.pln")), ("new".into(), "old".into()));
+    assert_eq!(read(".run/overlay/Save/a.pln"), "old");
+    let err = play_with(data, &[]);
+    assert_eq!(said(&err), 0, "{err}");
 }

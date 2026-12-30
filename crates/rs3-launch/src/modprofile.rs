@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::keys::{choices::OwnKeys, start::Place};
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModProfile {
     pub name: String,
@@ -26,6 +28,13 @@ pub struct ModProfile {
     /// `name`. None: the one that [`crate::names`] has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The game's own HUD pictures in place of the mod's (see [`crate::original_hud`]). The player's
+    /// choice; off in every new profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original_hud: bool,
+    /// The player's own keys for this profile (see [`crate::keys::choices`]).
+    #[serde(default, skip_serializing_if = "OwnKeys::is_empty")]
+    pub keys: OwnKeys,
 }
 
 pub struct Resolved {
@@ -58,12 +67,14 @@ impl ModProfile {
         crate::names::shown(&self.name, self.title.as_deref())
     }
 
-    /// For one that takes the place of `old`: it is called what the player knows that one by. Only
-    /// a profile that never had a title gets the mod's own.
-    pub(crate) fn keep_title_of(&mut self, old: &Self) {
+    /// For one that takes the place of `old`: what the player chose for that one stays. It is called
+    /// what the player knows it by; only a profile that never had a title gets the mod's own.
+    pub(crate) fn keep_choices_of(&mut self, old: &Self) {
         if old.title.is_some() || self.name != old.name {
             self.title.clone_from(&old.title);
         }
+        self.original_hud = old.original_hud;
+        self.keys.clone_from(&old.keys);
     }
 
     pub fn vanilla() -> Self {
@@ -75,6 +86,8 @@ impl ModProfile {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
     }
 
@@ -173,12 +186,12 @@ impl ModProfile {
     }
 
     pub fn resolve(&self, data: &Path) -> Result<Resolved, String> {
-        self.resolve_with(data, self.resolve_layers(data)?)
+        self.resolve_with(data, self.resolve_layers(data)?, &data.join("no game folder"))
     }
 
     /// [`ModProfile::resolve`] with the layers the caller worked out (see
-    /// [`crate::builtin_layers::play_layers`]).
-    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>) -> Result<Resolved, String> {
+    /// [`crate::builtin_layers::play_layers`]) and the game folder.
+    pub fn resolve_with(&self, data: &Path, layers: Vec<PathBuf>, game: &Path) -> Result<Resolved, String> {
         valid_name(&self.name).map_err(|e| format!("profile {e}"))?;
         if let Some(f) = &self.features {
             valid_name(f).map_err(|e| format!("profile {}: features {e}", self.name))?;
@@ -188,13 +201,8 @@ impl ModProfile {
             vanilla_overlay
         } else {
             let own = data.join("overlays").join(&self.name);
-            let rel = Path::new("Save").join("Profiles").join("user.ini");
-            let (src, dst) = (vanilla_overlay.join(&rel), own.join(&rel));
-            if src.is_file() && !dst.exists() {
-                let io = |e: std::io::Error| format!("seeding {}: {e}", dst.display());
-                std::fs::create_dir_all(dst.parent().unwrap()).map_err(io)?;
-                std::fs::copy(&src, &dst).map_err(io)?;
-            }
+            let place = Place { game, layers: &layers, overlay: &own, vanilla: Some(&vanilla_overlay) };
+            place.copy_vanillas().map_err(|e| format!("seeding {}: {e}", own.display()))?;
             own
         };
         Ok(Resolved { layers, overlay, mod_keyword: self.mod_keyword.clone(), hidden_gadgets: self.hidden_gadgets.clone(), features: self.features.clone() })
@@ -211,6 +219,36 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The first start of a mod profile gives it a copy of the player's key binds.
+    #[test]
+    fn a_profile_gets_all_of_the_key_binds_and_can_change_them() {
+        let d = tmp("binds");
+        let binds = d.join("overlay/Save/Profiles/user.ini");
+        fs::create_dir_all(binds.parent().unwrap()).unwrap();
+        fs::write(&binds, "R=Reload").unwrap();
+        let mut kept = fs::metadata(&binds).unwrap().permissions();
+        let usual = kept.clone();
+        kept.set_readonly(true);
+        fs::set_permissions(&binds, kept).unwrap();
+        let p = ModProfile { name: "zombies".into(), ..ModProfile::vanilla() };
+        let own = d.join("overlays/zombies/Save/Profiles/user.ini");
+        // Nothing can be written there. (A device that is full half-way: `write_new_whole`.)
+        #[cfg(unix)]
+        {
+            let dir = own.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            if let Some(blocked) = crate::test_fs::Block::FolderMode.set(dir) {
+                assert!(p.resolve(&d).is_err());
+                drop(blocked);
+                assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+            }
+        }
+        p.resolve(&d).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "R=Reload");
+        assert!(!fs::metadata(&own).unwrap().permissions().readonly());
+        fs::set_permissions(&binds, usual).unwrap();
     }
 
     #[test]
@@ -233,6 +271,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         p.save(&d).unwrap();
         assert_eq!(ModProfile::load(&d, "supplydrop").unwrap(), p);
@@ -253,6 +293,40 @@ mod tests {
     }
 
     #[test]
+    fn the_original_hud_is_off_unless_the_profile_says_so() {
+        let d = tmp("hud");
+        let mut p = prof("pack", &[]);
+        p.save(&d).unwrap();
+        let file = d.join("mod-profiles/pack.json");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("original_hud"), "{text}");
+        assert!(!ModProfile::load(&d, "pack").unwrap().original_hud);
+        p.original_hud = true;
+        p.save(&d).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("\"original_hud\": true"));
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+        assert!(!ModProfile::vanilla().original_hud);
+    }
+
+    #[test]
+    fn a_file_from_before_the_keys_loads_and_is_written_without_them() {
+        let d = tmp("keys");
+        let mut p = prof("pack", &[]);
+        p.save(&d).unwrap();
+        let file = d.join("mod-profiles/pack.json");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("keys"), "{text}");
+        let old = ModProfile::load(&d, "pack").unwrap();
+        assert!(old.keys.is_empty());
+        old.save(&d).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        let keys = r#"{"input":{"SmartRoe":{"key":"K","n":3}}}"#;
+        p.keys = serde_json::from_str(keys).unwrap();
+        p.save(&d).unwrap();
+        assert_eq!(ModProfile::load(&d, "pack").unwrap(), p);
+    }
+
+    #[test]
     fn a_missing_layer_is_an_error() {
         let d = tmp("missing");
         let p = ModProfile {
@@ -263,6 +337,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         let e = p.resolve(&d).err().unwrap();
         assert!(e.contains("ce-base"), "{e}");
@@ -283,6 +359,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         };
         let r = p.resolve(&d).unwrap();
         let own = r.overlay.join("Save/Profiles/user.ini");
@@ -303,6 +381,8 @@ mod tests {
             features: None,
             made_by_setup: false,
             title: None,
+            original_hud: false,
+            keys: Default::default(),
         }
     }
 

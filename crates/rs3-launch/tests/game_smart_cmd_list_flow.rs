@@ -79,7 +79,8 @@ fn f7_again_closes_the_list() {
     let Some(r) = flow() else { return };
     let s = scene(r, 3).join("\n");
     assert!(s.contains("list close key"), "{s}");
-    assert!(!s.contains("order="), "{s}");
+    // The team may still walk to the door of the scene before (`[Cmd] approach ... order=Stack_Up`).
+    assert!(!s.contains("list fire") && !s.contains("[Cmd] order "), "{s}");
 }
 
 #[test]
@@ -98,7 +99,8 @@ fn a_greyed_line_shows_its_reason_and_fires_nothing() {
     let Some(r) = flow() else { return };
     let j = scene(r, 5).join("\n");
     assert!(j.contains("list grey line=5.2 reason=No breach charge carried"), "{j}");
-    assert!(!j.contains("list fire") && !j.contains("order="), "a greyed line fired:\n{j}");
+    // As in `f7_again_closes_the_list`: the team may still walk for the order of an earlier scene.
+    assert!(!j.contains("list fire") && !j.contains("[Cmd] order "), "a greyed line fired:\n{j}");
 }
 
 /// Review Focus 1: a digit's repeat before its release never fires into the submenu it opened; after the
@@ -139,8 +141,13 @@ fn rmb_queues_the_door_order_on_zulu() {
 
 #[test]
 fn five_one_four_fires_open_grenade_and_clear_with_smoke() {
-    let Some(r) = flow() else { return };
-    let s = scene(r, 10).join("\n");
+    // A run of its own: near the terrorists of the later doors a bullet closed the list before the digits.
+    if let Some(why) = common::skip_reason(true) {
+        common::skipped("game_smart_cmd_list_flow", &why);
+        return;
+    }
+    let r = common::run_full("smart-cmd-list-smoke", include_str!("scripts/smart_cmd_list_smoke.txt"), true, (640, 480), BINDS, Some((1920, 1080)));
+    let s = scene(&r, 0).join("\n");
     assert!(s.contains("list sub 5 Hot"), "{s}");
     assert!(s.contains("list sub 5.1 Open, Grenade & Clear"), "{s}");
     assert!(s.contains("list fire line=5.1.4 label=Smoke zulu=False"), "{s}");

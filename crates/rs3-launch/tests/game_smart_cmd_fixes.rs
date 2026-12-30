@@ -28,6 +28,16 @@ fn run() -> Option<&'static common::Run> {
     .as_ref()
 }
 
+/// The death scene in a run of its own.
+fn death_run() -> Option<common::Run> {
+    if let Some(why) = common::skip_reason(false) {
+        common::skipped("game_smart_cmd_fixes", &why);
+        return None;
+    }
+    common::fixed_fps(60);
+    Some(common::run_full("smart-cmd-death", include_str!("scripts/smart_cmd_death.txt"), false, (640, 480), BINDS, None))
+}
+
 fn cmd(r: &common::Run) -> Vec<&str> {
     r.lines("[Cmd]")
 }
@@ -54,8 +64,8 @@ fn a_door_that_opens_while_the_wheel_is_up_relabels_it() {
 
 #[test]
 fn death_closes_the_wheel_and_a_later_release_sends_nothing() {
-    let Some(r) = run() else { return };
-    let lines = cmd(r);
+    let Some(r) = death_run() else { return };
+    let lines = cmd(&r);
     let last_open = lines.iter().rposition(|l| l.contains("wheel open")).expect("a wheel open");
     let after = &lines[last_open..];
     assert!(after.iter().any(|l| l.contains("wheel closed: dead")), "death did not close the wheel:\n{}", after.join("\n"));

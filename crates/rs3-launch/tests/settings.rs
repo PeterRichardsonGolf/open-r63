@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rs3_launch::settings::{Settings, load, parse};
+use rs3_launch::settings::{ExecSetting, Settings, load, parse};
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let m: HashMap<String, String> = pairs
@@ -37,6 +37,23 @@ fn squad_orders_default_on_and_parse_off() {
     assert!(s.squad_orders && w.len() == 1, "{w:?}");
     let dir = std::env::temp_dir().join("rs3-settings-none");
     assert!(!load(&dir, env(&[("RS3_SQUAD_ORDERS", "off")])).settings.squad_orders);
+}
+
+#[test]
+fn exec_is_auto_unless_the_file_says_safe() {
+    assert_eq!(parse("").0.exec, ExecSetting::Auto);
+    for (text, want) in [("safe", ExecSetting::Safe), ("Safe", ExecSetting::Safe), ("auto", ExecSetting::Auto)] {
+        let (s, w) = parse(&format!("exec = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.exec, want, "{text}");
+        assert_eq!(s.to_json()["exec"], want.name());
+        assert!(s.summary().ends_with(&format!("exec={}", want.name())), "{}", s.summary());
+    }
+    let (s, w) = parse("exec = safe\nexec = native\n");
+    assert!(s.exec == ExecSetting::Safe && w.len() == 1, "{w:?}");
+    // `RS3_EXEC` has other values and is read by the backend, not here.
+    let (s, w) = s.with_env(env(&[("RS3_EXEC", "native")]));
+    assert!(s.exec == ExecSetting::Safe && w.is_empty(), "{w:?}");
 }
 
 #[test]
@@ -600,6 +617,26 @@ fn eax_is_offered_by_default() {
 }
 
 #[test]
+fn room_aware_echo_is_on_by_default() {
+    assert!(Settings::default().eax_rooms);
+    let (s, w) = parse("eax_rooms = off\n");
+    assert!(!s.eax_rooms && s.eax && w.is_empty());
+    let (s, w) = parse("eax_rooms = near\n");
+    assert!(s.eax_rooms, "a wrong value changes nothing");
+    assert!(w.len() == 1 && w[0].contains("eax_rooms"), "{w:?}");
+    let off = Settings::default()
+        .with_env(|k| (k == "RS3_EAX_ROOMS").then(|| "0".to_owned()))
+        .0;
+    assert!(
+        !off.eax_rooms && off.summary().contains(" eax_rooms=false"),
+        "{}",
+        off.summary()
+    );
+    assert_eq!(Settings::default().to_json()["eax_rooms"], true);
+    assert_eq!(off.to_json()["eax_rooms"], false);
+}
+
+#[test]
 fn display_and_render_size_parse() {
     use rs3_launch::settings::{DisplayMode, RenderSize};
     let d = Settings::default();
@@ -726,4 +763,44 @@ fn vsync_is_on_unless_the_file_or_the_variable_says_off() {
     for (var, on) in [("0", false), ("1", true), ("", false)] {
         assert_eq!(s.with_env(env(&[("RS3_VSYNC", var)])).0.vsync, on, "{var:?}");
     }
+}
+
+#[test]
+fn the_fps_counter_is_off_unless_asked_for() {
+    assert!(!Settings::default().fps_counter);
+    let (s, w) = parse("fps_counter = on\n");
+    assert!(s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = off\n");
+    assert!(!s.fps_counter && w.is_empty(), "{w:?}");
+    let (s, w) = parse("fps_counter = small\n");
+    assert!(!s.fps_counter && w.len() == 1, "{w:?}");
+    let on = Settings::default()
+        .with_env(|k| (k == "RS3_FPS_COUNTER").then(|| "1".to_owned()))
+        .0;
+    assert!(on.fps_counter);
+    assert!(
+        on.summary().contains("fps_counter=true"),
+        "{}",
+        on.summary()
+    );
+    assert_eq!(on.to_json()["fps_counter"], true);
+}
+
+#[test]
+fn the_pad_device_is_a_setting() {
+    use rs3_pad::choose::PadPin;
+    assert_eq!(Settings::default().pad_device, PadPin::Auto);
+    let (s, w) = parse("pad_device = \"Gamepad\"\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(s.pad_device, PadPin::Gamepad);
+    assert!(
+        s.summary().contains("pad_device=gamepad"),
+        "{}",
+        s.summary()
+    );
+    assert_eq!(s.to_json()["pad_device"], "gamepad");
+    let (s, w) = s.with_env(env(&[("RS3_PAD_DEVICE", "steam")]));
+    assert_eq!((s.pad_device, w.len()), (PadPin::Steam, 0));
+    let (s, w) = parse("pad_device = xbox\n");
+    assert_eq!((s.pad_device, w.len()), (PadPin::Auto, 1), "{w:?}");
 }
