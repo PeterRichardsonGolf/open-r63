@@ -706,10 +706,11 @@ fn sources() -> Vec<PathBuf> {
 
 /// The byte runs and hex strings that are ours or public data, not game code: (file, how many,
 /// why). Anything else of 8 bytes or more written out in a source fails the test below.
-const ALLOWED_RUNS: [(&str, usize, &str); 17] = [
+const ALLOWED_RUNS: [(&str, usize, &str); 18] = [
     ("crates/d3d8/src/drawlog.rs", 1, "the hex digit alphabet, for printing"),
     ("crates/d3d8/src/gpu/texture.rs", 1, "a made-up DXT1 block in a decoder test"),
     ("crates/rs3-launch/src/hle.rs", 2, "our own guest stubs: BLOCK_COPY_STUB and vector_ctor_stub"),
+    ("crates/rs3-launch/src/media.rs", 2, "our own sum for the read rate of a video, and the test's frame round it"),
     ("crates/rs3-launch/src/script.rs", 1, "PC/AT set-1 scancodes of the letters"),
     ("crates/win-api/src/dinput8.rs", 1, "the DirectInput system-device GUID tail (public API)"),
     ("crates/win-api/src/kernel32/time.rs", 1, "our own guest stub for GetTickCount"),
