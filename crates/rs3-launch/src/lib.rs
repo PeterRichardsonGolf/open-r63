@@ -54,6 +54,7 @@ pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
+mod voicebank;
 pub mod staticbatch;
 pub mod setup;
 #[cfg(test)]
@@ -1860,6 +1861,7 @@ fn live_now(
     v["input"]["pad_factor"] = rs3_pad::mapper::slider_factor(game_speed).into();
     v["key_names_supplied"] = keynames::supplied(m).into();
     v["spark_timer_resets"] = sparks::resets(m).into();
+    v["voice_banks_kept"] = voicebank::kept(m).into();
     // Actors whose stale render batches were emptied (staticbatch.rs).
     if let Some(b) = staticbatch::stats(m) {
         v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials, "collections": b.collections });
@@ -2564,6 +2566,7 @@ fn run(
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
     let mut sparks_tried = false;
+    let mut voice_bank_tried = false;
     let mut static_batch_tried = false;
     // Pawn shadow size (`shadow_resolution`; nothing at the stock 128).
     let mut shadow_res_tried = cfg.settings.shadow_resolution <= 128;
@@ -3048,6 +3051,16 @@ fn run(
                 Ok(true) => eprintln!("[sparks] wall-hit spark timer reset on every map load"),
                 Ok(false) => eprintln!("[sparks] Engine.dll is not 1.60 build 412: spark timer reset skipped"),
                 Err(e) => eprintln!("[sparks] spark timer reset failed: {e}"),
+            }
+        }
+        if !voice_bank_tried
+            && let (Some(dare), Some(core)) = (m.module_handle(Some("dareaudio.dll")), m.module_handle(Some("core.dll")))
+        {
+            voice_bank_tried = true;
+            match voicebank::install(m, dare, core) {
+                Ok(true) => eprintln!("[voice-bank] a briefing voice that is speaking keeps its sound bank"),
+                Ok(false) => eprintln!("[voice-bank] DareAudio.dll or Core.dll is not 1.60 build 412: fix skipped"),
+                Err(e) => eprintln!("[voice-bank] fix failed: {e}"),
             }
         }
         if !native_tried

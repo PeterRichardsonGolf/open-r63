@@ -1874,6 +1874,13 @@ crash. The launcher empties the actor's list of copies then, so it is drawn from
 with a material the actor no longer refers to); `RS3_STATIC_BATCH_FIX=0` keeps 1.60's behaviour; the launch
 prints `[static-batch]`. See `docs/re/static-mesh-batches.md`.
 
+### Briefing voices (`RS3_VOICE_BANK`, `voicebank.rs`)
+
+A mod that asks for a clean-up of the sound banks while the briefing page opens stops the voice that has
+just started and unloads all of them. The launcher keeps a marked bank through a clean-up while a voice
+speaks from it. `live.json` `voice_banks_kept` counts those; `RS3_VOICE_BANK=0` keeps 1.60's behaviour; the
+launch prints `[voice-bank]`. See `docs/re/briefing-voices.md`.
+
 ### Script loop limit (`RS3_RUNAWAY_LIMIT`, `runaway.rs`)
 
 1.60 ends the game with "Runaway loop detected" when scripts make more than 1,000,000 jumps in one
