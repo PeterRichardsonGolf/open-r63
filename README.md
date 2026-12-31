@@ -4,7 +4,7 @@ Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's 
 
 It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
-**It is early.** The first pre-releases for Linux and Windows are on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases), or you [build it yourself](#build-and-run).
+**It is early.** The first pre-releases for Linux and Windows are on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases), or you [build it yourself](#build-and-run). New here? [Get started](#get-started).
 
 ## What works
 
@@ -44,9 +44,16 @@ You need your own copy of the game at version 1.60, build 412. The Steam version
 
 This project ships no game files and does not help with unofficial copies.
 
-## Download
+## Get started
 
-Pre-releases for Linux and Windows are on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases), with the launcher in them. Unpack one into a folder of its own, not into the game folder. The `README.txt` inside says how to start. You can also build Open-R63 from source (next section).
+You do not need a terminal:
+
+1. Install *Rainbow Six 3 Gold* in Steam.
+2. Download the newest release for [Windows or Linux](https://github.com/PeterRichardsonGolf/open-r63/releases), and unpack all of it into a folder of its own, not into the game folder.
+3. Start `open-r63` (`open-r63.exe` on Windows). The first time, it finds your game, checks it and sets it up. Your game folder is only read, never changed.
+4. Choose a profile and press **PLAY**.
+
+**[First start, step by step](docs/first-start.md)** explains each screen, how to add the Community Edition, and what to do when something goes wrong. You can also build Open-R63 from source (next section).
 
 ## Build and run
 
