@@ -4,7 +4,7 @@ Open-R63 is a free, open-source engine that runs your own copy of *Tom Clancy's 
 
 It runs the game's own code and files from your install, and replaces everything around them: the Windows parts, graphics, sound and input. More of the game's code is being rewritten in Rust over time. No game code is included here, and your install is left untouched. There are two programs: `open-r63`, the launcher window, and `rs3`, the engine that it starts.
 
-**It is early.** There is no download yet, so for now you [build it yourself](#build-and-run).
+**It is early.** The first pre-releases for Linux and Windows are on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases), or you [build it yourself](#build-and-run).
 
 ## What works
 
@@ -22,7 +22,7 @@ It runs the game's own code and files from your install, and replaces everything
 
 The full campaign loop (new campaign, save, reload) has no automated test yet.
 
-**Coming next:** ready-made downloads, with the launcher in them. Every open item is in the [roadmap](docs/roadmap.md).
+Every open item is in the [roadmap](docs/roadmap.md).
 
 ## Community Edition compatibility
 
@@ -46,7 +46,7 @@ This project ships no game files and does not help with unofficial copies.
 
 ## Download
 
-There is no download yet: today you build Open-R63 from source (next section). When pre-releases for Linux and Windows are ready, they will appear on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases). The `README.txt` inside each one says how to start.
+Pre-releases for Linux and Windows are on the [Releases page](https://github.com/PeterRichardsonGolf/open-r63/releases), with the launcher in them. Unpack one into a folder of its own, not into the game folder. The `README.txt` inside says how to start. You can also build Open-R63 from source (next section).
 
 ## Build and run
 
