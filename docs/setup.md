@@ -1,6 +1,6 @@
 # Setup, mod profiles and script mods
 
-The short version is in the [README](../README.md#build-and-run). This page has the details. The commands assume that `rs3` is `target/release/rs3`.
+New here? [First start, step by step](first-start.md) takes you through the launcher. This page has the details, and the same steps in a terminal; the short version is in the [README](../README.md#build-and-run). The commands assume that `rs3` is `target/release/rs3`.
 
 ## The launcher
 
