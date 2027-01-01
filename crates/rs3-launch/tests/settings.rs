@@ -178,6 +178,11 @@ fn fov_is_off_by_default_and_clamped_to_a_sane_range() {
     let (s, w) = parse("fov = 400\n");
     assert_eq!(s.fov, 140);
     assert_eq!(w.len(), 1, "{w:?}");
+    // From the screen's shape, by name or as EnhancedRS3's 1.
+    for text in ["fov = auto\n", "fov = \"auto\"\n", "fov = 1\n"] {
+        let (s, w) = parse(text);
+        assert_eq!((s.fov, w.len()), (rs3_launch::fov::AUTO, 0), "{text}: {w:?}");
+    }
     // 0 is not a typo: it means the game's own value.
     let (s, w) = parse("fov = 0\n");
     assert_eq!(s.fov, 0);
@@ -267,6 +272,21 @@ fn the_pack_grade_is_only_a_default_the_player_overrides() {
     // Plain `load` stays neutral (vanilla).
     let l = load(&d, |_| None);
     assert_eq!((l.settings.brightness, l.settings.contrast, l.settings.saturation), (100, 100, 100));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_packs_stretched_menus_are_a_default_the_player_overrides() {
+    use rs3_launch::settings::{pack_menu_fill, parse_over};
+    let d = scratch("stretch");
+    let one = |name: &str, ini: &str| pack_menu_fill(&[layer_with_ini(&d, name, ini)]);
+    assert_eq!(one("on", "[Graphics]\nStretchMenus = 1      // fills the screen\n"), Some(true));
+    assert_eq!(one("off", "[Graphics]\nStretchMenus = 0\n"), Some(false));
+    assert_eq!(one("missing", "[Graphics]\nSMAA = 1\n[HUD]\nStretchMenus = 1\n"), Some(false));
+    assert_eq!(pack_menu_fill(&[]), None, "the plain game stays 4:3");
+    let base = Settings { menu_fill: true, ..Settings::default() };
+    assert!(parse_over(base, "").0.menu_fill);
+    assert!(!parse_over(base, "menu_fill = false\n").0.menu_fill);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -464,18 +484,57 @@ fn tango_suicide_defaults_low_and_each_tier_can_be_raised_or_left_as_shipped() {
 }
 
 #[test]
-fn menu_fps_limit_defaults_to_60_and_parses_like_fps_limit() {
-    assert_eq!(Settings::default().menu_fps_limit, 60);
-    let (s, w) = parse("menu_fps_limit = 0\n");
-    assert_eq!(s.menu_fps_limit, 0);
-    assert!(w.is_empty(), "{w:?}");
+fn the_menus_go_as_fast_as_the_monitor_unless_the_player_says_otherwise() {
+    let d = Settings::default();
+    // Without a line in the file, and by name.
+    for s in [d, parse("menu_fps_limit = auto\n").0, parse("menu_fps_limit = 30\nmenu_fps_limit = \"auto\"\n").0] {
+        assert_eq!(s, d);
+        for (refresh, want) in [
+            (Some(60_000), 60),
+            (Some(59_940), 60),
+            (Some(120_000), 120),
+            (Some(143_981), 144),
+            (Some(144_404), 145),
+            (Some(165_000), 165),
+            (Some(240_000), 165),
+            (Some(50_000), 50),
+            (Some(1_000), 10),
+            (Some(0), 60),
+            (None, 60),
+        ] {
+            assert_eq!(s.resolve_menu_fps_limit(refresh), want, "{refresh:?}");
+        }
+    }
+    assert_eq!(d.to_json()["menu_fps_limit"], "auto");
+    assert!(d.summary().contains("menu_fps_limit=auto"));
+    // A number is the player's own, the old default too: no version of ours writes it into a file.
+    for (text, want) in [("60", 60), ("30", 30), ("240", 240), ("0", 0)] {
+        let (s, w) = parse(&format!("menu_fps_limit = {text}\n"));
+        assert!(w.is_empty(), "{w:?}");
+        for refresh in [None, Some(144_000), Some(60_000)] {
+            assert_eq!(s.resolve_menu_fps_limit(refresh), want, "{text}, {refresh:?}");
+        }
+        assert_eq!(s.to_json()["menu_fps_limit"], want);
+        assert!(s.summary().contains(&format!(" menu_fps_limit={text} ")));
+    }
     let (s, w) = parse("menu_fps_limit = 5\n");
-    assert_eq!(s.menu_fps_limit, 10);
+    assert_eq!(s.menu_fps_limit, Some(10));
     assert!(w[0].contains("menu_fps_limit"), "{w:?}");
+    let (s, w) = parse("menu_fps_limit = fast\n");
+    assert_eq!((s.menu_fps_limit, w.len()), (None, 1), "{w:?}");
     let (s, _) = parse("").0.with_env(env(&[("RS3_MENU_FPS_LIMIT", "30")]));
-    assert_eq!(s.menu_fps_limit, 30);
-    assert_eq!(Settings::default().to_json()["menu_fps_limit"], 60);
-    assert!(Settings::default().summary().contains("menu_fps_limit=60"));
+    assert_eq!(s.menu_fps_limit, Some(30));
+}
+
+/// `fps_limit` still wins in a menu where it is the lower one.
+#[test]
+fn a_lower_frame_rate_cap_counts_in_the_menus_too() {
+    use rs3_launch::devenv::limiter::effective_limit;
+    let menu = Settings::default().resolve_menu_fps_limit(Some(144_000));
+    assert_eq!(effective_limit(90, menu, true), 90);
+    assert_eq!(effective_limit(0, menu, true), 144);
+    assert_eq!(effective_limit(200, menu, true), 144);
+    assert_eq!(effective_limit(200, menu, false), 200);
 }
 
 #[test]
@@ -536,11 +595,11 @@ fn sensitivity_keys_parse_and_clamp() {
 #[test]
 fn zoom_crosshair_and_shadow_keys_have_their_defaults() {
     let d = Settings::default();
-    assert!(d.zoom_ramp && !d.own_shadow, "own_shadow stays off: the bug did not reproduce as described");
+    assert!(d.zoom_ramp && d.own_shadow);
     assert_eq!((d.zoom_rate, d.hide_crosshair_zoomed), (210, 0));
-    let (s, w) = parse("zoom_ramp = false\nzoom_rate = 420\nhide_crosshair_zoomed = 2\nown_shadow = on\n");
+    let (s, w) = parse("zoom_ramp = false\nzoom_rate = 420\nhide_crosshair_zoomed = 2\nown_shadow = off\n");
     assert!(w.is_empty(), "{w:?}");
-    assert!(!s.zoom_ramp && s.own_shadow);
+    assert!(!s.zoom_ramp && !s.own_shadow);
     assert_eq!((s.zoom_rate, s.hide_crosshair_zoomed), (420, 2));
     let (s, w) = parse("zoom_rate = 5000\n");
     assert_eq!((s.zoom_rate, w.len()), (2000, 1));
@@ -588,8 +647,9 @@ fn msaa_and_shadow_keys_parse() {
     let (s, w) = parse("shadow_resolution = 300\n");
     assert_eq!((s.shadow_resolution, w.len()), (128, 1), "not a power of two");
     let (s, w) = parse("shadow_resolution = 2048\n");
-    assert_eq!(s.shadow_resolution, 1024);
-    assert!(w.len() == 1 && w[0].contains("1024"), "capped at 1024 for now: {w:?}");
+    assert_eq!((s.shadow_resolution, w.len()), (2048, 0), "EnhancedRS3's largest: {w:?}");
+    let (s, w) = parse("shadow_resolution = 4096\n");
+    assert_eq!((s.shadow_resolution, w.len()), (128, 1), "above it");
     assert_eq!(d.to_json()["msaa"], 0);
     assert!(d.summary().contains("shadow_resolution=128"));
 }
@@ -603,7 +663,7 @@ fn the_packs_graphics_section_gives_defaults() {
     let bare = layer_with_ini(&d, "bare", "[Graphics]\nSMAA = 1\n");
     assert_eq!(pack_graphics(std::slice::from_ref(&bare)), Some((0, 128, true)));
     let odd = layer_with_ini(&d, "odd", "[Graphics]\nMSAA = 6\nShadowResolution = 2048\n");
-    assert_eq!(pack_graphics(std::slice::from_ref(&odd)), Some((4, 1024, true)), "the nearest count below, the cap");
+    assert_eq!(pack_graphics(std::slice::from_ref(&odd)), Some((4, 2048, true)), "the nearest count below");
     assert_eq!(pack_graphics(&[]), None);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -803,4 +863,126 @@ fn the_pad_device_is_a_setting() {
     assert_eq!((s.pad_device, w.len()), (PadPin::Steam, 0));
     let (s, w) = parse("pad_device = xbox\n");
     assert_eq!((s.pad_device, w.len()), (PadPin::Auto, 1), "{w:?}");
+}
+
+/// Only a player nothing is there of starts at the screen's size, and keeps it at the second start.
+#[test]
+fn a_new_player_starts_at_the_size_of_the_screen() {
+    use rs3_launch::settings::{RenderSize, first_start, load};
+    let user = |x: u32, y: u32| format!("[Engine.PlayerController]\r\nR6ScreenSizeX={x}\r\nR6ScreenSizeY={y}\r\n");
+    let put = |file: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    // What is there before the start, and the size missions get.
+    type Case<'a> = (&'a str, &'a [(&'a str, String)], RenderSize);
+    let cases: [Case<'_>; 9] = [
+        ("nothing", &[], RenderSize::Native),
+        ("the game's own profile as shipped", &[("game/Save/Profiles/user.ini", user(800, 600))], RenderSize::Native),
+        ("a size picked in the original game", &[("game/Save/Profiles/user.ini", user(1280, 1024))], RenderSize::Game),
+        ("a profile of the original game without a size", &[("game/Save/Profiles/user.ini", "[Engine.Input]\r\n".into())], RenderSize::Game),
+        ("an empty settings file", &[("data/settings.toml", String::new())], RenderSize::Game),
+        ("a settings file without the key", &[("data/settings.toml", "fov = 90\n".into())], RenderSize::Game),
+        ("a profile of the plain game", &[("data/overlay/Save/Profiles/User.ini", user(800, 600))], RenderSize::Game),
+        ("a profile of a mod", &[("data/overlays/overhaul/Save/Profiles/user.ini", user(800, 600))], RenderSize::Game),
+        ("a profile in an overlay elsewhere", &[("elsewhere/Save/Profiles/user.ini", user(800, 600))], RenderSize::Game),
+    ];
+    for (what, files, want) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let at = |p: &str| d.path().join(p);
+        put(at("game/system/DefUser.ini"), &user(800, 600));
+        for (f, text) in files {
+            put(at(f), text);
+        }
+        let before = std::fs::read_to_string(at("data/settings.toml")).ok();
+        let made = first_start(&at("data"), &at("elsewhere"), &at("game")).unwrap();
+        assert_eq!(made, want == RenderSize::Native, "{what}");
+        let s = load(&at("data"), |_| None).settings;
+        assert_eq!(s.render_size, want, "{what}");
+        assert_eq!(s.fov == rs3_launch::fov::AUTO_UNLESS_MOD, made, "{what}: the field of view");
+        if !made {
+            assert_eq!(std::fs::read_to_string(at("data/settings.toml")).ok(), before, "{what}: nothing is written");
+        }
+        // The game has written its profile since.
+        put(at("data/overlay/Save/Profiles/user.ini"), &user(800, 600));
+        assert!(!first_start(&at("data"), &at("elsewhere"), &at("game")).unwrap(), "{what}: the second start");
+        assert_eq!(load(&at("data"), |_| None).settings.render_size, want, "{what}: the second start");
+    }
+}
+
+/// A profile that is there and cannot be read for its size is a player's: the game writes its ini files in the system's
+/// own encoding, and in UTF-16 when a text in them needs it.
+#[test]
+fn a_profile_that_cannot_be_read_is_a_players() {
+    use rs3_launch::settings::played_before;
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path();
+    let shipped = "[Engine.R6GameOptions]\r\nR6ScreenSizeX=800\r\nR6ScreenSizeY=600\r\n";
+    std::fs::create_dir_all(game.join("system")).unwrap();
+    std::fs::write(game.join("system/DefUser.ini"), shipped).unwrap();
+    assert!(!played_before(game), "no profile");
+    std::fs::create_dir_all(game.join("Save/Profiles")).unwrap();
+    let own = game.join("Save/Profiles/User.ini");
+    std::fs::write(&own, shipped).unwrap();
+    assert!(!played_before(game), "the shipped one");
+    let wide: Vec<u8> = std::iter::once(0xFEFF).chain(shipped.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    std::fs::write(&own, wide).unwrap();
+    assert!(played_before(game), "UTF-16");
+    std::fs::remove_file(&own).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    assert!(played_before(game), "nothing to read");
+}
+
+/// The Community Edition's field of view (OpenRVS, 106) stays a new player's there; one who asks for a value gets it anywhere.
+#[test]
+fn a_new_players_field_of_view_leaves_a_mods_own_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let at = |p: &str| d.path().join(p);
+    let ini = |tree: &str, text: &str| {
+        std::fs::create_dir_all(at(tree).join("System")).unwrap();
+        std::fs::write(at(tree).join("System/OpenRVS.ini"), text).unwrap();
+    };
+    std::fs::create_dir_all(at("plain/system")).unwrap();
+    ini("pack", "[OpenRVS.OpenMods]\r\nForceStartMod=\r\n\r\n[OpenRVS.OpenFOV]\r\nFieldOfView=106\r\n");
+    ini("other", "[OpenRVS.OpenMods]\r\nFieldOfView=1\r\n");
+    let without = |hidden: &[&str], text: &str, overlay: &str, layers: &[&str], game: &str| {
+        let (s, w) = parse(text);
+        assert!(w.is_empty(), "{w:?}");
+        let hidden = hidden.iter().map(|h| h.to_string()).collect();
+        s.fov_for(&at(overlay), &layers.iter().map(|l| at(l)).collect::<Vec<_>>(), &at(game), &hidden)
+    };
+    let get = |text: &str, overlay: &str, layers: &[&str], game: &str| without(&[], text, overlay, layers, game);
+    let new = "fov = auto-unless-mod\n";
+    let auto = rs3_launch::fov::AUTO_UNLESS_MOD;
+    assert_eq!(get(new, "none", &[], "plain"), auto);
+    assert_eq!(get(new, "none", &["other"], "plain"), auto, "another section's key is not a field of view");
+    assert_eq!(get(new, "none", &["other", "pack"], "plain"), 0, "a layer of the profile");
+    assert_eq!(get(new, "pack", &[], "plain"), 0, "changed in the game: the overlay has it");
+    assert_eq!(get(new, "none", &[], "pack"), 0, "the pack's own folder as the game");
+    for hidden in ["system/openrvs.ini", "SYSTEM\\OpenRVS.ini", "system"] {
+        assert_eq!(without(&[hidden], new, "none", &["other"], "pack"), auto, "{hidden}: the game does not see it");
+        assert_eq!(without(&[hidden], new, "none", &["pack"], "pack"), 0, "{hidden}: only the game folder's is hidden");
+    }
+    assert_eq!(without(&["system/d3d8.dll"], new, "none", &[], "pack"), 0, "another file is hidden");
+    assert_eq!(get("fov = auto\n", "none", &["pack"], "plain"), 1, "asked for");
+    assert_eq!(get("fov = 100\n", "none", &["pack"], "plain"), 100);
+    assert_eq!(get("", "none", &[], "plain"), 0, "who has a settings file keeps the game's own");
+}
+
+#[test]
+fn the_menus_have_the_screens_size_unless_asked_for_the_original() {
+    let (d, _) = parse("");
+    assert!(d.menu_screen && d.summary().contains("menu_size=screen"), "{}", d.summary());
+    let (s, w) = parse("menu_size = \"original\"\n");
+    assert!(w.is_empty() && !s.menu_screen, "{w:?}");
+    let (s, w) = parse("menu_size = \"big\"\n");
+    assert!(s.menu_screen && w.len() == 1, "{w:?}");
+}
+
+#[test]
+fn the_menus_keep_their_shape_unless_asked_to_fill_the_screen() {
+    let (d, _) = parse("");
+    assert!(!d.menu_fill && d.summary().contains("menu_fill=false"), "{}", d.summary());
+    let (s, w) = parse("menu_fill = true\n");
+    assert!(w.is_empty() && s.menu_fill && s.to_json()["menu_fill"] == true, "{w:?}");
 }

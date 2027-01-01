@@ -4,6 +4,7 @@
 
 use x86_jit::{ExecError, HostRet, Machine};
 
+use crate::vfs::ask::{self, Ask};
 use crate::{cp1252_byte, cp1252_char, read_cstr, state};
 
 /// One ini file: sections in order, each with its keys in order (original case).
@@ -35,12 +36,14 @@ fn render(ini: &Ini) -> String {
 }
 
 fn load(m: &Machine, file: &str) -> Ini {
-    state(m)
-        .vfs
-        .resolve_read(file)
-        .and_then(|p| std::fs::read(p).ok())
-        .map(|b| parse(&b.iter().map(|&c| cp1252_char(c)).collect::<String>()))
-        .unwrap_or_default()
+    ask::timed(Ask::Ini, || {
+        state(m)
+            .vfs
+            .resolve_read(file)
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| parse(&b.iter().map(|&c| cp1252_char(c)).collect::<String>()))
+            .unwrap_or_default()
+    })
 }
 
 fn section<'a>(ini: &'a Ini, name: &str) -> Option<&'a Vec<(String, String)>> {

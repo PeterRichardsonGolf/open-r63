@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -13,6 +13,7 @@ use rs3_launch::devenv::{choose_data_dir, native_marker};
 use rs3_launch::keys::choices::{self, Change};
 use rs3_launch::keys::view::{self, KeysView};
 use rs3_launch::launcher::profiles::{RenameError, RepairError, RepairReport};
+use rs3_launch::launcher::report::{self, Asked, Report};
 use rs3_launch::launcher::{self, Ended, PlayRequest, log, profiles, settings_edit};
 use rs3_launch::settings;
 use rs3_launch::setup::check::CheckError;
@@ -20,6 +21,8 @@ use rs3_launch::setup::releases::{LastCheck, fetch_releases};
 use rs3_launch::setup::run::{SetupError, check_again, resolve_game};
 use rs3_launch::setup::state::SetupState;
 use rs3_launch::setup::stocklist::StockList;
+use rs3_launch::update::previous::{self, Previous};
+use rs3_launch::update::{self, Back, Failure, Placed, Source, Step, Stop, Update};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _};
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, Timer, TimerMode};
@@ -33,11 +36,12 @@ use crate::input::{self, Act, Chosen, Heard, PadReader, Pads, act_of_key};
 use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods;
 use crate::mods_work::{self, check_releases};
+use crate::news::{self, Before};
 use crate::setup_flow::{Did, Job, NoFolder, PageAt, Stage};
 use crate::setup_work::{self, Worker};
-use crate::single::First;
+use crate::single::{self, First};
 use crate::speed::{self, Speed};
-use crate::state::{Effect, Input, Lie, State};
+use crate::state::{DialogLie, Effect, Input, Lie, State};
 use crate::{scale, system, ui};
 
 pub use crate::state::Screen;
@@ -130,6 +134,21 @@ impl View {
         }
     }
 
+    /// How the open dialog lies in the window.
+    pub fn dialog_lie(&self) -> DialogLie {
+        let room = self.app.global::<ui::DialogRoom>();
+        DialogLie {
+            at: -room.get_y(),
+            beyond: room.get_beyond(),
+            step: room.get_step(),
+            whole_list: room.get_whole_list(),
+        }
+    }
+
+    pub fn scroll_dialog(&self, to: f32) {
+        self.app.global::<ui::DialogRoom>().set_y(-to);
+    }
+
     /// How the open page lies in its window.
     pub fn lie(&self) -> Lie {
         let all: Vec<f32> = self.app.get_lie().iter().collect();
@@ -157,6 +176,13 @@ impl View {
         let look = self.app.global::<ui::PadLook>();
         look.set_shapes(state.shapes());
         state.show(&shown);
+        if !shown.get_dialog().open {
+            // How the last one lay is nothing to the next.
+            let room = self.app.global::<ui::DialogRoom>();
+            room.set_y(0.0);
+            room.set_beyond(0.0);
+            room.set_whole_list(false);
+        }
     }
 }
 
@@ -200,6 +226,17 @@ fn emblem(art: Option<&Art>, side: i32) -> Image {
 /// Work that is left for later.
 type Rest = Box<dyn FnOnce() + Send>;
 
+/// Starts the new launcher, whose files are in place, and waits that long for its window.
+type HandOver = Box<dyn FnOnce(Duration) -> Result<(), Failure> + Send>;
+type Install = fn(&Wanted, &Stop, &mut dyn FnMut(Step)) -> Result<HandOver, Failure>;
+
+/// The version that is to take the place of this one.
+#[derive(Debug, Clone)]
+enum Wanted {
+    Release(Update),
+    Kept(Back),
+}
+
 /// What the launcher has done outside its window. The tests put failures in its place.
 #[derive(Clone, Copy)]
 struct Work {
@@ -214,8 +251,15 @@ struct Work {
     mods: fn(&mods_work::Worker, mods::Job, &mut dyn FnMut(mods::Did)),
     /// The one request that the launcher makes.
     releases: fn(Duration) -> Result<String, String>,
+    /// Whether the launcher can update itself, or why not.
+    may_update: fn() -> Result<(), String>,
+    /// The same for the way back.
+    may_go_back: fn() -> Result<(), String>,
+    install: Install,
+    previous: fn() -> Previous,
     keys: fn(&Path) -> KeysView,
     save_keys: fn(&Path, &[Change]) -> Result<(), String>,
+    report: fn(&Path, &Asked) -> Result<Report, String>,
     /// On the window's thread, as SDL needs it.
     pads: fn() -> Option<Box<dyn PadReader>>,
 }
@@ -233,8 +277,19 @@ const WORK: Work = Work {
     setup: |worker, job, tell| worker.work(job, tell),
     mods: |worker, job, tell| worker.work(job, tell),
     releases: fetch_releases,
+    may_update,
+    may_go_back,
+    install: |wanted, stop, tell| {
+        let placed: Placed = match wanted {
+            Wanted::Release(u) => update::install(u, stop, tell)?,
+            Wanted::Kept(b) => update::go_back(b, stop, tell)?,
+        };
+        Ok(Box::new(move |patience| placed.hand_over(patience)))
+    },
+    previous,
     keys: read_keys,
     save_keys: choices::save,
+    report: report::make,
     pads: input::open_pads,
 };
 
@@ -267,6 +322,39 @@ fn read_keys(data: &Path) -> KeysView {
     view::all(data, game, squad_orders)
 }
 
+/// The tag of the release that this build was made for: `.github/workflows/release.yml` sets it when it
+/// compiles. No other build updates itself.
+pub const RELEASED: Option<&str> = option_env!("OPEN_R63_RELEASE");
+
+fn may_update() -> Result<(), String> {
+    let exe = own_program().ok_or("The launcher does not know its own folder.")?;
+    update::place::may_update(&Source::project(), exe, RELEASED, news::VERSION)
+}
+
+fn may_go_back() -> Result<(), String> {
+    let exe = own_program().ok_or("The launcher does not know its own folder.")?;
+    update::place::may_change(exe)
+}
+
+fn previous() -> Previous {
+    own_folder().map_or_else(Previous::default, |f| previous::look(f, news::VERSION))
+}
+
+/// What this program says to `--version`. An update asks a new one before it puts it in place.
+pub fn about() -> String {
+    let keys = Source::project().keys().len();
+    let release = match RELEASED.filter(|tag| !tag.is_empty()) {
+        Some(tag) => format!("release {tag}, {keys} update key(s)"),
+        None => "development build".into(),
+    };
+    format!(
+        "{} {} ({})\n{release}",
+        update::LAUNCHER,
+        news::VERSION,
+        env!("RS3_GIT")
+    )
+}
+
 fn set_update_check(data: &Path, on: bool) -> Result<(), String> {
     SetupState::update(data, |s| s.update_check = on)
 }
@@ -284,8 +372,11 @@ struct Launcher {
     state: RefCell<State>,
     /// Setup can choose another one.
     data: RefCell<PathBuf>,
-    /// The right to the one that Setup chose.
+    /// The right to be its launcher. Another process has it while an update waits for that one's window.
     claimed: RefCell<Option<First>>,
+    /// Set to stop the update that runs, and its thread.
+    stop_update: RefCell<Arc<Stop>>,
+    updating: RefCell<Option<JoinHandle<()>>>,
     setup: RefCell<Worker>,
     /// Set to stop the import that runs.
     stop_import: RefCell<Arc<AtomicBool>>,
@@ -347,17 +438,30 @@ fn on_window(f: impl FnOnce(&Rc<Launcher>) + Send + 'static) {
 
 /// Opens the window and runs until the player quits. An error means that there is no window (any
 /// more).
-pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), slint::PlatformError> {
+/// `before`: what an update did before this start.
+pub fn run(
+    data: &Path,
+    renderer: Renderer,
+    mut first: First,
+    before: Option<Before>,
+) -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name(renderer.name().into())
         .select()?;
     let _ = slint::set_xdg_app_id("open-r63");
+    first.on_second(|| on_window(|l| l.second_start()));
+    let awaited = matches!(before, Some(Before::Updated { .. }));
+    let mut state = State::new(Facts::quick(data));
+    state.set_before(before);
+    state.set_previous(guarded(WORK.previous).unwrap_or_default());
     let launcher = Rc::new(Launcher {
         view: View::new()?,
-        state: RefCell::new(State::new(Facts::quick(data))),
+        state: RefCell::new(state),
         data: RefCell::new(data.to_path_buf()),
-        claimed: RefCell::new(None),
+        claimed: RefCell::new(Some(first)),
+        stop_update: RefCell::default(),
+        updating: RefCell::new(None),
         setup: RefCell::new(Worker::new(data)),
         stop_import: RefCell::default(),
         work: WORK,
@@ -373,9 +477,10 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
     });
     LAUNCHER.set(Some(launcher.clone()));
     launcher.listen();
-    first.on_second(|| on_window(|l| l.second_start()));
     launcher.refresh();
-    launcher.view.app.show()?;
+    launcher.view.app.show().inspect_err(|_| {
+        launcher.claimed.take();
+    })?;
     launcher
         .state
         .borrow_mut()
@@ -403,10 +508,50 @@ pub fn run(data: &Path, renderer: Renderer, first: &mut First) -> Result<(), sli
             });
         });
     });
+    if awaited {
+        slint::Timer::single_shot(OPEN, || {
+            log::note("[launcher] the update is done");
+            std::thread::spawn(after_update);
+        });
+    }
     let ended = slint::run_event_loop_until_quit();
+    // The player closed it before that second was over. The window was open, so the update is good.
+    if awaited && ended.is_ok() {
+        tell_opened();
+    }
+    launcher.end_update();
     LAUNCHER.set(None);
+    // The next process can be the launcher now, whoever still has a part of this one.
+    launcher.claimed.take();
     ended
 }
+
+/// A window that breaks does so at once. After this time it is there to stay.
+const OPEN: Duration = Duration::from_secs(1);
+
+/// Tells the old launcher, which waits, that this one's window is open.
+fn tell_opened() {
+    let Some(folder) = own_folder() else { return };
+    if let Err(e) = update::opened(folder, news::VERSION) {
+        log::say(format_args!(
+            "[launcher] the end of the update cannot be written: {e}"
+        ));
+    }
+}
+
+/// The same, and keeps the old files when that one has ended.
+fn after_update() {
+    tell_opened();
+    let Some(folder) = own_folder() else { return };
+    if !update::tidy(folder, Duration::from_secs(60)) {
+        log::note("[launcher] the old files are still in use; the next start keeps them");
+    }
+    let known = previous();
+    on_window(|l| l.change(|s| s.set_previous(known)));
+}
+
+/// How long the new launcher has to open its window. Security software may look at it first.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 impl Launcher {
     fn listen(self: &Rc<Self>) {
@@ -542,7 +687,17 @@ impl Launcher {
     fn may_close(&self) -> bool {
         let may = self.state.borrow_mut().may_close();
         self.refresh();
-        may
+        may && self.stops()
+    }
+
+    /// Ends an update that has not begun to swap the files, if there is one. `false`: it has, and the launcher
+    /// stays until the new one is open or the old files are back.
+    fn stops(&self) -> bool {
+        let stops = self.stop_update.borrow().ask();
+        if !stops {
+            self.change(|s| s.update_swaps(true));
+        }
+        stops
     }
 
     /// Does a part of Setup's work on a thread of its own.
@@ -796,6 +951,7 @@ impl Launcher {
         let mut state = self.state.borrow_mut();
         state.set_stacked(self.view.stacked());
         state.set_screen_size(self.view.screen_size());
+        state.set_dialog_lie(self.view.dialog_lie());
         self.view.show(&state);
     }
 
@@ -809,6 +965,7 @@ impl Launcher {
             let mut s = self.state.borrow_mut();
             s.set_setup_page(self.view.setup_page());
             s.set_lie(self.view.lie());
+            s.set_dialog_lie(self.view.dialog_lie());
             f(&mut s)
         };
         self.refresh();
@@ -821,7 +978,9 @@ impl Launcher {
         let (data, work) = (self.data.borrow().clone(), self.work);
         match effect {
             Effect::Quit => {
-                let _ = slint::quit_event_loop();
+                if self.stops() {
+                    let _ = slint::quit_event_loop();
+                }
             }
             Effect::OpenSteam => system::open(system::STEAM_PAGE.as_ref()),
             Effect::OpenFile(p) => system::open(p.as_os_str()),
@@ -863,10 +1022,48 @@ impl Launcher {
                 std::thread::spawn(move || {
                     let (result, last) = guarded(|| check_releases(&data, work.releases))
                         .unwrap_or_else(|| (Err(FAULT.into()), LastCheck::load(&data)));
-                    on_window(|l| l.change(|s| s.releases_checked(result, last)));
+                    let newer = matches!(&result, Ok(l) if l.newer.is_some());
+                    let can = newer
+                        .then(|| guarded(work.may_update).unwrap_or_else(|| Err(FAULT.into())));
+                    on_window(|l| {
+                        l.change(|s| {
+                            s.releases_checked(result, last);
+                            if let Some(can) = can {
+                                s.update_looked(can);
+                            }
+                        });
+                    });
                 });
             }
-            Effect::OpenPage(url) => system::open(url.as_ref()),
+            Effect::OpenPage(url) => system::open_page(&url),
+            Effect::ReadRuns => self.change(|s| s.runs_read(report::runs(&data))),
+            Effect::MakeReport(turn, run) => {
+                let asked = Asked {
+                    run,
+                    build: rs3_launch::build_text!().into(),
+                    screen: self.view.screen_size(),
+                };
+                std::thread::spawn(move || {
+                    let how = guarded(|| (work.report)(&data, &asked))
+                        .unwrap_or_else(|| Err(FAULT.into()));
+                    on_window(move |l| l.change(|s| s.report_made(turn, how)));
+                });
+            }
+            Effect::Copy(text) => self.view.app.invoke_copy(text.into()),
+            Effect::ScrollDialog(to) => self.view.scroll_dialog(to),
+            Effect::LookAtUpdate => {
+                std::thread::spawn(move || {
+                    let can = guarded(work.may_update).unwrap_or_else(|| Err(FAULT.into()));
+                    on_window(|l| l.change(|s| s.update_looked(can)));
+                });
+            }
+            Effect::Update(tag) => self.update(Ok(tag)),
+            Effect::GoBack(to) => self.update(Err(to)),
+            Effect::StopUpdate => {
+                if !self.stop_update.borrow().ask() {
+                    self.change(|s| s.update_swaps(false));
+                }
+            }
             Effect::ScrollPage(to) => self.view.app.invoke_scroll_page(to),
             Effect::Setup(turn, job) => self.setup_job(turn, job),
             Effect::Scroll(to) => self.view.app.invoke_scroll_setup(to),
@@ -892,6 +1089,76 @@ impl Launcher {
                     });
                 });
             }
+        }
+    }
+
+    /// Installs the release with this tag, or the kept version that `Err` names, on a thread of its own, starts
+    /// the new launcher and ends this one.
+    fn update(self: &Rc<Self>, to: Result<String, String>) {
+        let work = self.work;
+        let Some(folder) = own_folder().map(Path::to_path_buf) else {
+            return self.input(|s| s.update_failed(Failure::Kept(FAULT.into())));
+        };
+        let (running, data) = (news::VERSION.into(), self.data.borrow().clone());
+        let wanted = match to {
+            Ok(tag) => Wanted::Release(Update {
+                source: Source::project(),
+                folder,
+                running,
+                tag,
+                data: data.clone(),
+            }),
+            Err(to) => Wanted::Kept(Back {
+                folder,
+                running,
+                data: data.clone(),
+                to,
+            }),
+        };
+        let stop: Arc<Stop> = Arc::default();
+        self.stop_update.replace(stop.clone());
+        // It holds the lock that keeps games away.
+        let tidying = self.tidying.take();
+        let updating = std::thread::spawn(move || {
+            if let Some(t) = tidying {
+                let _ = t.join();
+            }
+            log::say(match &wanted {
+                Wanted::Release(u) => format!("[launcher] updating to {}", u.tag),
+                Wanted::Kept(b) => format!("[launcher] going back to {}", b.to),
+            });
+            let failed = guarded(|| install(work, &wanted, &data, &stop));
+            // After a panic nobody knows how the files are. The next start looks at them.
+            let failed = failed.unwrap_or_else(|| Err(Failure::NotBack(FAULT.into())));
+            match failed {
+                Ok(()) => {
+                    log::say("[launcher] the new version is open, so this one ends");
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                }
+                Err(why) => {
+                    log::say(format_args!("[launcher] no update: {why:?}"));
+                    on_window(move |l| {
+                        // The launcher may end again.
+                        l.stop_update.take();
+                        l.input(|s| s.update_failed(why));
+                    });
+                }
+            }
+        });
+        self.updating.replace(Some(updating));
+    }
+
+    /// The launcher ends: a download stops, and what it wrote is deleted.
+    fn end_update(&self) {
+        self.stop_update.borrow().ask();
+        let Some(updating) = self.updating.take() else {
+            return;
+        };
+        let begun = Instant::now();
+        while !updating.is_finished() && begun.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -940,6 +1207,7 @@ impl Launcher {
                 Ended::Crashed {
                     report,
                     reached_menu: false,
+                    ..
                 } => Some(report.clone()),
                 Ended::CouldNotStart(_) => Some(None),
                 _ => None,
@@ -973,6 +1241,61 @@ impl Launcher {
             let _ = slint::quit_event_loop();
         }
     }
+}
+
+/// So long an update waits for a report that is being made.
+const REPORT: Duration = Duration::from_secs(60);
+
+/// The whole update. `Ok`: the new launcher is open.
+fn install(work: Work, wanted: &Wanted, data: &Path, stop: &Stop) -> Result<(), Failure> {
+    let may = match wanted {
+        Wanted::Release(_) => work.may_update,
+        Wanted::Kept(_) => work.may_go_back,
+    };
+    may().map_err(Failure::Kept)?;
+    let mut told: Option<(Step, Instant)> = None;
+    let mut tell = |step: Step| {
+        // A download says each piece.
+        let again = |(last, at): &(Step, Instant)| {
+            std::mem::discriminant(last) == std::mem::discriminant(&step)
+                && at.elapsed() < Duration::from_millis(60)
+        };
+        let whole = matches!(step, Step::Download { done, total } if done == total);
+        if told.as_ref().is_none_or(|t| whole || !again(t)) {
+            told = Some((step, Instant::now()));
+            on_window(move |l| l.change(|s| s.update_step(step)));
+        }
+    };
+    let hand_over = (work.install)(wanted, stop, &mut tell)?;
+    tell(Step::Restart);
+    // The new launcher needs the right to this data folder. A report that is being made is finished first.
+    let begun = Instant::now();
+    loop {
+        let late = begun.elapsed() >= REPORT;
+        let (tell, given) = std::sync::mpsc::channel();
+        on_window(move |l| {
+            let waits = !late && l.state.borrow().is_making_report();
+            if !waits {
+                l.claimed.take();
+            }
+            let _ = tell.send(waits);
+        });
+        match given.recv() {
+            Ok(true) => std::thread::sleep(Duration::from_millis(200)),
+            Ok(false) => break,
+            // Without a window this launcher ends, and the next start is the new one.
+            Err(_) => return Ok(()),
+        }
+    }
+    hand_over(PATIENCE).inspect_err(|_| {
+        let first = single::claim(data);
+        on_window(move |l| {
+            if let Some(mut first) = first {
+                first.on_second(|| on_window(|l| l.second_start()));
+                l.claimed.replace(Some(first));
+            }
+        });
+    })
 }
 
 /// What a job says when it broke off with a panic.
@@ -1103,13 +1426,22 @@ fn play_until_it_ends(mut play: impl FnMut() -> Ended) -> Ended {
     }
 }
 
+/// This program's file, as it was at the first call: an update moves the file of a program that runs, and
+/// the system may name its new place then. `main` calls it before anything else.
+pub fn own_program() -> Option<&'static Path> {
+    static OWN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    OWN.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
+/// The folder with our programs.
+pub fn own_folder() -> Option<&'static Path> {
+    own_program()?.parent()
+}
+
 /// A program of the download, which is in the launcher's own folder.
 pub fn beside(name: &str) -> PathBuf {
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(&file)))
-        .unwrap_or_else(|| file.into())
+    let file = update::program(name);
+    own_folder().map_or_else(|| file.clone().into(), |f| f.join(&file))
 }
 
 #[cfg(test)]
@@ -1148,8 +1480,12 @@ mod tests {
 
     struct Proxy(Sender<Event>);
 
+    /// How many times the launcher has ended.
+    static QUITS: AtomicU32 = AtomicU32::new(0);
+
     impl EventLoopProxy for Proxy {
         fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+            QUITS.fetch_add(1, Relaxed);
             Ok(())
         }
         fn invoke_from_event_loop(&self, event: Event) -> Result<(), EventLoopError> {
@@ -1169,8 +1505,13 @@ mod tests {
         setup: |_, _, _| panic!("setup"),
         mods: |_, _, _| panic!("mods"),
         releases: |_| panic!("a request"),
+        may_update: || panic!("a look"),
+        may_go_back: || panic!("a look for the way back"),
+        install: |_, _, _| panic!("install"),
+        previous: || panic!("a look for the version before"),
         keys: |_| panic!("keys"),
         save_keys: |_, _| panic!("save keys"),
+        report: |_, _| panic!("a report"),
         pads: || None,
     };
 
@@ -1196,6 +1537,8 @@ mod tests {
             state: RefCell::new(state),
             data: RefCell::new(data.to_path_buf()),
             claimed: RefCell::new(None),
+            stop_update: RefCell::default(),
+            updating: RefCell::new(None),
             setup: RefCell::new(Worker::new(data)),
             stop_import: RefCell::default(),
             work,
@@ -1282,6 +1625,7 @@ mod tests {
         let crashes = Work {
             play: |_| Ended::Crashed {
                 report: None,
+                session: None,
                 reached_menu: false,
             },
             ..FAILS
@@ -1302,6 +1646,16 @@ mod tests {
         answer_of(&events, "repair");
         assert!(!l.state.borrow().is_busy());
         assert_eq!(l.state.borrow().dialog_view().title, "THE REPAIR STOPPED");
+        l.input(|s| s.act(Act::Back, Input::Pad));
+
+        // A report about a problem that cannot be made.
+        l.input(|s| s.act(Act::Report, Input::Pad));
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        assert_eq!(l.state.borrow().dialog_view().title, "MAKING THE ZIP");
+        answer_of(&events, "a report");
+        let says = l.state.borrow().dialog_view();
+        assert_eq!(says.title, "THE ZIP WAS NOT MADE");
+        assert_eq!(says.text, FAULT);
         l.input(|s| s.act(Act::Back, Input::Pad));
 
         // Vanilla is blocked.
@@ -1485,6 +1839,7 @@ mod tests {
         let crashes = Work {
             play: |_| Ended::Crashed {
                 report: None,
+                session: None,
                 reached_menu: false,
             },
             trouble: |_, _, _| {
@@ -1893,6 +2248,7 @@ mod tests {
             .dispatch_event(WindowEvent::CloseRequested);
         assert!(!l.view.app.window().is_visible());
         the_pages_work_beside_the_window(events, d);
+        an_update_gives_the_place_to_the_new_launcher(events, d);
         LAUNCHER.set(None);
     }
 
@@ -1906,6 +2262,146 @@ mod tests {
             panic!("no answer");
         };
         assert_eq!((e.lost, e.text.as_str()), (true, FAULT));
+    }
+
+    /// The new launcher can only open when this one has given up the right to the data folder. It takes it back
+    /// when the new one does not open.
+    fn an_update_gives_the_place_to_the_new_launcher(
+        events: &Receiver<Event>,
+        d: &tempfile::TempDir,
+    ) {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        static FREE: AtomicBool = AtomicBool::new(false);
+        let work = Work {
+            releases: |_| {
+                let url = format!("https://github.com/{}/releases/tag/v99.0.0", "x/y");
+                let file =
+                    |name: &str| format!(r#"{{"name":"{name}","state":"uploaded","size":9}}"#);
+                Ok(format!(
+                    r#"[{{"tag_name":"v99.0.0","html_url":"{url}","draft":false,"prerelease":true,
+                    "published_at":"2026-12-30T00:00:00Z","body":"","name":"","assets":[{},{}]}}]"#,
+                    file(update::LIST),
+                    file(update::SIGNATURE)
+                ))
+            },
+            may_update: || Ok(()),
+            may_go_back: || Ok(()),
+            install: |wanted, stop, tell| {
+                let data = match wanted {
+                    Wanted::Release(u) => {
+                        assert_eq!(u.tag, "v99.0.0");
+                        u.data.clone()
+                    }
+                    Wanted::Kept(b) => {
+                        assert_eq!(b.to, "0.0.9");
+                        b.data.clone()
+                    }
+                };
+                stop.swap()?;
+                tell(Step::Swap);
+                Ok(Box::new(move |_| {
+                    let free = single::claim(&data).is_some();
+                    FREE.store(free, Relaxed);
+                    match ASKED.fetch_add(1, Relaxed) {
+                        0 => Err(Failure::Kept("made up".into())),
+                        _ => Ok(()),
+                    }
+                }))
+            },
+            ..FAILS
+        };
+        let l = launcher(work, d.path());
+        let mut f = l.state.borrow().facts().clone();
+        (f.trouble, f.update_check) = (None, true);
+        l.state.replace(State::new(f));
+        l.listen();
+        l.claimed.replace(single::claim(d.path()));
+        assert!(l.claimed.borrow().is_some());
+        l.input(State::begin);
+        answer_of(events, "the release check");
+        l.input(|s| s.act(Act::Tab(3), Input::Pad));
+        answer_of(events, "whether it can");
+        let update = |l: &Rc<Launcher>| {
+            l.input(|s| s.act(Act::Activate, Input::Pad));
+            answer_of(events, "the swap");
+            assert!(!l.may_close(), "in the middle of the swap");
+            answer_of(events, "the restart");
+            answer_of(events, "the right to the folder");
+        };
+        update(&l);
+        assert!(l.claimed.borrow().is_none());
+        answer_of(events, "the right comes back");
+        answer_of(events, "the failure");
+        assert!(FREE.load(Relaxed), "the new launcher could take it");
+        assert!(l.claimed.borrow().is_some());
+        assert_eq!(l.state.borrow().news_view().main.notes, "made up");
+        assert!(l.may_close());
+        // The second time it opens, and this launcher ends; but not while a report is being made.
+        l.input(|s| s.act(Act::Activate, Input::Pad));
+        answer_of(events, "the swap");
+        answer_of(events, "the restart");
+        l.change(|s| s.hold_report(true));
+        answer_of(events, "the wait for the report");
+        assert!(l.claimed.borrow().is_some(), "the report is not done");
+        l.change(|s| s.hold_report(false));
+        answer_of(events, "the right to the folder");
+        assert!(l.claimed.borrow().is_none());
+        l.end_update();
+        answer_of(events, "the end of this launcher");
+        assert!(l.claimed.borrow().is_none() && ASKED.load(Relaxed) == 2);
+        // The way back is the same, with the version that is kept.
+        l.claimed.replace(single::claim(d.path()));
+        let kept = Some("0.0.9".into());
+        l.change(|s| {
+            drop(s.update_failed(Failure::Stopped));
+            s.set_previous(Previous { kept, left: None });
+        });
+        l.input(|s| s.act(Act::Right, Input::Pad));
+        l.input(|s| s.act(Act::Right, Input::Pad));
+        update(&l);
+        l.end_update();
+        answer_of(events, "the end of this launcher");
+        assert!(l.claimed.borrow().is_none() && ASKED.load(Relaxed) == 3);
+        // The window has not heard of the swap yet, and it stays all the same.
+        let lost_race = |cancels: bool| {
+            l.change(|s| {
+                drop(s.update_failed(Failure::Stopped));
+                drop(s.act(Act::Right, Input::Pad));
+                assert!(
+                    s.act(Act::Activate, Input::Pad)
+                        .contains(&Effect::GoBack("0.0.9".into()))
+                );
+                if cancels {
+                    assert_eq!(s.act(Act::Activate, Input::Pad), [Effect::StopUpdate]);
+                }
+                assert!(s.may_close(), "it has not heard of it");
+            });
+            l.stop_update.take();
+            l.stop_update.borrow().swap().unwrap();
+        };
+        let says_why = || l.state.borrow().help().head.contains("has to stay open");
+        let quits = QUITS.load(Relaxed);
+        let stops = || l.state.borrow().news_view().main.status == "Stopping...";
+        lost_race(false);
+        assert!(!l.may_close() && says_why(), "the X");
+        lost_race(false);
+        assert!(!says_why());
+        l.do_it(Effect::Quit);
+        assert!(says_why() && !l.state.borrow_mut().may_close(), "QUIT");
+        lost_race(true);
+        assert!(stops());
+        l.do_it(Effect::StopUpdate);
+        assert!(!stops() && !says_why(), "Cancel");
+        assert!(!l.state.borrow_mut().may_close());
+        assert!(events.try_recv().is_err());
+        assert_eq!(QUITS.load(Relaxed), quits, "it has not ended");
+        // Before the swap it ends.
+        l.change(|s| drop(s.update_failed(Failure::Stopped)));
+        l.stop_update.take();
+        l.do_it(Effect::Quit);
+        assert_eq!(QUITS.load(Relaxed), quits + 1);
+        l.stop_update.take();
+        assert!(l.may_close());
     }
 
     /// The same for the Mods page and the release check.
@@ -2244,6 +2740,7 @@ mod tests {
     fn a_restart_plays_again_and_a_crash_does_not() {
         let crash = Ended::Crashed {
             report: None,
+            session: None,
             reached_menu: true,
         };
         let mut runs = vec![Ended::Quit, crash.clone(), Ended::Restart, Ended::Restart];

@@ -17,10 +17,13 @@ use rs3_launch::modprofile::ModProfile;
 use rs3_launch::original_hud::GameFile;
 use rs3_launch::setup::releases::{LastCheck, Look, Release};
 use rs3_launch::setup::run::{Amount, SetupError};
+use rs3_launch::update::previous::Previous;
+use rs3_launch::update::{Failure, Step};
 use rs3_launcher::facts::{Facts, Layer, Profile, Source, VANILLA};
 use rs3_launcher::folder_pick::{Folder, Listing};
 use rs3_launcher::keys_page::{KeysSaved, Pressed};
 use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::news::Before;
 use rs3_launcher::setup_flow::Copied;
 use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Screen, State};
@@ -102,9 +105,28 @@ pub const SETTINGS: [&str; 24] = [
     "settings-not-saved",
 ];
 
-pub const NEWS: [&str; 7] = [
+pub const NEWS: [&str; 26] = [
     "news-checking",
     "news-newer",
+    "news-update",
+    "news-update-cannot",
+    "news-update-folder",
+    "news-update-waits",
+    "news-update-downloads",
+    "news-update-stopping",
+    "news-update-restarts",
+    "news-update-stays",
+    "news-update-failed",
+    "news-update-halfway",
+    "news-updated",
+    "news-by-hand",
+    "news-back",
+    "news-back-focus",
+    "news-back-runs",
+    "news-back-failed",
+    "news-back-halfway",
+    "news-went-back",
+    "news-back-off",
     "news-uptodate",
     "news-uptodate-unknown",
     "news-check-off",
@@ -547,6 +569,7 @@ pub fn releases(newer: bool, own: bool) -> Look {
         published: "2026-12-15T08:00:00Z".into(),
         notes: notes.into(),
         prerelease: false,
+        has_list: true,
     };
     Look {
         newer: newer.then(|| {
@@ -807,7 +830,12 @@ fn keys_state(name: &str, from: Input) -> Desk {
                 folders.choose(None, "SmartRoe", "none");
             }
             if name == "keys-restore-many-end" {
-                for action in ["SmartGearRose", "SmartGoRose", "SmartCommand", "SmartRoseCancel"] {
+                for action in [
+                    "SmartGearRose",
+                    "SmartGoRose",
+                    "SmartCommand",
+                    "SmartRoseCancel",
+                ] {
                     folders.choose(None, action, "none");
                 }
             }
@@ -1198,6 +1226,38 @@ fn news_state(name: &str, from: Input) -> Desk {
             d.state
                 .releases_checked(Ok(releases(false, false)), last(false));
         }
+        "news-updated" | "news-home-updated" => {
+            let from = "0.9.0-pre.1".into();
+            d.state.set_before(Some(Before::Updated { from }));
+            d.state
+                .releases_checked(Ok(releases(false, true)), last(false));
+            if name == "news-home-updated" {
+                d.page(Screen::Home);
+            }
+        }
+        "news-by-hand" | "news-home-by-hand" => {
+            d.state.set_before(Some(Before::ByHand(BY_HAND.into())));
+            d.state.set_previous(previous(BEFORE));
+            d.state
+                .releases_checked(Ok(releases(true, true)), last(false));
+            if name == "news-home-by-hand" {
+                d.page(Screen::Home);
+            }
+        }
+        _ if name.contains("-back") => back_state(&mut d, name),
+        _ if name.starts_with("news-update") => {
+            d.state
+                .releases_checked(Ok(releases(true, true)), last(false));
+            d.state.update_looked(match name {
+                "news-update-cannot" => Err(IN_USE.into()),
+                "news-update-folder" => Err(format!(
+                    "The launcher cannot write in its own folder, {PACK}/Tools/Open-R63 of the \
+                     whole family/open-r63-v1.0.0-pre.2-linux-x86_64."
+                )),
+                _ => Ok(()),
+            });
+            update_state(&mut d, name);
+        }
         "news-offline" => d.state.releases_checked(Err(OFFLINE.into()), last(true)),
         "news-not-saved" => {
             let why = format!("{DATA}/setup.json could not be written: Permission denied");
@@ -1208,6 +1268,94 @@ fn news_state(name: &str, from: Input) -> Desk {
     }
     d.state.input = from;
     d
+}
+
+/// What `rs3-launch` says of a journal that cannot be read.
+pub const BY_HAND: &str = "The journal of an update cannot be read. The files that it replaced are kept in \
+    open-r63-update/old, beside the launcher. Download Open-R63 again, unpack the whole of it into a new \
+    folder and start that one. Keep the folder open-r63-update until it runs. As long as it is there, this launcher does \
+    not update.";
+
+pub const IN_USE: &str = "A game that was started from this folder is running. Quit it first.";
+
+/// The version before the running one, and the newest one of [`releases`].
+pub const BEFORE: &str = "0.0.9-pre.12";
+pub const NEWEST: &str = "99.5.0";
+
+pub fn previous(kept: &str) -> Previous {
+    let left = Some(kept.to_string()).filter(|v| v == NEWEST);
+    let kept = Some(kept.into());
+    Previous { kept, left }
+}
+
+fn back_state(d: &mut Desk, name: &str) {
+    let went = name == "news-went-back";
+    d.state
+        .releases_checked(Ok(releases(went, true)), last(false));
+    if went {
+        d.state.set_previous(previous(NEWEST));
+        d.state.update_looked(Ok(()));
+        return;
+    }
+    d.state.set_previous(previous(BEFORE));
+    if name == "news-back-off" {
+        d.act(Act::Right);
+        d.act(Act::Down);
+        d.act(Act::Activate);
+        d.state.update_check_saved(false, Ok(()));
+        d.act(Act::PrevArea);
+        return;
+    }
+    if name == "news-back" {
+        return;
+    }
+    d.act(Act::Right);
+    if name == "news-back-focus" {
+        return;
+    }
+    d.act(Act::Activate);
+    if name == "news-back-runs" {
+        d.state.update_step(Step::Swap);
+    } else if name == "news-back-halfway" {
+        let why = "rs3 is missing.".into();
+        d.state.update_failed(Failure::NotBack(why));
+    } else {
+        let why = format!("{BEFORE} did not open its window.");
+        d.state.update_failed(Failure::Kept(why));
+    }
+}
+
+fn update_state(d: &mut Desk, name: &str) {
+    if matches!(
+        name,
+        "news-update" | "news-update-cannot" | "news-update-folder"
+    ) {
+        return;
+    }
+    if name == "news-update-waits" {
+        d.state.set_tidying(true);
+        return;
+    }
+    d.act(Act::Activate);
+    let (done, total) = (61 * MB, 148 * MB);
+    d.state.update_step(match name {
+        "news-update-restarts" | "news-update-stays" => Step::Restart,
+        _ => Step::Download { done, total },
+    });
+    match name {
+        "news-update-stopping" => d.act(Act::Activate),
+        "news-update-stays" => d.act(Act::AskQuit),
+        "news-update-failed" => {
+            let why = "The update has stopped: security software blocked open-r63.exe. \
+                       Look at what it says about the file, or tell the project about it.";
+            d.state.update_failed(Failure::Kept(why.into()));
+        }
+        "news-update-halfway" => {
+            let why = "open-r63.exe could not be put back: Permission denied";
+            d.state.update_failed(Failure::NotBack(why.into()));
+        }
+        _ => {}
+    }
 }
 
 /// The folder of a file in the player's data.

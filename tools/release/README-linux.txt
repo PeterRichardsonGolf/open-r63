@@ -41,8 +41,10 @@ Run ./rs3 setup again after you add mods or Steam updates the game. ./rs3 play -
 options, for example --window 1600x1200. Online play is not built yet.
 
 A mission has the resolution set in the game's Options; the launcher's Settings can draw it at the
-size of your screen instead, or at one you choose. The game's menus are 4:3 and 640x480: they are
-made larger, with black bars beside them on a wide screen.
+size of your screen instead, or at one you choose. The main menus and planning get the same size
+then, with black sides on a wide screen; with the game's own resolution they stay at 640x480 and are
+stretched. Menus over a mission always fit the screen. The Community Edition's menus fill the
+screen; Settings can turn that on or off.
 
 The two script mods
 -------------------
@@ -83,6 +85,33 @@ written down in $HOME/.config/rs3/data-folder.txt (or $XDG_CONFIG_HOME/rs3/data-
 
 Keep that folder when you change to a newer Open-R63. To remove Open-R63, delete the unpacked
 folder. If you do not want the saves, delete that folder and data-folder.txt too.
+
+Updates
+-------
+The launcher looks for a new release when it starts (you can turn that off under Settings,
+Launcher). When there is one, press Update now on the News page. The launcher then downloads it from
+our release page, checks that it is signed by this project, puts it in the place of this one and
+starts again. It installs nothing before you press that button. Files of your own in this
+folder stay, and so do your saves and settings.
+
+The version before is kept, in the folder open-r63-previous. To return to it, press Go back
+on the News page. You can change to the newer one again in the same place, and the launcher
+does not offer that one by itself any more.
+
+If an update does not work, the launcher says why and puts the old version back. If its window
+does not open after an update, start it once more: it then puts the old version back. When the
+new launcher cannot run at all, nothing does that for you. Then start the old version by hand:
+
+1. Close Open-R63 if it still runs.
+2. Download the version that you had from the releases page, and unpack all of it into a new, empty
+   folder: https://github.com/PeterRichardsonGolf/open-r63/releases
+3. Start open-r63 there. It uses the same saves and settings.
+
+Keep this folder, with open-r63-update in it, until the other one runs. Copy no files from one to
+the other.
+
+To update by hand, unpack the new download into a folder of its own. If the launcher
+is in your desktop's menu, make that entry again.
 
 Controllers
 -----------

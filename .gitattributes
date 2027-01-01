@@ -2,3 +2,5 @@
 mods-src/** -text
 # These are built into the program and compared with the copies on players' disks byte for byte.
 data/prebuilt/** -text
+# Signed byte for byte.
+crates/rs3-launch/tests/made_up_release/updates.json* -text

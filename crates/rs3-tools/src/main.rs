@@ -17,10 +17,11 @@ mod run_cmd;
 mod setup_cmd;
 mod testrun_cmd;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use rs3_launch::update::{self, Settled};
 
 /// `rs3 --version`: the version and the commit it was built from (`unknown` outside git).
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("RS3_GIT"), ")");
@@ -323,7 +324,7 @@ enum ModsCommand {
 /// Starts the launcher, which is beside `rs3` in the download. Where it is not, prints the help,
 /// as for a wrong command.
 fn start_launcher() -> ExitCode {
-    let file = format!("open-r63{}", std::env::consts::EXE_SUFFIX);
+    let file = update::program(update::LAUNCHER);
     let launcher = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join(file)))
@@ -341,6 +342,31 @@ fn start_launcher() -> ExitCode {
     }
 }
 
+/// Finishes or undoes an update of the launcher that was cut short: the launcher may be the file that is
+/// missing, and then this is the program that can bring it back. `false`: files are missing or mixed.
+fn after_an_update() -> bool {
+    let exe = std::env::current_exe().ok();
+    let Some(folder) = exe.as_deref().and_then(Path::parent) else {
+        return true;
+    };
+    match update::settle(folder, env!("CARGO_PKG_VERSION"), false) {
+        Settled::Nothing | Settled::New { .. } => {}
+        Settled::Undone { to, .. } => {
+            eprintln!("rs3: the update to {to} was cut short, so the version before is back");
+        }
+        Settled::NotBack(why) => {
+            eprintln!(
+                "rs3: an update was cut short, and files are missing or mixed, so nothing was started. {why} Try \
+                 again: each start puts the files back if it can. If that does not help, unpack the whole release \
+                 again into a new folder and start that one."
+            );
+            return false;
+        }
+        Settled::ByHand(why) => eprintln!("rs3: {why}"),
+    }
+    true
+}
+
 fn host_exports() -> Result<ExitCode, Box<dyn std::error::Error>> {
     for (dll, name) in rs3_launch::host_exports()? {
         println!("{dll} {name}");
@@ -351,7 +377,14 @@ fn host_exports() -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn main() -> ExitCode {
     // Before anything else allocates or loads a library.
     rs3_launch::backend::hold_guest_memory();
-    let Some(command) = Cli::parse().command else {
+    let command = Cli::parse().command;
+    if matches!(command, None | Some(Command::Play { .. } | Command::Setup { .. }))
+        && !after_an_update()
+        && command.is_some()
+    {
+        return ExitCode::FAILURE;
+    }
+    let Some(command) = command else {
         return start_launcher();
     };
     #[cfg(feature = "steam-controller")]

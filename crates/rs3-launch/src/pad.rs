@@ -114,6 +114,18 @@ pub fn set_menu_up(up: Option<bool>) {
     MENU_UP.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// How high the menus' 480 lines are drawn now, as last published by the frame loop; 0 unknown.
+static MENU_LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Publishes the scale the open menu is drawn at (1 without one, or for one of its own 640x480).
+pub fn set_menu_scale(scale: f32) {
+    MENU_LINES.store((480.0 * scale) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn menu_lines_now() -> u32 {
+    MENU_LINES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The published menu state.
 pub fn menu_up_now() -> Option<bool> {
     match MENU_UP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -234,6 +246,7 @@ impl ScriptedDriver {
         state.rose_mask = rose_mask_now();
         state.observing = observing_now();
         state.menu_up = menu_up_now();
+        state.menu_lines = menu_lines_now();
         state.lean = lean;
         state.target_locked = crate::aim::lock_now().unwrap_or(false);
         state.game_speed = crate::aim::game_speed_now();
@@ -544,6 +557,7 @@ impl PadDriver {
         state.rose_mask = rose_mask_now();
         state.observing = observing_now();
         state.menu_up = menu_up_now();
+        state.menu_lines = menu_lines_now();
         state.lean = lean;
         state.target_locked = crate::aim::lock_now().unwrap_or(false);
         state.game_speed = crate::aim::game_speed_now();

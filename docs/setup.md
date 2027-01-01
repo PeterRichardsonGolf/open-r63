@@ -6,6 +6,17 @@ New here? [First start, step by step](first-start.md) takes you through the laun
 
 `open-r63` opens a window that finds the game and sets it up, imports mod packs, changes the settings and the keys of our own menus and orders, and starts the game. Keep it in one folder with `rs3`: it starts the `rs3` beside it. Setup, importing a pack and starting the game also work in a terminal, as below. Renaming, removing, restoring and repairing a mod profile, its Original HUD switch, the keys, and the check for a new release, are only in the launcher.
 
+**Updates.** The launcher looks for a new release when it starts, unless that is turned off in its Settings. Its News page has the button **Update now** for a newer one. Nothing is installed without that press. The launcher then downloads the release from this project's release page, checks its signature, its size and its checksum, unpacks it beside the program, and starts both new programs once to ask their version. Only then does it put the new files in the place of the old ones and start the new launcher. The old one ends when the window of the new one is open. If anything goes wrong before that, the old files come back.
+
+- It replaces only the files that the release brings. Files of your own in that folder stay, and saves and settings are somewhere else.
+- The work is in the folder `open-r63-update` beside the program: `new`, `old` and `journal.json`. After a crash or a power cut the next start of `open-r63` or `rs3` (`rs3 play`, `rs3 setup`, or `play.bat` on Windows) finishes the update or undoes it. The folder goes away when the new version runs.
+- The version before is kept in `open-r63-previous`, one version and never more. **Go back** on the News page puts it in the place of the running one, with the same checks, journal and undo as an update, and without the network. The newer version is kept then: the page has the way to it, but the launcher does not offer it by itself any more. Neither direction reads or changes the player folder.
+- If a new launcher does not start at all, start it once more: it puts the old version back. If that does not work either, download the version you had from the releases page, unpack all of it into a new folder, and start `open-r63` there. It uses the same saves and settings. Keep `open-r63-update` until that one runs, and copy no files from one folder to the other: what is kept may not be complete. A `READ ME.txt` in `open-r63-update` and `open-r63-previous` says the same.
+- When files of two versions are in the folder and the launcher cannot put them back, no game starts from it, and **PLAY**, `rs3 play` and `rs3 setup` say why.
+- The button is not there in a build from source, in a folder that the launcher cannot write to, in a system folder, or while a game or a second launcher from the same folder runs. The page then says why, and has the release page. It never asks for administrator rights.
+- If security software blocks a new file, the update stops, the page says so, and the old version comes back.
+- The folder keeps its name, also when that has an older version in it, so shortcuts and Steam entries go on working.
+
 While an import asks what to do with a mod you have already, Escape cancels the import, and B on a pad skips that mod.
 
 ## What `rs3 setup` does

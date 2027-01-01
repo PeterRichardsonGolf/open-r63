@@ -32,9 +32,9 @@
 1773 key 0x67 up
 1800 key 0x78 down   # 7001:4 Search, Gold (the search forces Assault)
 1803 key 0x78 up
-1860 key 0x78 down   # 7011:4 Infiltrate during the search: kept for its end
+1860 key 0x78 down   # 7011:4 Infiltrate during the search: refused
 1863 key 0x78 up
-1900 key 0x78 down   # 7003:4 Stop Search, Gold: roe_restored=1
+1900 key 0x78 down   # 7003:4 Stop Search, Gold: roe_restored=2
 1903 key 0x78 up
 1940 key 0x78 down   # 7051:7 Free Fire, every team
 1943 key 0x78 up

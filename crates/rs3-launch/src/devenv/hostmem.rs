@@ -4,10 +4,13 @@
 //!
 //! Per frame (cheap): the game thread's `getrusage` (page faults, context switches) and the
 //! system pressure-stall totals (`/proc/pressure/*`, about 20 us for the three files).
-//! Per second and on a `slow_frame`: `/proc/self/{stat,status}`, `/proc/meminfo`, the CPU
+//! Per second (on the telemetry's own thread, see [`HostThread`]) and on a `slow_frame`: `/proc/self/{stat,status}`, `/proc/meminfo`, the CPU
 //! throttle counters and the CPU frequency. Every source is optional (non-Linux hosts, kernels
 //! without PSI): a missing one reads as zero and `available` says so.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The game thread's page-fault and context-switch counts (`getrusage(RUSAGE_THREAD)`).
@@ -59,9 +62,27 @@ pub struct Psi {
 }
 
 impl Psi {
+    /// The totals now. Read every frame, so a host without them (another system than Linux, a
+    /// kernel built without PSI) is not asked again and again.
     pub fn now() -> Self {
-        let read = |f: &str| std::fs::read_to_string(format!("/proc/pressure/{f}")).ok();
+        static MISSING: AtomicBool = AtomicBool::new(false);
+        if !cfg!(target_os = "linux") {
+            return Self::default();
+        }
+        Self::read(Path::new("/proc/pressure"), &MISSING)
+    }
+
+    /// As [`Psi::now`] from the files in `dir`; `missing` is set when none of them is there, and
+    /// no file is opened while it is set.
+    fn read(dir: &Path, missing: &AtomicBool) -> Self {
+        if missing.load(Ordering::Relaxed) {
+            return Self::default();
+        }
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
         let (m, c, i) = (read("memory"), read("cpu"), read("io"));
+        if m.is_none() && c.is_none() && i.is_none() {
+            missing.store(true, Ordering::Relaxed);
+        }
         Self {
             mem_us: m.as_deref().and_then(parse_psi_some).unwrap_or(0),
             cpu_us: c.as_deref().and_then(parse_psi_some).unwrap_or(0),
@@ -254,6 +275,9 @@ pub struct Throttle {
 impl Throttle {
     pub fn now() -> Self {
         let num = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|t| t.trim().parse::<u64>().ok());
+        if !cfg!(target_os = "linux") {
+            return Self::default();
+        }
         let mut t = Self { khz_min: u64::MAX, ..Self::default() };
         let cpus = std::path::Path::new("/sys/devices/system/cpu");
         let Ok(dir) = std::fs::read_dir(cpus) else { return Self::default() };
@@ -300,6 +324,8 @@ pub struct Second {
     pub csv: String,
     /// The F10 panel line.
     pub line: String,
+    /// The host fields of a `slow_frame` event.
+    pub slow: serde_json::Value,
 }
 
 pub const CSV_HEADER: &str = "t,frame,rss_mb,swap_mb,guest_heap_mb,guest_virt_mb,mem_available_mb,swap_used_mb,\
@@ -319,11 +345,13 @@ struct Base {
 #[derive(Debug, Default)]
 pub struct HostMon {
     base: Option<Base>,
-    /// The latest throttle reading, for `slow_frame` events.
-    last_throttle: Option<(Throttle, Throttle)>,
 }
 
+/// A `/proc` file's text; empty when it is missing, and never looked for on another system.
 fn read(p: &str) -> String {
+    if !cfg!(target_os = "linux") {
+        return String::new();
+    }
     std::fs::read_to_string(p).unwrap_or_default()
 }
 
@@ -363,7 +391,6 @@ impl HostMon {
         // Percent of the interval some task stalled.
         let pct = |us: u64| (us as f64 / (secs * 1e6) * 100.0 * 10.0).round() / 10.0;
         let per_s = |n: u64| (n as f64 / secs).round() as u64;
-        self.last_throttle = Some((throttle, prev.map_or(throttle, |b| b.throttle)));
         let json = serde_json::json!({
             "mem": {
                 "rss_mb": mb(st.rss_kb),
@@ -426,28 +453,100 @@ impl HostMon {
             dthr.0,
             throttle.khz_max as f64 / 1e6,
         );
-        Second { json, csv, line }
-    }
-
-    /// The host fields for a `slow_frame` event: the process's memory now and the throttle
-    /// counters since the previous second's sample.
-    pub fn slow_fields(&self) -> serde_json::Value {
-        let st = parse_status(&read("/proc/self/status"));
-        let (now, before) = (Throttle::now(), self.last_throttle.map_or_else(Throttle::default, |(_, b)| b));
-        serde_json::json!({
+        let slow = serde_json::json!({
             "rss_mb": mb(st.rss_kb),
             "swap_mb": mb(st.swap_kb),
-            "throttle_events": now.events.saturating_sub(before.events.min(now.events)),
-            "throttle_policy": now.policy,
-            "khz_min": now.khz_min,
-            "khz_max": now.khz_max,
-        })
+            "throttle_events": dthr.0,
+            "throttle_policy": throttle.policy,
+            "khz_min": throttle.khz_min,
+            "khz_max": throttle.khz_max,
+        });
+        Second { json, csv, line, slow }
+    }
+}
+
+/// [`HostMon`] for the game: the readings (dozens of small files) are taken on another thread, and
+/// this holds the last one. The game never waits for one that is being taken.
+#[derive(Debug, Clone, Default)]
+pub struct HostThread {
+    mon: Arc<Mutex<HostMon>>,
+    /// Held only to change or copy the pointer.
+    last: Arc<Mutex<Arc<Second>>>,
+}
+
+impl HostThread {
+    /// Takes one reading ([`HostMon::tick`]) now, on the calling thread; its `mem.csv` row.
+    /// `started` is the session's start, `frame` and `guest` those of the frame that asked.
+    pub fn tick(&self, started: std::time::Instant, frame: u64, guest: GuestMem) -> String {
+        let mut mon = lock(&self.mon);
+        let now = std::time::Instant::now();
+        let second = mon.tick(now, now.saturating_duration_since(started).as_secs_f64(), frame, guest);
+        let csv = second.csv.clone();
+        let _old = std::mem::replace(&mut *lock(&self.last), Arc::new(second));
+        csv
+    }
+
+    /// The last reading that is finished.
+    pub fn last(&self) -> Arc<Second> {
+        lock(&self.last).clone()
+    }
+
+    /// Puts the last reading's `mem` and `host` sections into `live`.
+    pub fn put_in(&self, live: &mut serde_json::Value) {
+        self.last().put_in(live);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Second {
+    /// Puts the `mem` and `host` sections into `live`.
+    pub fn put_in(&self, live: &mut serde_json::Value) {
+        if let Some(o) = self.json.as_object() {
+            for (k, x) in o {
+                live[k.as_str()] = x.clone();
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_taken_on_another_thread_is_the_last_one_here() {
+        let h = HostThread::default();
+        let mut live = serde_json::json!({"frame": 3});
+        h.put_in(&mut live);
+        assert_eq!(live, serde_json::json!({"frame": 3}), "nothing read yet");
+        let there = h.clone();
+        let csv = std::thread::spawn(move || {
+            let start = std::time::Instant::now() - std::time::Duration::from_millis(1500);
+            there.tick(start, 60, GuestMem { heap: 1 << 20, ..Default::default() })
+        });
+        let csv = csv.join().unwrap();
+        let (t, rest) = csv.split_once(',').unwrap();
+        assert!(t.parse::<f64>().unwrap() >= 1.5 && rest.starts_with("60,"), "{csv}");
+        h.put_in(&mut live);
+        assert_eq!(live["mem"]["guest_heap_mb"], 1.0);
+        assert!(live["host"]["throttle"].is_object() && !h.last().line.is_empty());
+    }
+
+    #[test]
+    fn what_the_game_asks_for_does_not_wait_for_a_reading_under_way() {
+        let h = HostThread::default();
+        h.tick(std::time::Instant::now(), 1, GuestMem::default());
+        let _reading = lock(&h.mon);
+        let (there, (done, is_done)) = (h.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || done.send(there.last().slow.clone()));
+        let slow = is_done.recv_timeout(std::time::Duration::from_secs(20)).expect("it waited");
+        for k in ["rss_mb", "swap_mb", "throttle_events", "throttle_policy", "khz_min", "khz_max"] {
+            assert!(slow.get(k).is_some(), "{k}");
+        }
+    }
 
     const STAT: &str = "1234 (rs3 (game) x) S 1 1234 1234 0 -1 4194560 800 12 70 3 100 20 0 0 20 0 9 0 5000 1000000 500 18446744073709551615";
 
@@ -481,6 +580,24 @@ mod tests {
         assert_eq!(parse_psi_avg10(t), Some(1.5));
         assert_eq!(parse_psi_some("full avg10=0 total=5\n"), None);
         assert_eq!(parse_psi_some(""), None);
+    }
+
+    #[test]
+    fn a_host_without_pressure_files_is_asked_once() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = AtomicBool::new(false);
+        assert_eq!(Psi::read(d.path(), &missing), Psi::default());
+        assert!(missing.load(Ordering::Relaxed));
+        std::fs::write(d.path().join("cpu"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=7\n").unwrap();
+        assert!(!Psi::read(d.path(), &missing).ok, "the files were tried again");
+        // One of the three is enough to go on reading.
+        let there = AtomicBool::new(false);
+        for _ in 0..2 {
+            let p = Psi::read(d.path(), &there);
+            assert_eq!((p.ok, p.cpu_us, p.mem_us), (true, 7, 0));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(!Psi::now().ok);
     }
 
     #[test]

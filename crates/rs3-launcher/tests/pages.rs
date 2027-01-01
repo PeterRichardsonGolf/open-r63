@@ -7,10 +7,12 @@ use rs3_launch::launcher::profiles::{Answer, ModHave, Newer, RenameError};
 use rs3_launch::modimport::{ImportReport, NotMade};
 use rs3_launch::original_hud::GameFile;
 use rs3_launch::setup::run::SetupError;
+use rs3_launch::update::{Failure, Step};
 use rs3_launcher::facts::Facts;
 use rs3_launcher::folder_pick::{Listing, Picked};
 use rs3_launcher::input::act_of_key;
 use rs3_launcher::mods::{Did, Job};
+use rs3_launcher::news::Before;
 use rs3_launcher::speed::{Last, Speed};
 use rs3_launcher::state::{Act, Effect, Input, Lie, Screen};
 use rs3_launcher::ui::{self, Area};
@@ -1431,7 +1433,7 @@ fn down_goes_through_the_buttons_of_the_one_column() {
 
 /// The page, the label, the default, a line of the file, and what is shown then. In the order of the
 /// pages.
-const ROWS: [(&str, &str, &str, &str, &str); 23] = [
+const ROWS: [(&str, &str, &str, &str, &str); 26] = [
     (
         "Display",
         "Display mode",
@@ -1487,6 +1489,27 @@ const ROWS: [(&str, &str, &str, &str, &str); 23] = [
         "512 x 512",
     ),
     ("Display", "HUD size", "100%", "hud_scale = 1.25", "125%"),
+    (
+        "Display",
+        "Menu size",
+        "Size of the screen",
+        "menu_size = \"original\"",
+        "Original",
+    ),
+    (
+        "Display",
+        "Menus fill the screen",
+        "Game or mod default",
+        "menu_fill = false",
+        "Off",
+    ),
+    (
+        "Display",
+        "Menu frame-rate cap",
+        "Automatic",
+        "menu_fps_limit = 144",
+        "144 fps",
+    ),
     (
         "Gameplay",
         "Squad orders",
@@ -1909,7 +1932,10 @@ fn game_speed_mode_says_what_each_choice_does_here() {
 fn game_speed_mode_knows_where_the_fast_mode_is_the_default() {
     let empty = tempfile::tempdir().unwrap();
     let known = Speed::read(empty.path());
-    let fast = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
+    let fast = cfg!(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", windows)
+    ));
     assert_eq!(known.no_fast, !fast);
 }
 
@@ -2147,13 +2173,77 @@ fn a_value_of_the_players_own_is_shown_and_can_be_left() {
     assert_eq!(d.asks(), [to("90")]);
 }
 
+/// The menus' cap: the monitor's rate, four usual ones, and a number of the player's own between them.
+#[test]
+fn the_menu_cap_has_the_monitors_rate_and_the_players_own() {
+    for (text, now, next) in [
+        ("", "Automatic", "60"),
+        ("menu_fps_limit = 90\n", "90 fps", "120"),
+        ("menu_fps_limit = 0\n", "Off", "60"),
+        ("menu_fps_limit = 144\n", "144 fps", "165"),
+    ] {
+        let mut f = facts();
+        f.settings = Ok(text.into());
+        let mut d = Desk::new(f, Input::Pad);
+        d.page(Screen::Settings);
+        let (row, shows) = shown(&d, "Menu frame-rate cap");
+        assert_eq!(shows, now, "{text}");
+        d.asks();
+        d.act(Act::Right);
+        d.acts(&vec![Act::Down; row]);
+        d.act(Act::Right);
+        assert_eq!(d.asks(), [Effect::SaveSettings(vec![("menu_fps_limit", Some(next.into()))])], "{text}");
+    }
+}
+
+/// Without a line in the file a mod pack decides, and the player can go back to that.
+#[test]
+fn the_filled_menus_are_the_packs_until_the_player_chooses() {
+    let mut f = facts();
+    f.settings = Ok("# mine\nmenu_fill = true\n".into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Settings);
+    let (row, now) = shown(&d, "Menus fill the screen");
+    assert_eq!(now, "On");
+    d.asks();
+    let to = |v: Option<&str>| Effect::SaveSettings(vec![("menu_fill", v.map(String::from))]);
+    d.act(Act::Right);
+    d.acts(&vec![Act::Down; row]);
+    d.act(Act::Left);
+    assert_eq!(d.asks(), [to(Some("false"))]);
+    d.state.settings_saved(Ok("# mine\nmenu_fill = false\n".into()));
+    d.act(Act::Left);
+    assert_eq!(d.asks(), [to(None)]);
+    d.state.settings_saved(Ok("# mine\n".into()));
+    assert_eq!(shown(&d, "Menus fill the screen").1, "Game or mod default");
+}
+
+/// The file of the first pre-release, with what Setup and its Settings page wrote: nothing is lost, and the new
+/// settings have their defaults.
+#[test]
+fn a_settings_file_of_the_first_pre_release_still_loads() {
+    let old = "render_size = native\nfov = 95\nsmaa = true\nhud_scale = 1.25\nexec = \"safe\"\n\
+               pad_look_sensitivity = 0.75\nmouse_aim_snap = 0\nvsync = false\n";
+    let (s, bad) = rs3_launch::settings::parse(old);
+    assert_eq!(bad, Vec::<String>::new());
+    assert!(s.menu_screen && !s.menu_fill && s.smaa && s.fov == 95 && s.hud_scale_pct == 125);
+    let mut f = facts();
+    f.settings = Ok(old.into());
+    let mut d = Desk::new(f, Input::Pad);
+    d.page(Screen::Settings);
+    let now = |label| shown(&d, label).1;
+    assert_eq!(now("HUD size"), "125%");
+    assert_eq!(now("Menu size"), "Size of the screen");
+    assert_eq!(now("Menus fill the screen"), "Game or mod default");
+}
+
 #[test]
 fn defaults_are_restored_after_a_question_and_for_one_section() {
     let mut d = page_state("settings-restore", Input::Pad);
     d.asks();
     let v = d.state.dialog_view();
     assert_eq!(v.title, "RESTORE DISPLAY DEFAULTS?");
-    assert!(v.text.contains("13 Display settings"), "{}", v.text);
+    assert!(v.text.contains("16 Display settings"), "{}", v.text);
     assert!(
         v.tail.starts_with(
             "Gameplay, Mouse, Menus & orders, Window, Controller and Launcher are not changed"
@@ -2167,10 +2257,14 @@ fn defaults_are_restored_after_a_question_and_for_one_section() {
     let [Effect::SaveSettings(keys)] = &d.asks()[..] else {
         panic!("nothing is saved");
     };
-    assert_eq!(keys.len(), 13);
-    // The lines go, and the picture is as large as the screen, as Setup makes it for a new player.
+    assert_eq!(keys.len(), 16);
+    // The lines go, and the picture has the screen's size and shape, as Setup makes it for a new player.
     for (key, value) in keys {
-        let want = (*key == "render_size").then_some("native");
+        let want = match *key {
+            "render_size" => Some("native"),
+            "fov" => Some("auto-unless-mod"),
+            _ => None,
+        };
         assert_eq!(value.as_deref(), want, "{key}");
     }
     // Launcher has no such strip.
@@ -2331,7 +2425,7 @@ fn a_list_shows_every_choice_and_saves_the_one_that_is_picked() {
             assert_eq!(d.focus(), (Area::Table, row));
         }
     }
-    assert_eq!(lists, 11);
+    assert_eq!(lists, 14);
 }
 
 #[test]
@@ -2509,6 +2603,17 @@ fn a_knob_goes_to_the_nearest_step_and_is_saved_when_it_is_let_go() {
     let fov = shown(&d, "Field of view");
     assert_eq!(d.state.slide(fov.0, 0.0).value, fov.1);
     assert_eq!(d.state.slide(fov.0, 1.0).value, "140\u{b0}");
+    // The automatic ones are words too, and what Setup writes is the default that is named.
+    for (text, name) in [("auto", "Auto"), ("auto-unless-mod", "Auto, or the mod's"), ("1", "Auto")] {
+        let mut f = facts();
+        f.settings = Ok(format!("fov = {text}\n"));
+        let mut d = Desk::new(f, Input::Mouse);
+        d.page(Screen::Settings);
+        let row = shown(&d, "Field of view");
+        assert_eq!(row.1, name);
+        let slid = d.state.slid(row.0, 1.0);
+        assert_eq!(slid, [Effect::SaveSettings(vec![("fov", Some("140".into()))])]);
+    }
     // A row that is no slider, or none at all.
     for row in [0, 5, 99] {
         let mut d = on_page(Screen::Settings, Input::Mouse);
@@ -2612,7 +2717,8 @@ fn the_check_is_made_once_at_the_start() {
         ("99.5.0", "15 Dec 2026")
     );
     d.page(Screen::News);
-    assert_eq!(d.asks(), []);
+    // No request: only whether a game runs here.
+    assert_eq!(d.asks(), [Effect::LookAtUpdate]);
     // The facts are read again after a game; the note stays.
     d.state.set_facts(facts());
     assert!(d.state.facts().release.is_some());
@@ -2706,6 +2812,637 @@ fn turning_the_check_off_ends_the_note_and_the_page_says_so() {
     assert_eq!(d.asks(), [Effect::SetUpdateCheck(true)]);
     assert_eq!(d.state.update_check_saved(true, Ok(())), []);
     assert!(settings(&d).rows.row_data(0).unwrap().on);
+}
+
+#[test]
+fn update_now_is_the_first_button_and_nothing_is_installed_without_it() {
+    let mut d = page_state("news-newer", Input::Pad);
+    d.asks();
+    d.page(Screen::Home);
+    d.page(Screen::News);
+    assert_eq!(d.asks(), [Effect::LookAtUpdate], "a game may run now");
+    d.state.update_looked(Ok(()));
+    let v = news(&d);
+    let both = ["UPDATE NOW", "OPEN RELEASE PAGE"];
+    assert_eq!(
+        (texts(&v.main.buttons), v.main.primary),
+        (both.map(String::from).to_vec(), 0)
+    );
+    assert!(
+        v.help.contains("Your saves and settings stay"),
+        "{}",
+        v.help
+    );
+    assert_eq!(d.asks(), []);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::Update("v99.5.0".into())]);
+    // The keyboard and the mouse do the same.
+    let mut d = page_state("news-update", Input::Keys);
+    d.asks();
+    d.act(
+        act_of_key(
+            &SharedString::from(slint::platform::Key::Return),
+            false,
+            false,
+            false,
+        )
+        .unwrap(),
+    );
+    assert_eq!(d.asks(), [Effect::Update("v99.5.0".into())]);
+    let mut d = page_state("news-update", Input::Mouse);
+    d.asks();
+    d.click(Area::Preview, 0);
+    assert_eq!(d.asks(), [Effect::Update("v99.5.0".into())]);
+    let mut d = page_state("news-update", Input::Mouse);
+    d.asks();
+    d.click(Area::Preview, 1);
+    assert!(matches!(&d.asks()[..], [Effect::OpenPage(_)]));
+}
+
+#[test]
+fn a_launcher_that_cannot_update_itself_says_why_and_offers_the_page() {
+    let mut d = page_state("news-update-cannot", Input::Pad);
+    d.asks();
+    let v = news(&d).main;
+    assert!(v.foot.contains(page_states::IN_USE), "{}", v.foot);
+    assert_eq!(texts(&v.buttons), ["OPEN RELEASE PAGE"]);
+    // A release that nobody signed is only shown.
+    let mut old = releases(true, true);
+    old.newer.as_mut().unwrap().has_list = false;
+    let mut e = page_state("news-newer", Input::Pad);
+    e.state.releases_checked(Ok(old), last(false));
+    e.state.update_looked(Ok(()));
+    let v = news(&e).main;
+    assert!(v.foot.contains("no signed list"), "{}", v.foot);
+    assert_eq!(texts(&v.buttons), ["OPEN RELEASE PAGE"]);
+    // When the page opens again, it looks again.
+    d.page(Screen::Home);
+    d.page(Screen::News);
+    assert_eq!(d.asks(), [Effect::LookAtUpdate]);
+    d.state.update_looked(Ok(()));
+    assert_eq!(texts(&news(&d).main.buttons)[0], "UPDATE NOW");
+    // The answer does not move the brackets to another button.
+    let mut d = page_state("news-newer", Input::Pad);
+    d.asks();
+    d.acts(&[Act::Right, Act::Left]);
+    d.state.update_looked(Ok(()));
+    d.act(Act::Activate);
+    assert!(matches!(&d.asks()[..], [Effect::OpenPage(_)]));
+}
+
+#[test]
+fn an_update_shows_how_far_it_is_and_can_be_stopped() {
+    let mut d = page_state("news-update-downloads", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert!(v.main.bar > 0.3 && v.main.bar < 0.4, "{}", v.main.bar);
+    assert!(
+        v.main.status.contains("61 MB of 148 MB"),
+        "{}",
+        v.main.status
+    );
+    assert_eq!(texts(&v.main.buttons), ["CANCEL"]);
+    // The game and the Mods page have to wait, and no other check is made.
+    d.act(Act::Refresh);
+    assert_eq!(d.asks(), []);
+    d.page(Screen::Home);
+    d.act(Act::Activate);
+    assert!(d.asks().iter().all(|e| !matches!(e, Effect::Play(_))));
+    d.page(Screen::News);
+    assert_eq!(d.asks(), []);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::StopUpdate]);
+    let v = news(&d).main;
+    assert_eq!(
+        (v.status.as_str(), v.off.row_data(0)),
+        ("Stopping...", Some(true))
+    );
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [], "once");
+    d.state.update_failed(Failure::Stopped);
+    let v = news(&d).main;
+    assert_eq!((texts(&v.buttons)[0].as_str(), v.bar), ("UPDATE NOW", -1.0));
+}
+
+#[test]
+fn the_window_stays_while_files_are_swapped() {
+    for step in [Step::Swap, Step::Restart] {
+        let mut d = page_state("news-update-downloads", Input::Pad);
+        d.asks();
+        d.state.update_step(step);
+        d.act(Act::Activate);
+        assert_eq!(d.asks(), [], "too late to stop");
+        assert!(!d.state.may_close());
+        assert_eq!(news(&d).main.off.row_data(0), Some(true));
+    }
+    let mut d = page_state("news-update-downloads", Input::Pad);
+    assert!(d.state.may_close(), "a download only stops");
+}
+
+/// QUIT on Home, B on a pad there, Ctrl+Q, and a question that was open before the swap began.
+#[test]
+fn no_way_out_ends_the_launcher_in_the_middle_of_a_swap() {
+    type Way = (&'static str, fn(&mut Desk));
+    let swaps = |d: &mut Desk| {
+        d.state.update_step(Step::Swap);
+        d.asks();
+    };
+    let ways: [Way; 3] = [
+        ("QUIT", |d| d.click(Area::Quit, 0)),
+        ("B", |d| d.act(Act::Back)),
+        ("Ctrl+Q", |d| d.act(Act::AskQuit)),
+    ];
+    for (what, way) in ways {
+        let mut d = page_state("news-update-downloads", Input::Pad);
+        d.page(Screen::Home);
+        way(&mut d);
+        assert!(
+            d.state.dialog_view().open,
+            "{what}: a download does not hold it"
+        );
+        // The question is open, and the swap begins.
+        swaps(&mut d);
+        d.click(Area::Dialog, 0);
+        assert_eq!(d.asks(), [], "{what}");
+        assert!(!d.state.dialog_view().open);
+        assert!(d.state.help().head.contains("has to stay open"), "{what}");
+        way(&mut d);
+        assert!(!d.state.dialog_view().open, "{what}");
+        assert_eq!(d.asks(), [], "{what}");
+        d.state.update_failed(Failure::Kept("made up".into()));
+        way(&mut d);
+        d.click(Area::Dialog, 0);
+        assert_eq!(d.asks(), [Effect::Quit], "{what}: it is over");
+    }
+}
+
+/// A Cancel that comes after the swap began is not one, and it is no try to quit.
+#[test]
+fn a_late_cancel_is_forgotten() {
+    for step in [Step::Swap, Step::Restart] {
+        let mut d = page_state("news-update-downloads", Input::Pad);
+        d.act(Act::Activate);
+        assert_eq!(news(&d).main.status, "Stopping...");
+        d.state.update_step(step);
+        let now = news(&d).main;
+        assert_ne!(now.status, "Stopping...", "{step:?}");
+        // The window can hear of an earlier step after that one.
+        for late in [
+            Step::Download { done: 1, total: 2 },
+            Step::Unpack,
+            Step::Check,
+        ] {
+            d.state.update_step(late);
+            assert_eq!(news(&d).main.status, now.status, "{step:?}, {late:?}");
+            assert!(!d.state.may_close(), "{step:?}, {late:?}");
+        }
+        let mut d = page_state("news-update-downloads", Input::Pad);
+        d.act(Act::Activate);
+        d.state.update_step(step);
+        d.page(Screen::Home);
+        assert!(!d.state.help().head.contains("has to stay open"));
+    }
+}
+
+/// The pages say why the launcher stays, as long as it has to and only when the player tried to quit.
+#[test]
+fn each_page_says_why_the_launcher_stays() {
+    let said = |d: &Desk| {
+        let (mods, settings) = (d.state.mods_view(), d.state.settings_view());
+        let (home, news) = (d.state.help().head, news(d));
+        // One column shows only what is `said`.
+        let all = [
+            home,
+            mods.help,
+            mods.said,
+            settings.help,
+            settings.said,
+            news.help,
+            news.said,
+        ];
+        all.map(|t| t.contains("has to stay open"))
+    };
+    for screen in [Screen::Home, Screen::News, Screen::Mods, Screen::Settings] {
+        let mut d = page_state("news-update-failed", Input::Pad);
+        // An old note on Home, of an update that failed.
+        d.act(Act::Activate);
+        d.page(Screen::Home);
+        d.state.update_failed(Failure::Kept("made up".into()));
+        assert_eq!(d.state.help().head, "The update did not work.");
+        d.page(Screen::News);
+        d.act(Act::Activate);
+        d.page(screen);
+        d.state.update_step(Step::Swap);
+        assert_eq!(d.state.help().head, "Updating Open-R63...", "{screen:?}");
+        assert_eq!(said(&d), [false; 7], "{screen:?}");
+        d.act(Act::AskQuit);
+        assert!(!d.state.dialog_view().open);
+        assert_eq!(said(&d), [true; 7], "{screen:?}");
+        d.state.update_failed(Failure::Kept("made up".into()));
+        assert_eq!(said(&d), [false; 7], "{screen:?}");
+    }
+}
+
+#[test]
+fn an_update_that_failed_says_what_works() {
+    let mut d = page_state("news-update-failed", Input::Pad);
+    d.asks();
+    let v = news(&d).main;
+    assert_eq!(v.heading, "The update did not work");
+    assert!(v.tag_text.contains("is still here and works"));
+    assert!(v.notes.contains("security software blocked"));
+    assert_eq!(texts(&v.buttons), ["TRY AGAIN", "OPEN RELEASE PAGE"]);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::Update("v99.5.0".into())]);
+    // Files are missing: no second try, only what helps.
+    let v = news(&page_state("news-update-halfway", Input::Pad)).main;
+    assert_eq!(texts(&v.buttons), ["OPEN RELEASES PAGE"]);
+    assert!(v.notes.contains("start it again") && v.notes.contains("releases page"));
+}
+
+/// With files of two versions no game starts, and Home says why. What only needs a hand does not stop it.
+#[test]
+fn no_game_starts_from_a_folder_that_is_not_whole() {
+    let why = "rs3 could not be put back: Permission denied";
+    let at_start = |b: Before| {
+        let mut d = page_state("news-uptodate", Input::Pad);
+        d.state.set_before(Some(b));
+        d
+    };
+    let mut now = page_state("news-update-downloads", Input::Pad);
+    now.state.update_failed(Failure::NotBack(why.into()));
+    for mut d in [now, at_start(Before::NotBack(why.into()))] {
+        d.page(Screen::Home);
+        d.asks();
+        assert!(d.state.home().waits, "PLAY is off");
+        let help = d.state.help();
+        assert!(help.head.contains("not whole") && help.text.contains(why));
+        assert!(help.amber);
+        d.act(Act::Activate);
+        assert_eq!(d.asks(), []);
+        assert!(!d.state.dialog_view().open);
+    }
+    let mut d = at_start(Before::ByHand(page_states::BY_HAND.into()));
+    d.page(Screen::Home);
+    d.asks();
+    assert!(!d.state.home().waits);
+    d.act(Act::Activate);
+    assert!(matches!(d.asks()[..], [Effect::Play(_)]));
+}
+
+/// Whatever becomes of the release check, the page says that files are missing, and also why an update failed.
+#[test]
+fn a_failure_is_shown_before_anything_of_the_check() {
+    for state in ["news-update-halfway", "news-back-halfway"] {
+        let mut d = page_state(state, Input::Pad);
+        d.asks();
+        let says = |d: &Desk| {
+            let v = news(d);
+            assert_eq!(v.main.tag, "NOT WHOLE", "{state}");
+            assert_eq!(texts(&v.main.buttons), ["OPEN RELEASES PAGE"], "{state}");
+            assert!(v.help.contains("releases page"));
+            assert!(hints(d).iter().all(|h| h != "Check now"));
+        };
+        says(&d);
+        d.act(Act::Refresh);
+        assert_eq!(d.asks(), []);
+        d.state
+            .releases_checked(Ok(releases(false, true)), last(false));
+        says(&d);
+        d.state.releases_checked(Err("offline".into()), last(true));
+        says(&d);
+        d.state.update_check_saved(false, Ok(()));
+        says(&d);
+        d.page(Screen::Home);
+        d.page(Screen::News);
+        says(&d);
+        d.act(Act::Activate);
+        assert!(matches!(&d.asks()[..], [Effect::OpenPage(url)] if url.ends_with("/releases")));
+    }
+    // What a start found: the reason and the steps stand on the page itself.
+    let whys = [
+        (
+            Before::ByHand(page_states::BY_HAND.into()),
+            "BY HAND",
+            page_states::BY_HAND,
+        ),
+        (
+            Before::NotBack("rs3 is missing.".into()),
+            "NOT WHOLE",
+            "rs3 is missing.",
+        ),
+    ];
+    for (before, tag, why) in whys {
+        let mut d = page_state("news-by-hand", Input::Pad);
+        d.state.set_before(Some(before));
+        d.asks();
+        for off in [false, true] {
+            if off {
+                d.state.update_check_saved(false, Ok(()));
+            }
+            let v = news(&d);
+            assert_eq!(v.main.tag, tag);
+            assert!(v.main.notes.contains(why), "{}", v.main.notes);
+            assert_eq!(texts(&v.main.buttons), ["OPEN RELEASES PAGE"]);
+            assert!(
+                texts(&v.side.buttons)
+                    .iter()
+                    .all(|b| !b.starts_with("GO BACK"))
+            );
+        }
+        d.act(Act::Refresh);
+        assert_eq!(d.asks(), []);
+    }
+    let mut d = page_state("news-update-failed", Input::Pad);
+    d.state.update_check_saved(false, Ok(()));
+    d.asks();
+    let v = news(&d).main;
+    assert_eq!(v.tag, "NOT UPDATED");
+    assert!(v.notes.contains("security software blocked"));
+    assert_eq!(texts(&v.buttons), ["TRY AGAIN", "OPEN RELEASES PAGE"]);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::Update("v99.5.0".into())]);
+}
+
+#[test]
+fn an_update_waits_for_other_work() {
+    let mut d = page_state("news-update-waits", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert_eq!(
+        (texts(&v.main.buttons)[0].as_str(), v.main.off.row_data(0)),
+        ("UPDATE NOW", Some(true))
+    );
+    assert!(v.help.contains("has to wait"), "{}", v.help);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), []);
+}
+
+#[test]
+fn home_says_what_an_update_did() {
+    let head = |before| {
+        let mut d = Desk::new(facts(), Input::Pad);
+        d.state.set_before(Some(before));
+        let help = d.state.help();
+        (help.head.to_string(), help.amber)
+    };
+    let mine = env!("CARGO_PKG_VERSION");
+    let done = head(Before::Updated {
+        from: page_states::BEFORE.into(),
+    });
+    assert_eq!(done, (format!("Open-R63 is updated to {mine}."), false));
+    let undone = head(Before::Undone {
+        to: "99.5.0".into(),
+    });
+    assert_eq!(undone, ("The update to 99.5.0 was undone.".into(), false));
+    assert!(head(Before::NotBack("rs3 is missing.".into())).1);
+    let by_hand = head(Before::ByHand(page_states::BY_HAND.into()));
+    assert!(by_hand.0.contains("cannot finish") && by_hand.1);
+    // The same two after going back.
+    let went = head(Before::Updated {
+        from: "99.5.0".into(),
+    });
+    assert_eq!(went, (format!("Open-R63 is back at {mine}."), false));
+    let undone = head(Before::Undone {
+        to: page_states::BEFORE.into(),
+    });
+    let what = format!("Going back to {} did not work.", page_states::BEFORE);
+    assert_eq!(undone, (what, false));
+}
+
+#[test]
+fn the_version_before_is_a_press_away_by_pad_keys_and_mouse() {
+    let before = page_states::BEFORE;
+    let button = format!("GO BACK TO {before}");
+    let mut d = page_state("news-back", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert_eq!(texts(&v.side.buttons), [&*button, "TURN THE CHECK OFF"]);
+    assert_eq!(texts(&v.main.buttons), ["OPEN RELEASE PAGE"]);
+    // Down the side and up again, and back to the main panel.
+    d.act(Act::Right);
+    assert_eq!(d.focus(), (Area::Preview, 1));
+    let v = news(&d);
+    assert!(v.help.contains(before) && v.help.contains("nothing is downloaded"));
+    d.act(Act::Down);
+    assert_eq!(d.focus(), (Area::Preview, 2));
+    d.act(Act::Right);
+    assert_eq!(d.focus(), (Area::Preview, 2));
+    d.act(Act::Up);
+    d.act(Act::Up);
+    assert_eq!(d.focus(), (Area::Preview, 1));
+    d.act(Act::Left);
+    assert_eq!(d.focus(), (Area::Preview, 0));
+    d.acts(&[Act::Right, Act::Down, Act::Down]);
+    assert_eq!(d.focus(), (Area::Quit, 0));
+    d.acts(&[Act::NextArea, Act::NextArea]);
+    assert_eq!(d.focus(), (Area::Preview, 1));
+    assert_eq!(d.asks(), []);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::GoBack(before.into())]);
+    let mut d = page_state("news-back", Input::Mouse);
+    d.asks();
+    d.click(Area::Preview, 1);
+    assert_eq!(d.asks(), [Effect::GoBack(before.into())]);
+    // Tab goes from any button of the side to the next area.
+    let mut d = page_state("news-back", Input::Keys);
+    d.acts(&[Act::NextArea, Act::Down, Act::NextArea]);
+    assert_eq!(d.focus(), (Area::Quit, 0));
+    d.acts(&[Act::PrevArea, Act::Down, Act::PrevArea]);
+    assert_eq!(d.focus(), (Area::Preview, 0));
+    // Without the check too, and without an answer.
+    let mut d = page_state("news-back-off", Input::Keys);
+    assert_eq!(texts(&news(&d).side.buttons), [&*button]);
+    d.asks();
+    d.acts(&[Act::NextArea, Act::Activate]);
+    assert_eq!(d.asks(), [Effect::GoBack(before.into())]);
+    let mut d = page_state("news-offline", Input::Pad);
+    d.state.set_previous(page_states::previous(before));
+    assert_eq!(texts(&news(&d).side.buttons)[0], button);
+}
+
+#[test]
+fn going_back_shows_how_far_it_is_and_what_went_wrong() {
+    let before = page_states::BEFORE;
+    let mut d = page_state("news-back-runs", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert_eq!(v.main.heading, format!("Going back to Open-R63 {before}"));
+    assert!(v.main.text.contains("READ ME.txt") && v.main.bar > 0.9);
+    assert_eq!(texts(&v.main.buttons), ["CANCEL"]);
+    assert_eq!(texts(&v.side.buttons), [""; 0]);
+    assert!(!d.state.may_close());
+    assert!(d.state.waits_for().is_some(), "the game waits");
+    // It did not work: this version is here, and there is a second try.
+    let mut d = page_state("news-back-failed", Input::Pad);
+    d.asks();
+    let v = news(&d);
+    assert_eq!(v.main.tag, "NOT CHANGED");
+    assert!(v.main.notes.contains("did not open its window"));
+    assert_eq!(texts(&v.main.buttons), ["TRY AGAIN", "OPEN RELEASES PAGE"]);
+    assert_eq!(texts(&v.side.buttons), ["TURN THE CHECK OFF"]);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::GoBack(before.into())]);
+    d.act(Act::Activate);
+    assert_eq!(d.asks(), [Effect::StopUpdate]);
+    d.state.update_failed(Failure::Stopped);
+    assert_eq!(texts(&news(&d).side.buttons).len(), 2);
+    // A stop of the second try does not lose the update either.
+    let mut d = page_state("news-update", Input::Pad);
+    d.state.set_previous(page_states::previous(before));
+    d.click(Area::Preview, 2);
+    d.state.update_failed(Failure::Kept("made up".into()));
+    d.act(Act::Activate);
+    let next = d.state.update_failed(Failure::Stopped);
+    assert_eq!(next, [Effect::LookAtUpdate]);
+    d.state.update_looked(Ok(()));
+    assert_eq!(texts(&news(&d).main.buttons)[0], "UPDATE NOW");
+    assert_eq!(d.focus(), (Area::Preview, 0));
+    // The page forgets it when it opens again.
+    let mut d = page_state("news-back-failed", Input::Pad);
+    d.page(Screen::Home);
+    d.page(Screen::News);
+    assert_eq!(texts(&news(&d).main.buttons), ["OPEN RELEASE PAGE"]);
+    // The update is offered as before when the player stopped the way back.
+    let mut d = page_state("news-update", Input::Pad);
+    d.state.set_previous(page_states::previous(before));
+    d.click(Area::Preview, 2);
+    d.asks();
+    assert_eq!(
+        d.state.update_failed(Failure::Stopped),
+        [Effect::LookAtUpdate]
+    );
+    d.state.update_looked(Ok(()));
+    assert_eq!(texts(&news(&d).main.buttons)[0], "UPDATE NOW");
+    // Only one thing at a time.
+    d.state.set_tidying(true);
+    assert_eq!(news(&d).side.off.row_data(0), Some(true));
+    d.click(Area::Preview, 2);
+    assert_eq!(d.asks(), []);
+}
+
+#[test]
+fn a_version_that_the_player_left_is_not_offered_by_itself() {
+    let newest = page_states::NEWEST;
+    let mut d = page_state("news-went-back", Input::Pad);
+    assert!(d.state.facts().release.is_none(), "Home says nothing of it");
+    let v = news(&d);
+    assert_eq!(v.main.tag, "NOT IN USE");
+    assert_eq!(
+        texts(&v.main.buttons),
+        ["OPEN RELEASE PAGE", "UPDATE NOW"],
+        "it can be chosen"
+    );
+    assert_eq!(v.main.primary, -1);
+    assert_eq!(texts(&v.side.buttons)[0], format!("USE {newest} AGAIN"));
+    // The line below says what the button with the focus does.
+    assert!(v.help.contains("release page"), "{}", v.help);
+    d.act(Act::Right);
+    let help = news(&d).help;
+    assert!(help.starts_with(&format!("Downloads {newest}")), "{help}");
+    d.asks();
+    d.click(Area::Preview, 2);
+    assert_eq!(d.asks(), [Effect::GoBack(newest.into())]);
+    d.state.update_failed(Failure::Stopped);
+    d.state.update_looked(Ok(()));
+    d.click(Area::Preview, 1);
+    assert_eq!(d.asks(), [Effect::Update(format!("v{newest}"))]);
+    // Once the player asked for it, trying again is the first choice.
+    d.state.update_failed(Failure::Kept("made up".into()));
+    let v = news(&d);
+    assert_eq!(texts(&v.main.buttons), ["TRY AGAIN", "OPEN RELEASE PAGE"]);
+    assert!(v.main.primary == 0 && v.help.starts_with("Tries the update"));
+    // One that is newer than that is offered as always, in whatever order the launcher learns of the two.
+    for known_first in [true, false] {
+        let mut d = Desk::new(facts(), Input::Pad);
+        let left = page_states::previous("99.4.0");
+        let left = rs3_launch::update::previous::Previous {
+            left: left.kept.clone(),
+            ..left
+        };
+        if known_first {
+            d.state.set_previous(left.clone());
+        }
+        d.state
+            .releases_checked(Ok(releases(true, true)), last(false));
+        d.state.set_previous(left);
+        assert_eq!(d.state.facts().release.as_ref().unwrap().version, newest);
+        d.state.set_previous(page_states::previous(newest));
+        assert!(d.state.facts().release.is_none());
+    }
+}
+
+/// After going back, this version finds files that a newer one wrote. It starts, and leaves them as they are.
+#[test]
+fn settings_of_a_later_version_do_not_keep_the_launcher_from_starting() {
+    use rs3_launch::keys::view;
+    use rs3_launch::modprofile::ModProfile;
+    use rs3_launch::setup::releases::LastCheck;
+    use rs3_launch::setup::state::SetupState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    let mut setup = SetupState::new(game);
+    setup.vanilla_ready = true;
+    setup.save(dir.path()).unwrap();
+    let names = [
+        "setup.json",
+        "settings.toml",
+        "keys.json",
+        "last-run.json",
+        "release-check.json",
+        "mod-profiles/later.json",
+    ];
+    // More in each file; another kind of value in each; another form altogether.
+    let with_more = [
+        std::fs::read_to_string(SetupState::path(dir.path()))
+            .unwrap()
+            .replacen('{', r#"{"a later field":{"x":[1]},"#, 1),
+        "a_later_setting = \"x\"\nfov = 100\n[later]\nx = 1\n".into(),
+        r#"{"version":2,"all":{},"later":[1]}"#.into(),
+        r#"{"exec":"a later way","later":1}"#.into(),
+        r#"{"tried":1,"failed":false,"answered":1,"newest":"9.0.0","later":[]}"#.into(),
+        r#"{"name":"later","layers":[],"features":[],"later":{}}"#.into(),
+    ];
+    let other_kinds = [
+        r#"{"game_dir":["a","b"],"update_check":"sometimes"}"#,
+        "fov = [1, 2]\nexec = 7\nsquad_orders = \"later\"\n",
+        r#"{"version":1,"all":7,"vanilla":"x","window":[]}"#,
+        r#"{"exec":{"way":1}}"#,
+        r#"{"tried":"today","newest":7}"#,
+        r#"{"name":7,"layers":"later"}"#,
+    ]
+    .map(String::from);
+    let other_form = ["\u{1}later"; 6].map(String::from);
+    for (what, texts) in [with_more, other_kinds, other_form].iter().enumerate() {
+        let data = dir.path().join(format!("data {what}"));
+        std::fs::create_dir_all(data.join("mod-profiles")).unwrap();
+        for (name, text) in names.iter().zip(texts) {
+            std::fs::write(data.join(name), text).unwrap();
+        }
+        // What the launcher reads when it starts, and each page of it.
+        let mut state = rs3_launcher::state::State::new(Facts::quick(&data));
+        assert_eq!(state.facts().set_up, what == 0, "{what}");
+        state.set_facts(Facts::load(&data));
+        let last = LastCheck::load(&data);
+        assert_eq!(last.newest, if what == 0 { "9.0.0" } else { "" });
+        state.keys_read(view::all(&data, None, true));
+        let _ = ModProfile::load(&data, "later");
+        state.releases_checked(Ok(releases(true, true)), last);
+        state.begin();
+        for tab in 0..4 {
+            state.act(Act::Tab(tab), Input::Keys);
+            state.help();
+            state.news_view();
+            state.settings_view();
+            state.mods_view();
+        }
+        for (name, text) in names.iter().zip(texts) {
+            let now = std::fs::read_to_string(data.join(name)).unwrap();
+            assert_eq!(&now, text, "{name} is as it was");
+        }
+    }
 }
 
 /// Every page is left with the same keys, by pad and by keyboard.

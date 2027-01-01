@@ -387,9 +387,9 @@ fn a_missing_file_is_not_looked_up_again_until_the_guest_writes() {
     };
     let p = guest_str(&mut m, r"C:\RS3\System\Later.u");
     assert_eq!(open(&mut m, p), INVALID_HANDLE_VALUE);
-    // Appears behind the guest's back (no guest write): still the remembered answer.
-    std::fs::create_dir_all(d.game.join("System")).unwrap();
-    std::fs::write(d.game.join("System/Later.u"), b"x").unwrap();
+    // Appears behind the guest's back in the player's folder (no guest write): still the remembered answer.
+    std::fs::create_dir_all(d.overlay.join("System")).unwrap();
+    std::fs::write(d.overlay.join("System/Later.u"), b"x").unwrap();
     assert_eq!(open(&mut m, p), INVALID_HANDLE_VALUE);
     assert_eq!(last_error(&m), Win32Error::FILE_NOT_FOUND.0);
     let w = guest_str(&mut m, r"C:\RS3\System\other.txt");

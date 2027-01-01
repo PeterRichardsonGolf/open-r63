@@ -632,7 +632,7 @@ fn run_noting(
     };
 
     if is_new {
-        first_settings(data);
+        first_settings(data, game);
     }
 
     // A copy that failed or was stopped. What was finished before it still gets its saves and its
@@ -753,18 +753,13 @@ fn run_noting(
 }
 
 /// What a new player's settings file has: the picture is as large as the screen, not the 800x600 of
-/// the game's first start.
-pub const FIRST_SETTINGS: [(&str, &str); 1] = [("render_size", "native")];
+/// the game's first start, and the field of view follows its shape where no mod sets one.
+pub const FIRST_SETTINGS: [(&str, &str); 2] = [("render_size", "native"), ("fov", "auto-unless-mod")];
 
-/// Makes the first settings file. One that exists stays as it is.
-fn first_settings(data: &Path) {
-    let file = data.join(crate::settings::FILE);
-    if std::fs::symlink_metadata(&file).is_ok() {
-        return;
-    }
-    if let Err(e) =
-        crate::launcher::settings_edit::change(data, &FIRST_SETTINGS.map(|(k, v)| (k, Some(v))))
-    {
+/// Makes the first settings file as a first start does it: only for a player of whom nothing is there. The saves of the
+/// old folder are in vanilla's overlay by now.
+fn first_settings(data: &Path, game: &Path) {
+    if let Err(e) = crate::settings::first_start(data, &ModProfile::vanilla().overlay_dir(data), game) {
         // The game plays without it.
         eprintln!("[setup] the first settings are not saved: {e}");
     }
@@ -1596,10 +1591,16 @@ mod tests {
 
     #[test]
     fn a_new_player_starts_at_the_size_of_the_screen() {
+        // Who has a profile in the game's folder has played: without a size that can be read, as here, too.
         let f = fixture();
         run(&f, &mut yes);
+        assert!(!f.data.join("settings.toml").exists());
+
+        let f = fixture();
+        fs::remove_file(f.game.join("Save/Profiles/user.ini")).unwrap();
+        run(&f, &mut yes);
         let file = f.data.join("settings.toml");
-        assert_eq!(read(file.clone()), "render_size = native\n");
+        assert_eq!(read(file.clone()), "render_size = native\nfov = auto-unless-mod\n");
         let (s, bad) = crate::settings::parse(&read(file.clone()));
         assert_eq!(
             (s.render_size, bad.len()),
@@ -1609,6 +1610,20 @@ mod tests {
         fs::remove_file(&file).unwrap();
         run(&f, &mut yes);
         assert!(!file.exists());
+    }
+
+    /// A profile in an overlay is a player's: from a play before any Setup, or moved in by this very run.
+    #[test]
+    fn a_player_with_a_profile_in_an_overlay_is_not_new() {
+        for of_legacy in [false, true] {
+            let f = fixture();
+            fs::remove_file(f.game.join("Save/Profiles/user.ini")).unwrap();
+            let tree = if of_legacy { &f.legacy } else { &f.data.join("overlay") };
+            write(tree, "Save/Profiles/user.ini", b"mine");
+            run(&f, &mut yes);
+            assert_eq!(read(f.data.join("overlay/Save/Profiles/user.ini")), "mine");
+            assert!(!f.data.join("settings.toml").exists(), "from the old folder: {of_legacy}");
+        }
     }
 
     #[test]

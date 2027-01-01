@@ -24,6 +24,7 @@ jobs:
           python3 -m unittest tools/test_prebuilt_digest.py
           python3 -m unittest tools/test_third_party_licenses.py
           python3 -m unittest tools/test_release_package.py
+          python3 -m unittest tools/test_release_signing.py
 
   rust:
     runs-on: ubuntu-latest
@@ -84,9 +85,12 @@ jobs:
         run: cargo check --locked --tests -p rs3-tools -p rs3-launcher -p rs3-launch -p rs3-pad
       - name: Test the launcher
         run: cargo test --locked --no-fail-fast -p rs3-launcher
-      - name: Test setup, mod profiles and the import
+      - name: Test setup, mod profiles, the import and the launcher's update
         run: |
           cargo test --locked --no-fail-fast -p rs3-launch --lib -- \
-            launcher:: setup:: modimport:: modprofile::
+            launcher:: setup:: modimport:: modprofile:: update::
+      # Made-up programs, a server on this machine and a key of the test.
+      - name: Test whole updates
+        run: cargo test --locked -p rs3-launch --test self_update
       - name: Test the one-game lock
         run: cargo test --locked -p rs3-tools --test play_lock

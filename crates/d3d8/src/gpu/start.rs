@@ -212,6 +212,8 @@ pub(super) struct Opened {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub lost: Lost,
+    /// As [`GpuInUse::software`].
+    pub software: bool,
 }
 
 /// Opens the best adapter that works, and can present to `surface` when there is one.
@@ -259,12 +261,14 @@ pub(super) fn open(
                     eprintln!("[d3d8] {}", software_notice());
                 }
                 let lost = Lost::of(&device, card_and_driver(&info), ask);
+                let software = used.software;
                 *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = Some(used);
                 return Ok(Opened {
                     adapter,
                     device,
                     queue,
                     lost,
+                    software,
                 });
             }
             Err(e) => {

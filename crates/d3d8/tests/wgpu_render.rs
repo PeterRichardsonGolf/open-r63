@@ -294,6 +294,92 @@ fn generate_wgsl_is_deterministic_and_cached() {
 }
 
 #[test]
+fn what_one_run_drew_with_is_built_ahead_by_the_next_with_the_same_picture() {
+    let dir = std::env::temp_dir().join(format!("rs3-pipelines-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("cache/pipelines.bin");
+    let keys = [
+        key(XYZRHW | DIFFUSE | TEX1, 1, &[], &[]),
+        key(XYZRHW | DIFFUSE | TEX1, 1, &[], &[(0, 1, 2)]),
+        // Alpha: the vertices' half.
+        key(XYZRHW | DIFFUSE | TEX1, 1, &[(27, 1), (19, 5), (20, 6)], &[(0, 4, 4)]),
+        // Only the sampler differs from the first.
+        key(XYZRHW | DIFFUSE | TEX1, 1, &[], &[(0, 16, 2)]),
+    ];
+    let run = |wait: u64, any_driver: bool| {
+        let mut r = gpu()?;
+        if any_driver {
+            r.build_ahead_on_any_driver();
+        }
+        r.remember_pipelines(file.clone());
+        let before = d3d8::perf::built_ahead().0;
+        r.present(false);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while d3d8::perf::built_ahead().0 < before + wait && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ahead = d3d8::perf::built_ahead().0 - before;
+        four_colour_texture(&mut r, 1);
+        r.clear(1, 0xFF20_4060, 1.0, 0);
+        let at_draws = d3d8::perf::snapshot().pipelines;
+        // Each in a quarter of the picture of its own.
+        for (i, k) in keys.iter().enumerate() {
+            let mut d = draw(k.clone(), 0x80FF_C0FF, Some(1), 0);
+            for v in d.vertices.chunks_mut(28) {
+                for (axis, side) in [(0, i % 2), (1, i / 2)] {
+                    let at = &mut v[4 * axis..4 * axis + 4];
+                    let x = f32::from_le_bytes(at.try_into().unwrap()) / 2.0 + 32.0 * side as f32;
+                    at.copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            r.draw(d);
+        }
+        r.present(true);
+        let quarters = [
+            // The texture's four colours times the vertices' (FF C0 FF), then without them.
+            ((8, 8), [0xFF, 0xC0, 0xFF]),
+            ((24, 24), [0x00, 0x00, 0xFF]),
+            ((40, 8), [0xFF, 0xFF, 0xFF]),
+            ((40, 24), [0x00, 0xFF, 0x00]),
+            // Half over the background.
+            ((8, 40), [0x90, 0x80, 0xB0]),
+            ((24, 40), [0x90, 0x20, 0x30]),
+            // The four colours mixed in the middle, as only a linear filter does.
+            ((48, 48), [0x80, 0x60, 0x80]),
+        ];
+        for ((x, y), [red, green, blue]) in quarters {
+            let p = pixel(&mut r, x, y);
+            assert!(near(p, [red, green, blue, 0xFF], 4), "({x},{y}): {p:x?}");
+        }
+        let picture = r.read_back().expect("a picture").rgba;
+        Some((ahead, d3d8::perf::snapshot().pipelines - at_draws, r.pipeline_count(), picture))
+    };
+    let Some(first) = run(0, true) else { return };
+    assert_eq!((first.0, first.1, first.2), (0, 3, 3));
+    let saved = std::fs::read(&file).expect("written when the renderer went");
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(then).unwrap();
+    let second = run(3, true).unwrap();
+    assert_eq!((second.0, second.1, second.2), (3, 0, 3), "built ahead, none at a draw");
+    assert!(second.3 == first.3, "the picture changed");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), then, "nothing new: not written again");
+    // A broken file neither stops the start nor changes the picture, and is replaced.
+    std::fs::write(&file, &saved[..saved.len() / 2]).unwrap();
+    let third = run(0, true).unwrap();
+    assert_eq!((third.0, third.1), (0, 3));
+    assert!(third.3 == first.3);
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    // As the game asks for it, a software driver has no list: none is built ahead, none is kept.
+    std::fs::remove_file(&file).unwrap();
+    let fourth = run(0, false).unwrap();
+    assert_eq!((fourth.0, fourth.1), (0, 3));
+    assert!(fourth.3 == first.3);
+    assert_eq!(file.exists(), !d3d8::gpu_in_use().expect("one draws").software);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn no_adapter_is_a_clean_error() {
     // It looks for what the machine has, which must not go on beside another test's device either.
     let _lock = GPU_LOCK.lock().unwrap_or_else(|p| p.into_inner());

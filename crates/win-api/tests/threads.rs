@@ -2,7 +2,7 @@
 
 mod common;
 
-use win_api::testing::{scratch, stdcall};
+use win_api::testing::{guest_str, scratch, stdcall};
 use x86_jit::Machine;
 
 fn k32(m: &mut Machine, name: &str, args: &[u32]) -> u32 {
@@ -71,6 +71,48 @@ fn suspended_threads_wait_for_resume() {
     assert_eq!(k32(&mut m, "ResumeThread", &[th]), 1);
     assert_eq!(k32(&mut m, "WaitForSingleObject", &[th, 0xFFFF_FFFF]), 0);
     assert_eq!(m.mem().read_u32(counter).unwrap(), 2);
+}
+
+/// `DWORD WINAPI routine(int* counter)`: ++*counter; `FreeLibraryAndExitThread(module, 7)`; ++*counter.
+fn exiting_routine(m: &mut Machine, module: u32) -> u32 {
+    let exit = m.thunk_for("kernel32.dll", "FreeLibraryAndExitThread");
+    let bump = [0x8B, 0x44, 0x24, 0x04, 0xFF, 0x00]; // mov eax, [esp+4]; inc dword [eax]
+    let mut code = bump.to_vec();
+    code.extend([0x6A, 0x07, 0x68]); // push 7; push module
+    code.extend(module.to_le_bytes());
+    code.push(0xB8);
+    code.extend(exit.to_le_bytes()); // mov eax, exit
+    code.extend([0xFF, 0xD0]); // call eax
+    code.extend(bump);
+    code.extend([0xC2, 0x04, 0x00]); // ret 4
+    scratch(m, &code)
+}
+
+/// A mod DLL that opens a sound device on a thread of its own ends it with this call, and waits for the thread later,
+/// also a second time.
+#[test]
+fn free_library_and_exit_thread_ends_the_thread_and_keeps_the_module() {
+    let d = common::dirs();
+    let mut m = common::machine(&d);
+    let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../x86-jit/tests/fixtures/link/b.dll");
+    std::fs::create_dir_all(d.overlay.join("system")).unwrap();
+    std::fs::copy(dll, d.overlay.join("system/b.dll")).unwrap();
+    let name = guest_str(&mut m, "b.dll");
+    let module = k32(&mut m, "LoadLibraryA", &[name]);
+    assert_ne!(module, 0);
+    let start = exiting_routine(&mut m, module);
+    let counter = scratch(&mut m, &[0u8; 4]);
+    let th = k32(&mut m, "CreateThread", &[0, 0, start, counter, 0, 0]);
+    assert_ne!(th, 0);
+    for _ in 0..2 {
+        assert_eq!(k32(&mut m, "WaitForSingleObject", &[th, 0xFFFF_FFFF]), 0);
+    }
+    assert_eq!(m.mem().read_u32(counter).unwrap(), 1, "nothing runs after the call");
+    let code = scratch(&mut m, &[0u8; 4]);
+    k32(&mut m, "GetExitCodeThread", &[th, code]);
+    assert_eq!(m.mem().read_u32(code).unwrap(), 7);
+    assert_eq!(k32(&mut m, "GetModuleHandleA", &[name]), module, "the module stays loaded");
+    assert_eq!(k32(&mut m, "CloseHandle", &[th]), 1);
 }
 
 /// `DWORD WINAPI routine(int* counter)`: Enter(cs); ++*counter; Leave(cs); return 0.

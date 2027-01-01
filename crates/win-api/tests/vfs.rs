@@ -134,8 +134,8 @@ fn a_directory_spelled_differently_in_two_trees_is_one_directory() {
     let mut names: Vec<String> = vfs
         .read_dir(r"C:\RS3\Textures")
         .unwrap()
-        .into_iter()
-        .map(|e| e.name)
+        .iter()
+        .map(|e| e.name.clone())
         .collect();
     names.sort();
     assert_eq!(names, ["t1.utx", "t2.utx"]);

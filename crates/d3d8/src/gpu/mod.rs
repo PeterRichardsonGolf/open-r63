@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod counter_cost;
 mod pipeline;
+mod pipelines;
 mod shader;
 mod smaa;
 mod start;
@@ -56,6 +57,77 @@ type BindKey = (u8, [Option<u32>; 8], [pipeline::SamplerKey; 8]);
 /// The bind group layout of the 8 texture stages with cube textures on `cube`'s stages, and the
 /// pipeline layout using it.
 type StageLayout = (wgpu::BindGroupLayout, wgpu::PipelineLayout);
+
+/// The pipeline of the shadow blur, its bind group layout and its sampler.
+type Blur = (wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Sampler);
+
+fn make_blur(device: &wgpu::Device) -> Blur {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow blur"),
+        source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow blur"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow blur"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow blur"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(COLOR.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let smp = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("shadow blur"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    (pipe, layout, smp)
+}
 
 fn stage_layout(device: &wgpu::Device, uniform: &wgpu::BindGroupLayout, cube: u8) -> StageLayout {
     let mut entries = Vec::new();
@@ -250,6 +322,22 @@ struct Panel {
     bind: Option<wgpu::BindGroup>,
 }
 
+impl Panel {
+    fn binding(&mut self, device: &wgpu::Device, blit: &PanelBlit) -> &wgpu::BindGroup {
+        self.bind.get_or_insert_with(|| {
+            let view = self.tex.create_view(&Default::default());
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("overlay"),
+                layout: &blit.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&blit.sampler) },
+                ],
+            })
+        })
+    }
+}
+
 /// The host's panels, in the order they are drawn.
 #[derive(Default)]
 struct Panels {
@@ -290,29 +378,12 @@ impl Panels {
             p.at = (overlay_x(w, p.w), 0);
         }
         for p in self.each().filter(|p| p.at.0 < w && p.at.1 < h) {
-            let bind = p.bind.get_or_insert_with(|| {
-                let view = p.tex.create_view(&Default::default());
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("overlay"),
-                    layout: &blit.layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&blit.sampler),
-                        },
-                    ],
-                })
-            });
             // One window pixel per panel pixel: the viewport keeps the panel's size past the
             // window's edge, and the target cuts it there.
             let [x, y, pw, ph] = [p.at.0, p.at.1, p.w, p.h].map(|v| v as f32);
             pass.set_pipeline(&blit.pipeline);
             pass.set_viewport(x, y, pw, ph, 0.0, 1.0);
-            pass.set_bind_group(0, &*bind, &[]);
+            pass.set_bind_group(0, p.binding(device, blit), &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -338,9 +409,7 @@ pub struct WgpuRenderer {
     uniform_layout: wgpu::BindGroupLayout,
     /// By which stages hold cube textures ([`crate::state::StateKey::cube`]).
     stage_layouts: HashMap<u8, StageLayout>,
-    pipelines: Vec<wgpu::RenderPipeline>,
-    /// Pipeline index by state key, then by topology code.
-    pipeline_ids: HashMap<StateKey, Vec<(u32, usize)>>,
+    pipelines: pipelines::Pipelines,
     samplers: HashMap<pipeline::SamplerKey, wgpu::Sampler>,
     /// Texture bind groups by (cube stages, textures, samplers); dropped with their textures.
     bind_groups: HashMap<BindKey, wgpu::BindGroup>,
@@ -390,10 +459,13 @@ pub struct WgpuRenderer {
     /// `color` was written by the CPU since the last pass: the next pass that loads the
     /// multisampled target first copies `color` into it.
     ms_stale: bool,
+    /// The last video frame that was drawn at another size, and what draws it.
+    video: Option<Panel>,
+    video_blit: Option<PanelBlit>,
     /// The copy of `color` into the multisampled target (made on first use).
     ms_copy: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
     /// The shadow blur's pipeline, layout and sampler (made on first use).
-    blur: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Sampler)>,
+    blur: std::sync::Arc<std::sync::OnceLock<Blur>>,
     /// Hit-test batching's save slot (8x8) and tile atlas, made on first use.
     hit: Option<(wgpu::Texture, wgpu::Texture)>,
 }
@@ -597,7 +669,7 @@ impl WgpuRenderer {
 
     fn with_device(
         instance: wgpu::Instance,
-        start::Opened { adapter, device, queue, lost }: start::Opened,
+        start::Opened { adapter, device, queue, lost, software }: start::Opened,
         w: u32,
         h: u32,
     ) -> Self {
@@ -614,7 +686,6 @@ impl WgpuRenderer {
                 count: None,
             }],
         });
-        let stage_layouts = HashMap::from_iter([(0, stage_layout(&device, &uniform_layout, 0))]);
         // One white texel (or six, one a face): what a stage whose texture is gone samples.
         let white_view = |faces: u32, view: wgpu::TextureViewDimension| {
             device
@@ -648,6 +719,7 @@ impl WgpuRenderer {
         let samples = sample_count(&adapter, crate::tuning::msaa());
         let ms = (samples > 1).then(|| ms_targets(&device, w, h, samples));
         crate::tuning::set_msaa_taken(samples);
+        let pipelines = pipelines::Pipelines::new(&device, &uniform_layout, samples, software);
         if crate::tuning::msaa() > 1 {
             eprintln!("[d3d8] MSAA: {} asked, {samples}x taken", crate::tuning::msaa());
         }
@@ -685,9 +757,8 @@ impl WgpuRenderer {
             depth_view,
             depth_fresh: true,
             uniform_layout,
-            stage_layouts,
-            pipelines: Vec::new(),
-            pipeline_ids: HashMap::default(),
+            stage_layouts: HashMap::default(),
+            pipelines,
             samplers: HashMap::default(),
             bind_groups: HashMap::default(),
             white,
@@ -715,8 +786,10 @@ impl WgpuRenderer {
             samples,
             ms_targets: ms,
             ms_stale: false,
+            video: None,
+            video_blit: None,
             ms_copy: None,
-            blur: None,
+            blur: Default::default(),
             hit: None,
             recording_target: None,
             back_drawn: false,
@@ -830,73 +903,7 @@ impl WgpuRenderer {
             tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() })
         };
         let (dv, tv) = (level(&d.texture, dst.1), level(&t.texture, 0));
-        let (pipe, layout, smp) = self.blur.get_or_insert_with(|| {
-            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("shadow blur"),
-                source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
-            });
-            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("shadow blur"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-            let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("shadow blur"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
-            let pipe = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow blur"),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(COLOR.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            let smp = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("shadow blur"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            });
-            (pipe, layout, smp)
-        });
+        let (pipe, layout, smp) = self.blur.get_or_init(|| make_blur(&self.device));
         let texel = 1.0 / size.0 as f32;
         for (src, out, axis, border) in [(&dv, &tv, [1.0f32, 0.0], 0u32), (&tv, &dv, [0.0, 1.0], 1)] {
             let mut u = Vec::with_capacity(32);
@@ -952,48 +959,26 @@ impl WgpuRenderer {
             .map(|r| r.total_allocated_bytes)
     }
 
-    /// Pipelines built so far (one per state key and topology).
+    /// Different pipelines that draws have used so far.
     pub fn pipeline_count(&self) -> usize {
         self.pipelines.len()
     }
 
+    /// For tests: pipelines are built ahead even where a software driver draws.
+    #[doc(hidden)]
+    pub fn build_ahead_on_any_driver(&mut self) {
+        self.pipelines.build_on_any_driver();
+    }
+
+    /// Remembers in `file` the pipelines that draws use, and builds the ones it holds ahead, on a
+    /// thread, from the first `present` on (see [`pipelines`]).
+    pub fn remember_pipelines(&mut self, file: std::path::PathBuf) {
+        self.pipelines.remember(file);
+    }
+
     fn pipeline(&mut self, key: &StateKey, prim: u32) -> usize {
-        // The topology code with the sample count above it: back-buffer draws are drawn at the
-        // MSAA count, render-target textures at 1.
-        let samples = if self.recording_target.is_none() { self.samples } else { 1 };
-        let topo = pipeline::topology_code(prim) | (samples << 8);
-        if let Some(&(_, i)) = self
-            .pipeline_ids
-            .get(key)
-            .and_then(|v| v.iter().find(|(t, _)| *t == topo))
-        {
-            return i;
-        }
-        let started = std::time::Instant::now();
-        let src = generate_wgsl(key);
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("fixed function"),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
-        let (device, uniform) = (&self.device, &self.uniform_layout);
-        self.stage_layouts.entry(key.cube).or_insert_with(|| stage_layout(device, uniform, key.cube));
-        let p = pipeline::build(
-            &self.device,
-            &self.stage_layouts[&key.cube].1,
-            &module,
-            key,
-            topo & 0xff,
-            COLOR,
-            DEPTH,
-            topo >> 8,
-        );
-        crate::perf::pipeline_built(started.elapsed());
-        self.pipelines.push(p);
-        let i = self.pipelines.len() - 1;
-        self.pipeline_ids.entry(key.clone()).or_default().push((topo, i));
-        i
+        // Back-buffer draws are drawn at the MSAA count, render-target textures at 1.
+        self.pipelines.find(key, prim, self.recording_target.is_some())
     }
 
     fn bind_group(&mut self, call: &DrawCall) -> wgpu::BindGroup {
@@ -1036,7 +1021,7 @@ impl WgpuRenderer {
         }
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("textures"),
-            layout: &self.stage_layouts[&call.state.cube].0,
+            layout: &self.stage_layouts.entry(call.state.cube).or_insert_with(|| self.pipelines.layout(call.state.cube)).0,
             entries: &entries,
         });
         self.bind_groups.insert((call.state.cube, textures, samplers), bg.clone());
@@ -1385,7 +1370,7 @@ impl WgpuRenderer {
                     vp.min_z.clamp(0.0, 1.0),
                     vp.max_z.clamp(0.0, 1.0),
                 );
-                pass.set_pipeline(&self.pipelines[d.pipeline]);
+                pass.set_pipeline(self.pipelines.at(d.pipeline));
                 pass.set_bind_group(0, ubg, &[d.uniform]);
                 pass.set_bind_group(1, &d.bind_group, &[]);
                 if let Some(c) = &d.cached {
@@ -1432,6 +1417,20 @@ impl WgpuRenderer {
         self.attach_made_surface(surface)
     }
 
+    /// Begins anew on another device. A ramp the game set before its window existed stays, and
+    /// so does the file for the pipelines.
+    fn start_over(&mut self, opened: start::Opened) {
+        let (w, h) = self.size;
+        let gamma = self.gamma.take();
+        let file = self.pipelines.forget_file();
+        *self = Self::with_device(self.instance.clone(), opened, w, h);
+        self.grade_dirty = gamma.is_some();
+        self.gamma = gamma;
+        if let Some(f) = file {
+            self.pipelines.remember(f);
+        }
+    }
+
     /// [`Self::attach`] with the surface already made (on the window's thread).
     fn attach_made_surface(&mut self, surface: wgpu::Surface<'static>) -> Result<(), String> {
         if self.window.is_some() {
@@ -1442,11 +1441,7 @@ impl WgpuRenderer {
         // earlier device (the game re-creates its device once its window exists) go with it.
         let opened = start::open(&self.instance, Some(&surface)).map_err(|t| t.to_string())?;
         let (w, h) = self.size;
-        // A ramp the game set before its window existed stays.
-        let gamma = self.gamma.take();
-        *self = Self::with_device(self.instance.clone(), opened, w, h);
-        self.grade_dirty = gamma.is_some();
-        self.gamma = gamma;
+        self.start_over(opened);
         let mut config = surface
             .get_default_config(&self.adapter, w, h)
             .ok_or_else(|| start::no_way_to_present(&self.adapter))?;
@@ -1892,6 +1887,51 @@ impl Renderer for WgpuRenderer {
         self.device.poll(wgpu::PollType::Poll).ok();
     }
 
+    fn video_frame(&mut self, format: u32, (w, h): (u32, u32), bytes: &[u8], to: Rect, alone: bool) {
+        let pitch = bytes.len() as u32 / h.max(1);
+        let rgba = texture::to_rgba(format, w, h, pitch, bytes);
+        self.flush();
+        self.ms_stale = self.samples > 1;
+        let mut frame = self.video.take();
+        self.put_panel(&mut frame, Some(&Image { w, h, rgba }), (to.x, to.y));
+        let blit = self.video_blit.get_or_insert_with(|| {
+            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            });
+            let (pipeline, layout) = pipeline::blit(&self.device, COLOR, None);
+            PanelBlit { pipeline, layout, sampler }
+        });
+        if let Some(p) = &mut frame {
+            let bind = p.binding(&self.device, blit);
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            {
+                let load = if alone { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("video"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&blit.pipeline);
+                pass.set_viewport(to.x as f32, to.y as f32, to.w as f32, to.h as f32, 0.0, 1.0);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.queue.submit([enc.finish()]);
+            self.device.poll(wgpu::PollType::Poll).ok();
+        }
+        self.video = frame;
+    }
+
     fn destroy(&mut self, id: u32) {
         self.flush();
         self.textures.remove(&id);
@@ -2081,6 +2121,7 @@ impl Renderer for WgpuRenderer {
     }
 
     fn present(&mut self, visible: bool) {
+        self.pipelines.start(&self.blur);
         self.flush();
         if std::mem::take(&mut self.back_drawn) && crate::tuning::smaa() {
             self.run_smaa();

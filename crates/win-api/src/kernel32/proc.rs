@@ -270,6 +270,29 @@ pub(crate) fn terminate_process(m: &mut Machine) -> Result<HostRet, ExecError> {
     ret_const(m, 0, 2)
 }
 
+/// `BOOL CreateProcessA(LPCSTR program, LPSTR command_line, ...)`: no other program is started for the
+/// game. The call is logged and fails as for a program that is not there, which the game handles
+/// (its "look for update" button and `AutoPatchDownload` start Ubisoft's old `UpgradeLauncher.exe`).
+pub(crate) fn create_process_a(m: &mut Machine) -> Result<HostRet, ExecError> {
+    create_process(m, false)
+}
+
+pub(crate) fn create_process_w(m: &mut Machine) -> Result<HostRet, ExecError> {
+    create_process(m, true)
+}
+
+fn create_process(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
+    let text = |p: u32| match p {
+        0 => Ok(String::new()),
+        p if wide => read_wstr(m, p),
+        p => read_cstr(m, p),
+    };
+    let (program, command_line) = (text(m.arg(0)?)?, text(m.arg(1)?)?);
+    eprintln!("[win-api] CreateProcess({program}, {command_line}) not performed");
+    set_last_error(m, Win32Error::FILE_NOT_FOUND.0)?;
+    ret_const(m, 0, 10)
+}
+
 /// `void GetSystemInfo(LPSYSTEM_INFO)`: one Pentium III-class processor.
 pub(crate) fn get_system_info(m: &mut Machine) -> Result<HostRet, ExecError> {
     let p = m.arg(0)?;

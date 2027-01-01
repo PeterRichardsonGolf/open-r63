@@ -4,6 +4,7 @@
 
 pub mod devenv;
 pub mod backend;
+pub mod bodykeep;
 pub mod aim;
 mod lean;
 pub mod aimdevice;
@@ -14,6 +15,7 @@ pub mod visible_terrorist;
 pub mod hle;
 pub mod hudwide;
 pub mod ini_seed;
+pub mod malloczero;
 pub mod mapstart;
 mod modstate;
 mod obscam;
@@ -54,9 +56,11 @@ pub mod nativesize;
 pub mod hitbatch;
 pub mod keynames;
 pub mod sparks;
+pub mod projlist;
 mod voicebank;
 pub mod staticbatch;
 pub mod setup;
+pub mod update;
 #[cfg(test)]
 mod test_fs;
 
@@ -885,11 +889,11 @@ fn mod_file_name(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
     if vfs.resolve_read(&own).is_some() {
         return Some(format!("{kw}.mod"));
     }
-    vfs.read_dir(r"C:\RS3\Mods").into_iter().flatten().find_map(|e| {
+    vfs.read_dir(r"C:\RS3\Mods")?.iter().find_map(|e| {
         if e.is_dir || !e.name.to_ascii_lowercase().ends_with(".mod") {
             return None;
         }
-        keyword_of(&e.host_path).filter(|k| k.eq_ignore_ascii_case(kw)).map(|_| e.name)
+        keyword_of(&e.host_path).filter(|k| k.eq_ignore_ascii_case(kw)).map(|_| e.name.clone())
     })
 }
 
@@ -914,7 +918,7 @@ fn mod_file_keyword(vfs: &win_api::Vfs, kw: &str) -> Option<String> {
             p.file_stem().map_or_else(|| kw.into(), |s| s.to_string_lossy().into_owned())
         }));
     }
-    vfs.read_dir(r"C:\RS3\Mods").into_iter().flatten().find_map(|e| {
+    vfs.read_dir(r"C:\RS3\Mods")?.iter().find_map(|e| {
         if e.is_dir || !e.name.to_ascii_lowercase().ends_with(".mod") {
             return None;
         }
@@ -1575,6 +1579,7 @@ fn live_now(
     });
     // The menu signal the pad sees now: true (a menu is up), false, or null (unknown: the game).
     v["pad_menu"] = pad::menu_up_now().into();
+    v["start_disk"] = devenv::start_disk::json();
     // The aim-assist lock the pad acted on at its last frame: true (a live hostile is under the
     // crosshair, in the game, no rose open), false, or null (no pad mapped).
     v["pad_aim_lock"] = pad::aim_lock_now().into();
@@ -1692,11 +1697,7 @@ fn live_now(
         v["search"] = st;
     }
     // Process memory and the host's stalls and throttling (see `devenv::hostmem`).
-    if let Some(o) = host.json.as_object() {
-        for (k, x) in o {
-            v[k.as_str()] = x.clone();
-        }
-    }
+    host.put_in(&mut v);
     // Guest timer callbacks (the frame's `timers` phase): which fired, how often, how long.
     v["timers"] = win_api::timer_report(m)
         .into_iter()
@@ -1726,10 +1727,17 @@ fn live_now(
     let (samplers, aniso) = d3d8::tuning::sampler_counts();
     // SMAA: whether it is on, the frames it ran on, and with RS3_SMAA_TIMING=1 its GPU time.
     let (timed, gpu_ns, gpu_max_ns) = d3d8::tuning::smaa_gpu_ns();
+    let (built, ahead) = (d3d8::perf::snapshot(), d3d8::perf::built_ahead());
     v["gpu"] = serde_json::json!({
         "anisotropy_forced": d3d8::tuning::anisotropy(),
         "samplers": samplers,
         "anisotropic_samplers": aniso,
+        "pipelines": {
+            "at_a_draw": built.pipelines,
+            "at_a_draw_ms": (built.pipeline_ns / 10_000) as f64 / 100.0,
+            "ahead": ahead.0,
+            "ahead_ready_ms": ahead.1.as_millis() as u64,
+        },
         "msaa": { "asked": d3d8::tuning::msaa(), "taken": d3d8::tuning::msaa_taken() },
         "smaa": {
             "on": d3d8::tuning::smaa(),
@@ -1866,6 +1874,10 @@ fn live_now(
     if let Some(b) = staticbatch::stats(m) {
         v["static_batch"] = serde_json::json!({ "mesh_swaps": b.mesh_swaps, "lost_materials": b.lost_materials, "collections": b.collections });
     }
+    // Projector draw lists whose triangle count was too low (projlist.rs).
+    if let Some(p) = projlist::stats(m) {
+        v["projector_lists"] = serde_json::json!({ "drawn": p.drawn, "corrected": p.lists, "triangles": p.triangles });
+    }
     v["hit_test"] = hitbatch::json(m);
     let host = win_api::window::host_size(m);
     let ns = nativesize::stats(m);
@@ -1882,6 +1894,9 @@ fn live_now(
             "frames": o.frames, "own_frames": o.own_frames, "own_queued_frames": o.own_queued_frames,
             "own_added": o.own_added, "light_updates": o.light_updates,
         });
+    }
+    if let Some(n) = bodykeep::kept(m) {
+        v["bodies_kept"] = n.into();
     }
     if let Some(z) = zoomramp::stats(m) {
         v["zoom"] = serde_json::json!({
@@ -1914,6 +1929,7 @@ fn live_now(
         "wraps": w.wraps, "refits": w.refits, "forced": w.forced, "engine_texts": w.engine_texts,
         "sharp_draws": w.sharp_draws, "splits": w.splits,
         "widened": w.widened, "rose_tiles": w.rose_tiles, "rose_texts": w.rose_texts, "overlays": w.overlays,
+        "menu_scale": hudwide::menu_scale(m), "menu_fill": hudwide::menu_fill(m), "menu_frames": w.menu_frames, "menu_draws": w.menu_draws,
     });
     // CenterOptics: whether it runs, overlay tiles drawn with the corrected source rect, and
     // night-vision frames drawn with the half-pixel shift.
@@ -1925,7 +1941,9 @@ fn live_now(
     if let Some(f) = fov::stats(m) {
         v["fov"] = serde_json::json!({
             "setting": f.target,
+            "auto": f.auto,
             "vanilla": f.vanilla,
+            "of_mod": f.of_mod,
             "view": f.view,
             "patches": f.patches,
             "weapon_draws": f.weapon_draws,
@@ -2277,8 +2295,12 @@ fn run(
         RendererKind::Wgpu => {
             let (w, h) = win_api::window::client_size(m);
             let backends = cfg.gpu_backends.as_deref().unwrap_or("");
-            let gpu =
+            let mut gpu =
                 d3d8::WgpuRenderer::new_offscreen_on(w, h, backends).map_err(ExecError::Host)?;
+            // RS3_PIPELINES=0: none are remembered or built ahead.
+            if let Some(d) = cfg.data_dir.as_deref().filter(|_| std::env::var("RS3_PIPELINES").as_deref() != Ok("0")) {
+                gpu.remember_pipelines(d.join("cache").join("pipelines.bin"));
+            }
             // The renderer runs on its own thread (as DXVK does); RS3_RENDER_THREAD=0 keeps it
             // on the game thread.
             if std::env::var("RS3_RENDER_THREAD").as_deref() == Ok("0") {
@@ -2441,13 +2463,15 @@ fn run(
     });
     let second = std::time::Duration::from_secs(1);
     let mut last_live: Option<Instant> = None;
+    // What the once-a-second telemetry costs, part by part (`live.json` `telemetry_ms`).
+    let mut cost = devenv::cost::Cost::default();
     let mut slow_frames = devenv::hitch::SlowFrames::default();
     // The game's log (scanned as it is written, from `play`'s start); the last second's counts.
     let mut log_last = devenv::logtap::LogSecond::default();
     let mut last_slow_class: Option<String> = None;
-    let mut host_mon = devenv::hostmem::HostMon::default();
-    let mut host_last = devenv::hostmem::Second::default();
-    let mut mem_csv_started = false;
+    let host = devenv::hostmem::HostThread::default();
+    // Reads those counters and writes `live.json`, off the game's thread.
+    let background = devenv::Background::default();
     // The CE observer's helmet camera, without the operator's own helmet in it (`obscam`).
     let mut helmet_cam: Option<obscam::HelmetCam> = None;
     // Pawns alive by side (`pawns` event and `live.json`, once a second while a level has any).
@@ -2522,13 +2546,17 @@ fn run(
     let rose_debug = std::env::var_os("RS3_ROSE_SIGNAL").is_some();
     let mut rose_addr: Option<modstate::RoseSignal> = None;
     let mut rose_scan = modstate::RoseScan::default();
+    let mut rose_reader = None;
     let rose_clock = Instant::now();
     let mut rose_mask = 0u32;
     let mut observing_seen = false;
     // The menu signal (viewport `bShowWindowsMouse`): read each frame when a pad or a session
     // wants it, published for the pad's menu mode and logged (`menu_probe`, `menu_mode`).
     // The menu frame cap (`menu_fps_limit`), off for scripted runs so their menus don't slow.
-    let menu_cap = if scripted.is_some() { 0 } else { cfg.settings.menu_fps_limit };
+    let (uncapped, settings) = (scripted.is_some(), cfg.settings);
+    let menu_cap_at = move |refresh| if uncapped { 0 } else { settings.resolve_menu_fps_limit(refresh) };
+    let mut menu_cap = menu_cap_at(refresh);
+    eprintln!("settings: the menus are drawn at up to {menu_cap} fps (0: no limit; monitor: {refresh:?} mHz)");
     let mut cap_now = fps_limit;
     // The look and menu-cursor multipliers (`look_sensitivity`, `cursor_sensitivity`).
     ers3::install_input(m, cfg.settings.look_sensitivity(), cfg.settings.cursor_sensitivity());
@@ -2562,12 +2590,15 @@ fn run(
         cfg.window_size.filter(|_| headless_run),
     );
     let mut native_tried = render_at.is_none();
+    let mut videos_tried = false;
     // "Mouse Button 4/5" in the key-binding menu (EnhancedRS3's Localization).
     let mut key_names_tried = false;
     // The wall-hit spark timer reset on every map load (EnhancedRS3's SparkThrottle).
     let mut sparks_tried = false;
     let mut voice_bank_tried = false;
     let mut static_batch_tried = false;
+    let mut projector_list_tried = false;
+    let mut body_keep_tried = false;
     // Pawn shadow size (`shadow_resolution`; nothing at the stock 128).
     let mut shadow_res_tried = cfg.settings.shadow_resolution <= 128;
     // A TEST RUN (`rs3 testrun`): the runner, its card and its keys. None of it exists otherwise.
@@ -2614,7 +2645,7 @@ fn run(
     // The optic hooks serve CenterOptics and the widescreen HUD's round night-vision cone.
     let optics_mode = center_optics::Mode { center: cfg.settings.center_optics, confine: cfg.settings.widescreen_hud };
     let mut center_optics_tried = !(optics_mode.center || optics_mode.confine);
-    fov::init(m, cfg.settings.fov);
+    fov::init(m, cfg.settings.fov_for(&cfg.overlay_dir, &cfg.layers, &cfg.game_dir, &cfg.hidden_game_paths));
     // The script watcher (`RS3_WATCH`, or `watch <spec>` in the control file): off unless asked.
     let mut watch = cfg.watch.as_deref().and_then(|spec| watch_from(spec, session, 0));
     // Tango AI's controller default reaches the terrorist subclasses (see `class_default_fix`):
@@ -2986,6 +3017,13 @@ fn run(
                 Ok(false) => eprintln!("[hudwide] Engine.dll or R6Game.dll is not 1.60 build 412: widescreen HUD skipped"),
                 Err(e) => eprintln!("[hudwide] widescreen HUD failed: {e}"),
             }
+            if cfg.settings.menu_screen && hudwide::stats(m).is_some() {
+                match hudwide::install_menus(m, cfg.settings.menu_fill) {
+                    Ok(true) => eprintln!("[menu] the menus of a mission have the screen's size"),
+                    Ok(false) => eprintln!("[menu] Engine.dll is not 1.60 build 412, or has no name lookup: the menus of a mission keep their size"),
+                    Err(e) => eprintln!("[menu] the menus' size failed: {e}"),
+                }
+            }
         }
         // The hip reticle scaled with the HUD, as the CE's EnhancedRS3 draws it.
         if !reticle_scale_tried
@@ -3034,6 +3072,15 @@ fn run(
                 Err(e) => eprintln!("[menu] key names failed: {e}"),
             }
         }
+        // A shadow or decal on the level's BSP reserves the vertex space it writes.
+        if !projector_list_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
+            projector_list_tried = true;
+            match projlist::install(m, engine) {
+                Ok(true) => eprintln!("[projector-list] triangles counted before a list is drawn"),
+                Ok(false) => eprintln!("[projector-list] off, or Engine.dll is not 1.60 build 412: fix skipped"),
+                Err(e) => eprintln!("[projector-list] fix failed: {e}"),
+            }
+        }
         // A static mesh actor whose mesh a script swaps is drawn from its own mesh.
         if !static_batch_tried
             && let (Some(engine), Some(core)) = (m.module_handle(Some("engine.dll")), m.module_handle(Some("core.dll")))
@@ -3043,6 +3090,19 @@ fn run(
                 Ok(true) => eprintln!("[static-batch] an actor given another static mesh is drawn from it, and no batch keeps a freed material"),
                 Ok(false) => eprintln!("[static-batch] off, or Engine.dll or Core.dll is not 1.60 build 412: fix skipped"),
                 Err(e) => eprintln!("[static-batch] fix failed: {e}"),
+            }
+        }
+        // A body whose physics fails stays in the level, and the player's team with it.
+        if !body_keep_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
+            body_keep_tried = true;
+            if std::env::var("RS3_BODY_KEEP").as_deref() == Ok("0") {
+                eprintln!("[body-keep] off: a body whose physics fails is destroyed");
+            } else {
+                match bodykeep::install(m, engine) {
+                    Ok(true) => eprintln!("[body-keep] a body whose physics fails stays"),
+                    Ok(false) => eprintln!("[body-keep] Engine.dll is not 1.60 build 412: skipped"),
+                    Err(e) => eprintln!("[body-keep] failed: {e}"),
+                }
             }
         }
         if !sparks_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
@@ -3076,6 +3136,12 @@ fn run(
                 Err(e) => eprintln!("[display] render size {name} failed: {e}"),
             }
         }
+        if !videos_tried && let Some(d3ddrv) = m.module_handle(Some("d3ddrv.dll")) {
+            videos_tried = true;
+            if let Err(e) = hudwide::install_videos(m, d3ddrv) {
+                eprintln!("[menu] the videos' size failed: {e}");
+            }
+        }
         guarded(m, nativesize::follow_window)?;
         if !shadow_res_tried && let Some(engine) = m.module_handle(Some("engine.dll")) {
             shadow_res_tried = true;
@@ -3086,16 +3152,19 @@ fn run(
                 Err(e) => eprintln!("[shadow] shadow resolution failed: {e}"),
             }
         }
-        // `fps_limit = auto` follows the monitor the window is on (read once a second).
-        if cfg.settings.fps_limit_auto && (*frames).is_multiple_of(60) {
+        // The automatic caps follow the monitor the window is on (read once a second).
+        if (cfg.settings.fps_limit_auto || cfg.settings.menu_fps_limit.is_none()) && (*frames).is_multiple_of(60) {
             let now = win_api::window::monitor_refresh_millihz(m);
             if now != refresh {
                 refresh = now;
-                fps_limit = cfg.settings.resolve_fps_limit(now).0;
-                eprintln!("settings: fps_limit auto: {fps_limit} fps (refresh {now:?} mHz)");
-                if !menu_wanted || menu_seen != Some(true) {
-                    cap_now = fps_limit;
-                    limiter.set_limit(fps_limit);
+                menu_cap = menu_cap_at(now);
+                if cfg.settings.fps_limit_auto {
+                    fps_limit = cfg.settings.resolve_fps_limit(now).0;
+                    eprintln!("settings: fps_limit auto: {fps_limit} fps (refresh {now:?} mHz)");
+                    if !menu_wanted || menu_seen != Some(true) {
+                        cap_now = fps_limit;
+                        limiter.set_limit(fps_limit);
+                    }
                 }
             }
         }
@@ -3368,7 +3437,7 @@ fn run(
         if rose_debug || rose_wanted {
             let f = *frames;
             if rose_scan.due(rose_clock.elapsed().as_secs_f64(), rose_addr.is_some()) {
-                let found = modstate::find_rose_signal(m);
+                let found = modstate::find_rose_signal(m, &mut rose_reader);
                 if found != rose_addr && rose_debug {
                     eprintln!("[rose] frame {f}: signal object at {found:?}");
                 }
@@ -3404,6 +3473,7 @@ fn run(
             let r = menu_probe.read(m, rose_clock.elapsed().as_secs_f64());
             let up = menu_debounce.step(r.up);
             pad::set_menu_up(up);
+            pad::set_menu_scale(hudwide::menu_scale(m));
             // Not in the game's own menus: "press a key" there would take it.
             let orders = up == Some(false) && smarttarget::enabled(&cfg.layers);
             win_api::window::set_menu_cancel(m, orders.then_some(rs3_pad::keys::MENU_CANCEL));
@@ -3597,7 +3667,7 @@ fn run(
             if let Some(n) = slow_frames.note(t4, t4 - t0) {
                 let now = devenv::hitch::Counters::now(m);
                 let mut ev = devenv::hitch::slow_frame_event(&now, &counters0, *frames, t4 - t0, &phases, n);
-                if let (Some(o), Some(h)) = (ev.as_object_mut(), host_mon.slow_fields().as_object()) {
+                if let (Some(o), Some(h)) = (ev.as_object_mut(), host.last().slow.as_object()) {
                     o.extend(h.iter().map(|(k, x)| (k.clone(), x.clone())));
                 }
                 last_slow_class = ev["class_line"].as_str().map(str::to_owned);
@@ -3605,6 +3675,7 @@ fn run(
             }
             if last_live.is_none_or(|t| t4 - t >= second) {
                 last_live = Some(t4);
+                cost.start(Instant::now());
                 let audio = dsound::stats(m);
                 if audio.dropouts > gaps {
                     s.event(
@@ -3631,22 +3702,20 @@ fn run(
                 for (kind, fields) in devenv::logtap::take_search().0 {
                     s.event(&kind, fields);
                 }
+                cost.end("log", Instant::now());
                 let gm = win_api::guest_memory(m);
-                host_last = host_mon.tick(
-                    t4,
-                    s.elapsed(),
-                    *frames,
-                    devenv::hostmem::GuestMem { heap: gm.heap_bytes, heap_high: gm.heap_high_water, virt: gm.virtual_bytes, heap_zeroed: gm.heap_zeroed },
-                );
-                if !mem_csv_started {
-                    mem_csv_started = true;
-                    s.append("mem.csv", devenv::hostmem::CSV_HEADER);
-                }
-                s.append("mem.csv", &host_last.csv);
+                let guest = devenv::hostmem::GuestMem { heap: gm.heap_bytes, heap_high: gm.heap_high_water, virt: gm.virtual_bytes, heap_zeroed: gm.heap_zeroed };
+                let (files, monitor, started, frame) = (s.files(), host.clone(), s.started(), *frames);
+                background.run("reading", move || {
+                    let head = if files.has("mem.csv") { "" } else { devenv::hostmem::CSV_HEADER };
+                    files.append("mem.csv", &format!("{head}{}", monitor.tick(started, frame, guest)));
+                });
+                cost.end("memory", Instant::now());
                 if pawn_count.is_none() {
                     pawn_count = devenv::pawn_count::PawnCount::new(m);
                     if let Some(pc) = pawn_count.as_mut() {
                         pc.casualty_on = devenv::casualty::enabled(headless_run);
+                        pc.spread = Some(devenv::pawn_count::SLOTS_PER_FRAME);
                         if let Some(log) = feature_log.as_ref() {
                             pc.also_find(log.scan_classes());
                         }
@@ -3655,44 +3724,51 @@ fn run(
                 if object_watch.is_none() {
                     object_watch = devenv::objects::ObjectWatch::new(m);
                 }
-                if let Some(ow) = object_watch.as_mut()
-                    && let Some(ev) = ow.tick(m, t4, *frames, gm.heap_bytes as f64 / 1_048_576.0)
-                {
-                    s.event("objects", ev);
+                if let Some(ow) = object_watch.as_mut() {
+                    ow.tick(m, t4);
                 }
                 if let Some(pc) = pawn_count.as_mut() {
                     let c = pc.counts(m, t4);
+                    cost.end("pawns", Instant::now());
                     pawns_last = (!c.is_empty()).then_some(c);
                     if pawns_last.is_some() {
                         let mut ev = c.to_json();
                         ev["frame"] = (*frames).into();
                         ev["scan_ms"] = pc.scan_ms.into();
+                        ev["scan_part_ms"] = pc.scan_part_ms.into();
                         let f = pc.fire(m);
                         ev["terrorist_shots"] = f.shots.into();
                         ev["terrorist_shots_by_controller"] = serde_json::to_value(&f.by_controller).unwrap_or_default();
                         s.event("pawns", ev);
                     }
+                    cost.end("shots", Instant::now());
                     for mut hit in pc.hits(m) {
                         hit["frame"] = (*frames).into();
                         s.event("rainbow_hit", hit);
                     }
+                    cost.end("hits", Instant::now());
                     for mut st in pc.stuck(m, t4) {
                         st["frame"] = (*frames).into();
                         s.event("rainbow_stuck", st);
                     }
+                    cost.end("stuck", Instant::now());
                     for mut tr in pc.trace(m, t4) {
                         tr["frame"] = (*frames).into();
                         s.event("team_trace", tr);
                     }
+                    cost.end("team_trace", Instant::now());
                 }
                 let stats = stats_on.then(|| stats_second.last());
-                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
+                let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host.last(), pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 if let Some(d) = &test_drive {
                     live["test_run"] = d.live_json();
                 }
-                s.write_atomic("live.json", live.to_string().as_bytes());
+                live["telemetry_ms"] = cost.json();
+                cost.end("live", Instant::now());
+                write_live(&background, s, &host, live);
                 input.flush();
                 dt_log.flush();
+                cost.end("files", Instant::now());
                 for c in devenv::mark::take_control(s) {
                     match c.as_str() {
                         "mark" | "shot" => mark_wanted = true,
@@ -3749,12 +3825,24 @@ fn run(
                 }
             }
         }
+        if let (Some(s), Some(ow)) = (session, object_watch.as_mut()) {
+            let from = Instant::now();
+            if let Some(ev) = ow.step(m, *frames) {
+                s.event("objects", ev);
+            }
+            cost.add("objects", from.elapsed());
+        }
         // Why operators go down: `rainbow_death` and `first_contact` (see `devenv::casualty`).
         if let (Some(s), Some(pc)) = (session, pawn_count.as_mut()) {
+            let from = Instant::now();
+            pc.step(m);
+            let scanned = Instant::now();
+            cost.add("scan", scanned - from);
             for (kind, mut ev) in pc.casualty(m, t4) {
                 ev["frame"] = (*frames).into();
                 s.event(kind, ev);
             }
+            cost.add("casualty", scanned.elapsed());
         }
         if cfg.screenshot_frames.contains(frames)
             && let Some(img) = d3d8::read_back(m)
@@ -3784,7 +3872,7 @@ fn run(
             if let Some(s) = session {
                 marks += 1;
                 let stats = stats_on.then(|| stats_second.last());
-                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
+                let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host.last(), pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
                 let log = game_log_live(m, &cfg.overlay_dir).unwrap_or_default();
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = lines[lines.len().saturating_sub(200)..].join("\n");
@@ -3840,8 +3928,9 @@ fn run(
                 lines.extend(stats_second.lines(12));
             }
             lines.extend(log_last.overlay_lines());
-            if !host_last.line.is_empty() {
-                lines.push(host_last.line.clone());
+            let host_line = host.last().line.clone();
+            if !host_line.is_empty() {
+                lines.push(host_line);
             }
             if let Some(l) = &last_slow_class {
                 lines.push(format!("last slow frame {l}"));
@@ -3897,6 +3986,11 @@ fn run(
             }
         }
         *frames += 1;
+        if let Some(ev) = devenv::start_disk::after_frame(*frames, || session.map_or(0.0, |s| s.elapsed()))
+            && let Some(s) = session
+        {
+            s.event("start_disk", ev);
+        }
         if !keep_going {
             break;
         }
@@ -3922,8 +4016,10 @@ fn run(
             s.event(&kind, fields);
         }
         let stats = stats_on.then(|| stats_second.last());
-        let live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host_last, pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
-        s.write_atomic("live.json", live.to_string().as_bytes());
+        let mut live = live_now(m, *frames, &frame_log, &pad, jitlist.as_ref(), watch.as_ref(), stats, &script_prof, &log_last, &host.last(), pawns_last.as_ref(), object_watch.as_ref().and_then(|w| w.last.as_ref()), feature_log.as_ref().map(Recorder::counts), &keys_json);
+        live["telemetry_ms"] = cost.json();
+        write_live(&background, s, &host, live);
+        background.wait();
         // The script profile: the last part-second, then every level's tables.
         for (kind, ev) in script_prof.set_on(m, false, *frames) {
             s.event(kind, ev);
@@ -3952,6 +4048,17 @@ fn run(
     guarded(m, |m| game.exit(m))?;
     d3d8::flush_trace(m);
     Ok(0)
+}
+
+/// Has `live.json` written by the telemetry's thread, the only one that writes it, with the reading
+/// of the machine it took before.
+fn write_live(background: &devenv::Background, s: &devenv::Session, host: &devenv::hostmem::HostThread, mut live: serde_json::Value) {
+    let (files, host) = (s.files(), host.clone());
+    let again = cfg!(windows) && background.is_apart();
+    background.run("live", move || {
+        host.put_in(&mut live);
+        files.write_live(live.to_string().as_bytes(), again);
+    });
 }
 
 /// Runs `f`; a guest exit becomes `Ok`-like via `ExecError::Exit` mapping by the caller, and an

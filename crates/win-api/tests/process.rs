@@ -451,3 +451,24 @@ fn a_dll_only_a_layers_system_dir_provides_loads_by_bare_name() {
     assert_ne!(b, 0);
     assert_eq!(Some(b), m.module_handle(Some("b.dll")));
 }
+
+/// The game's "look for update" button starts Ubisoft's old update program and reads the error.
+#[test]
+fn starting_another_program_fails_as_if_it_were_not_there() {
+    let d = common::dirs();
+    for wide in [false, true] {
+        let mut m = common::machine(&d);
+        let (name, program) = if wide {
+            ("CreateProcessW", guest_wstr(&mut m, "./UpgradeLauncher.exe"))
+        } else {
+            ("CreateProcessA", guest_str(&mut m, "./UpgradeLauncher.exe"))
+        };
+        let startup = scratch(&mut m, &[0u8; 68]);
+        let info = scratch(&mut m, &[0xAAu8; 16]);
+        for (program, line) in [(program, 0), (0, program)] {
+            assert_eq!(k32(&mut m, name, &[program, line, 0, 0, 0, 0, 0, 0, startup, info]), 0, "{name}");
+            assert_eq!(last_error(&m), 2, "{name}: ERROR_FILE_NOT_FOUND");
+        }
+        assert_eq!(m.mem().read_u32(info).unwrap(), 0xAAAA_AAAA, "no handles are given out");
+    }
+}

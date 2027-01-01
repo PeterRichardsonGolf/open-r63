@@ -18,8 +18,11 @@ pub fn open(what: &OsStr) {
     } else {
         "xdg-open"
     };
-    let child = Command::new(program)
-        .arg(what)
+    start(Command::new(program).arg(what), what);
+}
+
+fn start(program: &mut Command, what: &OsStr) {
+    let child = program
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -27,8 +30,21 @@ pub fn open(what: &OsStr) {
     match child {
         // Waited for, so that no dead process is left while the launcher is open.
         Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-        Err(e) => log::say(format_args!("[launcher] {program} {}: {e}", what.display())),
+        Err(e) => log::say(format_args!(
+            "[launcher] {} {}: {e}",
+            program.get_program().display(),
+            what.display()
+        )),
     }
+}
+
+/// Opens an address of the web in the browser.
+pub fn open_page(url: &str) {
+    // Explorer takes an address with a query for a folder.
+    if !cfg!(windows) || !url.contains('?') {
+        return open(url.as_ref());
+    }
+    start(Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(url), url.as_ref());
 }
 
 /// Whether the player told the desktop to show less motion. On Windows Slint asks for that itself; on

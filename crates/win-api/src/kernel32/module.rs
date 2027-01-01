@@ -5,7 +5,10 @@ use x86_jit::{ExecError, HostRet, Machine, module_key};
 
 use crate::{
     GUEST_ROOT, HOSTED_DLLS, encode_cp1252, read_cstr, read_wstr, set_last_error, state, utf16z,
-    vfs::Origin,
+    vfs::{
+        Origin,
+        ask::{self, Ask},
+    },
 };
 
 const ERROR_MOD_NOT_FOUND: u32 = 126;
@@ -121,7 +124,7 @@ fn module_path(m: &Machine, h: u32) -> Option<String> {
 
 fn get_module_file_name(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let (h, buf, size) = (m.arg(0)?, m.arg(1)?, m.arg(2)?);
-    let Some(path) = module_path(m, h) else {
+    let Some(path) = ask::timed(Ask::ModuleName, || module_path(m, h)) else {
         set_last_error(m, ERROR_MOD_NOT_FOUND)?;
         m.set_eax(0);
         return Ok(HostRet::RetN(12));

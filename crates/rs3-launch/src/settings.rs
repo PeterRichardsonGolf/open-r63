@@ -13,6 +13,7 @@
 //! mod profiles only. A profile's pack can also set a
 //! default (`pack_grade`, `pack_smaa`, `pack_widescreen_reticle`): what the pack's own install runs.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use rs3_pad::choose::PadPin;
@@ -77,10 +78,10 @@ pub struct Settings {
     pub anisotropy: u32,
     /// Frame-rate cap in frames per second (0: off, at least 10 otherwise).
     pub fps_limit: u32,
-    /// Frame-rate cap while a menu is up (0: off, at least 10 otherwise). The lower of this and
-    /// `fps_limit` applies there. On by default (60): uncapped menus run at hundreds of frames
-    /// a second and only heat the machine.
-    pub menu_fps_limit: u32,
+    /// Frame-rate cap while a menu is up (0: off, at least 10 otherwise; none, or `auto` in the file: as fast as the
+    /// monitor refreshes, see `resolve_menu_fps_limit`). The lower of this and `fps_limit` applies there. Uncapped menus
+    /// run at hundreds of frames a second and only heat the machine.
+    pub menu_fps_limit: Option<u32>,
     /// Frames wait for the screen's refresh, so the picture does not tear. `rs3 play --vsync` wins.
     pub vsync: bool,
     /// Skip the startup logos and the intro movie.
@@ -92,7 +93,8 @@ pub struct Settings {
     /// Colour saturation as a percentage (100: neutral, 0: grayscale), 0 to 300.
     pub saturation: u32,
     /// Horizontal field of view in degrees (0: the game's or the mod's own value, otherwise
-    /// 65 to 140). Zoom and scopes stay relative to it.
+    /// 65 to 140; 1, or `auto` in the file: from the screen's shape, as EnhancedRS3's 1; 2, or `auto-unless-mod`: the
+    /// same where no mod sets one, see `fov_for`). Zoom and scopes stay relative to it.
     pub fov: u32,
     /// How the pad's command roses are held: `hold` (open while the button is held, release
     /// fires) or `toggle` (opens on the hold and stays open; confirm, cancel or press again).
@@ -114,6 +116,13 @@ pub struct Settings {
     /// The widescreen HUD (`hudwide`, a port of EnhancedRS3's): the in-mission HUD keeps its
     /// 640x480 proportions at any aspect ratio, with scaled sharp text and clean tile edges.
     pub widescreen_hud: bool,
+    /// The menus of a running mission (Escape, Options, operative selector) at the screen's size
+    /// (`menu_size = "screen"`) or as large as the game draws them (`"original"`). Needs the widescreen HUD.
+    pub menu_screen: bool,
+    /// Stretch the main menus, the debriefing and the loading screen to the screen's edges (EnhancedRS3's
+    /// `StretchMenus`); the menus over a mission keep their 4:3 shape. Needs `menu_size = "screen"`. Off for
+    /// the plain game; a pack's `StretchMenus` is the default with that pack.
+    pub menu_fill: bool,
     /// The HUD's size in percent of the 640x480 proportion (`hud_scale = 1.0` in the file is
     /// 100), 50 to 150.
     pub hud_scale_pct: u32,
@@ -143,13 +152,12 @@ pub struct Settings {
     /// The crosshair while zoomed: 0 stock (drawn over the optic), 1 without the centre dot,
     /// 2 hidden (EnhancedRS3's `HideCrosshairWhenZoomed`).
     pub hide_crosshair_zoomed: u8,
-    /// The player's own shadow stays after a pause or a restart (EnhancedRS3's OwnShadow).
+    /// The player's own pawn has a shadow, as the others have (EnhancedRS3's OwnShadow).
     pub own_shadow: bool,
     /// Multisample antialiasing of the 3D scene: 0 (off), 2, 4 or 8 samples, the most the GPU
     /// has up to that (EnhancedRS3's `MSAA`).
     pub msaa: u8,
-    /// Pawn shadow texture size: 128 (stock), 256, 512 or 1024 (EnhancedRS3's `ShadowResolution`;
-    /// 2048 waits until memory with many pawns is measured).
+    /// Pawn shadow texture size: 128 (stock), 256, 512, 1024 or 2048 (EnhancedRS3's `ShadowResolution`).
     pub shadow_resolution: u32,
     /// A larger shadow is also sharper (true), or keeps the stock softness (EnhancedRS3's
     /// `ShadowDetail`).
@@ -193,7 +201,7 @@ impl Default for Settings {
         Self {
             anisotropy: 16,
             fps_limit: 0,
-            menu_fps_limit: 60,
+            menu_fps_limit: None,
             vsync: true,
             skip_intros: false,
             brightness: 100,
@@ -207,6 +215,8 @@ impl Default for Settings {
             widescreen_reticle: true,
             center_optics: false,
             widescreen_hud: true,
+            menu_screen: true,
+            menu_fill: false,
             hud_scale_pct: 100,
             hud_max_aspect_milli: 1778,
             fps_counter: false,
@@ -218,9 +228,8 @@ impl Default for Settings {
             zoom_ramp: true,
             zoom_rate: 210,
             hide_crosshair_zoomed: 0,
-            // Off for now: the reproduce step found the renderer never
-            // queues the own pawn, before or after a pause.
-            own_shadow: false,
+            // On, as EnhancedRS3 has it. The game itself never draws it.
+            own_shadow: true,
             msaa: 0,
             shadow_resolution: 128,
             shadow_detail: true,
@@ -268,9 +277,11 @@ pub const MAX_AIM_ASSIST: u8 = 3;
 
 /// The lowest frame-rate cap taken as meant.
 const MIN_FPS_LIMIT: u32 = 10;
+/// The most that `menu_fps_limit = auto` gives.
+const MENU_FPS_MAX: u32 = 165;
 
 /// Every key, in the order the log and the docs list them.
-const KEYS: [&str; 42] = [
+pub(crate) const KEYS: [&str; 44] = [
     "anisotropy",
     "fps_limit",
     "menu_fps_limit",
@@ -286,6 +297,8 @@ const KEYS: [&str; 42] = [
     "widescreen_reticle",
     "center_optics",
     "widescreen_hud",
+    "menu_size",
+    "menu_fill",
     "hud_scale",
     "hud_max_aspect",
     "fps_counter",
@@ -315,8 +328,8 @@ const KEYS: [&str; 42] = [
     "exec",
 ];
 
-/// The largest `shadow_resolution` taken for now.
-const SHADOW_MAX: u32 = 1024;
+/// The largest `shadow_resolution` (EnhancedRS3's).
+const SHADOW_MAX: u32 = 2048;
 
 /// A pack's `MSAA` as EnhancedRS3 takes it: the largest count of 8, 4, 2 not above it, else off.
 fn msaa_count(n: u32) -> u8 {
@@ -372,6 +385,14 @@ impl Settings {
                 };
                 Ok(None)
             }
+            "menu_size" => {
+                self.menu_screen = match value.to_ascii_lowercase().as_str() {
+                    "screen" => true,
+                    "original" => false,
+                    _ => return Err(format!("{key} = {value:?} is not screen or original; ignored")),
+                };
+                Ok(None)
+            }
             "exec" => {
                 self.exec = match value.to_ascii_lowercase().as_str() {
                     "auto" => ExecSetting::Auto,
@@ -403,12 +424,18 @@ impl Settings {
                 };
                 Ok(None)
             }
+            "menu_fps_limit" if value.eq_ignore_ascii_case("auto") => {
+                self.menu_fps_limit = None;
+                Ok(None)
+            }
             "fps_limit" | "menu_fps_limit" => {
                 let (n, w) = num(1000)?;
-                if key == "fps_limit" {
+                let slot = if key == "fps_limit" {
                     self.fps_limit_auto = false;
-                }
-                let slot = if key == "fps_limit" { &mut self.fps_limit } else { &mut self.menu_fps_limit };
+                    &mut self.fps_limit
+                } else {
+                    self.menu_fps_limit.insert(n)
+                };
                 if n != 0 && n < MIN_FPS_LIMIT {
                     *slot = MIN_FPS_LIMIT;
                     return Ok(Some(format!(
@@ -418,7 +445,7 @@ impl Settings {
                 *slot = n;
                 Ok(w)
             }
-            "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud"
+            "vsync" | "skip_intros" | "smaa" | "hud_fit_weapon_name" | "widescreen_reticle" | "center_optics" | "widescreen_hud" | "menu_fill"
             | "zoom_ramp" | "own_shadow" | "shadow_detail" | "eax" | "eax_rooms" | "squad_orders" | "fps_counter" => {
                 let on = parse_bool(value)
                     .ok_or_else(|| format!("{key} = {value:?} is not true or false; ignored"))?;
@@ -429,6 +456,7 @@ impl Settings {
                     "widescreen_reticle" => self.widescreen_reticle = on,
                     "center_optics" => self.center_optics = on,
                     "widescreen_hud" => self.widescreen_hud = on,
+                    "menu_fill" => self.menu_fill = on,
                     "fps_counter" => self.fps_counter = on,
                     "zoom_ramp" => self.zoom_ramp = on,
                     "own_shadow" => self.own_shadow = on,
@@ -494,11 +522,11 @@ impl Settings {
             }
             "shadow_resolution" => {
                 let (n, _) = num(u32::MAX)?;
-                if !(128..=2048).contains(&n) || !n.is_power_of_two() {
-                    return Err(format!("{key} = {n} is not 128, 256, 512 or 1024; ignored"));
+                if !(128..=SHADOW_MAX).contains(&n) || !n.is_power_of_two() {
+                    return Err(format!("{key} = {n} is not 128, 256, 512, 1024 or 2048; ignored"));
                 }
-                self.shadow_resolution = n.min(SHADOW_MAX);
-                Ok((n > SHADOW_MAX).then(|| format!("{key} = {n}: capped at {SHADOW_MAX} for now")))
+                self.shadow_resolution = n;
+                Ok(None)
             }
             "zoom_rate" => {
                 let (n, _) = num(u32::MAX)?;
@@ -515,9 +543,17 @@ impl Settings {
                 Ok(None)
             }
             "fov" => {
+                if value.eq_ignore_ascii_case("auto") {
+                    self.fov = crate::fov::AUTO;
+                    return Ok(None);
+                }
+                if value.eq_ignore_ascii_case("auto-unless-mod") {
+                    self.fov = crate::fov::AUTO_UNLESS_MOD;
+                    return Ok(None);
+                }
                 let (n, _) = num(u32::MAX)?;
                 let (lo, hi) = (crate::fov::MIN_DEGREES, crate::fov::MAX_DEGREES);
-                self.fov = if n == 0 { 0 } else { n.clamp(lo, hi) };
+                self.fov = if n == 0 || n == crate::fov::AUTO { n } else { n.clamp(lo, hi) };
                 Ok((n != 0 && self.fov != n)
                     .then(|| format!("{key} = {n} is outside {lo} to {hi}; using {}", self.fov)))
             }
@@ -607,6 +643,21 @@ impl Settings {
         }
     }
 
+    /// The menus' frame cap in force: `menu_fps_limit`, or with `auto` the monitor's refresh rate (`refresh_millihz`),
+    /// at most [`MENU_FPS_MAX`]. A rate between two numbers is rounded up, since a cap just below it would drop a frame
+    /// now and then. No rate known: 60.
+    pub fn resolve_menu_fps_limit(&self, refresh_millihz: Option<u32>) -> u32 {
+        self.menu_fps_limit.unwrap_or_else(|| match refresh_millihz.filter(|&r| r > 0) {
+            Some(r) => r.div_ceil(1000).clamp(MIN_FPS_LIMIT, MENU_FPS_MAX),
+            None => 60,
+        })
+    }
+
+    /// `menu_fps_limit` as the file has it.
+    fn menu_fps_limit_name(&self) -> String {
+        self.menu_fps_limit.map_or_else(|| "auto".into(), |n| n.to_string())
+    }
+
     /// `look_sensitivity` as a factor.
     pub fn look_sensitivity(&self) -> f64 {
         f64::from(self.look_sensitivity_milli) / 1000.0
@@ -633,6 +684,11 @@ impl Settings {
         self.widescreen_reticle && self.widescreen_hud
     }
 
+    /// `menu_size` by its name in the file.
+    pub fn menu_size(&self) -> &'static str {
+        if self.menu_screen { "screen" } else { "original" }
+    }
+
     /// `hud_max_aspect` as a ratio (0: the whole screen).
     pub fn hud_max_aspect(&self) -> f32 {
         self.hud_max_aspect_milli as f32 / 1000.0
@@ -656,10 +712,10 @@ impl Settings {
 
     /// The settings as the session's `start` event holds them.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "anisotropy": self.anisotropy,
             "fps_limit": self.fps_limit,
-            "menu_fps_limit": self.menu_fps_limit,
+            "menu_fps_limit": self.menu_fps_limit.map_or_else(|| json!("auto"), |n| json!(n)),
             "vsync": self.vsync,
             "skip_intros": self.skip_intros,
             "brightness": self.brightness,
@@ -698,16 +754,20 @@ impl Settings {
             "mouse_aim_snap": self.mouse_aim_snap_name(),
             "squad_orders": self.squad_orders,
             "exec": self.exec.name(),
-        })
+        });
+        // Apart from the rest: `json!` takes no more than this many keys at once.
+        v["menu_size"] = self.menu_size().into();
+        v["menu_fill"] = self.menu_fill.into();
+        v
     }
 
     /// One log line: `anisotropy=16 fps_limit=0 ...`.
     pub fn summary(&self) -> String {
         format!(
-            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} pad_device={} mouse_aim_snap={} squad_orders={} exec={}",
+            "anisotropy={} fps_limit={} menu_fps_limit={} vsync={} skip_intros={} brightness={} contrast={} saturation={} fov={} rose_mode={} smaa={} hud_fit_weapon_name={} widescreen_reticle={} center_optics={} widescreen_hud={} hud_scale={} hud_max_aspect={} menu_size={} menu_fill={} fps_counter={} tango_suicide={:?} look_sensitivity={} pad_look_sensitivity={} cursor_sensitivity={} zoom_ramp={} zoom_rate={} hide_crosshair_zoomed={} own_shadow={} msaa={} shadow_resolution={} shadow_detail={} eax={} eax_rooms={} display_mode={} render_size={} fps_limit_auto={} pad={} gyro={} aim_assist={} pad_device={} mouse_aim_snap={} squad_orders={} exec={}",
             self.anisotropy,
             self.fps_limit,
-            self.menu_fps_limit,
+            self.menu_fps_limit_name(),
             self.vsync,
             self.skip_intros,
             self.brightness,
@@ -722,6 +782,8 @@ impl Settings {
             self.widescreen_hud,
             self.hud_scale(),
             self.hud_max_aspect(),
+            self.menu_size(),
+            self.menu_fill,
             self.fps_counter,
             self.tango_suicide,
             self.look_sensitivity(),
@@ -791,6 +853,71 @@ pub struct Loaded {
 /// environment over it.
 pub fn load(data_dir: &Path, env: impl Fn(&str) -> Option<String>) -> Loaded {
     load_over(data_dir, Settings::default(), env)
+}
+
+/// Someone has played the original game: its folder has a profile with another picture size than the shipped one's, or
+/// one that has no size to be read (another encoding, no rights to it). The shipped one is no player's.
+pub fn played_before(game_dir: &Path) -> bool {
+    let size = |f: &Path| {
+        let text = String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned();
+        let of = |key: &str| {
+            text.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                k.trim().eq_ignore_ascii_case(key).then(|| v.trim().to_owned())
+            })
+        };
+        Some((of("R6ScreenSizeX")?, of("R6ScreenSizeY")?))
+    };
+    let Some(profile) = find_ci(game_dir, &["Save", "Profiles", "user.ini"]) else { return false };
+    let own = size(&profile);
+    own.is_none() || own != find_ci(game_dir, &["system", "DefUser.ini"]).and_then(|f| size(&f))
+}
+
+/// A new player's settings file: missions use the screen's size (`render_size = native`), not the 800x600 of the game's
+/// own profile, and the field of view follows its shape where no mod sets one (`fov = auto-unless-mod`). Only when nothing of a player is there: no settings file, no profile of the game in an overlay under
+/// `data_dir` or in `overlay` (the one of this start), and none of theirs in the game folder ([`played_before`]).
+/// Anyone else keeps what they have. It is written down, because the game writes a profile in this very run and the next
+/// start would not be a new player's. Returns whether the file was made.
+pub fn first_start(data_dir: &Path, overlay: &Path, game_dir: &Path) -> std::io::Result<bool> {
+    let file = data_dir.join(FILE);
+    let profile = |tree: &Path| find_ci(tree, &["Save", "Profiles", "user.ini"]);
+    let overlays = std::fs::read_dir(data_dir.join("overlays")).into_iter().flatten().flatten().map(|e| e.path());
+    let mut trees = overlays.chain([data_dir.join("overlay"), overlay.to_path_buf()]);
+    if std::fs::symlink_metadata(&file).is_ok() || trees.any(|t| profile(&t).is_some()) || played_before(game_dir) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(data_dir)?;
+    let text: String = crate::setup::run::FIRST_SETTINGS.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+    std::fs::write(&file, text)?;
+    Ok(true)
+}
+
+impl Settings {
+    /// The `fov` this start uses. `auto-unless-mod` is 0 (nothing is touched) where OpenRVS has a field of view of its own,
+    /// as in the Community Edition. Else it stays: a mod's controller class can still have one, which `fov.rs` sees.
+    /// The game folder's file does not count when the game does not see it (`hidden`).
+    pub fn fov_for(&self, overlay: &Path, layers: &[std::path::PathBuf], game_dir: &Path, hidden: &HashSet<String>) -> u32 {
+        if self.fov != crate::fov::AUTO_UNLESS_MOD {
+            return self.fov;
+        }
+        const INI: [&str; 2] = ["system", "openrvs.ini"];
+        let of_mod = |tree: &Path| {
+            let Some(text) = find_ci(tree, &INI).and_then(|f| std::fs::read(f).ok()) else {
+                return false;
+            };
+            let mut inside = false;
+            String::from_utf8_lossy(&text).lines().any(|l| {
+                let l = l.trim();
+                if l.starts_with('[') {
+                    inside = l.eq_ignore_ascii_case("[OpenRVS.OpenFOV]");
+                }
+                inside && l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("FieldOfView"))
+            })
+        };
+        let shown = || !win_api::Vfs::new(game_dir, game_dir).with_hidden_game(hidden.clone()).hides_game(&INI.join("/"));
+        let mods = of_mod(overlay) || layers.iter().any(|t| of_mod(t)) || (of_mod(game_dir) && shown());
+        if mods { 0 } else { self.fov }
+    }
 }
 
 /// [`load`] with `base` as the defaults (a profile's own defaults, such as its pack's colour
@@ -957,6 +1084,13 @@ fn pack_ini_value(layers: &[std::path::PathBuf], section: &str, key: &str) -> Op
     Some(None)
 }
 
+/// Whether the pack's menus fill the screen: `StretchMenus` (`[Graphics]`), off for a missing or unreadable key as in
+/// EnhancedRS3; `None` when no layer ships the ini (vanilla and plain mods stay 4:3).
+pub fn pack_menu_fill(layers: &[std::path::PathBuf]) -> Option<bool> {
+    let v = pack_ini_value(layers, "graphics", "StretchMenus")?;
+    Some(v.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
+}
+
 /// The pack's `LookSensitivity` and `CursorSensitivity` (`[Input]`), in thousandths: EnhancedRS3's
 /// 1.0 for a missing or unreadable key; `None` when no layer ships the ini.
 pub fn pack_sensitivity(layers: &[std::path::PathBuf]) -> Option<(u32, u32)> {
@@ -1075,6 +1209,7 @@ mod tests {
                 (_, "true") => "false",
                 (_, "false") => "true",
                 (_, "on") => "off",
+                ("menu_size", _) => "original",
                 ("pad", _) => "off",
                 ("pad_device", _) => "steam",
                 ("gyro", _) => "always",

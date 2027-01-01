@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use x86_jit::{ExecError, HostRet, Machine};
 
+use crate::vfs::ask::{self, Ask};
 use crate::{
     FindEntry, FindObj, Object, Win32Error, encode_cp1252, read_cstr, read_wstr, set_last_error,
     state, state_mut, utf16z,
@@ -133,11 +134,11 @@ pub(crate) fn get_full_path_name_w(m: &mut Machine) -> Result<HostRet, ExecError
 fn get_file_attributes(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let p = path_arg(m, 0, wide)?;
     let vfs = &state(m).vfs;
-    let r = match vfs.resolve_read(&p) {
+    let r = ask::timed(Ask::Attributes, || match vfs.find(&p) {
         Some(h) if h.is_dir() => Ok(FILE_ATTRIBUTE_DIRECTORY),
         Some(_) => Ok(FILE_ATTRIBUTE_ARCHIVE),
         None => Err(vfs.missing_error(&p)),
-    };
+    });
     match r {
         Ok(a) => ret(m, a, 1),
         Err(e) => {
@@ -166,9 +167,11 @@ pub(crate) fn get_file_attributes_ex_w(m: &mut Machine) -> Result<HostRet, ExecE
     let r = if level != GET_FILE_EX_INFO_STANDARD {
         Err(Win32Error::INVALID_PARAMETER)
     } else {
-        vfs.resolve_read(&p)
-            .and_then(|h| std::fs::metadata(h).ok())
-            .ok_or_else(|| vfs.missing_error(&p))
+        ask::timed(Ask::Attributes, || {
+            vfs.resolve_read(&p)
+                .and_then(|h| std::fs::metadata(h).ok())
+                .ok_or_else(|| vfs.missing_error(&p))
+        })
     };
     let r = match r {
         Ok(meta) => {
@@ -293,6 +296,21 @@ pub(crate) fn copy_file_w(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// Case-insensitive `*`/`?` match. A trailing `.*` also matches names without an extension,
 /// and `*.*` matches everything, as on Windows.
 fn wildcard(pattern: &str, name: &str) -> bool {
+    if pattern == "*" || pattern == "*.*" {
+        return true;
+    }
+    // The game asks for one name after another in folders of hundreds.
+    if !pattern.contains(['*', '?']) && pattern.is_ascii() && name.is_ascii() {
+        return pattern.eq_ignore_ascii_case(name);
+    }
+    // `*.ext`, the usual search.
+    if let Some(end) = pattern.strip_prefix('*')
+        && !end.contains(['*', '?'])
+        && pattern.is_ascii()
+        && name.is_ascii()
+    {
+        return name.len() >= end.len() && name[name.len() - end.len()..].eq_ignore_ascii_case(end);
+    }
     fn rec(p: &[char], n: &[char]) -> bool {
         match (p.first(), n.first()) {
             (None, None) => true,
@@ -304,13 +322,17 @@ fn wildcard(pattern: &str, name: &str) -> bool {
     }
     let p: Vec<char> = pattern.to_uppercase().chars().collect();
     let n: Vec<char> = name.to_uppercase().chars().collect();
-    if pattern == "*.*" || rec(&p, &n) {
+    if rec(&p, &n) {
         return true;
     }
     pattern.ends_with(".*") && !name.contains('.') && rec(&p[..p.len() - 2], &n)
 }
 
 fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
+    ask::timed(Ask::Search, || search(m, wide))
+}
+
+fn search(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     let spec = path_arg(m, 0, wide)?.replace('/', "\\");
     let data = m.arg(1)?;
     let (dir, pattern) = match spec.rfind('\\') {
@@ -319,7 +341,9 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
     };
     let r = (|| {
         let vfs = &state(m).vfs;
-        let list = vfs.read_dir(&dir).ok_or(Win32Error::PATH_NOT_FOUND)?;
+        let many = pattern.contains(['*', '?']);
+        let list = if many { vfs.read_dir_sizes(&dir) } else { vfs.read_dir(&dir) };
+        let list = list.ok_or(Win32Error::PATH_NOT_FOUND)?;
         let dots = [".", ".."].into_iter().filter(|n| wildcard(&pattern, n)).map(|n| FindEntry {
             name: n.to_owned(),
             is_dir: true,
@@ -327,14 +351,14 @@ fn find_first(m: &mut Machine, wide: bool) -> Result<HostRet, ExecError> {
             mtime: 0,
         });
         let entries: Vec<FindEntry> = dots
-            .chain(list.into_iter().filter(|e| wildcard(&pattern, &e.name)).map(|e| {
+            .chain(list.iter().filter(|e| wildcard(&pattern, &e.name)).map(|e| {
                 // Only for what is asked for: the game looks for one name after another in folders of
                 // hundreds.
                 let meta = e.metadata();
                 FindEntry {
                     size: meta.as_ref().filter(|m| m.is_file()).map_or(0, |m| m.len()),
                     mtime: meta.as_ref().map_or(0, file_time),
-                    name: e.name,
+                    name: e.name.clone(),
                     is_dir: e.is_dir,
                 }
             }))

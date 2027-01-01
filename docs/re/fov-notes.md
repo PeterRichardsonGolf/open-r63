@@ -42,8 +42,14 @@ headless Training run.
   value is consistent because the class default is the setting.
 - A projection-matrix hack in `d3d8` was rejected: it cannot tell the world from menus, the
   planning view and the weapon, and it breaks the game's own zoom arithmetic.
-- Not done: auto FOV from the aspect ratio (`FieldOfView = 1`). Our window is a 4:3 viewport, so
-  auto is 90 here; it makes sense once there is a real 16:9 display mode.
+- `fov = auto` (EnhancedRS3's `FieldOfView = 1`): the target is the horizontal angle that keeps the vertical view 90
+  degrees have at 4:3, from the size of the controller's viewport (`PlayerController.Player`, `UViewport::SizeX/SizeY`).
+  EnhancedRS3 widens every camera instead, so it widens a zoomed view exactly. Ours sets the unzoomed view and the game
+  divides degrees by the zoom, as it does with OpenRVS's 106: at 16:9 and 1.5x the view is 70.8 degrees wide, where
+  exact widening gives 75.2. The planning camera is not widened.
+- `fov = auto-unless-mod` (a new player's): off where an `openrvs.ini` has a field of view, else `auto`, except for a
+  controller class whose default is neither the stock 90 nor a number we wrote: that is a mod's, and stays. The log says so
+  once (`[fov] ... a mod's own default FOV`), and `live.json` has it as `fov.of_mod`.
 
 ## With Community Edition 2.6 (checked in the game, `game_ce26_fov.rs`)
 The pack's controller, its gun and optics classes and OpenRVS all write field-of-view values. They

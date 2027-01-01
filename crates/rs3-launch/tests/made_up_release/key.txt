@@ -1,0 +1,3 @@
+# The public half of a key that was thrown away. tools/test_release_signing.py shows how the list beside
+# this file was made and signed.
+bc468109991bbd9008c851d184f8fd3df8c65594cd3717197316dc3f10be7193

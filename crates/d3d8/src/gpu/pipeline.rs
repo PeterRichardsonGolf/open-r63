@@ -95,18 +95,74 @@ pub(crate) fn compare(f: u32) -> wgpu::CompareFunction {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a pipeline takes from the state beside the shader.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Shape {
+    fvf: u32,
+    /// The topology code ([`topology_code`]).
+    topo: u32,
+    blend: Option<wgpu::BlendState>,
+    write_mask: wgpu::ColorWrites,
+    cull_mode: Option<wgpu::Face>,
+    depth_write: bool,
+    depth_compare: wgpu::CompareFunction,
+    bias: wgpu::DepthBiasState,
+}
+
+impl Shape {
+    pub(crate) fn of(key: &StateKey, topo: u32) -> Self {
+        let blend = (rs(key, 27) != 0).then(|| {
+            let c = wgpu::BlendComponent {
+                src_factor: blend_factor(rs(key, 19)),
+                dst_factor: blend_factor(rs(key, 20)),
+                operation: blend_op(rs(key, 171)),
+            };
+            wgpu::BlendState { color: c, alpha: c }
+        });
+        // The back buffer is X8R8G8B8: it stores no alpha, so alpha stays 1.0 (as DESTALPHA reads).
+        let mask = rs(key, 168);
+        let mut write_mask = wgpu::ColorWrites::empty();
+        for (bit, w) in [
+            (1, wgpu::ColorWrites::RED),
+            (2, wgpu::ColorWrites::GREEN),
+            (4, wgpu::ColorWrites::BLUE),
+        ] {
+            if mask & bit != 0 {
+                write_mask |= w;
+            }
+        }
+        let z = rs(key, 7) != 0;
+        // D3D's front faces are clockwise on screen; wgpu also judges winding in framebuffer
+        // (y-down) space. CULL_CW (2) culls the front faces, CULL_CCW (3) the back ones.
+        let cull_mode = match rs(key, 22) {
+            2 => Some(wgpu::Face::Front),
+            3 => Some(wgpu::Face::Back),
+            _ => None,
+        };
+        Self {
+            fvf: key.fvf,
+            topo,
+            blend,
+            write_mask,
+            cull_mode,
+            depth_write: z && rs(key, 14) != 0,
+            depth_compare: if z { compare(rs(key, 23)) } else { wgpu::CompareFunction::Always },
+            bias: depth_bias_for(rs(key, 47), topo),
+        }
+    }
+}
+
 pub(crate) fn build(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    key: &StateKey,
-    topo: u32,
+    shape: &Shape,
     color: wgpu::TextureFormat,
     depth: wgpu::TextureFormat,
     samples: u32,
 ) -> wgpu::RenderPipeline {
-    let l = fvf_layout(key.fvf);
+    let topo = shape.topo;
+    let l = fvf_layout(shape.fvf);
     let mut attrs = vec![wgpu::VertexAttribute {
         format: if l.rhw {
             wgpu::VertexFormat::Float32x4
@@ -155,34 +211,6 @@ pub(crate) fn build(
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &attrs,
     })];
-    let blend = (rs(key, 27) != 0).then(|| {
-        let c = wgpu::BlendComponent {
-            src_factor: blend_factor(rs(key, 19)),
-            dst_factor: blend_factor(rs(key, 20)),
-            operation: blend_op(rs(key, 171)),
-        };
-        wgpu::BlendState { color: c, alpha: c }
-    });
-    // The back buffer is X8R8G8B8: it stores no alpha, so alpha stays 1.0 (as DESTALPHA reads).
-    let mask = rs(key, 168);
-    let mut write_mask = wgpu::ColorWrites::empty();
-    for (bit, w) in [
-        (1, wgpu::ColorWrites::RED),
-        (2, wgpu::ColorWrites::GREEN),
-        (4, wgpu::ColorWrites::BLUE),
-    ] {
-        if mask & bit != 0 {
-            write_mask |= w;
-        }
-    }
-    let z = rs(key, 7) != 0;
-    // D3D's front faces are clockwise on screen; wgpu also judges winding in framebuffer
-    // (y-down) space. CULL_CW (2) culls the front faces, CULL_CCW (3) the back ones.
-    let cull_mode = match rs(key, 22) {
-        2 => Some(wgpu::Face::Front),
-        3 => Some(wgpu::Face::Back),
-        _ => None,
-    };
     let strip = topo == 3 || topo == 5;
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("fixed function"),
@@ -197,21 +225,17 @@ pub(crate) fn build(
             topology: topology(topo),
             strip_index_format: strip.then_some(wgpu::IndexFormat::Uint16),
             front_face: wgpu::FrontFace::Cw,
-            cull_mode,
+            cull_mode: shape.cull_mode,
             unclipped_depth: false,
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: depth,
-            depth_write_enabled: Some(z && rs(key, 14) != 0),
-            depth_compare: Some(if z {
-                compare(rs(key, 23))
-            } else {
-                wgpu::CompareFunction::Always
-            }),
+            depth_write_enabled: Some(shape.depth_write),
+            depth_compare: Some(shape.depth_compare),
             stencil: Default::default(),
-            bias: depth_bias_for(rs(key, 47), topo),
+            bias: shape.bias,
         }),
         multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         fragment: Some(wgpu::FragmentState {
@@ -220,8 +244,8 @@ pub(crate) fn build(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color,
-                blend,
-                write_mask,
+                blend: shape.blend,
+                write_mask: shape.write_mask,
             })],
         }),
         multiview_mask: None,

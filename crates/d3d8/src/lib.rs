@@ -101,6 +101,8 @@ pub struct D3dState {
     pub(crate) back_written: Option<crate::Rect>,
     /// See [`set_back_lock_hint`].
     pub(crate) back_lock_hint: Option<BackLockHint>,
+    /// See [`set_video_place`].
+    pub(crate) video_place: Option<VideoPlace>,
     /// The test card last set: x, y, width, height ([`card_state`]).
     pub(crate) card: Option<(u32, u32, u32, u32)>,
     /// Hit-test batching (see [`hit_batch_next`]).
@@ -221,6 +223,7 @@ pub fn install(m: &mut Machine, renderer: Box<dyn Renderer>, trace: Option<PathB
         back_stale: false,
         back_written: None,
         back_lock_hint: None,
+        video_place: None,
         card: None,
         hit: hitbatch::HitBatch::default(),
         back_read_backs: 0,
@@ -310,6 +313,25 @@ pub fn counters(m: &Machine) -> (u64, u64) {
 }
 
 /// The renderer's latest frame, if it can read one back.
+/// Where a video frame goes that the game copies into the locked back buffer, as left, top, width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoPlace {
+    /// Where the game writes it.
+    pub from: [i32; 4],
+    /// Where it is drawn.
+    pub to: [i32; 4],
+    /// Nothing else is in the picture: the rest is black.
+    pub alone: bool,
+}
+
+/// While set, what the game writes into the locked back buffer is a video frame that is drawn at another
+/// place and size ([`Renderer::video_frame`]).
+pub fn set_video_place(m: &mut Machine, place: Option<VideoPlace>) {
+    if let Some(s) = m.ext_mut::<D3dState>() {
+        s.video_place = place;
+    }
+}
+
 /// Asked at a writable whole-surface lock of the back buffer (a NULL rect): the rectangle the
 /// locking code will touch, if the host knows it from the caller. See [`set_back_lock_hint`].
 pub type BackLockHint = Box<dyn Fn(&Machine) -> Option<Rect>>;

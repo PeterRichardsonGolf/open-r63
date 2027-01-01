@@ -277,7 +277,7 @@ const WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 /// `rename`, tried again for a short time while access is denied, if `again`. On Windows a file that
 /// another program has open cannot be replaced, and a virus scanner opens a file that was written a
 /// moment ago.
-fn patiently(again: bool, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn patiently(again: bool, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     // Another program has it open: "sharing violation", which is no `PermissionDenied`.
     let busy = |e: &io::Error| {
         e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32))

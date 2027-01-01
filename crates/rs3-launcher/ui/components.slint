@@ -7,7 +7,9 @@ export enum Area { list, add, preview, play, quit, dialog, field, clear, key, ta
     /// A choice in the open list of a setting, and all that is beside that list.
     choice, aside,
     /// One of the switches in a panel.
-    switch }
+    switch,
+    /// "Report a problem", at the bottom of every page.
+    report }
 
 export enum KeyKind { face, shoulder, dpad, cap }
 export struct Key { kind: KeyKind, label: string }
@@ -41,6 +43,8 @@ export struct DialogView {
     /// A path under the text, with its caption.
     path-key: string,
     path: string,
+    /// All of it is shown.
+    path-whole: bool,
     /// A list under the text, which scrolls.
     lines: [string],
     /// The first of them that is shown.
@@ -901,7 +905,20 @@ export component Veil inherits Rectangle {
     }
 }
 
-/// A question or a message over the screen.
+/// How the open dialog lies in a window that is too low for it.
+export global DialogRoom {
+    /// The place of what is in it, 0 or less.
+    in-out property <length> y;
+    /// How far it can be scrolled.
+    in-out property <length> beyond;
+    /// So far it goes with one press.
+    in-out property <length> step;
+    /// The window is so low that a list in it does not scroll by itself.
+    in-out property <bool> whole-list;
+}
+
+/// A question or a message over the screen. Its buttons are always seen, above the version and the
+/// hints at the bottom; in a low window what is over them scrolls.
 export component Dialog inherits Rectangle {
     in property <DialogView> view;
     /// The button with the focus; -1 for none.
@@ -918,7 +935,33 @@ export component Dialog inherits Rectangle {
         : min(root.width - 2 * Theme.px(40), max(Theme.px(root.view.width), root.row-w + 2 * root.pad));
     // One above the other when they do not fit side by side.
     property <bool> column: root.row-w > root.box-w - 2 * root.pad;
-    property <length> buttons-h: root.column ? root.n * Theme.px(42) + (root.n - 1) * root.gap : Theme.px(42);
+    property <bool> low: Theme.stacked && root.height < Theme.px(800);
+    property <length> under: root.low ? Theme.px(8) : root.gap;
+    property <length> buttons-h: root.column ? root.n * Theme.px(42) + (root.n - 1) * root.under : Theme.px(42);
+    // The strip at the bottom with the version, "Report a problem" and the hints.
+    property <length> foot: Theme.stacked ? Theme.px(28) : Theme.px(44);
+    // All but what scrolls.
+    property <length> fixed: Theme.px(30) + root.pad + Theme.px(22) + root.buttons-h + root.pad;
+    property <length> room: max(0px, min(content.preferred-height, root.height - root.foot - 2 * Theme.px(8) - root.fixed));
+    property <length> beyond: max(0px, content.preferred-height - root.room);
+    // Two lines.
+    property <length> step: Theme.px(48);
+    // Of another dialog the start is seen first.
+    property <string> which: root.view.title;
+
+    init => {
+        DialogRoom.y = 0px;
+        DialogRoom.beyond = root.beyond;
+        DialogRoom.whole-list = root.low;
+        DialogRoom.step = root.step;
+    }
+    changed which => { DialogRoom.y = 0px; }
+    changed low => { DialogRoom.whole-list = root.low; }
+    changed step => { DialogRoom.step = root.step; }
+    changed beyond => {
+        DialogRoom.beyond = root.beyond;
+        DialogRoom.y = max(DialogRoom.y, -root.beyond);
+    }
 
     accessible-role: AccessibleRole.groupbox;
     accessible-label: root.view.title + ". " + root.view.text;
@@ -930,15 +973,23 @@ export component Dialog inherits Rectangle {
     m3 := Button { visible: false; size: 18; text: root.n > 3 ? root.view.buttons[3] : ""; }
     box := Panel {
         width: root.box-w;
-        height: Theme.px(30) + root.pad + content.preferred-height + Theme.px(22) + root.buttons-h + root.pad;
+        height: root.fixed + root.room;
         x: Theme.snap((root.width - self.width) / 2);
-        y: Theme.snap((root.height - self.height) / 2);
+        // In the middle, or as low as the strip lets it.
+        y: Theme.snap(min((root.height - self.height) / 2, root.height - root.foot - Theme.px(8) - self.height));
         title: root.view.title;
         solid: true;
-        content := VerticalLayout {
+        body := Flickable {
             x: root.pad;
             y: Theme.px(30) + root.pad - Theme.px(2);
             width: box.width - 2 * root.pad;
+            height: root.room;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content-y <=> DialogRoom.y;
+            interactive: root.beyond > 0px;
+        content := VerticalLayout {
+            width: body.width;
             height: self.preferred-height;
             Para {
                 text: root.view.text;
@@ -956,20 +1007,25 @@ export component Dialog inherits Rectangle {
                     size: 16;
                     colour: Theme.muted;
                 }
-                PathText { text: root.view.path; }
+                PathText {
+                    text: root.view.path;
+                    max-lines: root.view.path-whole ? 100 : 3;
+                }
             }
             if root.view.lines.length > 0: VerticalLayout {
                 padding-top: Theme.px(8);
                 lines := Flickable {
                     // Eight are all to be seen. Of more, as many rows as eight have on average, and each step
                     // shows as much of the rest. A line can have two rows: none is cut in half.
-                    property <int> more: root.view.lines.length - 8;
+                    property <int> more: root.low ? 0 : root.view.lines.length - 8;
                     property <length> one-row: max(1px, one.preferred-height);
                     property <int> rows: (self.content-height / self.one-row).round();
                     property <int> shown: self.more > 0 ? (self.rows * 8 / root.view.lines.length).round() : self.rows;
                     property <int> above: self.more > 0 ? ((self.rows - self.shown) * root.view.scroll / self.more).round() : 0;
                     property <length> away: self.above * self.one-row;
                     height: self.more > 0 ? self.shown * self.one-row : self.content-height;
+                    // Else what it is in takes the mouse.
+                    interactive: self.more > 0;
                     content-width: self.width;
                     content-height: list.preferred-height;
                     changed away => { self.content-y = -self.away; }
@@ -1077,12 +1133,21 @@ export component Dialog inherits Rectangle {
                 }
             }
         }
+        }
+        if root.beyond > 0px: Fades {
+            x: body.x;
+            y: body.y;
+            width: body.width + Theme.px(12);
+            height: body.height;
+            at: -DialogRoom.y;
+            beyond: root.beyond;
+        }
         for label[i] in root.view.buttons: Button {
             x: root.column ? root.pad : box.width - root.pad - root.row-w
                 + (i > 0 ? root.w0 + root.gap : 0px) + (i > 1 ? root.w1 + root.gap : 0px)
                 + (i > 2 ? root.w2 + root.gap : 0px);
             y: root.column
-                ? box.height - root.pad - (root.n - i) * Theme.px(42) - (root.n - 1 - i) * root.gap
+                ? box.height - root.pad - (root.n - i) * Theme.px(42) - (root.n - 1 - i) * root.under
                 : box.height - root.pad - Theme.px(42);
             width: root.column ? box.width - 2 * root.pad : i == 0 ? root.w0 : i == 1 ? root.w1 : i == 2 ? root.w2 : root.w3;
             height: Theme.px(42);

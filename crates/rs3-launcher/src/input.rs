@@ -35,6 +35,7 @@ pub fn act_of_key(text: &str, ctrl: bool, shift: bool, repeat: bool) -> Option<A
             (Key::Return, Act::Activate),
             (Key::Space, Act::Activate),
             (Key::Escape, Act::Back),
+            (Key::F1, Act::Report),
             (Key::F2, Act::Secondary),
             (Key::F5, Act::Refresh),
             (Key::Delete, Act::Delete),

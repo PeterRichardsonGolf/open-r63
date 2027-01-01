@@ -9,9 +9,10 @@ use slint::{Model as _, ModelRc, SharedString, VecModel};
 use crate::facts::{Facts, Looked, Profile, Trouble, VANILLA};
 use crate::keys_page::{KeySave, KeysSaved, Pressed};
 use crate::mods::{self, Mods};
-use crate::news::News;
+use crate::news::{Before, News};
 use crate::osk::{self, Does, Entry, Outcome, Place};
 use crate::page::{Out, pairs, parts};
+use crate::report_page::{self, ReportPage};
 use crate::settings_page::{self, SettingsPage};
 use crate::setup_flow::{Around, Did, Do, Flow, Job, Leave, PageAt, shown};
 use crate::speed::Speed;
@@ -20,7 +21,10 @@ use rs3_launch::devenv::local_date;
 use rs3_launch::keys::view::KeysView;
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::{Newer, RepairError, RepairReport};
+use rs3_launch::launcher::report::{Report, Run};
 use rs3_launch::setup::releases::{LastCheck, Look};
+use rs3_launch::update::previous::Previous;
+use rs3_launch::update::{Failure, Step};
 
 pub use crate::input::{Act, PadKind, PadNow};
 pub use crate::page::Lie;
@@ -88,10 +92,25 @@ pub enum Effect {
     SetUpdateCheck(bool),
     /// Ask GitHub for the newest release, for [`State::releases_checked`].
     CheckReleases,
+    /// Look whether the launcher can update itself now, for [`State::update_looked`].
+    LookAtUpdate,
+    /// Install the release with this tag, for [`State::update_step`] and [`State::update_failed`].
+    Update(String),
+    /// Put this version, which is kept, in the place of the running one. It goes on as an update.
+    GoBack(String),
+    StopUpdate,
     /// A page of the project, in the web browser.
     OpenPage(String),
     /// Scroll the page to here ([`Lie`]).
     ScrollPage(f32),
+    /// The same for the open dialog.
+    ScrollDialog(f32),
+    /// Look which runs a bug report can be about, for [`State::runs_read`].
+    ReadRuns,
+    /// Make the zip for a bug report about this run, for [`State::report_made`] with this number.
+    MakeReport(u64, Option<String>),
+    /// Put this text on the clipboard.
+    Copy(String),
 }
 
 /// What a button does.
@@ -114,6 +133,7 @@ pub(crate) enum Action {
     Setup(Do),
     Mods(mods::Do),
     Settings(settings_page::Do),
+    Report(report_page::Do),
 }
 
 impl Action {
@@ -140,6 +160,7 @@ impl Action {
             Self::Settings(settings_page::Do::UseKey) => "USE IT HERE",
             Self::Settings(settings_page::Do::AnotherKey) => "ANOTHER KEY",
             Self::Settings(_) => "RESTORE",
+            Self::Report(d) => d.label(),
         }
     }
 }
@@ -149,6 +170,10 @@ pub(crate) struct Dialog {
     pub title: String,
     pub text: String,
     pub path: Option<String>,
+    /// Its caption; empty for LAST SEEN.
+    pub path_key: &'static str,
+    /// It is shown to its end, however long it is.
+    pub path_whole: bool,
     pub lines: Vec<String>,
     /// Amber, with the warning mark.
     pub note: String,
@@ -173,6 +198,8 @@ pub(crate) struct Dialog {
     pub width: f32,
     /// The crash report.
     pub report: Option<PathBuf>,
+    /// The name of the run that crashed.
+    pub crashed: Option<String>,
 }
 
 impl Dialog {
@@ -191,6 +218,18 @@ impl Dialog {
 /// Rows of a dialog's list that are shown at once.
 const LINES: usize = 8;
 
+/// How an open dialog lies in a window that is too low for it: how far its text is scrolled, and how
+/// far it can be. The buttons are always seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DialogLie {
+    pub at: f32,
+    pub beyond: f32,
+    /// How far one press goes.
+    pub step: f32,
+    /// The list is not a scrolling one of its own.
+    pub whole_list: bool,
+}
+
 const FOLDER_MISSING: &str = "FOLDER MISSING";
 
 pub struct State {
@@ -202,6 +241,13 @@ pub struct State {
     selected: usize,
     spot: Spot,
     dialog: Option<Dialog>,
+    /// The windows of a bug report, over that dialog.
+    report: Option<ReportPage>,
+    /// How many were opened.
+    reports: u64,
+    /// The runs that crashed since the launcher started. Not every one has a crash report.
+    crashed: Vec<String>,
+    dialog_lie: DialogLie,
     /// The player is writing something.
     entry: Option<Entry>,
     /// The pad in use.
@@ -212,6 +258,8 @@ pub struct State {
     trouble: Vec<(String, Trouble)>,
     /// Said in the help box until another profile is selected.
     note: Option<(String, String)>,
+    /// The player tried to quit in the middle of a swap.
+    quits: bool,
     /// What the launcher itself does that a game has to wait for.
     held: Option<&'static str>,
     /// Something is being done that the game must wait for: what.
@@ -223,6 +271,8 @@ pub struct State {
     /// How the page lies in the window.
     lie: Lie,
 }
+
+const REPORT: Action = Action::Report(report_page::Do::Open);
 
 /// What the pad's B does on a question of an import.
 const SKIP: Action = Action::Mods(mods::Do::Answer(Newer::Skip));
@@ -247,11 +297,16 @@ impl State {
             selected,
             spot: Spot::Row,
             dialog: None,
+            report: None,
+            reports: 0,
+            crashed: Vec::new(),
+            dialog_lie: DialogLie::default(),
             entry: None,
             pad: None,
             pad_told: false,
             trouble: Vec::new(),
             note: None,
+            quits: false,
             held: None,
             busy: None,
             setup: Flow::default(),
@@ -402,8 +457,13 @@ impl State {
         !self.ask_stop()
     }
 
-    /// Asks whether to stop a copy, before the launcher ends. Returns whether there is one.
+    /// Asks whether to stop a copy, before the launcher ends. Returns whether there is one, or an update that
+    /// has to end first. One that still downloads just stops.
     fn ask_stop(&mut self) -> bool {
+        if self.news.must_stay() {
+            self.quits = true;
+            return true;
+        }
         if self.setup.is_copying() {
             self.setup.ask_stop(true);
             self.after_setup();
@@ -448,11 +508,69 @@ impl State {
 
     fn after_news(&mut self) -> Vec<Effect> {
         let out = std::mem::take(&mut self.news.out);
+        self.hold();
         self.after(out)
     }
 
+    /// Whether the launcher can update itself, or why not.
+    pub fn update_looked(&mut self, can: Result<(), String>) {
+        self.news.looked(can, &self.facts);
+    }
+
+    pub fn update_step(&mut self, step: Step) {
+        self.news.update_step(step);
+    }
+
+    /// It is too late to stop the update: its files are being swapped. `quits`: the player wanted to leave the launcher.
+    pub fn update_swaps(&mut self, quits: bool) {
+        self.news.swaps();
+        self.quits |= quits;
+    }
+
+    /// Why the launcher did not end when the player tried, as long as that is so.
+    fn stays(&self) -> Option<[&'static str; 2]> {
+        (self.quits && self.news.must_stay()).then_some([
+            "The launcher has to stay open for a moment.",
+            "It is putting the files of another version in place, and starts again by itself.",
+        ])
+    }
+
+    /// The update ended, and this launcher goes on.
+    pub fn update_failed(&mut self, why: Failure) -> Vec<Effect> {
+        // Home says it when another page is open.
+        if self.screen != Screen::News && why != Failure::Stopped {
+            let what = if self.news.goes_back() {
+                "Going back did not work."
+            } else {
+                "The update did not work."
+            };
+            self.note = Some((what.into(), "News says what went wrong.".into()));
+        }
+        self.quits = false;
+        self.news.update_failed(why);
+        self.after_news()
+    }
+
+    /// What is known of other versions in the launcher's folder.
+    pub fn set_previous(&mut self, previous: Previous) {
+        self.news.set_previous(previous, &self.facts);
+        if self.facts.release.is_some() {
+            self.facts.release = self.news.newer();
+        }
+    }
+
+    /// What an update did before this start.
+    pub fn set_before(&mut self, before: Option<Before>) {
+        self.news.before = before;
+    }
+
     pub fn mods_view(&self) -> ui::ModsView {
-        self.mods.view(&self.facts, self.stacked)
+        let mut view = self.mods.view(&self.facts, self.stacked);
+        if let Some(why) = self.stays() {
+            view.said = why.join(" ").into();
+            view.help = view.said.clone();
+        }
+        view
     }
 
     pub fn settings_view(&self) -> ui::SettingsView {
@@ -462,6 +580,11 @@ impl State {
         if self.asks_about_keys() {
             view.help = "Nothing is changed yet.".into();
             view.said = "".into();
+            view.amber = false;
+        }
+        if let Some(why) = self.stays() {
+            view.said = why.join(" ").into();
+            view.help = view.said.clone();
             view.amber = false;
         }
         view
@@ -506,12 +629,21 @@ impl State {
     }
 
     pub fn news_view(&self) -> ui::NewsView {
-        self.news.view(&self.facts)
+        let mut view = self.news.view(&self.facts, self.others_wait());
+        if let Some(why) = self.stays() {
+            view.said = why.join(" ").into();
+            view.help = view.said.clone();
+        }
+        view
     }
 
     /// How the page lies in its window: for the input that comes next.
     pub fn set_lie(&mut self, lie: Lie) {
         self.lie = lie;
+    }
+
+    pub fn set_dialog_lie(&mut self, lie: DialogLie) {
+        self.dialog_lie = if self.dialog().is_some() { lie } else { DialogLie::default() };
     }
 
     /// A part of the Mods page's work ended, or goes on. What is in the profiles is read later: the
@@ -588,7 +720,7 @@ impl State {
 
     /// A letter was typed where no text is written. Returns whether it means something here.
     pub fn letter(&mut self, letter: &str) -> bool {
-        let used = self.dialog.is_none()
+        let used = self.dialog().is_none()
             && self.entry.is_none()
             && match self.screen {
                 Screen::Setup => self.setup.letter(letter),
@@ -619,6 +751,11 @@ impl State {
 
     /// What the game must wait for.
     pub fn waits_for(&self) -> Option<&'static str> {
+        self.others_wait().or(self.news.waits())
+    }
+
+    /// The same, without an update.
+    fn others_wait(&self) -> Option<&'static str> {
         let copy = self.setup.is_copying();
         self.busy
             .or(self.saving_keys())
@@ -652,7 +789,7 @@ impl State {
 
     /// Tells the Mods page what it has to wait for.
     fn hold(&mut self) {
-        let what = self.saving_keys().or(self.held);
+        let what = self.saving_keys().or(self.held).or(self.news.waits());
         if self.mods.held != what {
             self.mods.held = what;
             self.mods.settle(&self.facts);
@@ -714,7 +851,11 @@ impl State {
     /// Does what a button or a key means here.
     pub fn act(&mut self, act: Act, from: Input) -> Vec<Effect> {
         self.input = from;
-        if self.dialog.is_some() {
+        if act == Act::Report {
+            return self.open_report();
+        }
+        self.news.busy = self.others_wait();
+        if self.dialog().is_some() {
             return self.act_in_dialog(act);
         }
         if let Some(e) = &mut self.entry {
@@ -729,9 +870,7 @@ impl State {
             }
             Act::AskQuit => {
                 self.settings.close_list();
-                if !self.ask_stop() {
-                    self.ask_quit();
-                }
+                self.ask_quit();
                 return Vec::new();
             }
             _ if self.screen == Screen::Setup => {
@@ -938,7 +1077,7 @@ impl State {
     fn play(&mut self) -> Vec<Effect> {
         let p = self.profile();
         let title = p.title().to_uppercase();
-        if p.name.is_empty() || self.waits_for().is_some() {
+        if p.name.is_empty() || self.waits_for().is_some() || self.news.not_back().is_some() {
             return Vec::new();
         }
         if self.facts.game_missing {
@@ -981,7 +1120,11 @@ impl State {
         Vec::new()
     }
 
+    /// Every way out leads here, or through [`Self::may_close`].
     fn ask_quit(&mut self) {
+        if self.ask_stop() {
+            return;
+        }
         let back = self.press("B");
         self.dialog = Some(Dialog {
             title: "QUIT OPEN-R63?".into(),
@@ -1001,13 +1144,23 @@ impl State {
     }
 
     fn act_in_dialog(&mut self, act: Act) -> Vec<Effect> {
-        let Some(d) = &mut self.dialog else {
+        let keys = self.input == Input::Keys;
+        let lie = self.dialog_lie;
+        let Some(d) = self.dialog_mut() else {
             return Vec::new();
         };
         let n = d.buttons.len();
-        let scrolls = d.lines.len() > LINES;
+        let scrolls = d.lines.len() > LINES && !lie.whole_list;
         match act {
-            Act::Down if scrolls => d.scroll = (d.scroll + 1).min(d.lines.len() - LINES),
+            Act::Down if lie.at + 1.0 < lie.beyond => {
+                return vec![Effect::ScrollDialog((lie.at + lie.step).min(lie.beyond))];
+            }
+            // First back through the buttons.
+            Act::Up if d.focus > 0 => d.focus -= 1,
+            Act::Up if lie.at > 1.0 && !(scrolls && d.scroll > 0) => {
+                return vec![Effect::ScrollDialog((lie.at - lie.step).max(0.0))];
+            }
+            Act::Down if scrolls && d.scroll < d.lines.len() - LINES => d.scroll += 1,
             Act::Up if scrolls => d.scroll = d.scroll.saturating_sub(1),
             Act::Secondary => d.tick(),
             Act::Left | Act::Up => d.focus = d.focus.saturating_sub(1),
@@ -1016,7 +1169,7 @@ impl State {
             Act::PrevArea => d.focus = (d.focus + n - 1) % n,
             Act::Back => match d.back {
                 // The pad's B leaves one mod out; Escape leaves the import, as it leaves all else.
-                Some(SKIP) if self.input == Input::Keys => {
+                Some(SKIP) if keys => {
                     return self.run(Action::Mods(mods::Do::CancelImport));
                 }
                 Some(a) => return self.run(a),
@@ -1034,7 +1187,11 @@ impl State {
     /// A click on something of Home or of the dialog.
     pub fn click(&mut self, area: ui::Area, index: usize) -> Vec<Effect> {
         self.input = Input::Mouse;
-        if let Some(d) = &mut self.dialog {
+        if area == ui::Area::Report {
+            return self.open_report();
+        }
+        self.news.busy = self.others_wait();
+        if let Some(d) = self.dialog_mut() {
             if area == ui::Area::Dialog && index < d.buttons.len() {
                 d.focus = index;
                 let a = d.buttons[index];
@@ -1152,7 +1309,7 @@ impl State {
     /// The knob of a setting was let go.
     pub fn slid(&mut self, index: usize, share: f32) -> Vec<Effect> {
         self.input = Input::Mouse;
-        if self.dialog.is_none() && self.screen == Screen::Settings {
+        if self.dialog().is_none() && self.screen == Screen::Settings {
             self.settings.slid(index, share, &self.facts);
         }
         self.after_settings()
@@ -1163,7 +1320,72 @@ impl State {
         std::mem::replace(&mut self.input, Input::Mouse) != Input::Mouse
     }
 
+    /// The window that is on top.
+    fn dialog(&self) -> Option<&Dialog> {
+        let report = self.report.as_ref().map(|r| &r.dialog);
+        report.or(self.dialog.as_ref())
+    }
+
+    fn dialog_mut(&mut self) -> Option<&mut Dialog> {
+        let report = self.report.as_mut().map(|r| &mut r.dialog);
+        report.or(self.dialog.as_mut())
+    }
+
+    /// The windows of a bug report. After a crash they begin with the run that crashed.
+    fn open_report(&mut self) -> Vec<Effect> {
+        // The player writes a name, or a function waits for its key.
+        if self.report.is_some() || self.entry.is_some() || self.waits_for_key() {
+            return Vec::new();
+        }
+        let run = self.dialog.as_ref().and_then(|d| d.crashed.clone());
+        self.reports += 1;
+        self.report = Some(ReportPage::new(self.reports, run));
+        vec![Effect::ReadRuns]
+    }
+
+    /// The runs that a bug report can be about, the newest first.
+    pub fn runs_read(&mut self, mut runs: Vec<Run>) {
+        for r in &mut runs {
+            r.crashed |= self.crashed.contains(&r.name);
+        }
+        if let Some(r) = &mut self.report {
+            r.runs_read(runs);
+        }
+    }
+
+    pub fn is_making_report(&self) -> bool {
+        self.report.as_ref().is_some_and(ReportPage::is_making)
+    }
+
+    #[cfg(test)]
+    pub fn hold_report(&mut self, on: bool) {
+        self.report = on.then(|| {
+            let mut page = ReportPage::new(0, None);
+            page.making();
+            page
+        });
+    }
+
+    /// The zip for a bug report was made, or not: why.
+    pub fn report_made(&mut self, turn: u64, how: Result<Report, String>) {
+        if let Some(r) = &mut self.report {
+            r.made(turn, how);
+        }
+    }
+
     fn run(&mut self, a: Action) -> Vec<Effect> {
+        if let Action::Report(d) = a {
+            // What was open before is still there after it.
+            return match (d, &mut self.report) {
+                (report_page::Do::Open, _) => self.open_report(),
+                (report_page::Do::Close, _) => {
+                    self.report = None;
+                    Vec::new()
+                }
+                (d, Some(r)) => r.run(d),
+                (_, None) => Vec::new(),
+            };
+        }
         let report = self.dialog.as_ref().and_then(|d| d.report.clone());
         let check = self.dialog.as_ref().and_then(|d| d.check.as_ref());
         let check = check.is_some_and(|c| c.1);
@@ -1215,6 +1437,8 @@ impl State {
             }
             Action::ShowReport => return report.map(Effect::OpenFile).into_iter().collect(),
             Action::PlayAgain | Action::PlayAnyway => return self.play(),
+            // An update may have begun to swap its files while the question was open.
+            Action::Quit if self.ask_stop() => {}
             Action::Quit => return vec![Effect::Quit],
             Action::Close | Action::Cancel => {}
             Action::Setup(d) => {
@@ -1229,6 +1453,7 @@ impl State {
                 self.settings.run(d, check, &self.facts);
                 return self.after_settings();
             }
+            Action::Report(_) => {}
         }
         Vec::new()
     }
@@ -1243,6 +1468,7 @@ impl State {
         }
         self.spot = Spot::Row;
         self.dialog = None;
+        self.report = None;
         self.entry = None;
         let title = self.profile().title().to_string();
         match how {
@@ -1252,8 +1478,11 @@ impl State {
             Ended::AlreadyRunning => self.already_running(),
             Ended::Crashed {
                 report,
+                session,
                 reached_menu,
             } => {
+                let crashed = session.and_then(|s| Some(s.file_name()?.to_str()?.to_string()));
+                self.crashed.extend(crashed.clone());
                 self.trouble.retain(|(n, _)| n != profile);
                 if !reached_menu {
                     let looks = Trouble {
@@ -1263,7 +1492,7 @@ impl State {
                     };
                     self.trouble.push((profile.to_string(), looks));
                 }
-                let mut buttons = vec![Action::PlayAgain, Action::Close];
+                let mut buttons = vec![REPORT, Action::PlayAgain, Action::Close];
                 if report.is_some() {
                     buttons.insert(0, Action::ShowReport);
                 }
@@ -1278,12 +1507,13 @@ impl State {
                     buttons,
                     width: 500.0,
                     report,
+                    crashed,
                     ..Dialog::default()
                 });
             }
             Ended::GraphicsLost(why) => {
                 self.trouble.retain(|(n, _)| n != profile);
-                let buttons = vec![Action::PlayAgain, Action::Close];
+                let buttons = vec![REPORT, Action::PlayAgain, Action::Close];
                 self.dialog = Some(Dialog {
                     title: "THE GAME STOPPED".into(),
                     text: why,
@@ -1297,7 +1527,8 @@ impl State {
                 self.dialog = Some(Dialog {
                     title: format!("{} CAN'T START", title.to_uppercase()),
                     text: why,
-                    buttons: vec![Action::Close],
+                    buttons: vec![REPORT, Action::Close],
+                    focus: 1,
                     width: 660.0,
                     ..Dialog::default()
                 });
@@ -1500,7 +1731,7 @@ impl State {
             Place::Cancel => (ui::Area::Dialog, 1),
             Place::Key(i) => (ui::Area::Key, i),
         });
-        let (area, index) = match (&self.dialog, self.spot) {
+        let (area, index) = match (self.dialog(), self.spot) {
             (Some(d), _) => (ui::Area::Dialog, d.focus),
             _ if entry.is_some() => entry.unwrap_or_default(),
             _ if self.screen == Screen::Setup => self.setup.focus(),
@@ -1522,15 +1753,23 @@ impl State {
     }
 
     pub fn dialog_view(&self) -> ui::DialogView {
-        let Some(d) = &self.dialog else {
+        let Some(d) = self.dialog() else {
             return ui::DialogView::default();
         };
         ui::DialogView {
             open: true,
             title: d.title.as_str().into(),
             text: d.text.as_str().into(),
-            path_key: "LAST SEEN".into(),
-            path: d.path.as_deref().map(short_path).unwrap_or_default().into(),
+            path_key: match d.path_key {
+                "" => "LAST SEEN",
+                key => key,
+            }
+            .into(),
+            path: match &d.path {
+                Some(p) if d.path_whole => p.as_str().into(),
+                p => p.as_deref().map(short_path).unwrap_or_default().into(),
+            },
+            path_whole: d.path_whole,
             lines: strings(d.lines.iter().map(String::as_str)),
             note: d.note.as_str().into(),
             pairs: pairs(d.pairs.iter().map(|(k, v)| (k.as_str(), v.clone()))),
@@ -1595,7 +1834,7 @@ impl State {
             text: e.text.as_str().into(),
             can_save: e.can_save(),
             // A dialog over it takes the keyboard, and so do its buttons.
-            typing: self.dialog.is_none() && (e.grid || e.at == Place::Field),
+            typing: self.dialog().is_none() && (e.grid || e.at == Place::Field),
             keys: model(keys.into_iter().map(key).collect()),
         }
     }
@@ -1641,7 +1880,7 @@ impl State {
             notice: notice.into(),
             notice_amber: f.game_missing,
             off: f.game_missing,
-            waits: self.waits_for().is_some(),
+            waits: self.waits_for().is_some() || self.news.not_back().is_some(),
             preview: self.preview(),
             help: self.help(),
         }
@@ -1716,14 +1955,19 @@ impl State {
         }
     }
 
-    fn help(&self) -> ui::Help {
+    /// What Home says at its foot.
+    pub fn help(&self) -> ui::Help {
         let f = &self.facts;
         let p = self.profile();
         let title = p.title();
         let (a, x, y) = (self.press("A"), self.press("X"), self.press("Y"));
+        let before = |n: &News| n.before.as_ref().map(Before::in_words).unwrap_or_default();
         let mut amber = true;
         let mut short = None;
-        let (head, text) = if let Some(what) = self.waits_for() {
+        let (head, text) = if let Some(why) = self.stays() {
+            amber = false;
+            why.map(String::from).into()
+        } else if let Some(what) = self.waits_for() {
             amber = false;
             (
                 what.to_string(),
@@ -1734,6 +1978,8 @@ impl State {
                 }
                 .to_string(),
             )
+        } else if let Some(words) = self.news.not_back() {
+            words
         } else if f.game_missing {
             short = Some("Raven Shield's game folder is missing.".to_string());
             (
@@ -1806,6 +2052,8 @@ impl State {
                     .into(),
                 )
             }
+        } else if let Some(Before::ByHand(_)) = &self.news.before {
+            before(&self.news)
         } else if f.folder_changed {
             amber = false;
             short = Some("Your game folder changed since setup.".to_string());
@@ -1836,6 +2084,9 @@ impl State {
                 "Reading your profiles and saves...".into(),
                 "PLAY works already.".into(),
             )
+        } else if self.news.before.is_some() {
+            amber = false;
+            before(&self.news)
         } else if let Some(r) = &f.release {
             amber = false;
             short = Some(format!("Open-R63 {} is out. See News.", r.version));
@@ -1845,7 +2096,14 @@ impl State {
                     r.version,
                     env!("CARGO_PKG_VERSION")
                 ),
-                format!("Released {}. See what changed under News.", r.date),
+                if self.news.can_update() {
+                    format!(
+                        "Released {}. The launcher can install it: see News.",
+                        r.date
+                    )
+                } else {
+                    format!("Released {}. See what changed under News.", r.date)
+                },
             )
         } else {
             amber = false;
@@ -1880,14 +2138,15 @@ impl State {
         let quit = hint(&["B"], &["Ctrl", "Q"], "Quit");
         let pages = hint(&["LB", "RB"], &["Ctrl", "1-4"], "Pages");
         let choose = hint(&["+"], &["↑", "↓"], "Choose profile");
-        if let Some(d) = &self.dialog {
+        if let Some(d) = self.dialog() {
             let select = if self.asks_about_keys() {
                 "Choose"
             } else {
                 "Select"
             };
             let mut out = vec![a(select), b("Cancel")];
-            if d.lines.len() > LINES {
+            let lie = self.dialog_lie;
+            if d.lines.len() > LINES && !lie.whole_list || lie.beyond >= 1.0 {
                 out.insert(1, hint(&["+"], &["↑", "↓"], "Scroll"));
             }
             if d.check.is_some() {
@@ -2257,6 +2516,7 @@ mod tests {
     fn crashed(menu: bool, report: Option<&str>) -> Ended {
         Ended::Crashed {
             report: report.map(PathBuf::from),
+            session: None,
             reached_menu: menu,
         }
     }
@@ -2467,6 +2727,24 @@ mod tests {
         );
     }
 
+    /// In a dialog that is too high for the window.
+    #[test]
+    fn up_goes_back_through_the_buttons_and_then_scrolls() {
+        let mut s = home(facts(&THREE));
+        s.act(Act::Report, Input::Pad);
+        let at = |at: f32| DialogLie { at, beyond: 96.0, step: 48.0, whole_list: true };
+        s.set_dialog_lie(at(48.0));
+        assert_eq!(s.act(Act::Down, Input::Pad), [Effect::ScrollDialog(96.0)]);
+        s.set_dialog_lie(at(96.0));
+        assert_eq!((s.act(Act::Down, Input::Pad), s.focus().index), (vec![], 1));
+        assert_eq!((s.act(Act::Up, Input::Pad), s.focus().index), (vec![], 0));
+        assert_eq!(s.act(Act::Up, Input::Pad), [Effect::ScrollDialog(48.0)]);
+        // Of no open dialog nothing is kept.
+        s.act(Act::Back, Input::Pad);
+        s.set_dialog_lie(at(48.0));
+        assert_eq!(s.dialog_lie, DialogLie::default());
+    }
+
     #[test]
     fn a_missing_game_folder() {
         let mut s = home(Facts {
@@ -2534,9 +2812,15 @@ mod tests {
         assert!(d.text.starts_with("Iron Wrath"));
         assert_eq!(
             labels(&d.buttons),
-            ["SHOW THE REPORT", "PLAY AGAIN", "CLOSE"]
+            [
+                "SHOW THE REPORT",
+                "REPORT A PROBLEM",
+                "PLAY AGAIN",
+                "CLOSE"
+            ]
         );
-        assert_eq!(s.focus().index, 2);
+        assert_eq!(s.focus().index, 3);
+        s.act(Act::Left, Input::Pad);
         s.act(Act::Left, Input::Pad);
         s.act(Act::Left, Input::Pad);
         let report = Effect::OpenFile("/s/crash.txt".into());
@@ -2583,7 +2867,10 @@ mod tests {
         let mut s = home(facts(&THREE));
         s.ended("Zombies", crashed(true, None));
         assert_eq!(selected(&s), "Zombies");
-        assert_eq!(labels(&s.dialog_view().buttons), ["PLAY AGAIN", "CLOSE"]);
+        assert_eq!(
+            labels(&s.dialog_view().buttons),
+            ["REPORT A PROBLEM", "PLAY AGAIN", "CLOSE"]
+        );
         assert_eq!(s.home().preview.status, "");
         s.act(Act::Left, Input::Pad);
         assert_eq!(

@@ -53,7 +53,7 @@ pub struct LayeredSource {
 
 impl LayeredSource {
     pub fn new(inner: Box<dyn ModuleSource>, game: &Path, layers: &[std::path::PathBuf], overlay: &Path) -> Self {
-        Self { inner, vfs: Vfs::with_layers(game, layers, overlay) }
+        Self { inner, vfs: Vfs::with_layers(game, layers, overlay).keep_trees() }
     }
 
     /// Hides these game paths (as [`Vfs::with_hidden_game`]): a hidden `system/<dll>` is not

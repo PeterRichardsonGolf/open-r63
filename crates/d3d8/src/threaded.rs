@@ -47,6 +47,8 @@ enum Cmd {
     },
     /// [`Renderer::write_back_buffer`]: format, rect, pitch, pixels.
     BackWrite(u32, Rect, u32, Vec<u8>),
+    /// [`Renderer::video_frame`]: format, size, pixels, place, alone.
+    VideoFrame(u32, (u32, u32), Vec<u8>, Rect, bool),
     Destroy(u32),
     Clear(u32, u32, f32, u32),
     Draw(DrawCall),
@@ -59,6 +61,8 @@ enum Cmd {
     Card(Option<Image>, u32, u32),
     Counter(Option<Image>, u32, u32),
     Target(Option<(u32, u32)>),
+    /// [`Renderer::blur_target`]: target, temporary, pairs, falloff.
+    Blur((u32, u32), u32, u32, f32),
     Gamma(Option<Box<[u16; 768]>>),
     CacheBuffer(u64, u64, bool),
     CacheWrite(u64, u64, Vec<u8>),
@@ -131,6 +135,7 @@ fn run(r: &mut dyn Renderer, cmd: Cmd, shared: &Shared) {
         Cmd::BackWrite(format, rect, pitch, bytes) => {
             r.write_back_buffer(format, rect, pitch, &bytes)
         }
+        Cmd::VideoFrame(format, size, bytes, to, alone) => r.video_frame(format, size, &bytes, to, alone),
         Cmd::Destroy(id) => r.destroy(id),
         Cmd::Clear(f, c, z, s) => r.clear(f, c, z, s),
         Cmd::Draw(call) => r.draw(call),
@@ -152,6 +157,7 @@ fn run(r: &mut dyn Renderer, cmd: Cmd, shared: &Shared) {
         Cmd::Card(img, x, y) => r.set_card(img.as_ref(), x, y),
         Cmd::Counter(img, x, y) => r.set_counter(img.as_ref(), x, y),
         Cmd::Target(t) => r.set_target(t),
+        Cmd::Blur(dst, tmp, pairs, falloff) => r.blur_target(dst, tmp, pairs, falloff),
         Cmd::Gamma(g) => r.set_gamma_ramp(g),
         Cmd::CacheBuffer(k, size, index) => r.cache_buffer(k, size, index),
         Cmd::CacheWrite(k, off, bytes) => r.cache_write(k, off, &bytes),
@@ -322,6 +328,9 @@ impl Drop for ThreadedRenderer {
     }
 }
 
+// A method that is not here gets the trait's empty default without a word: `tests/render_thread.rs`
+// compares the two lists. `surface_instance` and `attach_surface` are left out on purpose: `attach_window`
+// does the inner renderer's part of both, so whoever holds this renderer has no surface to make for it.
 impl Renderer for ThreadedRenderer {
     fn resize(&mut self, w: u32, h: u32) {
         self.push(Cmd::Resize(w, h));
@@ -369,6 +378,10 @@ impl Renderer for ThreadedRenderer {
 
     fn write_back_buffer(&mut self, format: u32, rect: Rect, pitch: u32, bytes: &[u8]) {
         self.push(Cmd::BackWrite(format, rect, pitch, bytes.to_vec()));
+    }
+
+    fn video_frame(&mut self, format: u32, size: (u32, u32), bytes: &[u8], to: Rect, alone: bool) {
+        self.push(Cmd::VideoFrame(format, size, bytes.to_vec(), to, alone));
     }
 
     fn destroy(&mut self, id: u32) {
@@ -441,6 +454,10 @@ impl Renderer for ThreadedRenderer {
 
     fn set_target(&mut self, target: Option<(u32, u32)>) {
         self.push(Cmd::Target(target));
+    }
+
+    fn blur_target(&mut self, dst: (u32, u32), tmp: u32, pairs: u32, falloff: f32) {
+        self.push(Cmd::Blur(dst, tmp, pairs, falloff));
     }
 
     fn set_gamma_ramp(&mut self, ramp: Option<Box<[u16; 768]>>) {

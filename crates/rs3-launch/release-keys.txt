@@ -1,0 +1,10 @@
+# The public keys that a release of Open-R63 may be signed with, one per line: 64 hexadecimal
+# digits, as tools/release/make-key.sh prints them. The launcher installs a release only when one of
+# them signed its list (updates.json).
+#
+# There are two: the main key, and a spare one that is kept in another place. A tag with fewer is refused.
+# docs/releasing.md says how one of them is replaced.
+#
+# Without a key the launcher never offers to update itself.
+a6caa44c66f3601d4bd2939fb5a7041f86a739c58d47b16f481890bbde730d13  # main
+12fba348d72a6af1c6e3f3bf7700815ea8d5235db700560fe578867ac8fe3f32  # spare

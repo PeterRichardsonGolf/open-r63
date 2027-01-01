@@ -220,6 +220,9 @@ pub trait Renderer {
     /// Pixels the game wrote into the locked back buffer (Bink video frames): tightly packed
     /// rows (`pitch` bytes each) of `format` covering `rect`. Earlier draws land first.
     fn write_back_buffer(&mut self, _format: u32, _rect: Rect, _pitch: u32, _bytes: &[u8]) {}
+    /// A video frame of `size` pixels in `format`, tightly packed, drawn into `to` of the back buffer at
+    /// that size, on black when it is `alone` in the picture. Earlier draws land first.
+    fn video_frame(&mut self, _format: u32, _size: (u32, u32), _bytes: &[u8], _to: Rect, _alone: bool) {}
     fn destroy(&mut self, id: u32);
     fn clear(&mut self, flags: u32, color: u32, z: f32, stencil: u32);
     fn draw(&mut self, call: DrawCall);

@@ -115,7 +115,7 @@ Grouped by area, not by priority.
 | Item | Status | Evidence |
 |---|---|---|
 | `settings.toml`, anisotropy, FPS limit, skip intros, mouse 4/5, brightness, SMAA, colour grade | done | `rs3-launch/src/settings.rs`, `d3d8/src/gpu/smaa.rs` |
-| FOV setting | done | `fov.rs`; auto FOV (`FieldOfView = 1`) not built |
+| FOV setting | done | `fov.rs`; `fov = auto` is `FieldOfView = 1`; a new player has `auto-unless-mod` |
 | Widescreen hip reticle, HUD weapon-name fit, planning lag, alt-tab GPF | done | `reticle.rs`, `hudfit.rs` |
 | Centred optics (`CenterOptics`) | done | not checked in play; overlays stay 16:9-stretched (EnhancedRS3's 4:3 confinement is separate) |
 | Eotech 2018 sight | done (parity) | Ring oval fixed; at stock FOV it lines up as in retail; low glass at 106 FOV matches the original under Proton |
@@ -127,7 +127,7 @@ Grouped by area, not by priority.
 | Sight alignment fixes | not started | The HK416A5 + Eotech 2018 sights sit wrong on retail too, so ours matches. Fix later as opt-in pack-content corrections (default stays retail): survey every gun and sight pair for misaligned ones, then correct their offsets (S-M) |
 | Reticle switching on every sight | not started | In the pack only `LegacyHolo` (the Eotech 2018), `LegacyHybrid`, `LegacyECOS`, `OpticsScope` and `OpticsRomeo` override `AltTap`; the EXPS3 (`OpticsEotecheb`/`et`), Aimpoint, RMR, FastFire and others inherit `OpticsBase.AltTap`, which only logs. `R6ReticleColors`' panel colours only the red-dot and ACOG families. Plan: our own opt-in script layer (pack files untouched): tap Alt aimed steps through reticles, hold cycles colour, as the 2018 does. Reuse only what the pack ships: its sights' reticle shaders and textures (`optics20_t`, `opticsaddon_t`), the 2018's patterns and `R6ReticleColors`' colour variants. The Aimpoint's dot is too small, so it gains the pack's bigger dots (S-M) |
 | MSAA | done | `msaa` |
-| Shadow resolution | done | `shadow_resolution`, `shadow_detail` (capped at 1024) |
+| Shadow resolution | done | `shadow_resolution`, `shadow_detail`, up to 2048 |
 | Aim and menu sensitivity | done | `look_sensitivity`, `cursor_sensitivity` |
 | Hold/toggle aim and lean, dash speed, unlock-all, `autoexec` | partial | only the pad follows `bHoldAim` (M) |
 | Zoom snap, own shadow after pause, crosshair when zoomed | done | `zoom_ramp`, `own_shadow`, `hide_crosshair_zoomed` |

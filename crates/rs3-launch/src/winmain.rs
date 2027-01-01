@@ -130,6 +130,8 @@ fn guest_wstr(m: &mut Machine, s: &str) -> Result<u32, ExecError> {
 pub fn boot(m: &mut Machine, ucc_bytes: &[u8], cmdline: &str, seed: Option<u32>) -> Result<Game, ExecError> {
     // The exe's static imports load first, as the Windows loader would.
     m.load_module("UCC.exe", ucc_bytes)?;
+    // Before any of its code runs: its allocator must take a request for 0 bytes, as the original's does.
+    eprintln!("{}", crate::malloczero::apply(m));
     for dll in ["Window.dll", "Core.dll", "Engine.dll"] {
         m.load_library(dll)?;
     }

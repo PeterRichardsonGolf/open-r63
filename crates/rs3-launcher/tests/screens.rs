@@ -11,11 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs3_launch::launcher::Ended;
 use rs3_launch::launcher::profiles::RepairError;
+use rs3_launch::launcher::report::{Report, Run};
 use rs3_launch::setup::run::{Amount, Have, PlannedProfile, Preview};
 use rs3_launcher::app::{Pictures, Screen, View};
 use rs3_launcher::facts::{Facts, Layer, NewRelease, Profile, Trouble, VANILLA};
 use rs3_launcher::setup_flow::Stage;
-use rs3_launcher::state::{Act, Input, PadKind, PadNow, State};
+use rs3_launcher::state::{Act, Effect, Input, PadKind, PadNow, State};
 use rs3_launcher::ui;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
@@ -170,7 +171,7 @@ fn facts() -> Facts {
 }
 
 /// Every state of Home, by the name of its picture.
-const HOME: [&str; 23] = [
+const HOME: [&str; 30] = [
     "home",
     "home-pack",
     "home-reading",
@@ -194,6 +195,13 @@ const HOME: [&str; 23] = [
     "changed-files",
     "pad-not-in-game",
     "pad-not-in-game-shapes",
+    "report",
+    "report-first",
+    "report-making",
+    "report-ready",
+    "report-ready-left-out",
+    "report-form",
+    "report-failed",
 ];
 
 /// The player writes a name, over the Mods page.
@@ -249,6 +257,7 @@ fn state(name: &str) -> State {
     s.input = Input::Pad;
     let crash = Ended::Crashed {
         report: Some("crash.txt".into()),
+        session: None,
         reached_menu: true,
     };
     let name_of = "Community Edition";
@@ -268,6 +277,7 @@ fn state(name: &str) -> State {
         "crashed-looking" => {
             let crash = Ended::Crashed {
                 report: Some("crash.txt".into()),
+                session: None,
                 reached_menu: false,
             };
             s.ended("Iron Wrath", crash);
@@ -302,6 +312,7 @@ fn state(name: &str) -> State {
             s.ended(name_of, Ended::GraphicsLost(why.into()));
         }
         "changed-files" => drop(s.act(Act::Secondary, Input::Pad)),
+        _ if name.starts_with("report") => reported(&mut s, name),
         "pad-not-in-game" | "pad-not-in-game-shapes" => {
             s.pad_used(PadNow {
                 kind: if name.ends_with("shapes") {
@@ -349,6 +360,75 @@ fn state(name: &str) -> State {
         _ => {}
     }
     s
+}
+
+/// The windows of a bug report.
+fn reported(s: &mut State, name: &str) {
+    s.act(Act::Report, Input::Pad);
+    if name == "report-first" {
+        return;
+    }
+    let run = |name: &str, when: &str, crashed| Run {
+        name: name.into(),
+        when: when.into(),
+        crashed,
+    };
+    s.runs_read(vec![
+        run("20261231-062027-2", "31 Dec 2026, 06:20", true),
+        run("20261230-180000-1", "30 Dec 2026, 18:00", false),
+    ]);
+    if name == "report" {
+        return;
+    }
+    s.act(Act::Activate, Input::Pad);
+    if name == "report-making" {
+        return;
+    }
+    if name == "report-failed" {
+        let why = "The zip could not be written to /data/player/rs3/reports: No space left on device.";
+        return s.report_made(1, Err(why.into()));
+    }
+    let files = [
+        ("report.txt", 2_100),
+        ("launcher.log", 41_000),
+        ("launcher.log.old", 262_000),
+        ("settings.toml", 700),
+        ("session/crash.txt", 38_000),
+        ("session/game-log.txt", 2_400_000),
+        ("session/events.jsonl", 4_700_000),
+        ("session/live.json", 61_000),
+        ("session/mem.csv", 190_000),
+        ("session/dt.txt", 1_100_000),
+        ("session/RavenShield.log", 553_000),
+    ];
+    let mut files: Vec<(String, u64)> = files.map(|(n, size)| (n.into(), size)).into();
+    let mut left_out = Vec::new();
+    if name == "report-ready-many" {
+        let why = "something personal may still be in it";
+        left_out.extend((1..17).map(|n| (format!("session/part-{n}.txt"), why.into())));
+    }
+    if name == "report-ready-left-out" {
+        left_out.push((files.remove(7).0, "it is damaged".to_string()));
+        left_out.push((files.remove(5).0, "something personal may still be in it".into()));
+        left_out.push((files.remove(1).0, "it is no text".into()));
+    }
+    let made = Report {
+        zip: "/data/player/rs3/reports/open-r63-report-20261231-063000.zip".into(),
+        size: 1_310_000,
+        files,
+        left_out,
+        // As long as one of a real computer.
+        form: "https://github.com/x/y/issues/new?template=bug_report.yml&version=0.1.0-pre.2%20%28abc1234%29\
+            &platform=Linux%20%28x86-64%20PC%29&platform-details=Linux%20%28x86-64%20PC%29%3A%20Example%20Linux%204%2C\
+            %20Example%205%20Processor%2C%208%20threads%2C%20Example%20Graphics%206000%2C%20driver%20Example%2032.0.1%2C\
+            %20over%20Vulkan%2C%20screen%202560%20x%201440"
+            .into(),
+    };
+    s.report_made(1, Ok(made));
+    if name == "report-form" {
+        s.act(Act::Right, Input::Pad);
+        s.act(Act::Activate, Input::Pad);
+    }
 }
 
 /// A game folder with a made-up menu picture: a red band, a grey disc and a dark ground.
@@ -679,7 +759,13 @@ fn every_state_is_drawn_at_every_size() {
         let mut same = Vec::new();
         for name in pages() {
             // What is told apart by a line further down the one column.
-            let lines = ["mods-only-copy", "mods-own-build", "mods-hud-changed"];
+            let lines = [
+                "mods-only-copy",
+                "mods-own-build",
+                "mods-hud-changed",
+                "news-back",
+                "news-back-off",
+            ];
             let below = lines.contains(&name) || name.starts_with("settings-speed-");
             if below && rs3_launcher::scale::stacked(w as f32, h as f32) {
                 continue;
@@ -1077,6 +1163,9 @@ fn write_the_pictures() {
             "keys-restore-many-end",
             "window-restore-many",
             "news-checking",
+            // Home after an update.
+            "news-home-updated",
+            "news-home-by-hand",
         ] {
             write(format!("{name}-{w}x{h}"), page_shot(name, w, h));
         }
@@ -1336,6 +1425,8 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             let longer = [
                 "mods-only-copy",
                 "mods-own-build",
+                "news-update-cannot",
+                "news-update-folder",
                 "setup-done-renamed",
                 "setup-done-old-saves",
                 "setup-short-space",
@@ -1355,6 +1446,10 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
             "settings-speed-forced-crashed",
             "settings-launcher",
             "news-newer",
+            "news-update-folder",
+            "news-update-downloads",
+            "news-update-failed",
+            "news-update-halfway",
             "setup-checking",
             "setup-changed-files",
             "setup-pack",
@@ -1382,6 +1477,9 @@ fn nothing_on_the_other_pages_overlaps_or_is_cut() {
         }
         for name in WRITING.into_iter().filter(|_| all) {
             look(name.into(), &shot(Screen::Mods, &mut state(name), w, h));
+        }
+        for name in ["news-home-updated", "news-home-by-hand"] {
+            look(name.into(), &page_shot(name, w, h));
         }
     }
     assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
@@ -1854,4 +1952,233 @@ fn a_slider_wants_its_own_button_down() {
     });
     assert_eq!(slid.take(), []);
     pointer_at((0.0, 0.0));
+}
+
+/// The height of the strip at the bottom with the version and "Report a problem".
+fn footer(w: u32, h: u32) -> u32 {
+    let of = if rs3_launcher::scale::stacked(w as f32, h as f32) { 28.0 } else { 44.0 };
+    (of * rs3_launcher::scale::unit(w as f32, h as f32)).round() as u32
+}
+
+/// Draws as the launcher does: again when the window says that something lies in another way.
+fn settled(s: &mut State, w: u32, h: u32) -> Rgba {
+    let again = Rc::new(Cell::new(false));
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic>();
+    let a = again.clone();
+    logic.on_layout(move || a.set(true));
+    let mut p = None;
+    for _ in 0..4 {
+        again.set(false);
+        s.set_dialog_lie(bench().view.dialog_lie());
+        p = Some(shot(s.screen, s, w, h));
+        if !again.get() {
+            break;
+        }
+    }
+    logic.on_layout(|| {});
+    p.unwrap()
+}
+
+/// One press in an open dialog, and what it did to the window.
+fn press(s: &mut State, act: Act, from: Input) {
+    s.set_dialog_lie(bench().view.dialog_lie());
+    for e in s.act(act, from) {
+        let Effect::ScrollDialog(to) = e else { panic!("{e:?}") };
+        bench().view.scroll_dialog(to);
+    }
+}
+
+const REPORT_DIALOGS: [&str; 8] = [
+    "crashed", "report", "report-ready", "report-ready-left-out", "report-ready-many", "report-form", "report-failed",
+    "graphics-lost",
+];
+/// Windows that are low for a dialog, and which of [`REPORT_DIALOGS`] have to scroll there.
+const LOW: [(u32, u32, [bool; 8]); 5] = [
+    (390, 391, [false, true, true, true, true, true, false, true]),
+    (390, 620, [false, false, true, true, true, true, false, false]),
+    (800, 801, [false, true, true, true, true, true, false, true]),
+    (1000, 700, [false; 8]),
+    (1280, 720, [false, false, false, false, true, false, false, false]),
+];
+
+/// In every window the buttons of a dialog are seen above the footer and can be clicked, and the
+/// footer cannot be clicked in their place.
+#[test]
+fn a_dialog_keeps_clear_of_the_footer() {
+    let hits = Rc::new(RefCell::new(Vec::new()));
+    let b = bench();
+    let logic = b.view.app.global::<ui::Logic>();
+    let c = hits.clone();
+    logic.on_click(move |area, i| c.borrow_mut().push((area, i)));
+    let _measure = Measure::on();
+    let mut bad = Vec::new();
+    for (w, h, _) in LOW {
+        let foot = h - footer(w, h);
+        // Under a small dialog the strip is as it is; the hints left in it are each dialog's own.
+        let small = settled(&mut state("home-quit-confirm"), w, h);
+        let from = if rs3_launcher::scale::stacked(w as f32, h as f32) { 0 } else { w / 2 };
+        for name in REPORT_DIALOGS {
+            let what = format!("{name} at {w}x{h}");
+            let mut s = state(name);
+            let p = settled(&mut s, w, h);
+            if (foot..h).any(|y| (from..w).any(|x| at(&p, x, y) != at(&small, x, y))) {
+                bad.push(format!("{what}: it lies on the footer"));
+            }
+            bad.extend(faults(&p).into_iter().map(|f| format!("{what}: {f}")));
+            // Close together where the footer begins.
+            let rows = (4..h.saturating_sub(120)).step_by(20).chain((h.saturating_sub(120)..h).step_by(3));
+            let n = s.dialog_view().buttons.row_count() as i32;
+            let mut buttons = std::collections::BTreeSet::new();
+            let mut report = false;
+            for y in rows {
+                for x in (8..w).step_by(60) {
+                    hits.borrow_mut().clear();
+                    click(x as f32, y as f32);
+                    for (area, i) in hits.take() {
+                        match area {
+                            ui::Area::Dialog => {
+                                buttons.insert(i);
+                                if y >= foot {
+                                    bad.push(format!("{what}: button {i} at {x},{y} is on the footer"));
+                                }
+                            }
+                            ui::Area::Report => {
+                                report = true;
+                                if y < foot {
+                                    bad.push(format!("{what}: the footer takes a click at {x},{y}"));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if buttons != (0..n).collect() || !report {
+                bad.push(format!("{what}: only {buttons:?} of {n} buttons can be clicked, the footer: {report}"));
+            }
+        }
+    }
+    logic.on_click(|_, _| {});
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// What is over the buttons of a dialog scrolls when the window is too low for it: with the
+/// keyboard, with a pad and with the wheel. Down goes to its end and then on to the next button, Up
+/// back through the buttons and then to its start. A long list in a window that is not low scrolls by
+/// itself between the two.
+#[test]
+fn what_is_over_the_buttons_of_a_dialog_scrolls() {
+    let lie = || bench().view.dialog_lie();
+    let have = LOW.map(|(w, h, _)| {
+        let scrolls = REPORT_DIALOGS.map(|name| {
+            settled(&mut state("home"), w, h);
+            settled(&mut state(name), w, h);
+            lie().beyond >= 1.0
+        });
+        (w, h, scrolls)
+    });
+    assert_eq!(have, LOW);
+    for (w, h, scrolls) in LOW {
+        for (name, scrolls) in REPORT_DIALOGS.into_iter().zip(scrolls) {
+            for from in [Input::Keys, Input::Pad] {
+                let what = format!("{name} at {w}x{h} with {from:?}");
+                // The dialog before it can have the same title.
+                settled(&mut state("home"), w, h);
+                let mut s = state(name);
+                for _ in 0..4 {
+                    press(&mut s, Act::Left, from);
+                }
+                let mut p = settled(&mut s, w, h);
+                let save = |p: &Rgba, end: &str| {
+                    if let Some(to) = std::env::var_os("OPEN_R63_LOW") {
+                        write_ppm(&Path::new(&to).join(format!("{name}-{w}x{h}{end}.ppm")), p);
+                    }
+                };
+                save(&p, "-top");
+                let start = lie();
+                assert_eq!(start.at, 0.0, "{what}");
+                let first = s.focus().index;
+                assert_eq!(first, 0, "{what}");
+                let mut moved = |s: &mut State, act: Act| {
+                    press(s, act, from);
+                    let now = settled(s, w, h);
+                    assert!(now.px != p.px, "{what}: {act:?} does nothing at {:?}", lie());
+                    std::mem::replace(&mut p, now)
+                };
+                let presses = (start.beyond / start.step).ceil() as usize;
+                for _ in 0..if scrolls { presses } else { 0 } {
+                    moved(&mut s, Act::Down);
+                }
+                assert!((lie().at - lie().beyond).abs() < 1.0, "{what}: {:?}", lie());
+                assert_eq!(s.focus().index, 0, "{what}");
+                let d = s.dialog_view();
+                let own = if start.whole_list { 0 } else { d.lines.row_count().saturating_sub(8) };
+                for _ in 0..own {
+                    moved(&mut s, Act::Down);
+                    assert_eq!(s.focus().index, 0, "{what}");
+                }
+                // Each button is drawn with the focus, over the footer.
+                let n = d.buttons.row_count() as i32;
+                for act in [Act::Down, Act::Up] {
+                    for i in 1..n {
+                        let before = moved(&mut s, act);
+                        assert_eq!(s.focus().index, if act == Act::Down { i } else { n - 1 - i }, "{what}");
+                        let now = settled(&mut s, w, h);
+                        let mut rows = (0..h).filter(|y| (0..w).any(|x| at(&now, x, *y) != at(&before, x, *y)));
+                        let last = rows.next_back().expect("the focus is seen");
+                        assert!(last < h - footer(w, h), "{what}: the brackets are at {last}");
+                    }
+                }
+                save(&settled(&mut s, w, h), "");
+                for _ in 0..own + if scrolls { presses } else { 0 } {
+                    moved(&mut s, Act::Up);
+                }
+                assert_eq!(lie().at, 0.0, "{what}");
+                // The wheel over the text; over the footer it does nothing.
+                wheel(w as f32 / 2.0, h as f32 - 4.0, -60.0);
+                assert_eq!(lie().at, 0.0, "{what}");
+                let mut places = (0..h).step_by(8);
+                let wheeled = places.any(|y| {
+                    wheel(w as f32 / 2.0, y as f32, -60.0);
+                    lie().at > 0.0
+                });
+                assert_eq!(wheeled, scrolls, "{what}");
+            }
+        }
+    }
+}
+
+/// How a dialog lay is forgotten when it closes: the hints of the next one are its own.
+#[test]
+fn the_next_dialog_has_its_own_hints() {
+    let scroll = |s: &State| s.hints().iter().any(|h| h.text == "Scroll");
+    let mut s = state("report-ready");
+    settled(&mut s, 390, 391);
+    bench().view.scroll_dialog(20.0);
+    assert!(scroll(&s));
+    settled(&mut state("home"), 390, 391);
+    assert_eq!((bench().view.dialog_lie().at, bench().view.dialog_lie().beyond), (0.0, 0.0));
+    let mut s = state("home-quit-confirm");
+    settled(&mut s, 1280, 720);
+    assert!(!scroll(&s), "a short dialog does not scroll");
+
+    settled(&mut state("home"), 1280, 720);
+    let mut s = state("crashed");
+    settled(&mut s, 390, 620);
+    assert!(bench().view.dialog_lie().whole_list);
+    settled(&mut state("home"), 390, 620);
+    let mut s = state("changed-files");
+    settled(&mut s, 1280, 720);
+    assert!(scroll(&s), "a long list does");
+}
+
+fn click(x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    let w = &bench().window;
+    w.dispatch_event(WindowEvent::PointerMoved { position });
+    w.dispatch_event(WindowEvent::PointerPressed { position, button });
+    w.dispatch_event(WindowEvent::PointerReleased { position, button });
 }

@@ -479,9 +479,9 @@ fn reset(m: &mut Machine) -> Result<HostRet, ExecError> {
 /// `Present(this, src, dst, hwnd, dirty)`
 fn present(m: &mut Machine) -> Result<HostRet, ExecError> {
     // RS3_GEOCHECK_FRAME=<n> (with RS3_GEOCHECK=1): read every GPU copy back at that frame.
-    if let Ok(f) = std::env::var("RS3_GEOCHECK_FRAME")
-        && f.parse::<u64>().ok() == Some(st(m).frames)
-    {
+    static GEOCHECK_FRAME: std::sync::LazyLock<Option<u64>> =
+        std::sync::LazyLock::new(|| std::env::var("RS3_GEOCHECK_FRAME").ok()?.parse().ok());
+    if GEOCHECK_FRAME.is_some_and(|f| f == st(m).frames) {
         crate::geocheck_gpu(st(m));
     }
     let visible = !win_api::window::is_minimized(m);
@@ -2316,8 +2316,10 @@ fn surface_lock_rect(m: &mut Machine) -> Result<HostRet, ExecError> {
     }
     // The whole surface is handed out, but a hinted lock is tracked over the hinted part only.
     let rect = if writable && prect == 0 {
-        let hinted = back_lock_hint(m);
-        if hinted.is_none() {
+        let (bw, bh) = st(m).backbuffer;
+        let video = st(m).video_place.map(|p| cut_to(p.from, (bw, bh)));
+        let hinted = back_lock_hint(m).or(video);
+        if hinted.is_none() || video.is_some() {
             st(m).video_calls += 1;
         }
         hinted.map_or(Some(rect), |r| inside(r, rect))
@@ -2654,6 +2656,29 @@ fn take_written(
     })
 }
 
+/// `r` (left, top, width, height) as far as it is in a picture of `w` x `h`.
+fn cut_to(r: [i32; 4], (w, h): (u32, u32)) -> Rect {
+    let (x0, y0) = (r[0].clamp(0, w as i32), r[1].clamp(0, h as i32));
+    let (x1, y1) = ((r[0] + r[2]).clamp(x0, w as i32), (r[1] + r[3]).clamp(y0, h as i32));
+    Rect { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
+}
+
+/// Sends the video frame in `now`, the pixels of `rect` of the back buffer, to its `place`.
+fn send_video(m: &mut Machine, format: u32, rect: Rect, now: &[u8], place: crate::VideoPlace) {
+    let (bw, bh) = st(m).backbuffer;
+    let (from, to) = (cut_to(place.from, (bw, bh)), cut_to(place.to, (bw, bh)));
+    let Some(from) = inside(from, rect).filter(|r| r.w > 0 && r.h > 0 && to.w > 0 && to.h > 0) else { return };
+    let (bpp, row) = (layout(format).0 as usize, rect.w as usize * layout(format).0 as usize);
+    let mut bytes = Vec::with_capacity(from.w as usize * from.h as usize * bpp);
+    for y in from.y - rect.y..from.y - rect.y + from.h {
+        let at = y as usize * row + (from.x - rect.x) as usize * bpp;
+        bytes.extend_from_slice(&now[at..at + from.w as usize * bpp]);
+    }
+    let s = st(m);
+    s.renderer.video_frame(format, (from.w, from.h), &bytes, to, place.alone);
+    s.back_writes += 1;
+}
+
 /// Whether `RS3_TRACE_MOVIE` is set (read once): one log line per back buffer write.
 fn trace_movie() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2706,6 +2731,16 @@ fn surface_unlock_rect(m: &mut Machine) -> Result<HostRet, ExecError> {
                 (c, c)
             }
         };
+        if let Some(place) = st(m).video_place {
+            // The guest's copy keeps the frame at the game's size, the renderer has it elsewhere: this is
+            // not a part of the back buffer that both hold.
+            send_video(m, format, rect, &now, place);
+            st(m).back_spare = [was, now];
+            if let Some(Resource::Surface { lock, .. }) = st(m).resources.get_mut(&id) {
+                *lock = None;
+            }
+            return ret(m, D3D_OK, 1);
+        }
         if let Some(c) = written {
             let w = &mut st(m).back_written;
             *w = Some(w.map_or(c, |w| union(w, c)));

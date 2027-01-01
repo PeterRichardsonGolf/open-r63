@@ -237,6 +237,43 @@ pub const BODY_SAMPLES: u32 = 12;
 pub const BODY_EVERY: f64 = 0.5;
 /// The vision flags are read this often.
 pub const VISION_EVERY: f64 = 0.1;
+/// The body looks after a possession walk the object table for the pawns and cameras near it this often, and
+/// use the objects found then in between: a pass takes milliseconds.
+const NEAR_EVERY: f64 = 3.0;
+
+/// The object table's pawns, observer cameras and death cameras (0, 1, 2), with their classes.
+type Near = Vec<(usize, u32, u32)>;
+const NEAR: [&str; 3] = ["R6Pawn", "R6CinematicObserverActor", "R6FinalKillCamActor"];
+
+/// The properties the vision look reads, found once for a class: a class has hundreds of fields, and a
+/// look by name reads their names one by one. A class object reused for another class has another name or
+/// super.
+#[derive(Default)]
+struct Fields(HashMap<(u32, u32, u32, &'static str), Option<crate::devenv::guest_reflect::Prop>>);
+
+impl Fields {
+    fn prop(&mut self, r: &Reflect, m: &mut Machine, obj: u32, name: &'static str, kind: PropKind) -> Option<crate::devenv::guest_reflect::Prop> {
+        let class = r.class_of(m, obj)?;
+        let word = |m: &Machine, at: u32| m.mem().read_u32(class.wrapping_add(at)).ok();
+        let key = (class, word(m, layout::OBJ_NAME)?, word(m, layout::FIELD_SUPER).unwrap_or(0), name);
+        if let Some(p) = self.0.get(&key) {
+            return *p;
+        }
+        let p = find(r, m, class, name, kind);
+        self.0.insert(key, p);
+        p
+    }
+
+    fn flag(&mut self, r: &Reflect, m: &mut Machine, obj: u32, name: &'static str) -> Option<bool> {
+        let p = self.prop(r, m, obj, name, PropKind::Bool)?;
+        Some(m.mem().read_u32(obj.wrapping_add(p.offset)).ok()? & p.bitmask != 0)
+    }
+
+    fn object(&mut self, r: &Reflect, m: &mut Machine, obj: u32, name: &'static str) -> Option<u32> {
+        let p = self.prop(r, m, obj, name, PropKind::Object)?;
+        r.read_ref(m, obj, &p)
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 struct PawnProps {
@@ -266,6 +303,9 @@ struct Watcher {
     vision_last: Option<serde_json::Value>,
     /// The player's weapon and sight, for the feature log.
     player: PlayerWatch,
+    vision_fields: Fields,
+    /// The objects the body looks compare with, and when the table was walked for them.
+    near: Option<(f64, Near)>,
 }
 
 fn resolve(r: &Reflect, m: &mut Machine, class: u32, name: &str, kind: PropKind) -> Option<P> {
@@ -326,6 +366,8 @@ pub fn on_tick(m: &mut Machine, this: u32, hooks: Hooks, posture: Option<rs3_pad
             vision_next: 0.0,
             vision_last: None,
             player: PlayerWatch::default(),
+            vision_fields: Fields::default(),
+            near: None,
         });
     }
     if m.ext::<Watcher>().is_some_and(|w| w.reflect.is_none()) {
@@ -421,7 +463,10 @@ fn tick_with(
         n > 0 && pawn != 0
     };
     if body_now {
-        let v = body_snapshot(m, r, this, pawn, &c);
+        let known = m.ext_mut::<Watcher>().and_then(|w| w.near.take()).filter(|(at, _)| !possession && now - at < NEAR_EVERY);
+        let (at, near) = known.unwrap_or_else(|| (now, r.objects_of_classes(m, &NEAR)));
+        let v = body_snapshot(m, r, this, pawn, &near);
+        m.ext_mut::<Watcher>().expect("set above").near = Some((at, near));
         push("possession_body", v);
     }
     // Night, scope and heat vision: logged when any of the flags the scripts gate them on changes.
@@ -434,7 +479,9 @@ fn tick_with(
         due
     };
     if vision_now {
-        let v = vision_snapshot(m, r, this, pawn);
+        let mut fields = m.ext_mut::<Watcher>().map(|w| std::mem::take(&mut w.vision_fields)).unwrap_or_default();
+        let v = vision_snapshot(m, r, &mut fields, this, pawn);
+        m.ext_mut::<Watcher>().expect("set above").vision_fields = fields;
         let changed = m.ext::<Watcher>().is_some_and(|w| w.vision_last.as_ref() != Some(&v));
         if changed {
             m.ext_mut::<Watcher>().expect("set above").vision_last = Some(v.clone());
@@ -601,7 +648,7 @@ fn object_of(r: &Reflect, m: &mut Machine, obj: u32, class: u32, name: &str) -> 
 
 /// Where the possessed body is and what it stands on, and the camera the player sees it with:
 /// everything a body "walking in the air" or a camera left above it would show. Read-only.
-fn body_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32, _c: &CtrlProps) -> serde_json::Value {
+fn body_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32, near: &Near) -> serde_json::Value {
     let ctrl_class = m.mem().read_u32(ctrl + layout::OBJ_CLASS).unwrap_or(0);
     let pawn_class = m.mem().read_u32(pawn + layout::OBJ_CLASS).unwrap_or(0);
     let name = |m: &mut Machine, o: Option<u32>| o.map(|o| r.object_name(m, o).unwrap_or_else(|| format!("{o:#x}")));
@@ -619,8 +666,8 @@ fn body_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32, _c: &CtrlPr
     // Other pawns near this body, in plan: the nearest one below it is what it could stand on.
     let mut below = None::<(f32, f32, u32)>;
     if let Some(pl) = pawn_loc {
-        for (o, c) in r.objects_of_class(m, "R6Pawn") {
-            if o == pawn {
+        for &(_, o, c) in near.iter().filter(|n| n.0 == 0) {
+            if o == pawn || !r.is_alive(m, o, c) {
                 continue;
             }
             let Some(l) = vec3(r, m, o, c, "Location") else { continue };
@@ -637,10 +684,11 @@ fn body_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32, _c: &CtrlPr
                 .and_then(|p| m.mem().read_u8(o + p.offset).ok())})
     });
     // The pack's observer and death camera, when they exist.
-    let observer = r.objects_of_class(m, "R6CinematicObserverActor").into_iter().next().and_then(|(o, c)| {
+    let first = |m: &mut Machine, k: usize| near.iter().find(|n| n.0 == k && r.is_alive(m, n.1, n.2)).map(|n| (n.1, n.2));
+    let observer = first(m, 1).and_then(|(o, c)| {
         find(r, m, c, "CameraMode", PropKind::Byte).and_then(|p| m.mem().read_u8(o + p.offset).ok())
     });
-    let killcam = r.objects_of_class(m, "R6FinalKillCamActor").into_iter().next().and_then(|(o, c)| bool_of(r, m, o, c, "bCameraActive"));
+    let killcam = first(m, 2).and_then(|(o, c)| bool_of(r, m, o, c, "bCameraActive"));
     let dz_ctrl = ctrl_loc.zip(pawn_loc).map(|(c, p)| c[2] - p[2]);
     let (ctrl_state, pawn_state) = (r.state_name(m, ctrl), r.state_name(m, pawn));
     serde_json::json!({
@@ -666,46 +714,37 @@ fn body_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32, _c: &CtrlPr
 /// and the pawn's `EngineWeapon` match the controller's, the zoom is in position and no reload,
 /// weapon change or point aim is running; `Pawn.ToggleHeatVision` acts only with scope vision on
 /// and `Level.m_bHeartBeatOn` off; night vision is refused while heat vision is on).
-fn vision_snapshot(m: &mut Machine, r: &Reflect, ctrl: u32, pawn: u32) -> serde_json::Value {
-    let cc = m.mem().read_u32(ctrl + layout::OBJ_CLASS).unwrap_or(0);
-    let pc = m.mem().read_u32(pawn + layout::OBJ_CLASS).unwrap_or(0);
-    let weapon = object_of(r, m, pawn, pc, "EngineWeapon");
-    let gadget = weapon.and_then(|w| {
-        let wc = m.mem().read_u32(w + layout::OBJ_CLASS).unwrap_or(0);
-        object_of(r, m, w, wc, "m_SelectedWeaponGadget")
-    });
+fn vision_snapshot(m: &mut Machine, r: &Reflect, f: &mut Fields, ctrl: u32, pawn: u32) -> serde_json::Value {
+    let weapon = f.object(r, m, pawn, "EngineWeapon");
+    let gadget = weapon.and_then(|w| f.object(r, m, w, "m_SelectedWeaponGadget"));
     let mut g = serde_json::Value::Null;
     if let Some(go) = gadget {
-        let gc = m.mem().read_u32(go + layout::OBJ_CLASS).unwrap_or(0);
-        let owner = object_of(r, m, go, gc, "OurPawn");
-        let player = object_of(r, m, go, gc, "Player");
+        let owner = f.object(r, m, go, "OurPawn");
+        let player = f.object(r, m, go, "Player");
         g = serde_json::json!({
             "class": r.class_name(m, go),
             "player_is_controller": player == Some(ctrl),
             "our_pawn_is_pawn": owner == Some(pawn),
-            "in_zoom": bool_of(r, m, go, gc, "bInZoom"),
-            "in_pos": bool_of(r, m, go, gc, "bInPos"),
-            "point_aim": bool_of(r, m, go, gc, "bHandlingPointAim"),
-            "thermal_active": bool_of(r, m, go, gc, "ThermalViewActive"),
+            "in_zoom": f.flag(r, m, go, "bInZoom"),
+            "in_pos": f.flag(r, m, go, "bInPos"),
+            "point_aim": f.flag(r, m, go, "bHandlingPointAim"),
+            "thermal_active": f.flag(r, m, go, "ThermalViewActive"),
         });
     }
-    let heartbeat = r
-        .objects_of_class(m, "LevelInfo")
-        .into_iter()
-        .next()
-        .and_then(|(l, c)| bool_of(r, m, l, c, "m_bHeartBeatOn"));
+    // The pawn's own level: the menus' `LevelInfo` stays loaded too.
+    let heartbeat = f.object(r, m, pawn, "Level").and_then(|l| f.flag(r, m, l, "m_bHeartBeatOn"));
     serde_json::json!({
         "pawn": r.object_name(m, pawn),
         "has_weapon": weapon.is_some(),
         "gadget": g,
-        "heat": bool_of(r, m, pawn, pc, "m_bActivateHeatVision"),
-        "scope_vision": bool_of(r, m, pawn, pc, "m_bActivateScopeVision"),
-        "night": bool_of(r, m, pawn, pc, "m_bActivateNightVision"),
-        "reloading": bool_of(r, m, pawn, pc, "m_bReloadingWeapon"),
-        "changing": bool_of(r, m, pawn, pc, "m_bChangingWeapon"),
-        "ctrl_heat": bool_of(r, m, ctrl, cc, "m_bHeatVisionActive"),
-        "sniper_mode": bool_of(r, m, ctrl, cc, "m_bSniperMode"),
-        "helmet_cam": bool_of(r, m, ctrl, cc, "m_bHelmetCameraOn"),
+        "heat": f.flag(r, m, pawn, "m_bActivateHeatVision"),
+        "scope_vision": f.flag(r, m, pawn, "m_bActivateScopeVision"),
+        "night": f.flag(r, m, pawn, "m_bActivateNightVision"),
+        "reloading": f.flag(r, m, pawn, "m_bReloadingWeapon"),
+        "changing": f.flag(r, m, pawn, "m_bChangingWeapon"),
+        "ctrl_heat": f.flag(r, m, ctrl, "m_bHeatVisionActive"),
+        "sniper_mode": f.flag(r, m, ctrl, "m_bSniperMode"),
+        "helmet_cam": f.flag(r, m, ctrl, "m_bHelmetCameraOn"),
         "heartbeat": heartbeat,
     })
 }
@@ -932,6 +971,55 @@ mod guest_tests {
         Scene { w, ctrl, pawn, weapon, wstate, r }
     }
 
+    /// The scene with two levels loaded, the menus' first in the table: (the menus' level, the pawn's).
+    fn with_levels(sc: &mut Scene) -> (u32, u32) {
+        let class = sc.w.class("LevelInfo", 0);
+        let (b, o) = (sc.w.bool_prop, sc.w.obj_prop);
+        sc.w.prop(class, "m_bHeartBeatOn", b, 0x40, 1);
+        let pawn_class = sc.w.m.mem().read_u32(sc.pawn + layout::OBJ_CLASS).unwrap();
+        sc.w.prop(pawn_class, "Level", o, 0x4c, 0);
+        let (menus, mission) = (sc.w.object("LevelInfo0", class), sc.w.object("LevelInfo1", class));
+        sc.w.set(sc.pawn + 0x4c, mission);
+        (menus, mission)
+    }
+
+    #[test]
+    fn the_vision_look_reads_the_pawns_own_level_and_walks_no_table() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sc = scene();
+        let (_, mission) = with_levels(&mut sc);
+        let _ = take_events();
+        sc.w.set(mission + 0x40, 1);
+        tick(&mut sc, 0.0);
+        let looked_up = sc.r.name_lookups();
+        tick(&mut sc, 0.2);
+        let again = sc.r.name_lookups() - looked_up;
+        sc.w.set(mission + 0x40, 0);
+        tick(&mut sc, 0.4);
+        let seen: Vec<_> = take_events().into_iter().filter(|(k, _)| *k == "vision_state").map(|(_, v)| v["heartbeat"].clone()).collect();
+        assert_eq!(seen, [true, false], "the heartbeat of the level the pawn is in");
+        assert_eq!(sc.r.scans.get(), 0, "no pass over the object table");
+        assert!(again < 10, "the fields are found once, not at every look: {again} names read again");
+    }
+
+    #[test]
+    fn the_body_looks_after_a_change_of_man_share_their_passes_over_the_table() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sc = scene();
+        let _ = with_levels(&mut sc);
+        let _ = take_events();
+        tick(&mut sc, 0.0);
+        let pc = sc.w.m.mem().read_u32(sc.pawn + layout::OBJ_CLASS).unwrap();
+        let next = sc.w.object("Pawn1", pc);
+        sc.w.set(sc.ctrl + 0x48, next);
+        for i in 0..80 {
+            tick(&mut sc, 1.0 + f64::from(i) * 0.1);
+        }
+        let looks = take_events().into_iter().filter(|(k, _)| *k == "possession_body").count();
+        assert_eq!(looks, BODY_SAMPLES as usize + 1);
+        assert!(sc.r.scans.get() <= 3, "{} passes for {looks} looks", sc.r.scans.get());
+    }
+
     fn tick(sc: &mut Scene, t: f64) {
         tick_as(sc, t, Hooks::default());
     }
@@ -952,6 +1040,8 @@ mod guest_tests {
                 vision_next: 0.0,
                 vision_last: None,
                 player: PlayerWatch::default(),
+                vision_fields: Fields::default(),
+                near: None,
             });
         }
         // Time is driven by the test: shift the watcher's origin.

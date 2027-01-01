@@ -205,9 +205,16 @@ pub fn collections(m: &Machine) -> u64 {
     counted(m).unwrap_or_else(crate::devenv::logtap::gc_runs)
 }
 
+/// Tests: a machine whose hook has seen `n` collections; `None`: it lacks the hook.
+#[cfg(test)]
+pub fn set_counted(m: &mut Machine, n: Option<u64>) {
+    let stats = Stats { collections: n.unwrap_or(0), ..Stats::default() };
+    m.set_ext(Hook { set_static_mesh: 1, collect_garbage: n.is_some().into(), stats });
+}
+
 /// The collections the hook on `CollectGarbage` has seen; `None` without that hook (also when only
 /// the one on `SetStaticMesh` went in).
-fn counted(m: &Machine) -> Option<u64> {
+pub fn counted(m: &Machine) -> Option<u64> {
     m.ext::<Hook>().filter(|h| h.collect_garbage != 0).map(|h| h.stats.collections)
 }
 

@@ -192,8 +192,15 @@ pub struct RoseSignal {
     pub class: u32,
 }
 
-pub fn find_rose_signal(m: &mut Machine) -> Option<RoseSignal> {
-    let r = reflect(m)?;
+///
+/// `reader` is made at the first call and stays the caller's: it knows the classes' names from the
+/// look before, and a look with a new one reads all of them again.
+pub fn find_rose_signal(m: &mut Machine, reader: &mut Option<Reflect>) -> Option<RoseSignal> {
+    if reader.is_none() {
+        *reader = reflect(m);
+    }
+    let r = reader.as_ref()?;
+    r.forget();
     // A live one: its `ViewportOwner` is set.
     r.objects_of_class(m, "SmartTargetInstaller")
         .into_iter()
@@ -481,6 +488,25 @@ mod tests {
         assert!(observing_from(ONLY_SPECTATOR | 1 << 17 | 1, 0), "other flags do not matter");
         assert!(!observing_from(ONLY_SPECTATOR, 0x1234_5678), "a pawn: playing");
         assert!(!observing_from(!ONLY_SPECTATOR, 0), "not a spectator (planning, menus)");
+    }
+
+    #[test]
+    fn the_rose_signal_is_found_again_without_reading_the_class_names() {
+        use crate::devenv::guest_reflect::world::{World, OBJECTS};
+        let mut w = World::new();
+        let base = w.base;
+        let installer = w.class("SmartTargetInstaller", base);
+        let class_class = w.m.mem().read_u32(base + 0x24).unwrap();
+        w.set(installer + 0x24, class_class);
+        let default = w.object("SmartTargetInstaller0", installer);
+        let live = w.object("SmartTargetInstaller1", installer);
+        w.set(live + VIEWPORT, default);
+        let mut reader = Reflect::probe_at(&mut w.m, OBJECTS, w.get_entry).ok();
+        let want = Some(RoseSignal { addr: live, class: installer });
+        assert_eq!(find_rose_signal(&mut w.m, &mut reader), want, "the one with a viewport");
+        let before = reader.as_ref().unwrap().name_lookups();
+        assert_eq!(find_rose_signal(&mut w.m, &mut reader), want);
+        assert_eq!(reader.as_ref().unwrap().name_lookups() - before, 0, "the names were read again");
     }
 
     #[test]
