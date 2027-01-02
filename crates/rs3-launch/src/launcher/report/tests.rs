@@ -398,6 +398,7 @@ fn the_names_of_players_are_found_wherever_they_are() {
     let (data, game) = (d.path().join("data"), d.path().join("game"));
     crate::setup::state::SetupState::new(game.clone()).save(&data).unwrap();
     write(&game.join("Save/Profiles/User.ini"), "[DefaultPlayer]\nName=Zed Fox\n");
+    // On Windows this is the same file as the next one, so that name is in no file there.
     write(&game.join("SYSTEM/USER.INI"), "[DefaultPlayer]\nName=Bo Wren\n");
     write(&game.join("system/user.ini"), "[DefaultPlayer]\nName=Cy Lark\n");
     let session = data.join("sessions").join(RUN);
@@ -406,7 +407,8 @@ fn the_names_of_players_are_found_wherever_they_are() {
     write(&session.join("events.jsonl"), "{\"kind\":\"x\",\"msg\":[\"a\",\"Login: Ann Kite\\nmore\"]}\n{\"msg\":\"Logi");
     let (r, files) = made(&data, Some(RUN), linux());
     assert_eq!(r.left_out, []);
-    assert_eq!(files[1].1, FIRST.to_string() + "Browse: x?Name=<player>?team=1\n<player>, <player>, <player>, <player> and <player> died\n");
+    let second = if cfg!(windows) { "Bo Wren" } else { "<player>" };
+    assert_eq!(files[1].1, format!("{FIRST}Browse: x?Name=<player>?team=1\n<player>, {second}, <player>, <player> and <player> died\n"));
 }
 
 /// A file with more names than can be looked for does not go in, nor does any other that can have
@@ -1122,7 +1124,8 @@ fn the_form_has_the_version_and_the_system_and_no_more() {
 #[test]
 fn the_form_in_the_repository_has_these_fields() {
     let form = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/ISSUE_TEMPLATE/bug_report.yml"));
-    let form = form.expect("bug_report.yml");
+    // A checkout on Windows can have other line ends.
+    let form = form.expect("bug_report.yml").replace("\r\n", "\n");
     for id in ["version", "platform", "platform-details"] {
         assert!(form.contains(&format!("    id: {id}\n")), "{id}");
     }
