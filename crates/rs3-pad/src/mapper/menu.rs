@@ -34,7 +34,8 @@ pub struct MenuCfg {
     /// Right stick dead zone and response exponent.
     pub dead_zone: f32,
     pub exponent: f32,
-    /// Cursor speed at full deflection, in pixels per second of the menus' 640x480 space.
+    /// Cursor speed at full deflection, in pixels per second of a picture of 480 lines. The game moves
+    /// its pointer in pixels, so a higher picture gets as many more.
     pub top_px_per_sec: f32,
     /// Menu pixels the cursor moves per host count (`MENU_CURSOR_GAIN` in the launcher).
     pub cursor_gain: f32,
@@ -48,6 +49,11 @@ pub struct MenuCfg {
     pub wheel_notches_per_sec: f32,
     /// How long a tapped key stays down.
     pub tap_secs: f32,
+}
+
+/// How much larger than its own 480 lines the open menu is drawn: its pointer goes that much faster.
+pub(super) fn pointer_scale(s: &PadState) -> f32 {
+    s.menu_lines.max(480) as f32 / 480.0
 }
 
 impl Default for MenuCfg {
@@ -507,9 +513,11 @@ impl Mapper {
 
         // The cursor: right stick through the menu curve, plus the right trackpad.
         let (sx, sy) = shape_stick(s.rx, s.ry, c.dead_zone, c.exponent);
-        let per_count = c.top_px_per_sec / c.cursor_gain * dt;
+        let picture = pointer_scale(s);
+        let per_count = c.top_px_per_sec / c.cursor_gain * dt * picture;
         let (px, py) = self.menu.pad.update(&s.right_pad, dt);
-        let (dx, dy) = self.menu.cursor.add(sx * per_count + px * c.trackpad_scale, sy * per_count + py * c.trackpad_scale);
+        let pad = c.trackpad_scale * picture;
+        let (dx, dy) = self.menu.cursor.add(sx * per_count + px * pad, sy * per_count + py * pad);
         if dx != 0 || dy != 0 {
             out.push(Out::MouseDelta { dx, dy });
         }
@@ -778,6 +786,28 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_crosses_a_large_menu_in_the_same_time() {
+        let stick = |lines| {
+            let s = PadState { rx: 1.0, menu_lines: lines, ..PadState::default() };
+            sum_delta(&in_menu().hold(&s, 1.0)).0
+        };
+        let finger = |lines| {
+            let mut r = in_menu();
+            let frame = |i: i32| PadState {
+                right_pad: Touch { down: true, x: 0.2 + 0.01 * i as f32, y: 0.5 },
+                menu_lines: lines,
+                ..PadState::default()
+            };
+            (0..20).map(|i| sum_delta(&r.frame(frame(i))).0).sum::<i32>()
+        };
+        for (name, counts) in [("stick", &stick as &dyn Fn(u32) -> i32), ("finger", &finger)] {
+            let one = counts(480);
+            assert_eq!((counts(0), counts(240)), (one, one), "{name}: unknown or smaller");
+            assert!((counts(2160) as f32 - 4.5 * one as f32).abs() <= 5.0, "{name}: {one}, {}", counts(2160));
+        }
+    }
+
+    #[test]
     fn a_light_push_is_not_rounded_to_zero() {
         // 0.2 deflection moves about 11 counts a second: a fraction of a count a frame.
         let mut r = in_menu();
@@ -923,6 +953,21 @@ mod tests {
     }
 
     // ---- the operative selector ----
+
+    #[test]
+    fn the_selectors_cursor_goes_by_its_size_and_the_look_does_not() {
+        let turned = |menu: bool, lines| {
+            let mut r = Rig::new(Some(false));
+            r.hold(&pad(Btn::Back), 0.6);
+            r.menu = Some(menu);
+            r.hold(&pad(Btn::Back), 0.1);
+            let s = PadState { buttons: Btn::Back.bit(), rx: 1.0, menu_lines: lines, ..PadState::default() };
+            sum_delta(&r.hold(&s, 0.5)).0
+        };
+        let one = turned(true, 480);
+        assert!(one > 0 && (turned(true, 2160) as f32 - 4.5 * one as f32).abs() <= 5.0, "{one}, {}", turned(true, 2160));
+        assert_eq!(turned(false, 2160), one, "no menu: the look keeps its speed");
+    }
 
     /// The selector is a menu the pad opens by holding a key (View held, key 7): the game raises
     /// its menu flag while it shows, but taking the mode switch would let go of that key and close

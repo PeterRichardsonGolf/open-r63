@@ -8,6 +8,19 @@ pub const DESIGN_W: f32 = 800.0;
 pub const DESIGN_H: f32 = 600.0;
 /// The size the HUD's proportions are taken from.
 pub const BASE_H: f32 = 480.0;
+/// The width the menus are laid out for, with [`BASE_H`].
+pub const BASE_W: f32 = 640.0;
+
+/// The factor at which a 640x480 menu fits a `w` x `h` screen, never below its native size.
+pub fn menu_scale(w: f32, h: f32) -> f32 {
+    (w / BASE_W).min(h / BASE_H).max(1.0)
+}
+
+/// How much wider and higher than [`menu_scale`] a 640x480 menu is made to fill a `w` x `h` screen (`menu_fill`).
+pub fn menu_fill(w: f32, h: f32) -> [f32; 2] {
+    let scale = menu_scale(w, h);
+    [w / (BASE_W * scale), h / (BASE_H * scale)].map(|f| f.max(1.0))
+}
 
 /// Where a native HUD tile is held when the screen is wider than the design.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,9 +314,69 @@ pub fn fit_label(
     (0, lines)
 }
 
+/// The console's `MouseScale` in a scaled menu. The console writes it from the player's sensitivity in most draws of
+/// the windows, not in all, and any number may be the one it had before. So ours stands there only between two
+/// draws: the game's own is put back before each, and what is there after it is the game's again.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MouseWay(Option<[f32; 2]>);
+
+impl MouseWay {
+    /// Before the windows are drawn, with `now` there: the game's own number, if ours is there.
+    pub fn before_draw(&mut self, now: f32) -> Option<f32> {
+        self.0.take().filter(|&[_, ours]| now == ours).map(|[own, _]| own)
+    }
+
+    /// After it, with `now` there: the number for a menu of this scale. It is the game's own, or still ours when
+    /// another draw ran inside this one.
+    pub fn after_draw(&mut self, now: f32, scale: f32) -> f32 {
+        let own = self.before_draw(now).unwrap_or(now);
+        let ours = own / scale;
+        self.0 = Some([own, ours]);
+        ours
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws of the windows at twice their size; in each the console writes a number, or nothing.
+    #[test]
+    fn the_mouses_way_is_divided_once_whatever_the_console_writes() {
+        let mut way = MouseWay::default();
+        let mut there = 0.6;
+        // 0.625 is what the draw before left there for 1.25: a player who halves the sensitivity.
+        for (written, want) in [
+            (Some(1.25), 0.625),
+            (None, 0.625),
+            (None, 0.625),
+            (Some(0.625), 0.3125),
+            (Some(0.625), 0.3125),
+            (None, 0.3125),
+            (Some(1.25), 0.625),
+        ] {
+            there = way.before_draw(there).unwrap_or(there);
+            there = written.unwrap_or(there);
+            there = way.after_draw(there, 2.0);
+            assert_eq!(there, want, "{written:?}");
+        }
+        // The menu closes: the game's own number is there again, and stays.
+        assert_eq!(way.before_draw(there), Some(1.25));
+        assert_eq!(way.before_draw(1.25), None);
+        // A draw inside a draw, and the console writes nothing after it.
+        there = 1.25;
+        for _ in 0..2 {
+            there = way.before_draw(there).unwrap_or(there);
+        }
+        for _ in 0..2 {
+            there = way.after_draw(there, 2.0);
+            assert_eq!(there, 0.625);
+        }
+        assert_eq!(way.before_draw(there), Some(1.25));
+        // A number that something else wrote in between is not ours to take back.
+        way.after_draw(1.25, 2.0);
+        assert_eq!(way.before_draw(0.9), None);
+    }
 
     fn view(w: f32, h: f32) -> View {
         View { w, h, hud_scale: 1.0, max_aspect: 16.0 / 9.0 }
@@ -532,5 +605,17 @@ mod tests {
         assert_eq!(anchor_for(0xf200), Anchor::World);
         assert_eq!(anchor_for(0xf700), Anchor::Center);
         assert_eq!(anchor_for(0xd000), Anchor::Left);
+    }
+
+    #[test]
+    fn a_filled_menu_reaches_both_edges() {
+        for (w, h) in [(1920.0, 1080.0), (3840.0, 2160.0), (1280.0, 1024.0), (1600.0, 1200.0), (1280.0, 480.0)] {
+            let (scale, [x, y]) = (menu_scale(w, h), menu_fill(w, h));
+            assert!((BASE_W * scale * x - w).abs() < 0.01 && (BASE_H * scale * y - h).abs() < 0.01, "{w}x{h}");
+            assert!(x == 1.0 || y == 1.0, "{w}x{h}: one side is full already");
+        }
+        assert_eq!(menu_fill(640.0, 480.0), [1.0; 2]);
+        // A picture smaller than the menu: nothing is squeezed.
+        assert_eq!(menu_fill(320.0, 240.0), [1.0; 2]);
     }
 }

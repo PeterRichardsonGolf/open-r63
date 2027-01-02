@@ -235,6 +235,10 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
     if let Some(on) = rs3_launch::settings::pack_center_optics(&cfg.layers) {
         base.center_optics = on;
     }
+    // The pack's `StretchMenus` (the CE's is 1): its menus fill the screen, the plain game's stay 4:3.
+    if let Some(on) = rs3_launch::settings::pack_menu_fill(&cfg.layers) {
+        base.menu_fill = on;
+    }
     // The pack's `[Input]` multipliers and `HideCrosshairWhenZoomed`: defaults, as the rest.
     if let Some((look, cursor)) = rs3_launch::settings::pack_sensitivity(&cfg.layers) {
         base.look_sensitivity_milli = look;
@@ -247,6 +251,15 @@ fn play_game(o: Options, last: &mut LastRun) -> Result<ExitCode, String> {
         base.msaa = msaa;
         base.shadow_resolution = res;
         base.shadow_detail = detail;
+    }
+    // A run without a window, or a replay, is not a player's start.
+    if !o.headless && replay.is_none() {
+        match rs3_launch::settings::first_start(&rs3_launch::devenv::data_dir(), &overlay, &cfg.game_dir) {
+            Ok(true) => eprintln!("settings: a first start: the screen's size and shape (render_size = native, fov = auto-unless-mod)"),
+            Ok(false) => {}
+            // The game plays without the file, at its own size.
+            Err(e) => eprintln!("settings: the first settings are not saved: {e}"),
+        }
     }
     let loaded = rs3_launch::settings::load_over(&rs3_launch::devenv::data_dir(), base, |k| {
         std::env::var(k).ok()

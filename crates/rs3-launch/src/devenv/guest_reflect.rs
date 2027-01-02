@@ -128,6 +128,36 @@ pub struct Census {
     pub levels: Vec<String>,
 }
 
+/// A [`Reflect::census`] under way.
+#[derive(Default)]
+pub struct CensusWalk {
+    next: u32,
+    census: Census,
+    classes: U32Map<CountedClass>,
+}
+
+struct CountedClass {
+    name: String,
+    actor: bool,
+    count: u32,
+}
+
+impl CensusWalk {
+    /// The result, with the `top` most frequent classes.
+    pub fn finish(self, top: usize) -> Census {
+        let mut by_name = HashMap::<String, u32>::new();
+        for k in self.classes.into_values() {
+            *by_name.entry(k.name).or_default() += k.count;
+        }
+        let mut c = self.census;
+        c.levels.sort();
+        c.by_class = by_name.into_iter().collect();
+        c.by_class.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        c.by_class.truncate(top);
+        c
+    }
+}
+
 /// The reflection reader.
 pub struct Reflect {
     objects: u32,
@@ -143,11 +173,43 @@ pub struct Reflect {
     /// kept across [`Reflect::forget`], since each use checks the class still has that name and
     /// super (a freed class object reused for another class has another name).
     chains: RefCell<U32Map<(u32, u32, String)>>,
+    /// Class object to the fields looked up in it so far ([`Reflect::find_property`] and
+    /// [`Reflect::find_struct`]): a walk of a pawn's or a controller's field lists compares
+    /// hundreds of names, and the session's telemetry asks for the same few fields of every pawn
+    /// each second.
+    fields: RefCell<U32Map<Fields>>,
+    /// The garbage collections run when the three above were filled (see [`Reflect::fresh`]).
+    collected: Cell<Option<u64>>,
     /// Names resolved so far ([`Reflect::name`] calls), for the tests.
     name_lookups: Cell<u64>,
     /// Passes over the object table ([`Reflect::objects_of_classes`]).
     #[cfg(test)]
     pub(crate) scans: Cell<u64>,
+}
+
+/// A scan of the object table under way (see [`Reflect::step`]).
+pub struct Walk {
+    /// The names asked for, lowercased, and those that ask for a class object itself.
+    wanted: Vec<String>,
+    defaults: Vec<(usize, String)>,
+    class_class: u32,
+    /// Class to the names it answers to.
+    verdicts: U32Map<Vec<usize>>,
+    /// The slot to look at next.
+    next: u32,
+    /// What was found so far: (which name, object, class).
+    pub out: Vec<(usize, u32, u32)>,
+}
+
+/// What was looked up in one class object.
+#[derive(Default)]
+struct Fields {
+    /// The class's name index, its super and its first field when these were read: they are used
+    /// only while the class still has the same (a freed class object is reused for another class,
+    /// and a class loaded again has other field objects).
+    id: (u32, u32, u32),
+    props: HashMap<String, Option<Prop>>,
+    structs: HashMap<String, Option<u32>>,
 }
 
 /// A map keyed by guest address, with [`U32Hash`].
@@ -213,6 +275,8 @@ impl Reflect {
             cache: RefCell::default(),
             delete_me: RefCell::default(),
             chains: RefCell::default(),
+            fields: RefCell::default(),
+            collected: Cell::new(None),
             name_lookups: Cell::new(0),
             #[cfg(test)]
             scans: Cell::new(0),
@@ -300,6 +364,7 @@ impl Reflect {
 
     /// The text of name `index`.
     pub fn name(&self, m: &mut Machine, name_index: u32) -> Option<String> {
+        self.fresh(m);
         self.name_lookups.set(self.name_lookups.get() + 1);
         let entry = match self.names {
             Names::Array(array) => {
@@ -344,9 +409,26 @@ impl Reflect {
         self.name_lookups.get()
     }
 
+    /// Drops all that is known of classes when the garbage was collected since: the memory of a
+    /// class that went may hold another, even one that looks like it.
+    fn fresh(&self, m: &Machine) {
+        let now = crate::staticbatch::counted(m);
+        if self.collected.replace(now) != now {
+            self.drop_classes();
+        }
+    }
+
+    fn drop_classes(&self) {
+        self.cache.borrow_mut().clear();
+        self.delete_me.borrow_mut().clear();
+        self.chains.borrow_mut().clear();
+        self.fields.borrow_mut().clear();
+    }
+
     /// `class`'s own name lowercased, from the chain cache when the class object still has the
     /// name and super it had (`super_out` gets its super either way).
     fn class_own_name(&self, m: &mut Machine, class: u32, super_out: &mut u32) -> Option<String> {
+        self.fresh(m);
         let name_index = self.u32(m, class.wrapping_add(layout::OBJ_NAME))?;
         let sup = self.u32(m, class.wrapping_add(layout::FIELD_SUPER)).unwrap_or(0);
         *super_out = sup;
@@ -388,48 +470,64 @@ impl Reflect {
     /// class or a subclass. A name `Default__X` gives the class object X itself (not its
     /// subclasses), whose values are in its [`Reflect::class_defaults`].
     pub fn objects_of_classes(&self, m: &mut Machine, class_names: &[&str]) -> Vec<(usize, u32, u32)> {
+        let mut walk = self.walk(class_names);
+        self.step(m, &mut walk, u32::MAX);
+        walk.out
+    }
+
+    /// The scan of [`Reflect::objects_of_classes`], to be done in parts with [`Reflect::step`].
+    pub fn walk(&self, class_names: &[&str]) -> Walk {
         #[cfg(test)]
         self.scans.set(self.scans.get() + 1);
-        let Some((data, count)) = self.table(m) else { return Vec::new() };
         let wanted: Vec<String> = class_names.iter().map(|n| n.to_ascii_lowercase()).collect();
-        let defaults: Vec<(usize, &str)> =
-            wanted.iter().enumerate().filter_map(|(k, n)| Some((k, default_of(n)?))).collect();
-        // The class of class objects, looked at only for `defaults`.
-        let mut class_class = 0;
-        let mut verdicts = U32Map::<Vec<usize>>::default();
-        // The table in one read (it is one allocation); entry by entry if that fails.
-        let mut table = vec![0u8; 4 * count as usize];
-        let whole = m.mem().read_bytes(data, &mut table).is_ok();
-        let mut out = Vec::new();
-        for i in 0..count {
+        let defaults =
+            wanted.iter().enumerate().filter_map(|(k, n)| Some((k, default_of(n)?.to_owned()))).collect();
+        Walk { wanted, defaults, class_class: 0, verdicts: U32Map::default(), next: 0, out: Vec::new() }
+    }
+
+    /// Looks at the next `slots` slots of the object table; whether that was the last of them.
+    ///
+    /// Between two parts the game runs: what an earlier part found may be gone, and a class freed
+    /// since may have another in its place. The caller checks what it uses (as after a scan of any
+    /// age), and the next scan starts afresh.
+    pub fn step(&self, m: &mut Machine, walk: &mut Walk, slots: u32) -> bool {
+        let Some((data, count)) = self.table(m) else { return true };
+        let from = walk.next.min(count);
+        let to = from.saturating_add(slots).min(count);
+        walk.next = to;
+        // The part in one read (the table is one allocation); entry by entry if that fails.
+        let mut table = vec![0u8; 4 * (to - from) as usize];
+        let whole = m.mem().read_bytes(data.wrapping_add(4 * from), &mut table).is_ok();
+        for i in from..to {
             let entry = if whole {
-                let k = 4 * i as usize;
+                let k = 4 * (i - from) as usize;
                 Some(u32::from_le_bytes([table[k], table[k + 1], table[k + 2], table[k + 3]]))
             } else {
                 self.u32(m, data.wrapping_add(4 * i))
             };
             let Some(obj) = entry.filter(|&o| o != 0) else { continue };
             let Some(class) = self.u32(m, obj.wrapping_add(layout::OBJ_CLASS)).filter(|&c| c != 0) else { continue };
-            if let std::collections::hash_map::Entry::Vacant(e) = verdicts.entry(class) {
-                e.insert(self.class_matches(m, class, &wanted));
-                if !defaults.is_empty() && self.class_own_name(m, class, &mut 0).as_deref() == Some("class") {
-                    class_class = class;
+            if let std::collections::hash_map::Entry::Vacant(e) = walk.verdicts.entry(class) {
+                e.insert(self.class_matches(m, class, &walk.wanted));
+                // The class of class objects, looked at only for `defaults`.
+                if !walk.defaults.is_empty() && self.class_own_name(m, class, &mut 0).as_deref() == Some("class") {
+                    walk.class_class = class;
                 }
             }
-            if class == class_class
+            if class == walk.class_class
                 && let Some(name) = self.class_own_name(m, obj, &mut 0)
-                && let Some(&(k, _)) = defaults.iter().find(|(_, n)| *n == name)
+                && let Some(&(k, _)) = walk.defaults.iter().find(|(_, n)| *n == name)
                 && self.is_alive(m, obj, class)
             {
-                out.push((k, obj, class));
+                walk.out.push((k, obj, class));
             }
-            let hits = &verdicts[&class];
+            let hits = &walk.verdicts[&class];
             if hits.is_empty() || !self.is_alive(m, obj, class) {
                 continue;
             }
-            out.extend(hits.iter().map(|&k| (k, obj, class)));
+            walk.out.extend(hits.iter().map(|&k| (k, obj, class)));
         }
-        out
+        to == count
     }
 
     /// `obj`'s `ObjectFlags`.
@@ -440,68 +538,57 @@ impl Reflect {
     /// The whole object table counted by class: one pass over the table, no per-object calls,
     /// so it costs a few ms per 100k objects.
     pub fn census(&self, m: &mut Machine, top: usize) -> Census {
-        let mut c = Census::default();
-        let Some((data, count)) = self.table(m) else { return c };
+        let mut walk = CensusWalk::default();
+        self.census_step(m, &mut walk, u32::MAX);
+        walk.finish(top)
+    }
+
+    /// Counts the next `slots` slots of the table; true when the end is reached.
+    pub fn census_step(&self, m: &mut Machine, walk: &mut CensusWalk, slots: u32) -> bool {
+        let Some((data, count)) = self.table(m) else { return true };
+        let c = &mut walk.census;
         c.slots = count;
-        let mut per_class = HashMap::<u32, u32>::new();
-        let mut objs = Vec::new();
-        for i in 0..count {
+        let end = walk.next.saturating_add(slots).min(count);
+        for i in walk.next..end {
             let Some(obj) = self.u32(m, data.wrapping_add(4 * i)).filter(|&o| o != 0) else { continue };
             c.objects += 1;
             if self.u32(m, obj.wrapping_add(layout::OBJ_FLAGS)).is_some_and(|f| f & layout::RF_UNREACHABLE != 0) {
                 c.unreachable += 1;
             }
             let Some(class) = self.u32(m, obj.wrapping_add(layout::OBJ_CLASS)).filter(|&k| k != 0) else { continue };
-            *per_class.entry(class).or_default() += 1;
-            objs.push((obj, class));
-        }
-        let mut by_name = HashMap::<String, u32>::new();
-        let mut level_classes = Vec::new();
-        for (&class, &n) in &per_class {
-            let name = self.object_name(m, class).unwrap_or_else(|| format!("?{class:#x}"));
-            if name == "Level" {
-                level_classes.push(class);
-            }
-            if self.supers(m, class).into_iter().any(|k| self.object_name(m, k).as_deref() == Some("Actor")) {
-                c.actors += n;
-            }
-            *by_name.entry(name).or_default() += n;
-        }
-        for (obj, class) in objs {
-            if level_classes.contains(&class) {
+            let k = walk.classes.entry(class).or_insert_with(|| CountedClass {
+                name: self.object_name(m, class).unwrap_or_else(|| format!("?{class:#x}")),
+                actor: self.supers(m, class).into_iter().any(|k| self.object_name(m, k).as_deref() == Some("Actor")),
+                count: 0,
+            });
+            k.count += 1;
+            c.actors += u32::from(k.actor);
+            if k.name == "Level" {
                 let own = self.object_name(m, obj).unwrap_or_default();
                 let outer = self.u32(m, obj.wrapping_add(layout::OBJ_OUTER)).filter(|&o| o != 0).and_then(|o| self.object_name(m, o));
                 c.levels.push(format!("{}.{own}", outer.unwrap_or_else(|| "?".into())));
             }
         }
-        c.levels.sort();
-        let mut v: Vec<(String, u32)> = by_name.into_iter().collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v.truncate(top);
-        c.by_class = v;
-        c
+        walk.next = end;
+        end >= count
     }
 
     /// Every class object that is `class_names[k]` or derives from it: (k, class object).
     pub fn classes_derived_from(&self, m: &mut Machine, class_names: &[&str]) -> Vec<(usize, u32)> {
         let Some((data, count)) = self.table(m) else { return Vec::new() };
-        let mut is_class_class = HashMap::<u32, bool>::new();
+        let wanted: Vec<String> = class_names.iter().map(|n| n.to_ascii_lowercase()).collect();
+        let mut is_class_class = U32Map::<bool>::default();
         let mut out = Vec::new();
         for i in 0..count {
             let Some(obj) = self.u32(m, data.wrapping_add(4 * i)).filter(|&o| o != 0) else { continue };
             let Some(cc) = self.u32(m, obj.wrapping_add(layout::OBJ_CLASS)).filter(|&c| c != 0) else { continue };
             let yes = *is_class_class
                 .entry(cc)
-                .or_insert_with(|| self.object_name(m, cc).is_some_and(|n| n == "Class"));
+                .or_insert_with(|| self.class_own_name(m, cc, &mut 0).as_deref() == Some("class"));
             if !yes || !self.is_alive(m, obj, cc) {
                 continue;
             }
-            let chain: Vec<String> = self.supers(m, obj).into_iter().filter_map(|c| self.object_name(m, c)).collect();
-            out.extend(
-                (0..class_names.len())
-                    .filter(|&k| chain.iter().any(|n| n.eq_ignore_ascii_case(class_names[k])))
-                    .map(|k| (k, obj)),
-            );
+            out.extend(self.class_matches(m, obj, &wanted).into_iter().map(|k| (k, obj)));
         }
         out
     }
@@ -515,8 +602,46 @@ impl Reflect {
         (self.u32(m, class.wrapping_add(layout::CLASS_DEFAULTS + 4))? == size).then_some(data)
     }
 
+    /// What `walk` finds of `class`'s field `prop`, kept in `kind`'s map of [`Fields`].
+    fn known<T: Copy>(
+        &self,
+        m: &mut Machine,
+        class: u32,
+        prop: &str,
+        kind: fn(&mut Fields) -> &mut HashMap<String, Option<T>>,
+        walk: impl FnOnce(&Self, &mut Machine) -> Option<T>,
+    ) -> Option<T> {
+        self.fresh(m);
+        let read = |off: u32| self.u32(m, class.wrapping_add(off));
+        let (Some(name), Some(sup), Some(first)) =
+            (read(layout::OBJ_NAME), read(layout::FIELD_SUPER), read(layout::STRUCT_CHILDREN))
+        else {
+            return walk(self, m);
+        };
+        let id = (name, sup, first);
+        {
+            let mut all = self.fields.borrow_mut();
+            let have = all.entry(class).or_default();
+            if have.id != id {
+                *have = Fields { id, ..Fields::default() };
+            }
+            if let Some(&found) = kind(have).get(prop) {
+                return found;
+            }
+        }
+        let found = walk(self, m);
+        if let Some(have) = self.fields.borrow_mut().get_mut(&class) {
+            kind(have).insert(prop.to_owned(), found);
+        }
+        found
+    }
+
     /// The property `prop` of `class` or one of its supers, when its type is supported.
     pub fn find_property(&self, m: &mut Machine, class: u32, prop: &str) -> Option<Prop> {
+        self.known(m, class, prop, |f| &mut f.props, |r, m| r.walk_property(m, class, prop))
+    }
+
+    fn walk_property(&self, m: &mut Machine, class: u32, prop: &str) -> Option<Prop> {
         for s in self.supers(m, class) {
             let mut f = self.u32(m, s.wrapping_add(layout::STRUCT_CHILDREN)).unwrap_or(0);
             let mut seen = 0;
@@ -544,6 +669,10 @@ impl Reflect {
     /// The offset of the struct property `prop` (a `Vector`, say) of `class` or one of its
     /// supers; [`Reflect::find_property`] does not read structs.
     pub fn find_struct(&self, m: &mut Machine, class: u32, prop: &str) -> Option<u32> {
+        self.known(m, class, prop, |f| &mut f.structs, |r, m| r.walk_struct(m, class, prop))
+    }
+
+    fn walk_struct(&self, m: &mut Machine, class: u32, prop: &str) -> Option<u32> {
         for s in self.supers(m, class) {
             let mut f = self.u32(m, s.wrapping_add(layout::STRUCT_CHILDREN)).unwrap_or(0);
             let mut seen = 0;
@@ -762,6 +891,7 @@ impl Reflect {
 
     /// `Actor.bDeleteMe` of an actor class; `None` for other classes.
     fn delete_me(&self, m: &mut Machine, class: u32) -> Option<Prop> {
+        self.fresh(m);
         let key = (
             class,
             self.u32(m, class.wrapping_add(layout::OBJ_NAME))?,
@@ -781,9 +911,18 @@ impl Reflect {
     }
 
     /// Drops the cached name texts (call at a rescan: a garbage collection may have freed and
-    /// reused them). The class facts stay: each is checked against the class's name and super.
+    /// reused them), and the fields a class was found not to have (it may have been read while it
+    /// was still loading). The class facts stay while the collections are counted (then
+    /// [`Reflect::fresh`] drops them); without that count everything goes.
     pub fn forget(&self) {
         self.cache.borrow_mut().clear();
+        if self.collected.get().is_none() {
+            return self.drop_classes();
+        }
+        for f in self.fields.borrow_mut().values_mut() {
+            f.props.retain(|_, p| p.is_some());
+            f.structs.retain(|_, p| p.is_some());
+        }
     }
 
     /// The number of slots in the object table (a drop means a garbage collection, often a
@@ -1003,6 +1142,8 @@ pub(crate) mod world {
                 names: Vec::new(),
                 objects: Vec::new(),
             };
+            // Collections are counted, as in the game.
+            crate::staticbatch::set_counted(&mut w.m, Some(0));
             w.name("None");
             // Core's own classes, as the layout check walks them.
             let object = w.class("Object", 0);
@@ -1184,6 +1325,109 @@ mod tests {
     }
 
     #[test]
+    fn a_property_found_once_is_found_again_without_a_name_lookup() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let (b, d) = (w.base, w.derived);
+        let all = |r: &Reflect, w: &mut World| {
+            (
+                r.find_property(&mut w.m, d, "iCount"),
+                r.find_property(&mut w.m, d, "Missing"),
+                r.find_struct(&mut w.m, d, "Location"),
+                r.find_struct(&mut w.m, d, "Missing"),
+                // The same name as another kind, and in another class: answers of their own.
+                r.find_struct(&mut w.m, d, "iCount"),
+                r.find_property(&mut w.m, d, "Location"),
+                r.find_property(&mut w.m, b, "Target"),
+                r.find_property(&mut w.m, d, "Target").map(|p| p.offset),
+            )
+        };
+        let first = all(&r, &mut w);
+        assert_eq!(first.0, Some(Prop { offset: 0x2c, kind: PropKind::Int, bitmask: 0 }));
+        assert_eq!((first.1, first.2, first.3), (None, Some(0x3c), None));
+        assert_eq!((first.4, first.5, first.6, first.7), (None, None, None, Some(0x48)));
+        let before = r.name_lookups();
+        assert_eq!(all(&r, &mut w), first);
+        assert_eq!(r.name_lookups() - before, 0, "the class's fields were walked again");
+        // What was found stays over a rescan.
+        r.forget();
+        let before = r.name_lookups();
+        assert_eq!(r.find_property(&mut w.m, d, "iCount"), first.0);
+        assert_eq!(r.find_struct(&mut w.m, d, "Location"), first.2);
+        assert_eq!(r.name_lookups() - before, 0, "a rescan lost what the class has");
+    }
+
+    #[test]
+    fn a_property_is_looked_up_anew_when_the_class_is_another_one() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let d = w.derived;
+        assert_eq!(r.find_property(&mut w.m, d, "Target").map(|p| p.offset), Some(0x48));
+        assert_eq!(r.find_struct(&mut w.m, d, "Location"), Some(0x3c));
+        // The class object freed and used again for a class of another name and other fields.
+        let other = w.name("Other");
+        w.set(d + layout::OBJ_NAME, other);
+        w.set(d + layout::STRUCT_CHILDREN, 0);
+        w.set(d + layout::FIELD_SUPER, 0);
+        assert_eq!(r.find_property(&mut w.m, d, "Target"), None);
+        assert_eq!(r.find_struct(&mut w.m, d, "Location"), None);
+    }
+
+    #[test]
+    fn nothing_known_of_a_class_outlives_a_collection() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let (a, d, base) = (w.a, w.derived, w.base);
+        assert_eq!(r.find_property(&mut w.m, d, "iCount").map(|p| p.offset), Some(0x2c));
+        assert_eq!(r.objects_of_class(&mut w.m, "Base").len(), 2);
+        // Freed, and another class like it in the same place: only a field it has from its super
+        // sits elsewhere.
+        let mut f = w.m.mem().read_u32(base + layout::STRUCT_CHILDREN).unwrap();
+        while w.m.mem().read_u32(f + layout::PROP_OFFSET).unwrap() != 0x2c {
+            f = w.m.mem().read_u32(f + layout::FIELD_NEXT).unwrap();
+        }
+        w.set(f + layout::PROP_OFFSET, 0x70);
+        assert_eq!(r.find_property(&mut w.m, d, "iCount").map(|p| p.offset), Some(0x2c), "kept in play");
+        let before = r.name_lookups();
+        let index = w.m.mem().read_u32(d + layout::OBJ_NAME).unwrap();
+        r.name(&mut w.m, index);
+        assert!(!r.cache.borrow().is_empty());
+        crate::staticbatch::set_counted(&mut w.m, Some(1));
+        r.name(&mut w.m, index);
+        assert_eq!(r.cache.borrow().len(), 1, "a name asked for by itself drops the old ones too");
+        assert_eq!(r.find_property(&mut w.m, d, "iCount").map(|p| p.offset), Some(0x70));
+        assert!(r.objects_of_class(&mut w.m, "Base").iter().any(|x| x.0 == a));
+        assert!(r.name_lookups() > before, "the names as well");
+        // Where nobody counts the collections, each rescan drops it all.
+        let mut w = World::new();
+        crate::staticbatch::set_counted(&mut w.m, None);
+        let r = reflect(&mut w);
+        r.find_property(&mut w.m, w.derived, "iCount");
+        r.objects_of_class(&mut w.m, "Base");
+        let empty = || [r.fields.borrow().is_empty(), r.chains.borrow().is_empty(), r.delete_me.borrow().is_empty()];
+        assert_eq!(empty(), [false; 3]);
+        r.forget();
+        assert_eq!(empty(), [true; 3]);
+    }
+
+    #[test]
+    fn a_property_missed_before_is_found_after_the_class_changed_or_a_rescan() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let (d, int) = (w.derived, w.class("IntProperty", 0));
+        assert_eq!(r.find_property(&mut w.m, d, "iLate"), None);
+        w.prop(d, "iLate", int, 0x60, 0);
+        r.forget();
+        assert_eq!(r.find_property(&mut w.m, d, "iLate").map(|p| p.offset), Some(0x60), "after a rescan");
+        // Loaded again at the same place: its first field is another one.
+        let old = w.m.mem().read_u32(d + layout::STRUCT_CHILDREN).unwrap();
+        w.set(d + layout::STRUCT_CHILDREN, 0);
+        w.prop(d, "iLate", int, 0x64, 0);
+        assert_ne!(w.m.mem().read_u32(d + layout::STRUCT_CHILDREN).unwrap(), old);
+        assert_eq!(r.find_property(&mut w.m, d, "iLate").map(|p| p.offset), Some(0x64), "loaded again");
+    }
+
+    #[test]
     fn find_function_walks_supers_and_skips_properties() {
         let mut w = World::new();
         let function = w.class("Function", 0);
@@ -1269,6 +1513,13 @@ mod tests {
         let full = r.census(&mut w.m, usize::MAX);
         assert_eq!(full.by_class.iter().find(|(n, _)| n == "Actor").map(|x| x.1), Some(2));
         assert_eq!(full.by_class.iter().map(|x| x.1).sum::<u32>(), full.objects);
+        // In parts: the same.
+        let (mut walk, mut steps) = (CensusWalk::default(), 1);
+        while !r.census_step(&mut w.m, &mut walk, 2) {
+            steps += 1;
+        }
+        assert_eq!(walk.finish(usize::MAX), full);
+        assert_eq!(steps, full.slots.div_ceil(2));
     }
 
     #[test]
@@ -1305,6 +1556,42 @@ mod tests {
         w.set(derived + layout::OBJ_NAME, other);
         assert!(r.objects_of_class(&mut w.m, "Derived").is_empty());
         assert_eq!(r.objects_of_class(&mut w.m, "Other"), vec![(a, derived)]);
+    }
+
+    #[test]
+    fn a_scan_in_parts_finds_what_one_pass_finds() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let names = ["Base", "Actor", "Default__Derived", "Missing"];
+        let whole = r.objects_of_classes(&mut w.m, &names);
+        assert!(whole.len() >= 4, "{whole:?}");
+        for slots in [1, 3, 7, 1000] {
+            let mut walk = r.walk(&names);
+            let mut parts = 1;
+            while !r.step(&mut w.m, &mut walk, slots) {
+                parts += 1;
+            }
+            assert_eq!(walk.out, whole, "{slots} at a time");
+            assert_eq!(parts, r.object_count(&w.m).div_ceil(slots), "{slots} at a time");
+        }
+        // The table got shorter between two parts (a collection): the scan ends.
+        let mut walk = r.walk(&names);
+        let count = r.object_count(&w.m);
+        assert!(!r.step(&mut w.m, &mut walk, count - 1));
+        w.set(world::OBJECTS + 4, 5);
+        assert!(r.step(&mut w.m, &mut walk, 1));
+    }
+
+    #[test]
+    fn a_second_look_for_derived_classes_looks_up_no_names() {
+        let mut w = World::new();
+        let r = reflect(&mut w);
+        let first = r.classes_derived_from(&mut w.m, &["Base", "derived", "Missing"]);
+        assert_eq!(first, [(0, w.base), (0, w.derived), (1, w.derived)], "in table order, each name's in its order");
+        r.forget();
+        let before = r.name_lookups();
+        assert_eq!(r.classes_derived_from(&mut w.m, &["Base", "derived", "Missing"]), first);
+        assert_eq!(r.name_lookups() - before, 0, "unchanged classes were looked up again");
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub enum Ended {
     Crashed {
         /// The session's `crash.txt`, when there is one.
         report: Option<PathBuf>,
+        /// The session's folder, also when the game died without a report.
+        session: Option<PathBuf>,
         reached_menu: bool,
     },
     /// The graphics card was lost in play: what the player is told.
@@ -190,6 +192,7 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
         Err(e) => return Ended::CouldNotStart(why_not_started(Path::new(cmd.get_program()), &e)),
     };
     let status = child.wait();
+    let session = || session_of(data, child.id(), started);
     if let Some(last) = LastRun::of_run(data, &run) {
         return match last {
             LastRun {
@@ -205,6 +208,13 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
                 reached_menu,
                 ..
             } => Ended::Crashed {
+                session: report
+                    .as_ref()
+                    .and_then(|r| r.parent())
+                    // A bare name has none.
+                    .filter(|p| p.file_name().is_some() && p.is_dir())
+                    .map(Path::to_path_buf)
+                    .or_else(session),
                 report: report.filter(|r| r.is_file()),
                 reached_menu,
             },
@@ -217,13 +227,14 @@ fn run_child(mut cmd: Command, data: &Path) -> Ended {
         // `rs3 play` succeeds only at its very end: it quit, but the file could not be written.
         Ok(s) if s.success() => Ended::Quit,
         _ => {
-            let session = session_of(data, child.id(), started);
+            let session = session();
             Ended::Crashed {
                 report: session
                     .as_ref()
                     .map(|s| s.join("crash.txt"))
                     .filter(|r| r.is_file()),
-                reached_menu: session.is_some_and(|s| reached_menu(&s)),
+                reached_menu: session.as_ref().is_some_and(|s| reached_menu(s)),
+                session,
             }
         }
     }
@@ -244,21 +255,18 @@ fn why_not_started(rs3: &Path, e: &io::Error) -> String {
     }
 }
 
-/// The session folder (`<yyyymmdd-hhmmss>-<pid>`) that process `pid`, started at `started`, made.
+/// The newest session folder (`<yyyymmdd-hhmmss>-<pid>`, `.2` after it or not) that process `pid`,
+/// started at `started`, made.
 fn session_of(data: &Path, pid: u32, started: SystemTime) -> Option<PathBuf> {
     let first = crate::devenv::stamp(started);
-    std::fs::read_dir(data.join("sessions"))
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let Some((stamp, owner)) = name.to_str().and_then(|n| n.rsplit_once('-')) else {
-                return false;
-            };
-            owner == pid.to_string() && stamp >= first.as_str()
-        })
-        .map(|e| e.path())
-        .max()
+    let all = std::fs::read_dir(data.join("sessions")).ok()?.flatten();
+    let theirs = all.filter_map(|e| {
+        let name = e.file_name().into_string().ok()?;
+        let (stamp, owner, n) = super::report::of_name(&name)?;
+        let folder = e.file_type().is_ok_and(|t| t.is_dir());
+        (folder && owner == pid && stamp >= first.as_str()).then(|| ((stamp.to_string(), n), e.path()))
+    });
+    theirs.max().map(|(_, path)| path)
 }
 
 /// Whether the session has the `reached_menu` event. Its last line may be cut short.
@@ -317,6 +325,14 @@ mod tests {
                 last.write(&data).unwrap();
                 std::process::exit(1);
             }
+            how if how.starts_with("error-and-names ") => {
+                last.game_started();
+                session(true, false);
+                last.report = how.split_once(' ').map(|(_, report)| report.into());
+                last.finish(&Err::<(), _>("it failed".into()));
+                last.write(&data).unwrap();
+                std::process::exit(1);
+            }
             "error-before-a-session" => {
                 last.write(&data).unwrap();
                 std::process::exit(1);
@@ -360,6 +376,46 @@ mod tests {
         std::process::exit(0);
     }
 
+    /// The second session of one process in one second has a number behind it.
+    #[test]
+    fn the_session_of_a_process_with_a_number_behind_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sessions = d.path().join("sessions");
+        let started = SystemTime::now();
+        let stamp = crate::devenv::stamp(started);
+        let make = |name: String| {
+            std::fs::create_dir_all(sessions.join(&name)).unwrap();
+            sessions.join(name)
+        };
+        make(format!("{stamp}-47110"));
+        make(format!("{stamp}-9.4711"));
+        make("20200101-000000-4711.2".into());
+        make("notes-4711".into());
+        make(format!("{stamp}-4711.bak"));
+        make(format!("{stamp}-x-4711"));
+        std::fs::write(sessions.join(format!("{stamp}-4711.3")), "no folder").unwrap();
+        assert_eq!(session_of(d.path(), 4711, started), None);
+        let first = make(format!("{stamp}-4711"));
+        assert_eq!(session_of(d.path(), 4711, started), Some(first));
+        let second = make(format!("{stamp}-4711.2"));
+        assert_eq!(session_of(d.path(), 4711, started), Some(second));
+        make(format!("{stamp}-4711.9"));
+        let tenth = make(format!("{stamp}-4711.10"));
+        assert_eq!(session_of(d.path(), 4711, started), Some(tenth));
+    }
+
+    #[test]
+    fn a_report_that_is_named_without_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for report in ["crash.txt", "./crash.txt", "/crash.txt", "/not/there/crash.txt"] {
+            let how = format!("error-and-names {report}");
+            let Ended::Crashed { session: Some(s), report: None, .. } = stand_in(&how, d.path()) else {
+                panic!("a crash with its session")
+            };
+            assert_eq!(s.parent(), Some(&*d.path().join("sessions")), "{report}");
+        }
+    }
+
     fn stand_in(how: &str, data: &Path) -> Ended {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
@@ -375,6 +431,7 @@ mod tests {
     fn crashed(report: Option<PathBuf>, reached_menu: bool) -> Ended {
         Ended::Crashed {
             report,
+            session: None,
             reached_menu,
         }
     }
@@ -404,12 +461,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let Ended::Crashed {
             report: Some(report),
+            session: Some(session),
             reached_menu: true,
         } = stand_in("error", d.path())
         else {
             panic!("a crash with a report, after the menu")
         };
-        assert_eq!(std::fs::read(report).unwrap(), b"the report");
+        assert_eq!(std::fs::read(&report).unwrap(), b"the report");
+        assert_eq!(report.parent(), Some(&*session));
         assert_eq!(
             stand_in("error-before-a-session", d.path()),
             crashed(None, false),
@@ -421,13 +480,18 @@ mod tests {
     fn a_killed_game_is_a_crash() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(stand_in("killed", d.path()), crashed(None, false));
-        assert_eq!(
-            stand_in("killed-in-play", d.path()),
-            crashed(None, true),
-            "its session says the menu came up"
-        );
+        let Ended::Crashed {
+            report: None,
+            session: Some(session),
+            reached_menu: true,
+        } = stand_in("killed-in-play", d.path())
+        else {
+            panic!("its session says the menu came up")
+        };
+        assert!(session.join("events.jsonl").is_file() && session.starts_with(d.path().join("sessions")));
         let Ended::Crashed {
             report: Some(report),
+            session: Some(_),
             reached_menu: false,
         } = stand_in("killed-after-the-report", d.path())
         else {

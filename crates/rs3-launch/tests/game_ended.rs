@@ -77,15 +77,20 @@ fn the_relaunch_command_is_a_restart() {
     assert!(out.frames < 900, "the game closed itself: {} frames", out.frames);
 }
 
-/// The pack's Options > Mod Options: pick another hip position, then Save & Restart. The menus
-/// are drawn at 640x480, whatever the mission's size.
-const SAVE_AND_RESTART: &str = "\
-200 click 552 255
-300 click 40 362
-380 click 268 235
-440 click 475 226
-500 click 521 390
-";
+/// The pack's Options > Mod Options: pick another hip position, then Save & Restart. The frames, and the
+/// places in the menus' 640x480.
+const SAVE_AND_RESTART: [(u32, u32, u32); 5] =
+    [(200, 552, 255), (300, 40, 362), (380, 268, 235), (440, 475, 226), (500, 521, 390)];
+
+/// [`SAVE_AND_RESTART`] for a screen of 1920x1080, where the menus are 1440x1080 in the middle. The game moves its
+/// pointer by what the mouse moves and holds it inside the picture, so each click starts at its corner.
+fn save_and_restart() -> String {
+    let click = |(f, x, y): (u32, u32, u32)| {
+        let (x, y) = (240 + x * 9 / 4, y * 9 / 4);
+        format!("{f} move 9000 9000\n{} move 0 0\n{} click {x} {y}\n", f + 5, f + 10)
+    };
+    SAVE_AND_RESTART.map(click).concat()
+}
 
 #[test]
 fn save_and_restart_in_the_packs_mod_options_is_a_restart() {
@@ -96,7 +101,7 @@ fn save_and_restart_in_the_packs_mod_options_is_a_restart() {
     };
     let name = std::env::var("RS3_MOD_PROFILE").unwrap_or_else(|_| "overhaul".into());
     let profile = ModProfile::load(&data, &name).expect("the launch profile");
-    let mut cfg = config(&game, "ended-save-and-restart", SAVE_AND_RESTART);
+    let mut cfg = config(&game, "ended-save-and-restart", &save_and_restart());
     cfg.backend = Backend::Headless(1920, 1080);
     cfg.settings.render_size = RenderSize::Native;
     cfg.layers = profile.resolve_layers(&data).expect("its layers");

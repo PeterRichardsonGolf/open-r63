@@ -5,14 +5,16 @@
 //!
 //! The table is counted once it has settled after a level change (the engine announced one,
 //! the map loaded and the table stopped growing) and every [`PERIODIC`] otherwise. Result: an
-//! `objects` event and `live.json` `objects`.
+//! `objects` event and `live.json` `objects`. The count is spread over frames
+//! ([`ObjectWatch::step`]); a garbage collection meanwhile starts it again.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use x86_jit::Machine;
 
-use super::guest_reflect::Reflect;
+use super::guest_reflect::{CensusWalk, Reflect};
+use super::pawn_count::SLOTS_PER_FRAME;
 
 /// Between counts when no level change was seen.
 pub const PERIODIC: Duration = Duration::from_secs(60);
@@ -94,28 +96,79 @@ pub fn exec(m: &mut Machine, cmd: &str) -> Result<u32, String> {
     m.call(f, &[text, log, 0]).map_err(|e| format!("{e:?}"))
 }
 
+/// How often a count begins anew before it is done in one go.
+const RESTARTS: u32 = 3;
+
+/// A count under way: why, the collections and level changes at its start, how often it began anew,
+/// and its cost so far (ms: all of it, its longest frame's).
+struct Counting {
+    reason: &'static str,
+    at: (u64, u64),
+    again: u32,
+    walk: CensusWalk,
+    ms: f64,
+    part_ms: f64,
+}
+
 pub struct ObjectWatch {
     reflect: Reflect,
     trigger: Trigger,
+    counting: Option<Counting>,
     /// The last count, for `live.json`.
     pub last: Option<Value>,
 }
 
 impl ObjectWatch {
     pub fn new(m: &mut Machine) -> Option<ObjectWatch> {
-        Reflect::new(m).map(|reflect| ObjectWatch { reflect, trigger: Trigger::default(), last: None })
+        Reflect::new(m).map(|reflect| ObjectWatch { reflect, trigger: Trigger::default(), counting: None, last: None })
     }
 
-    /// Call once a second: the `objects` event when a count was taken.
-    pub fn tick(&mut self, m: &mut Machine, now: Instant, frame: u64, heap_mb: f64) -> Option<Value> {
+    /// Call once a second: starts a count when one is due.
+    pub fn tick(&mut self, m: &mut Machine, now: Instant) {
         let slots = self.reflect.object_count(m);
         if slots == 0 {
+            return;
+        }
+        let gcs = crate::staticbatch::collections(m);
+        if let Some(reason) = self.trigger.poll(slots, crate::interactions::stats().0, gcs, crate::interactions::collections_at_change(), now) {
+            self.start(reason, (gcs, crate::interactions::stats().0));
+        }
+    }
+
+    fn start(&mut self, reason: &'static str, at: (u64, u64)) {
+        self.reflect.forget();
+        self.counting = Some(Counting { reason, at, again: 0, walk: CensusWalk::default(), ms: 0.0, part_ms: 0.0 });
+    }
+
+    /// Call every frame: one frame's part of the count under way; the `objects` event at its end.
+    pub fn step(&mut self, m: &mut Machine, frame: u64) -> Option<Value> {
+        let at = (crate::staticbatch::collections(m), crate::interactions::stats().0);
+        self.part(m, frame, at, SLOTS_PER_FRAME)
+    }
+
+    /// `at`: the collections and the level changes so far.
+    fn part(&mut self, m: &mut Machine, frame: u64, at: (u64, u64), slots: u32) -> Option<Value> {
+        // Objects went and their slots were filled anew, or another level is loading: what was
+        // counted is not there any more.
+        if let Some((reason, again)) = self.counting.as_ref().filter(|c| c.at != at).map(|c| (c.reason, c.again)) {
+            self.start(reason, at);
+            self.counting.as_mut()?.again = again + 1;
+        }
+        let mut now = self.counting.take()?;
+        let started = Instant::now();
+        // Not for ever: a count that has to begin anew so often is done in one go.
+        let slots = if now.again >= RESTARTS { u32::MAX } else { slots };
+        let done = self.reflect.census_step(m, &mut now.walk, slots);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        now.ms += ms;
+        now.part_ms = now.part_ms.max(ms);
+        if !done {
+            self.counting = Some(now);
             return None;
         }
-        let reason = self.trigger.poll(slots, crate::interactions::stats().0, crate::staticbatch::collections(m), crate::interactions::collections_at_change(), now)?;
-        let started = Instant::now();
-        self.reflect.forget();
-        let c = self.reflect.census(m, TOP);
+        let Counting { reason, walk, ms, part_ms, .. } = now;
+        let heap_mb = win_api::guest_memory(m).heap_bytes as f64 / 1_048_576.0;
+        let c = walk.finish(TOP);
         let ev = json!({
             "frame": frame,
             "reason": reason,
@@ -127,7 +180,8 @@ impl ObjectWatch {
             "level_count": c.levels.len(),
             "guest_heap_mb": heap_mb,
             "by_class": c.by_class.iter().map(|(n, k)| json!({"class": n, "count": k})).collect::<Vec<_>>(),
-            "scan_ms": started.elapsed().as_secs_f64() * 1000.0,
+            "scan_ms": ms,
+            "scan_part_ms": part_ms,
         });
         self.last = Some(ev.clone());
         Some(ev)
@@ -137,6 +191,47 @@ impl ObjectWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devenv::guest_reflect::world::{self, World};
+
+    #[test]
+    fn a_count_is_spread_over_frames_and_starts_again_after_a_collection() {
+        let mut w = World::new();
+        let actor = w.actor_class;
+        for k in 0..20 {
+            w.object(&format!("A{k}"), actor);
+        }
+        let ge = w.get_entry;
+        let reflect = Reflect::probe_at(&mut w.m, world::OBJECTS, ge).unwrap();
+        let slots = reflect.object_count(&w.m);
+        let mut o = ObjectWatch { reflect, trigger: Trigger::default(), counting: None, last: None };
+        assert!(o.part(&mut w.m, 1, (0, 0), 10).is_none(), "none was started");
+        o.start("periodic", (0, 0));
+        let mut frames = 1;
+        while o.part(&mut w.m, frames, (0, 0), 10).is_none() {
+            frames += 1;
+        }
+        let parts = u64::from(slots.div_ceil(10));
+        assert_eq!(frames, parts);
+        let ev = o.last.clone().unwrap();
+        assert_eq!((&ev["slots"], &ev["frame"], &ev["reason"]), (&json!(slots), &json!(frames), &json!("periodic")));
+        assert!(ev["scan_ms"].as_f64() >= ev["scan_part_ms"].as_f64());
+        assert!(o.part(&mut w.m, 1, (0, 0), 10).is_none(), "over");
+        // A collection takes an object that was counted already, or another level loads: the count
+        // begins anew, so it lacks that one and takes as many frames again.
+        let table = w.m.mem().read_u32(world::OBJECTS).unwrap();
+        for (k, at) in [(0, (1, 0)), (1, (1, 1))] {
+            o.start("periodic", if k == 0 { (0, 0) } else { (1, 0) });
+            assert!(o.part(&mut w.m, 1, if k == 0 { (0, 0) } else { (1, 0) }, 10).is_none());
+            w.set(table + 4 * k, 0);
+            let again = (2..=2 * parts + 2).find_map(|f| o.part(&mut w.m, f, at, 10)).expect("never done");
+            assert_eq!(again["frame"], json!(parts + 1));
+            assert_eq!(again["objects"].as_u64(), ev["objects"].as_u64().map(|n| n - u64::from(k) - 1));
+        }
+        // One collection after another: the fourth time all is counted in that frame.
+        o.start("periodic", (0, 0));
+        let done = (1..20).find(|&n| o.part(&mut w.m, n, (n, 0), 10).is_some());
+        assert_eq!(done, Some(3));
+    }
 
     #[test]
     fn counts_after_a_level_change_once_the_map_is_collected_and_loaded() {

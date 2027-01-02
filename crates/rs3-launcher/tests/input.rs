@@ -404,6 +404,14 @@ fn every_row_of_the_pad_and_keyboard_tables() {
             vec![key(Key::F5)],
             "News Preview0 CheckReleases",
         ),
+        // F1 and the View button
+        (
+            "Home",
+            home,
+            Btn::Back,
+            vec![key(Key::F1)],
+            "Home [REPORT A PROBLEM] Iron Wrath Dialog0 ReadRuns",
+        ),
         // LB and RB
         (
             "Home",

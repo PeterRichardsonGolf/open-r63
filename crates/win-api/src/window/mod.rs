@@ -345,6 +345,11 @@ pub fn set_desktop(m: &mut Machine, desktop: (u32, u32)) {
     crate::state_mut(m).window.set_asked_desktop(desktop);
 }
 
+/// Sets the host window's size, as the player does at its border.
+pub fn set_host_size(m: &mut Machine, (w, h): (u32, u32)) {
+    crate::state_mut(m).window.backend.set_size(w, h);
+}
+
 /// The one place the game's questions about the display share: while no screen is known, asks
 /// the backend again (the host window exists by the time the game asks for its modes). A
 /// screen found now sets the desktop and the list; so does the window's own screen, once it is

@@ -6,6 +6,9 @@
 //! The object table is scanned for the three classes (subclasses included) only every
 //! [`RESCAN`] (or every [`RESCAN_EMPTY`] while none is found yet, as in the menus); between
 //! scans only each known pawn's health byte is read, which is about a hundred small reads.
+//!
+//! In the game a scan is spread over frames ([`PawnCount::step`], [`SLOTS_PER_FRAME`]): in one go
+//! it held up a frame by 5 to 13 ms.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -13,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use x86_jit::Machine;
 
-use super::guest_reflect::{Prop, PropKind, Reflect};
+use super::guest_reflect::{Prop, PropKind, Reflect, Walk};
 use super::rainbow_hit::{self, Tracker};
 use super::rainbow_stuck::{self, StuckTracker};
 use super::casualty::{self, Killer, Side as CSide, View};
@@ -42,6 +45,9 @@ fn up_health(h: u8) -> bool {
 /// Between scans of the object table while pawns are known, and while none are.
 const RESCAN: Duration = Duration::from_secs(10);
 const RESCAN_EMPTY: Duration = Duration::from_secs(2);
+/// The slots of the object table a spread scan looks at in one frame. A mission has 100,000 to
+/// 200,000 of them, so a scan is done within a second or two.
+pub const SLOTS_PER_FRAME: u32 = 2048;
 
 /// One side's pawns by health.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -138,12 +144,35 @@ pub struct PawnCount {
     props: HashMap<(u32, &'static str), Option<Prop>>,
     structs: HashMap<(u32, &'static str), Option<u32>>,
     names: HashMap<u32, (String, String)>,
-    /// What the last scan cost, ms.
+    /// The collections so far when `props`, `structs` and `names` were last found right.
+    known_at: u64,
+    /// What the last scan cost, ms: all of it, and its longest part (one frame's).
     pub scan_ms: f64,
+    pub scan_part_ms: f64,
+    /// Scans are spread over frames, this many slots in each ([`PawnCount::step`]); `None`: a scan
+    /// is done at once.
+    pub spread: Option<u32>,
+    /// The scan under way.
+    walk: Option<Scan>,
     /// Classes found for others in the same scan, and what it found of them.
     extra: Vec<String>,
     found: Vec<(usize, u32, u32)>,
+    /// The doors (object, class) the last scan found, for `rainbow_stuck` and `team_trace`.
+    doors: Vec<(u32, u32)>,
 }
+
+/// A scan under way: the collections at its start, how often it began anew, and its cost so far (ms:
+/// all of it, its longest part).
+struct Scan {
+    walk: Walk,
+    gcs: u64,
+    again: u32,
+    ms: f64,
+    part_ms: f64,
+}
+
+/// How often a scan begins anew before it is done in one go.
+const RESTARTS: u32 = 3;
 
 /// `team_trace` is written this often, and the level's doors read again this often.
 const TRACE_EVERY: Duration = Duration::from_secs(1);
@@ -156,7 +185,7 @@ impl PawnCount {
     }
 
     pub fn with_reflect(reflect: Reflect) -> PawnCount {
-        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), player: None, level: None, scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), scan_ms: 0.0, extra: Vec::new(), found: Vec::new() }
+        PawnCount { reflect, fire: Fire::default(), pawns: Vec::new(), player: None, level: None, scanned: None, rainbow: Tracker::default(), stuck: StuckTracker::default(), trace_on: std::env::var("RS3_TEAM_TRACE").as_deref() == Ok("1"), traced: None, trace_frames: None, casualty_on: false, casualty: casualty::Tracker::default(), casualty_ctx: HashMap::new(), casualty_ctx_at: None, casualty_last_level: None, props: HashMap::new(), structs: HashMap::new(), names: HashMap::new(), known_at: 0, scan_ms: 0.0, scan_part_ms: 0.0, spread: None, walk: None, extra: Vec::new(), found: Vec::new(), doors: Vec::new() }
     }
 
     /// Has the scan look for these classes too (subclasses included; `Default__X` finds the class
@@ -165,6 +194,8 @@ impl PawnCount {
     pub fn also_find(&mut self, classes: Vec<String>) {
         self.extra = classes;
         self.found.clear();
+        // The names' numbers changed: a scan under way counts by the old ones.
+        self.walk = None;
     }
 
     /// What the last scan found of them: (class number, object, its class). Objects may have
@@ -183,9 +214,16 @@ impl PawnCount {
         let due = if self.pawns.is_empty() { RESCAN_EMPTY } else { RESCAN };
         // Another level, or one that was not known at the last scan: the pawns known are not its.
         let moved = self.running_level(m).is_some_and(|l| Some(l) != self.level);
-        if moved || self.scanned.is_none_or(|t| now.saturating_duration_since(t) >= due) {
+        // The first scan too: a run may start in a mission.
+        let at_once = moved || self.spread.is_none() || self.scanned.is_none();
+        if moved || (self.walk.is_none() && self.scanned.is_none_or(|t| now.saturating_duration_since(t) >= due)) {
             self.scanned = Some(now);
-            self.scan(m);
+            self.start_scan(crate::staticbatch::collections(m));
+            // Another level is known at once (the frame it began in is a long one anyway); what is
+            // only due may take its time.
+            if at_once {
+                self.scan_part(m, crate::staticbatch::collections(m), u32::MAX);
+            }
         }
         let mut c = Counts::default();
         let mut kept = Vec::with_capacity(self.pawns.len());
@@ -206,6 +244,13 @@ impl PawnCount {
         }
         self.pawns = kept;
         c
+    }
+
+    /// One frame's part of the scan under way, when scans are spread. Call every frame.
+    pub fn step(&mut self, m: &mut Machine) {
+        if let Some(slots) = self.spread {
+            self.scan_part(m, crate::staticbatch::collections(m), slots);
+        }
     }
 
     /// `rainbow_hit` events: one for each Rainbow pawn whose health got worse since the last call
@@ -268,7 +313,7 @@ impl PawnCount {
             if out.len() >= rainbow_stuck::MAX_PER_CALL {
                 break;
             }
-            let doors: Vec<u32> = self.reflect.objects_of_class(m, "R6IORotatingDoor").into_iter().map(|(o, _)| o).collect();
+            let doors = self.doors(m);
             let mates: Vec<u32> = rainbow.iter().map(|&(o, _)| o).collect();
             let mut ev = rainbow_hit::stuck_fields(&self.reflect, m, obj, class, &doors, &mates);
             ev["stuck_s"] = json!(secs);
@@ -290,7 +335,7 @@ impl PawnCount {
             return Vec::new();
         }
         if self.trace_frames.as_ref().is_none_or(|(t, ..)| now.saturating_duration_since(*t) >= TRACE_FRAMES) {
-            let doors: Vec<u32> = self.reflect.objects_of_class(m, "R6IORotatingDoor").into_iter().map(|(o, _)| o).collect();
+            let doors = self.doors(m);
             let frames = team_trace::frames(&self.reflect, m, &doors);
             self.trace_frames = Some((now, doors, frames));
         }
@@ -299,7 +344,40 @@ impl PawnCount {
         rainbow.iter().map(|&(o, c)| team_trace::describe(&self.reflect, m, o, c, &doors, &frames, &mates)).collect()
     }
 
+    /// The rotating doors of the last scan that are still there. A pass over the object table for
+    /// them alone was several ms on the frame of each operator held up.
+    fn doors(&self, m: &mut Machine) -> Vec<u32> {
+        self.doors.iter().filter(|&&(o, c)| self.reflect.is_alive(m, o, c)).map(|&(o, _)| o).collect()
+    }
+
+    /// Drops what is known of classes and objects by their address when the garbage was collected
+    /// since: another may be in that place.
+    fn fresh(&mut self, m: &Machine) {
+        let now = crate::staticbatch::collections(m);
+        if std::mem::replace(&mut self.known_at, now) != now {
+            self.forget();
+        }
+    }
+
+    fn forget(&mut self) {
+        self.props.clear();
+        self.structs.clear();
+        self.names.clear();
+    }
+
+    /// The names of `obj` and of its class.
+    fn names_of(&mut self, m: &mut Machine, obj: u32, class: u32) -> (String, String) {
+        self.fresh(m);
+        if let Some(n) = self.names.get(&obj) {
+            return n.clone();
+        }
+        let n = (self.reflect.object_name(m, obj).unwrap_or_default(), self.reflect.object_name(m, class).unwrap_or_default());
+        self.names.insert(obj, n.clone());
+        n
+    }
+
     fn cprop(&mut self, m: &mut Machine, class: u32, name: &'static str, kind: PropKind) -> Option<Prop> {
+        self.fresh(m);
         if let Some(p) = self.props.get(&(class, name)) {
             return *p;
         }
@@ -309,6 +387,7 @@ impl PawnCount {
     }
 
     fn cstruct(&mut self, m: &mut Machine, class: u32, name: &'static str) -> Option<u32> {
+        self.fresh(m);
         if let Some(p) = self.structs.get(&(class, name)) {
             return *p;
         }
@@ -391,11 +470,7 @@ impl PawnCount {
                 continue;
             }
             let Some(health) = self.reflect.read(m, obj, &health_p).and_then(|s| s.parse::<u8>().ok()) else { continue };
-            if !self.names.contains_key(&obj) {
-                let n = (self.reflect.object_name(m, obj).unwrap_or_default(), self.reflect.object_name(m, class).unwrap_or_default());
-                self.names.insert(obj, n);
-            }
-            let (name, cname) = self.names[&obj].clone();
+            let (name, cname) = self.names_of(m, obj, class);
             let pos = self.cstruct(m, class, "Location").and_then(|o| self.reflect.read_vec3(m, obj, o));
             let rot = self.cstruct(m, class, "Rotation").and_then(|o| self.reflect.read_rot(m, obj, o));
             let ctl = self.cref(m, obj, "Controller");
@@ -500,20 +575,63 @@ impl PawnCount {
         self.cprop(m, class, "Actor", PropKind::Object).is_some_and(|p| self.reflect.read_ref(m, player, &p).is_some())
     }
 
-    /// Finds the pawns of the level the player is in (all of them while that is not known): a
-    /// map can stay in memory after the next one has loaded, and its pawns are not in play.
-    fn scan(&mut self, m: &mut Machine) {
-        let started = Instant::now();
+    /// The classes a scan looks for: the pawns' ([`CLASSES`]), the ones asked for with
+    /// [`PawnCount::also_find`], the doors and the player.
+    fn scan_names(&self) -> Vec<&str> {
+        CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).chain(["R6IORotatingDoor", "Viewport"]).collect()
+    }
+
+    /// `gcs`: the collections so far.
+    fn start_scan(&mut self, gcs: u64) {
         // Names and classes may have been freed and reused since the last scan.
         self.reflect.forget();
+        self.forget();
+        self.walk = Some(Scan { walk: self.reflect.walk(&self.scan_names()), gcs, again: 0, ms: 0.0, part_ms: 0.0 });
+    }
+
+    /// Goes on with the scan under way; at its end what it found takes the last one's place.
+    fn scan_part(&mut self, m: &mut Machine, gcs: u64, slots: u32) {
+        // A collection ran: a class it knows by its address may be another now.
+        if let Some(again) = self.walk.as_ref().filter(|s| s.gcs != gcs).map(|s| s.again + 1) {
+            self.start_scan(gcs);
+            self.walk.iter_mut().for_each(|s| s.again = again);
+        }
+        let Some(mut scan) = self.walk.take() else { return };
+        let started = Instant::now();
+        let slots = if scan.again >= RESTARTS { u32::MAX } else { slots };
+        let done = self.reflect.step(m, &mut scan.walk, slots);
+        if done {
+            self.finish_scan(m, std::mem::take(&mut scan.walk.out));
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        scan.ms += ms;
+        scan.part_ms = scan.part_ms.max(ms);
+        if done {
+            (self.scan_ms, self.scan_part_ms) = (scan.ms, scan.part_ms);
+        } else {
+            self.walk = Some(scan);
+        }
+    }
+
+    /// Keeps the pawns of the level the player is in (all of them while that is not known): a
+    /// map can stay in memory after the next one has loaded, and its pawns are not in play.
+    fn finish_scan(&mut self, m: &mut Machine, found: Vec<(usize, u32, u32)>) {
         let mut pawns = Vec::new();
         self.found.clear();
-        let names: Vec<&str> = CLASSES.into_iter().chain(self.extra.iter().map(String::as_str)).chain(["Viewport"]).collect();
-        let player = names.len() - 1;
+        self.doors.clear();
+        let (door, player) = (CLASSES.len() + self.extra.len(), CLASSES.len() + self.extra.len() + 1);
         let mut viewports = Vec::new();
-        for (side, obj, class) in self.reflect.objects_of_classes(m, &names) {
+        for (side, obj, class) in found {
+            // The game ran since a spread scan came by here.
+            if self.spread.is_some() && !self.reflect.is_alive(m, obj, class) {
+                continue;
+            }
             if side == player {
                 viewports.push((obj, class));
+                continue;
+            }
+            if side == door {
+                self.doors.push((obj, class));
                 continue;
             }
             if let Some(k) = side.checked_sub(CLASSES.len()) {
@@ -524,9 +642,7 @@ impl PawnCount {
                 pawns.push(Pawn { side, obj, class, health });
             }
         }
-        self.props.clear();
-        self.structs.clear();
-        self.names.clear();
+        self.forget();
         // A network connection is a `Player` too, with the controller of the client at its other
         // end or none: only a viewport is the player at this machine. One whose controller is
         // dead counts only when no other has a live one.
@@ -538,7 +654,6 @@ impl PawnCount {
             pawns.retain(|p| self.cref(m, p.obj, "Level").is_none_or(|l| l == level));
         }
         self.pawns = pawns;
-        self.scan_ms = started.elapsed().as_secs_f64() * 1000.0;
     }
 
     /// One line for the F10 overlay.
@@ -633,6 +748,26 @@ mod tests {
         assert_eq!(counts.sides[1].healthy, 1, "one operative");
         assert_eq!(counts.sides[2].total(), 0, "no hostages");
         assert_eq!(counts.to_json()["terrorists"]["alive"], 2);
+    }
+
+    #[test]
+    fn the_doors_come_from_the_pawns_scan_and_a_destroyed_one_is_left_out() {
+        let mut p = pawns();
+        let class_class = p.w.m.mem().read_u32(p.terrorist + layout::OBJ_CLASS).unwrap();
+        let actor = p.w.actor_class;
+        let class = p.w.class("R6IORotatingDoor", actor);
+        p.w.set(class + layout::OBJ_CLASS, class_class);
+        let (a, b) = (p.w.object("Door0", class), p.w.object("Door1", class));
+        let t = p.terrorist;
+        p.w.object("T0", t);
+        let mut c = counter(&mut p);
+        assert_eq!(c.counts(&mut p.w.m, Instant::now()).terrorists().total(), 1, "a door is no pawn");
+        let scans = c.reflect().scans.get();
+        assert_eq!(c.doors(&mut p.w.m), [a, b]);
+        // `Destroy` sets `bDeleteMe` (mask 2 at 0x58).
+        p.w.set(a + 0x58, 2);
+        assert_eq!(c.doors(&mut p.w.m), [b]);
+        assert_eq!(c.reflect().scans.get(), scans, "the object table was walked again");
     }
 
     /// Two levels with a terrorist each (`a` in `old`, `b` in `new`), and the `Player` classes.
@@ -824,6 +959,132 @@ mod tests {
         p.w.set(b + layout::OBJ_FLAGS, flags | layout::RF_DESTROYED);
         let counts = c.counts(&mut p.w.m, later + Duration::from_secs(1));
         assert_eq!(counts.terrorists().total(), 1, "the destroyed pawn left: {counts:?}");
+    }
+
+    #[test]
+    fn a_spread_scan_does_a_part_each_frame_and_ends_with_the_same_pawns() {
+        let mut p = pawns();
+        let (t, r) = (p.terrorist, p.rainbow);
+        p.w.object("T0", t);
+        let mut c = counter(&mut p);
+        c.spread = Some(10);
+        let now = Instant::now();
+        let frames = |c: &mut PawnCount, p: &mut Pawns| {
+            let mut n = 0;
+            while c.walk.is_some() {
+                c.step(&mut p.w.m);
+                n += 1;
+            }
+            n
+        };
+        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 1, "the run's first scan is done at once");
+        assert_eq!(c.counts(&mut p.w.m, now + Duration::from_secs(1)).terrorists().total(), 1);
+        c.step(&mut p.w.m);
+        assert_eq!(c.reflect().scans.get(), 1, "none is due");
+        // The next one: until it ends the pawns of the last one are counted.
+        p.w.object("R0", r);
+        let gone = p.w.object("T1", t);
+        for k in 0..30 {
+            p.w.object(&format!("Filler{k}"), 0);
+        }
+        assert_eq!(c.counts(&mut p.w.m, now + Duration::from_secs(10)).terrorists().total(), 1);
+        let slots = c.reflect().object_count(&p.w.m);
+        let mut before = 0;
+        while !c.walk.as_ref().expect("still under way").walk.out.iter().any(|f| f.1 == gone) {
+            c.step(&mut p.w.m);
+            before += 1;
+        }
+        // Destroyed after the scan came by (`bDeleteMe`, mask 2 at 0x58).
+        p.w.set(gone + 0x58, 2);
+        assert_eq!(before + frames(&mut c, &mut p), slots.div_ceil(10));
+        assert_eq!(objs(&c).len(), 2, "one terrorist and one operative");
+        assert!(!objs(&c).contains(&gone));
+        assert!(c.scan_ms >= c.scan_part_ms && c.scan_part_ms > 0.0);
+    }
+
+    #[test]
+    fn what_is_known_by_address_goes_with_a_collection_between_two_scans() {
+        let mut p = pawns();
+        let (t, actor) = (p.terrorist, p.w.actor_class);
+        let obj = p.w.object("T0", t);
+        crate::staticbatch::set_counted(&mut p.w.m, Some(1));
+        let mut c = counter(&mut p);
+        c.counts(&mut p.w.m, Instant::now());
+        let at = |c: &mut PawnCount, p: &mut Pawns| {
+            let health = c.cprop(&mut p.w.m, t, "iHealth", PropKind::Int).map(|x| x.offset);
+            (health, c.cstruct(&mut p.w.m, t, "Late"), c.names_of(&mut p.w.m, obj, t).0)
+        };
+        assert_eq!(at(&mut c, &mut p), (Some(0x5c), None, "T0".into()));
+        // Other things in the same places.
+        let mut f = p.w.m.mem().read_u32(actor + layout::STRUCT_CHILDREN).unwrap();
+        while p.w.m.mem().read_u32(f + layout::PROP_OFFSET).unwrap() != 0x5c {
+            f = p.w.m.mem().read_u32(f + layout::FIELD_NEXT).unwrap();
+        }
+        p.w.set(f + layout::PROP_OFFSET, 0x70);
+        let other = p.w.name("Other");
+        p.w.set(obj + layout::OBJ_NAME, other);
+        c.structs.insert((t, "Late"), Some(0x99));
+        assert_eq!(at(&mut c, &mut p), (Some(0x5c), Some(0x99), "T0".into()), "kept in play");
+        crate::staticbatch::set_counted(&mut p.w.m, Some(2));
+        assert_eq!(at(&mut c, &mut p), (Some(0x70), None, "Other".into()));
+        // The start of a scan drops it as well.
+        p.w.set(f + layout::PROP_OFFSET, 0x74);
+        c.start_scan(2);
+        assert!(c.props.is_empty() && c.structs.is_empty() && c.names.is_empty());
+    }
+
+    #[test]
+    fn a_spread_scan_begins_anew_when_the_garbage_was_collected() {
+        let mut p = pawns();
+        let t = p.terrorist;
+        let seen = p.w.object("T0", t);
+        for k in 0..30 {
+            p.w.object(&format!("Filler{k}"), 0);
+        }
+        let mut c = counter(&mut p);
+        c.spread = Some(10);
+        let now = Instant::now();
+        assert_eq!(c.counts(&mut p.w.m, now).terrorists().total(), 1);
+        c.counts(&mut p.w.m, now + Duration::from_secs(10));
+        while !c.walk.as_ref().expect("still under way").walk.out.iter().any(|f| f.1 == seen) {
+            c.step(&mut p.w.m);
+        }
+        // Its class went, and one of another name is in the same place now.
+        let other = p.w.name("Other");
+        p.w.set(t + layout::OBJ_NAME, other);
+        crate::staticbatch::set_counted(&mut p.w.m, Some(1));
+        c.step(&mut p.w.m);
+        assert_eq!(c.walk.as_ref().map(|s| s.again), Some(1));
+        while c.walk.is_some() {
+            c.step(&mut p.w.m);
+        }
+        assert!(objs(&c).is_empty(), "taken for what was there before");
+        // One collection after another: it is done in one go in the end.
+        c.counts(&mut p.w.m, now + Duration::from_secs(20));
+        let done = (2..20).find(|&n| {
+            crate::staticbatch::set_counted(&mut p.w.m, Some(n));
+            c.step(&mut p.w.m);
+            c.walk.is_none()
+        });
+        assert_eq!(done, Some(1 + u64::from(RESTARTS)));
+    }
+
+    #[test]
+    fn the_players_new_level_is_scanned_at_once_even_when_scans_are_spread() {
+        let mut l = levels();
+        let (viewport, old, new) = (l.viewport, l.old, l.new);
+        let (_, controller) = l.player("Viewport0", viewport, old);
+        let mut c = counter(&mut l.p);
+        c.spread = Some(5);
+        let now = Instant::now();
+        c.counts(&mut l.p.w.m, now);
+        while c.walk.is_some() {
+            c.step(&mut l.p.w.m);
+        }
+        assert_eq!(objs(&c), [l.a]);
+        l.p.w.set(controller + 0x64, new);
+        c.counts(&mut l.p.w.m, now + Duration::from_secs(1));
+        assert_eq!(objs(&c), [l.b]);
     }
 
     #[test]

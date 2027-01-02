@@ -13,6 +13,7 @@ pub mod mods_work;
 pub mod news;
 pub mod osk;
 mod page;
+mod report_page;
 pub mod scale;
 pub mod settings_page;
 pub mod setup_flow;

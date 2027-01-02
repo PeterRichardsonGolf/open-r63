@@ -10,29 +10,31 @@ It runs the game's own code and files from your install, and replaces everything
 
 | | Today |
 |---|---|
-| **Single player and Terrorist Hunt** | Playable |
+| **Terrorist Hunt and single missions** | Playable |
+| **Campaign** | Missions work, but nobody has played the whole campaign from start to finish yet. [Tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) if you get stuck |
 | **Community Edition pack, Elite Counter-Terror** | Playable, with [a few known gaps](#community-edition-compatibility) |
 | **Linux** (x86-64 PC) | Tested |
 | **Steam Deck** | Should run, not tested yet. Its built-in controls were not tried either |
 | **Windows** | Early. Whole missions were played on one PC, with Windows 11, an Intel processor, an NVIDIA graphics card and a DualSense pad. Windows 10 and AMD processors are not tested yet, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **macOS** | Planned. [We need people with a Mac](#help-wanted) |
-| **Steam Controller** | Supported, with gyro aiming |
-| **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
+| **Steam Controller** (the 2026 one) | Supported, with gyro aiming |
+| **Xbox, DualSense and similar controllers** | Work through SDL3, with the same layout as the Steam Controller. A DualSense and an 8BitDo pad in XInput mode were played by hand. We have not tried every pad, so [tell us](https://github.com/PeterRichardsonGolf/open-r63/issues) how yours does |
 | **Online play** | Not there yet. The first step is the original networking with OpenRVS servers |
 
-The full campaign loop (new campaign, save, reload) has no automated test yet.
+The step from one campaign mission to the next (saving, loading, the state of your men) has no automated test yet either.
 
 Every open item is in the [roadmap](docs/roadmap.md).
 
 ## Community Edition compatibility
 
-Open-R63 is compatible with the Rainbow Six 3 Community Edition pack, set up per blueq's Steam guide: <https://steamcommunity.com/sharedfiles/filedetails/?id=3387648081>. That pack is our main mod-compatibility test.
+Open-R63 is compatible with the Rainbow Six 3 Community Edition pack, set up per blueq's Steam guide: <https://steamcommunity.com/sharedfiles/filedetails/?id=3387648081>. That pack is our main mod-compatibility test. We test most with version 2.6. Version 2.6.1 imports, starts and plays too, but has had less testing.
 
-Known gaps, checked against the code on 2026-12-11:
+Known gaps:
 
+- The effects on the Shaders page of 2.6.1 do not show in Open-R63.
 - The pack's `.asi` plugin (R6TeammateCollision) is not loaded. A built-in version of the teammate collision rule is planned.
 - The pack's `Mods/RavenShield.mod` is not part of the base profile, so the plain Raven Shield mod uses the stock game's `RavenShield.mod`, without the pack's additions (OpenRVS beacon, BloodSplats, RealSmoke and others).
-- Some mods (Zombies, Mercenaries 2, Unlock Mods, Iron Wrath 2) each run as their own mod profile (`--profile zombies`, `merc2`, `modu`, `ironwrath2`), not from the in-game Mods menu.
+- Some mods (Mercenaries 2, Unlock Mods, Iron Wrath 2, and Zombies from packs before 2.6) each run as their own mod profile, not from the in-game Mods menu. Pick them in the launcher.
 - The pack's Discord Rich Presence (its `wsock32.dll` proxy) is not loaded.
 - The guide's optional `user.ini` additions (lower recoil, `hold_zoom`, `irons`) go in the profile's own `user.ini`, `overlays/<profile>/Save/Profiles/user.ini` in the player folder ([where it is](docs/setup.md#where-your-files-go)), not the one in the game folder.
 
@@ -52,6 +54,8 @@ You do not need a terminal:
 2. Download the newest release for [Windows or Linux](https://github.com/PeterRichardsonGolf/open-r63/releases), and unpack all of it into a folder of its own, not into the game folder.
 3. Start `open-r63` (`open-r63.exe` on Windows). The first time, it finds your game, checks it and sets it up. Your game folder is only read, never changed.
 4. Choose a profile and press **PLAY**.
+
+The launcher tells you about a newer release and installs it when you press **Update now** on its News page. The version before is kept then, and **Go back** on the same page returns to it.
 
 **[First start, step by step](docs/first-start.md)** explains each screen, how to add the Community Edition, and what to do when something goes wrong. You can also build Open-R63 from source (next section).
 
@@ -121,8 +125,8 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 | **Runs on** | Windows | Linux natively; Windows early, macOS planned |
 | **Controller** | Basic joystick input, off by default | Steam Controller and Xbox-style pads, with a layout of our own, menu control and gyro aiming |
 | **Widescreen** | Stretched 4:3 HUD | HUD in its original proportions on any screen shape, with a size setting |
-| **Menus** | 4:3, 640x480 | The same picture made as large as the screen allows, with black bars beside it on a wide screen |
-| **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering, shadows up to 1024 pixels |
+| **Menus** | 4:3, 640x480 | Sharp text at the size of the screen, 4:3 with black sides or filling the screen; for the main menus, set Resolution in the launcher's settings to the size of the screen |
+| **Picture quality** | Low-resolution character shadows | SMAA, MSAA up to 8x, 16x anisotropic filtering (finer shadows come with the next pre-release) |
 | **Field of view** | Fixed | Adjustable, with zoom and scopes kept in proportion |
 | **Squad orders** | One order rose | Order lists, team pages and roses, group select, Fast and Search orders |
 | **Doors** | Open, breach, grenade | More entries, plus shotgun breaching on latch and hinges |
@@ -139,10 +143,10 @@ Without a system SDL3, use `--features steam-controller-bundled` instead: it bui
 
 ### Squad command
 These come from **SmartTarget**, our script mod, with mouse and keyboard or a pad. It is on in every mod profile ([how to turn it off](docs/setup.md#our-own-script-mods)).
-- **Default keys:** `F5` smart command, `'` (the key left of Enter on a US keyboard) order menu, `F6` team page, keypad `*` gun menu, keypad `0` gear menu, keypad `/` point aiming, `F9` closes an open menu. A key you already use is left alone.
+- **Default keys:** `F5` quick order, `'` (the key left of Enter on a US keyboard) team menu with the orders, `F6` go-code menu with the page of all teams, keypad `*` weapon menu, keypad `0` gear menu, keypad `4` rules of engagement, keypad `/` point aiming, `F9` closes an open menu. These are the names in the launcher. A key you already use is left alone.
 - **Change any of these keys in the launcher**, under Settings, Keyboard & Mouse, Menus & orders: for all profiles or for one. It tells you when a key is in use, and by what. With the game closed; the change counts the next time a profile starts.
 - **Played an older version?** Your order and gun menus stay on `F7` and `F8`, which the Community Edition 2.6 also uses for its own editors. The launcher shows such a key in amber; give the menu another one there.
-- **Smart commands:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
+- **Quick order:** aim at a door, a spot or a person, and one key gives the order that fits. At a door, the first tap stacks the team and checks for traps with the door shut; the second eases it open and clears the room.
 - **Team page:** pick one or more teams, then search, hold, regroup or change their rules of engagement.
 - **Group select:** give an order to the operators you choose instead of the whole team.
 - **Search order:** AI teams sweep the map for the last terrorists.
@@ -172,7 +176,7 @@ Most settings are in `settings.toml` in the player folder. [`docs/devenv.md`](do
 - **Networking people and server hosts.** See [Online play: help wanted](docs/online-help-wanted.md). We also want to hear whether the original networking is enough, or whether you would want a new system as well.
 - **Developers, modders and co-maintainers.** The [roadmap](docs/roadmap.md) lists the open work.
 
-**The best way to reach us is here on GitHub:** [Discussions](https://github.com/PeterRichardsonGolf/open-r63/discussions) for questions and ideas, [Issues](https://github.com/PeterRichardsonGolf/open-r63/issues) for bugs. In a bug report, please name your system, your graphics card and any mods you use.
+**The best way to reach us is here on GitHub:** [Discussions](https://github.com/PeterRichardsonGolf/open-r63/discussions) for questions and ideas, [Issues](https://github.com/PeterRichardsonGolf/open-r63/issues) for bugs. "Report a problem" at the bottom of the launcher (or F1) packs the logs into one zip, takes your name and folders out, and opens the bug form with your version and system filled in. It sends nothing by itself.
 
 ## Contributing
 

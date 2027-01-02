@@ -54,6 +54,141 @@ fn the_effective_fov_is_clamped_and_zero_means_untouched() {
 }
 
 #[test]
+fn auto_keeps_the_vertical_view_of_4_3() {
+    let near = |a: Option<f32>, b: f32| assert!((a.unwrap() - b).abs() < 0.01, "{a:?} against {b}");
+    near(fov::auto_degrees(1024, 768), 90.0);
+    near(fov::auto_degrees(1920, 1080), 106.26);
+    near(fov::auto_degrees(1280, 800), 100.39);
+    near(fov::auto_degrees(3440, 1440), 121.66);
+    near(fov::auto_degrees(2100, 900), 120.51);
+    near(fov::auto_degrees(1280, 1024), 86.31);
+    assert_eq!(fov::auto_degrees(0, 1080), None);
+    assert_eq!(fov::target_degrees(fov::AUTO), None, "not one degree");
+    assert_eq!(fov::target_degrees(fov::AUTO_UNLESS_MOD), None, "nor two");
+}
+
+#[test]
+fn auto_waits_for_a_screen_and_follows_its_shape() {
+    let mut m = machine();
+    controller(&mut m, 90.0);
+    fov::init(&mut m, fov::AUTO);
+    assert!(fov::is_on(&m));
+    fov::on_controller_tick(&mut m, CTRL).unwrap();
+    assert_eq!(get(&m, CTRL + DESIRED), 90.0, "no size is known");
+    let wide = fov::auto_degrees(1920, 1080).unwrap();
+    fov::follow(&mut m, 1920, 1080);
+    fov::on_controller_tick(&mut m, CTRL).unwrap();
+    assert_eq!((get(&m, CTRL + FOV_ANGLE), get(&m, DEFAULTS + DESIRED)), (wide, wide));
+    // The window gets another shape: the view follows, and the game's own value stays known.
+    fov::follow(&mut m, 1024, 768);
+    fov::on_controller_tick(&mut m, CTRL).unwrap();
+    assert_eq!((get(&m, CTRL + FOV_ANGLE), get(&m, DEFAULTS + DESIRED)), (90.0, 90.0));
+    let s = fov::stats(&m).unwrap();
+    assert_eq!((s.auto, s.target, s.vanilla), (true, 90.0, Some(90.0)));
+    // A number is not moved by a size.
+    let mut m = machine();
+    fov::init(&mut m, 110);
+    fov::follow(&mut m, 1920, 1080);
+    assert_eq!(fov::stats(&m).unwrap().target, 110.0);
+}
+
+/// A new player's `auto-unless-mod`: a mod's controller class with a view of its own keeps it, whenever the mod sets it;
+/// the game's 90 and our own numbers are no mod's.
+#[test]
+fn a_mods_class_default_stays_with_auto_unless_mod() {
+    let screens = |m: &mut Machine, w, h| {
+        fov::follow(m, w, h);
+        fov::on_controller_tick(m, CTRL).unwrap();
+    };
+    let all = |m: &Machine| [CTRL + FOV_ANGLE, CTRL + DESIRED, CTRL + DEFAULT, DEFAULTS + DESIRED, DEFAULTS + DEFAULT].map(|at| get(m, at));
+    let wide = fov::auto_degrees(1920, 1080).unwrap();
+    // The mod's from the start, at every shape of the screen.
+    let mut m = machine();
+    controller(&mut m, 100.0);
+    fov::init(&mut m, fov::AUTO_UNLESS_MOD);
+    for (w, h) in [(1920, 1080), (3440, 1440), (1024, 768)] {
+        screens(&mut m, w, h);
+        assert_eq!(all(&m), [100.0; 5]);
+    }
+    let s = fov::stats(&m).unwrap();
+    assert_eq!((s.auto, s.of_mod, s.vanilla, s.patches, s.view), (true, Some(100.0), None, 0, 100.0));
+    // `auto` was asked for: it wins.
+    let mut m = machine();
+    controller(&mut m, 100.0);
+    fov::init(&mut m, fov::AUTO);
+    screens(&mut m, 1920, 1080);
+    assert_eq!(all(&m), [wide; 5]);
+    assert_eq!(fov::stats(&m).unwrap().of_mod, None);
+    // The game's own 90 is replaced, and ours follows the screen, back to a shape it had before too.
+    let mut m = machine();
+    controller(&mut m, 90.0);
+    fov::init(&mut m, fov::AUTO_UNLESS_MOD);
+    for (w, h) in [(1920, 1080), (1280, 1024), (3440, 1440), (1920, 1080)] {
+        screens(&mut m, w, h);
+        assert_eq!(all(&m), [fov::auto_degrees(w, h).unwrap(); 5], "{w}x{h}");
+    }
+    // Two shapes between two ticks.
+    fov::follow(&mut m, 1280, 800);
+    screens(&mut m, 1024, 768);
+    assert_eq!(all(&m), [90.0; 5]);
+    let s = fov::stats(&m).unwrap();
+    assert_eq!((s.of_mod, s.vanilla), (None, Some(90.0)));
+    // A mod's script sets one later.
+    screens(&mut m, 1920, 1080);
+    for at in [DEFAULTS + DESIRED, DEFAULTS + DEFAULT] {
+        put(&mut m, at, 110.0);
+    }
+    screens(&mut m, 1920, 1080);
+    assert_eq!((get(&m, DEFAULTS + DESIRED), fov::stats(&m).unwrap().of_mod), (110.0, Some(110.0)));
+    // The mod's is by chance what this screen would get, in both places or in one: it is the mod's at the next shape too.
+    for both in [true, false] {
+        let mut m = machine();
+        controller(&mut m, 90.0);
+        put(&mut m, DEFAULTS + DESIRED, wide);
+        if both {
+            put(&mut m, DEFAULTS + DEFAULT, wide);
+        }
+        let before = all(&m);
+        fov::init(&mut m, fov::AUTO_UNLESS_MOD);
+        for (w, h) in [(1920, 1080), (3440, 1440)] {
+            screens(&mut m, w, h);
+            assert_eq!((all(&m), fov::stats(&m).unwrap().of_mod), (before, Some(wide)), "{both} {w}x{h}");
+        }
+    }
+}
+
+/// A class that took over a number of ours from its parent, seen first when the screen has another shape: the game's own
+/// value stays the one of before.
+#[test]
+fn a_number_of_ours_in_a_new_class_is_not_the_games() {
+    let mut m = machine();
+    controller(&mut m, 90.0);
+    fov::init(&mut m, fov::AUTO);
+    fov::follow(&mut m, 1920, 1080);
+    fov::on_controller_tick(&mut m, CTRL).unwrap();
+    m.mem_mut().write_u32(OTHER_CTRL + 0x24, OTHER_CLASS).unwrap();
+    m.mem_mut().write_u32(OTHER_CLASS + 0x4dc, DEFAULTS).unwrap();
+    m.mem_mut().write_u32(OTHER_CLASS + 0x4e0, 0xa90).unwrap();
+    fov::follow(&mut m, 3440, 1440);
+    fov::on_controller_tick(&mut m, OTHER_CTRL).unwrap();
+    assert_eq!(get(&m, DEFAULTS + DESIRED), fov::auto_degrees(3440, 1440).unwrap());
+    assert_eq!(fov::stats(&m).unwrap().vanilla, Some(90.0));
+}
+
+#[test]
+fn with_auto_the_weapon_is_widened_like_the_view() {
+    let (mut m, start) = draw_machine(CTRL);
+    controller(&mut m, 90.0);
+    fov::init(&mut m, fov::AUTO);
+    fov::follow(&mut m, 1920, 1080);
+    assert!(fov::hook_draw_actor(&mut m, ENGINE).unwrap());
+    end_at_site(&mut m);
+    fov::on_controller_tick(&mut m, CTRL).unwrap();
+    m.call(start, &[]).unwrap();
+    assert_eq!(f32::from_bits(m.cpu().gpr[0]), fov::auto_degrees(1920, 1080).unwrap());
+}
+
+#[test]
 fn a_zoomed_weapon_keeps_the_vanilla_view_model_size() {
     // Vanilla 90, set 110: unzoomed, the weapon is drawn at 90 as it always was; at 2x zoom the
     // view FOV is 55 and the weapon's is 45, the same ratio.

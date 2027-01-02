@@ -84,7 +84,7 @@ struct Target {
 enum Reader {
     /// Not tried yet, or not ready at the last try.
     Waiting(Option<Instant>),
-    Ready(Reflect),
+    Ready(Box<Reflect>),
     /// A layout mismatch: the watcher is off for the run.
     Off,
 }
@@ -120,7 +120,7 @@ impl Watch {
 
     /// A watcher over an already-made reader (tests on synthetic memory).
     pub fn with_reflect(spec: Spec, r: Reflect) -> Watch {
-        Watch { reader: Reader::Ready(r), ..Watch::new(spec) }
+        Watch { reader: Reader::Ready(Box::new(r)), ..Watch::new(spec) }
     }
 
     /// Replaces the spec (a `watch` line in the `control` file). Values are emitted afresh.
@@ -143,7 +143,7 @@ impl Watch {
                 return events;
             }
             match Reflect::probe(m) {
-                Ok(r) => self.reader = Reader::Ready(r),
+                Ok(r) => self.reader = Reader::Ready(Box::new(r)),
                 Err(NotReady::Later) => {
                     self.reader = Reader::Waiting(Some(now));
                     return events;

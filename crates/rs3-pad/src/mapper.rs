@@ -73,6 +73,9 @@ pub struct PadState {
     /// `Some(true)`: the pad drives the menus ([`menu`]); `Some(false)` and `None` (unknown: no
     /// console, unreadable) are the game, and the output is exactly what it was before menu mode.
     pub menu_up: Option<bool>,
+    /// The lines the open menu is drawn on, for the speed of its pointer: 480 at the menus' own
+    /// size, and for the command list, which scales the pointer itself. 0 when unknown.
+    pub menu_lines: u32,
     /// The lean as the pack's input hook has it ([`LeanSnap`]). `None`: unknown, or a game without
     /// the hook, and the pad goes by the profile's setting and its own memory.
     pub lean: Option<LeanSnap>,
@@ -2872,7 +2875,9 @@ impl Mapper {
             .gyro
             .map_or((0.0, 0.0), |g| gyro_counts(&c.gyro, g, dt, zoomed));
         let (gx, gy) = if rose_on { (0.0, 0.0) } else { (gx, gy) };
-        let to_game = friction * slider_factor(s.game_speed);
+        // Under the operative selector the look is the menu's pointer.
+        let pointer = if self.selector_wait { menu::pointer_scale(s) } else { 1.0 };
+        let to_game = friction * slider_factor(s.game_speed) * pointer;
         let (dx, dy) = self.accum.add(
             ((lx * scale + px) * c.look_scale + gx) * to_game,
             ((ly * scale + py) * c.look_scale + gy) * to_game,

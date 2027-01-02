@@ -51,12 +51,16 @@ const fn item(
     }
 }
 
+/// It has a third state: without a line in the file, the mod pack decides.
+const FILL: &str = "menu_fill";
+const MENU_CAP: &str = "menu_fps_limit";
+
 /// The release check is not in `settings.toml`, but it is a setting to the player.
 const CHECK: &str = "release check";
 
 use Looks::{Check, Choice, Number};
 
-const DISPLAY: [Item; 13] = [
+const DISPLAY: [Item; 16] = [
     item(
         "display_mode",
         Choice,
@@ -71,7 +75,7 @@ const DISPLAY: [Item; 13] = [
         Choice,
         "Resolution",
         "resolution",
-        "How large the picture of a mission is. Size of the screen is the sharpest. A lower size \
+        "How large the game's picture is. Size of the screen is the sharpest. A lower size \
          draws faster and is made larger to fit. Set in game: the one you pick in the game's \
          Options.",
     ),
@@ -96,8 +100,9 @@ const DISPLAY: [Item; 13] = [
         Number,
         "Field of view",
         "field of view",
-        "How wide you see, in degrees. A number here also replaces a mod's own: the Community \
-         Edition uses 106. Scopes zoom as before.",
+        "How wide you see, in degrees. Auto fits it to the shape of your screen. Auto and a number \
+         replace a mod's own: the Community Edition uses 106. A scope divides this angle by its zoom, so \
+         what you see through it is wider or narrower too.",
     ),
     item(
         "skip_intros",
@@ -158,6 +163,33 @@ const DISPLAY: [Item; 13] = [
         "HUD size",
         "How large the health, ammo and team displays are in a mission. 100% is the size that \
          the game was made with.",
+    ),
+    item(
+        "menu_size",
+        Choice,
+        "Menu size",
+        "menu size",
+        "Size of the screen: the game's menus are as large as fits the picture in their 4:3 shape, \
+         with sharp text; the main menus only when Resolution is not Set in game. Original: they have 640 x 480 \
+         pixels, so over a mission they are small on a large screen.",
+    ),
+    item(
+        FILL,
+        Choice,
+        "Menus fill the screen",
+        "menus fill the screen",
+        "On: the main menus, planning and the debriefing go to the edges of a wide screen, so \
+         they are wider than they were made. Off: they keep their shape, with black sides. The \
+         Community Edition asks for On. Menus over a mission never change. It does nothing \
+         with Original as the menu size or Set in game as the Resolution.",
+    ),
+    item(
+        MENU_CAP,
+        Choice,
+        "Menu frame-rate cap",
+        "menu frame-rate cap",
+        "Highest frame rate of the game's menus. Automatic: as fast as your monitor, up to 165. \
+         The frame-rate cap counts in menus too: the lower of the two applies.",
     ),
 ];
 
@@ -249,7 +281,8 @@ const LAUNCHER: [Item; 1] = [item(
     "Check for a new release when the launcher starts",
     "release check",
     "When on, each time it starts, the launcher reads the newest release number from GitHub. \
-     Nothing about you is sent, and nothing is downloaded.",
+     Nothing about you is sent. A release is downloaded only when you press Update now on \
+     the News page.",
 )];
 
 /// What stands over the rows, and the rows.
@@ -380,7 +413,20 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
             out.extend([30, 60, 90, 120, 144, 165, 240].map(|n| shown(key, n)));
             out
         }
-        "fov" => numbers(&mut std::iter::once(0).chain(number(65..=140, 5))),
+        MENU_CAP => {
+            let mut out = named(&[("auto", "Automatic")]);
+            out.extend([60, 120, 144, 165].map(|n| shown(key, n)));
+            out
+        }
+        "fov" => {
+            let mut out = named(&[
+                ("0", "Game or mod default"),
+                ("auto-unless-mod", "Auto, or the mod's"),
+                ("auto", "Auto"),
+            ]);
+            out.extend(number(65..=140, 5).map(|n| shown(key, n)));
+            out
+        }
         "brightness" | "contrast" => numbers(&mut number(50..=200, 5)),
         "saturation" => numbers(&mut number(0..=200, 5)),
         "hud_scale" => numbers(&mut number(50..=150, 5)),
@@ -388,8 +434,10 @@ fn stops(key: &str, screen: Size) -> Vec<Stop> {
             let small = number(10..=100, 5).chain(number(110..=200, 10));
             numbers(&mut small.chain([225, 250, 275, 300, 350, 400, 500, 600, 700, 800, 900, 1000]))
         }
+        "menu_size" => named(&[("screen", SCREEN), ("original", "Original")]),
+        FILL => named(&[("", "Game or mod default"), ("false", "Off"), ("true", "On")]),
         "msaa" => numbers(&mut [0, 2, 4, 8].into_iter()),
-        "shadow_resolution" => numbers(&mut [128, 256, 512, 1024].into_iter()),
+        "shadow_resolution" => numbers(&mut [128, 256, 512, 1024, 2048].into_iter()),
         speed::KEY => named(&[(speed::AUTO, "Automatic"), ("safe", "Safe")]),
         "pad" => named(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]),
         "gyro" => named(&[
@@ -415,9 +463,9 @@ const LEVELS: [(&str, &str); 4] = [("0", "Off"), ("1", "Low"), ("2", "Medium"), 
 fn shown(key: &str, n: u32) -> Stop {
     let text = match (key, n) {
         ("fov", 0) => "Game or mod default".into(),
-        ("fps_limit" | "msaa", 0) => "Off".into(),
+        ("fps_limit" | MENU_CAP | "msaa", 0) => "Off".into(),
         ("fov", n) => format!("{n}\u{b0}"),
-        ("fps_limit", n) => format!("{n} fps"),
+        ("fps_limit" | MENU_CAP, n) => format!("{n} fps"),
         ("msaa", n) => format!("{n}x"),
         ("shadow_resolution", 128) => "Original".into(),
         ("shadow_resolution", n) => format!("{n} x {n}"),
@@ -445,6 +493,9 @@ fn value(key: &str, s: &Settings) -> Stop {
         "render_size" => word(&s.render_size.name()),
         "fps_limit" if s.fps_limit_auto => word("auto"),
         "fps_limit" => number(s.fps_limit),
+        MENU_CAP => s.menu_fps_limit.map_or_else(|| word("auto"), number),
+        "fov" if s.fov == rs3_launch::fov::AUTO => word("auto"),
+        "fov" if s.fov == rs3_launch::fov::AUTO_UNLESS_MOD => word("auto-unless-mod"),
         "fov" => number(s.fov),
         "brightness" => number(s.brightness),
         "contrast" => number(s.contrast),
@@ -465,6 +516,8 @@ fn value(key: &str, s: &Settings) -> Stop {
         "mouse_aim_snap" => word(&s.mouse_aim_snap_name()),
         "vsync" => word(on(s.vsync)),
         "skip_intros" => word(on(s.skip_intros)),
+        "menu_size" => word(s.menu_size()),
+        FILL => word(on(s.menu_fill)),
         "smaa" => word(on(s.smaa)),
         "squad_orders" => word(on(s.squad_orders)),
         _ => unreachable!("no setting of the page: {key}"),
@@ -473,7 +526,18 @@ fn value(key: &str, s: &Settings) -> Stop {
 
 /// The same from the file's text.
 fn parsed(key: &str, text: &str) -> Stop {
-    value(key, &settings::parse(text).0)
+    let over = |menu_fill| {
+        let base = Settings {
+            menu_fill,
+            ..Settings::default()
+        };
+        settings::parse_over(base, text).0
+    };
+    // The file says nothing of it when it comes out as it went in.
+    if key == FILL && over(true).menu_fill != over(false).menu_fill {
+        return stops(key, None).swap_remove(0);
+    }
+    value(key, &over(false))
 }
 
 /// What Setup writes for a new player, where that is not what counts without a file.
@@ -1144,9 +1208,11 @@ impl SettingsPage {
             speed::APPLIES
         };
         self.saving = Some(format!("{} {text}. {then}", item.name));
+        // The empty one is no line in the file.
+        let value = (!value.is_empty()).then(|| value.clone());
         self.out
             .effects
-            .push(Effect::SaveSettings(vec![(item.key, Some(value.clone()))]));
+            .push(Effect::SaveSettings(vec![(item.key, value)]));
     }
 
     fn unreadable(&mut self, why: &str) {
@@ -1516,8 +1582,9 @@ impl SettingsPage {
             more.push((
                 "CHOICES",
                 match (item.looks, &names[..]) {
-                    (Number, [first, next, .., last]) if is_word(first) => {
-                        format!("{first}, {next} to {last}")
+                    (Number, [first, .., last]) if is_word(first) => {
+                        let words = names.iter().filter(|n| is_word(n)).count();
+                        format!("{} to {last}", names[..=words].join(", "))
                     }
                     (Number, [first, .., last]) => format!("{first} to {last}"),
                     _ if item.key == "render_size" => {
@@ -1532,7 +1599,7 @@ impl SettingsPage {
             ));
             let default = match first_value(item.key) {
                 Some(v) => parsed(item.key, &format!("{} = {v}", item.key)).1,
-                None => value(item.key, &Settings::default()).1,
+                None => parsed(item.key, "").1,
             };
             more.push(("DEFAULT", default));
         }

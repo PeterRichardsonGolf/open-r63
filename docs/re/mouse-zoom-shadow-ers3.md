@@ -108,4 +108,4 @@ So the hypothesis in section 4 (a self-sustaining queue broken by the pause) is 
 the renderer never queues the player's own pawn at all. What keeps or loses the own shadow in stock
 is not yet known (a visual A/B of the floor under the player is the next check). With
 `own_shadow = true` the pawn is queued in every render (520 of 520 after the pause). The setting is
-off by default until it is checked.
+on by default, as EnhancedRS3 has it; `own_shadow = false` is the game's own picture.

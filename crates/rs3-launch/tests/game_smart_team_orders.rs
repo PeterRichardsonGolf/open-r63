@@ -195,13 +195,15 @@ fn every_roe_and_speed_value_maps() {
     assert_eq!(got[3..].iter().map(|g| g.1).collect::<Vec<_>>(), vec![0, 1, 2], "speed Blitz, Normal, Cautious: {got:?}");
 }
 
-/// Risk R2: an ROE given during a team's search is the one its end puts back (Infiltrate; Gold was on Recon
-/// when the search took it).
+/// A search keeps its team on Assault, so Infiltrate is refused with the reason while it runs, and its end
+/// puts back what the team had before (Gold was on Recon).
 #[test]
-fn roe_set_during_a_search_survives_its_end() {
+fn a_search_refuses_infiltrate_and_puts_the_old_roe_back() {
     let Some(r) = orders2() else { return };
+    let refused = r.lines("[Cmd] refused: Searching: Assault");
+    assert_eq!(refused.len(), 1, "{refused:?}\n{}", dump(r));
     let end = r.lines("[Search] search_end").into_iter().find(|l| field(l, "team") == Some("3")).unwrap_or_else(|| panic!("no Gold search_end:\n{}", dump(r)));
-    assert_eq!(field(end, "roe_restored"), Some("1"), "{end}");
+    assert_eq!(field(end, "roe_restored"), Some("2"), "{end}");
 }
 
 #[test]
@@ -215,13 +217,14 @@ fn hold_fire_is_per_team() {
 #[test]
 fn snipers_set_up_and_stand_down_for_the_ticked_teams() {
     let Some(r) = orders2() else { return };
-    let up = after_fire(r, 13).join("\n");
+    // The refused order of the search is not among the fires.
+    let up = after_fire(r, 12).join("\n");
     if up.contains("refused: No snipers") || !r.lines("[Cmd] refused: No snipers").is_empty() && !up.contains("code=7052") {
         assert!(!r.lines("[Cmd] refused: No snipers").is_empty(), "{up}");
         return;
     }
     assert!(up.contains("code=7052") && up.contains("[SmartTarget] snipers set up"), "{up}");
-    let down = after_fire(r, 14).join("\n");
+    let down = after_fire(r, 13).join("\n");
     assert!(down.contains("code=7053") && down.contains("[SmartTarget] snipers stood down"), "{down}");
 }
 

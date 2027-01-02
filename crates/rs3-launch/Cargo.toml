@@ -29,6 +29,8 @@ serde_json = "1"
 toml = "0.9"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The signature and the checksum of an update. rustls brings it already.
+ring = { version = "0.17", default-features = false }
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
 libc = "0.2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
@@ -42,4 +44,8 @@ tempfile = "3"
 
 [[test]]
 name = "heap_trim"
+harness = false
+
+[[test]]
+name = "self_update"
 harness = false

@@ -9,4 +9,5 @@
 pub mod hooks;
 pub mod rules;
 
+pub use hooks::menus::{fill as menu_fill, install as install_menus, install_videos, installed as menus_scaled, scale as menu_scale};
 pub use hooks::{BLOCK, Config, Fonts, Sharp, Stats, install, install_at, stats, status_line};

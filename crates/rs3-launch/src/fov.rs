@@ -16,11 +16,15 @@
 //! on the tick it does so, into the three instance fields that still hold the old default.
 //! Zoom then works out of the box. The weapon's default display FOV is scaled by
 //! `vanilla / setting`, so the view model keeps the size it has at the game's own FOV.
+//!
+//! `fov = auto` keeps the vertical view of 4:3 and widens the horizontal one with the screen, the rule EnhancedRS3's
+//! `FieldOfView = 1` follows: the target comes from the viewport's size at every tick, and the weapon follows the view.
 //! Nothing but the local player's controller class is touched: AI and other players have
 //! their own classes.
 
 use x86_jit::{ExecError, HostRet, Machine};
 
+use crate::devenv::guest_reflect::{PropKind, Reflect};
 use crate::hle::identity::{Span, shape};
 
 /// `UObject::Class`, and in a `UClass` the default properties buffer's data pointer and size.
@@ -44,9 +48,32 @@ const VIEWPORT_ACTOR: i32 = 0x34;
 pub const MIN_DEGREES: u32 = 65;
 pub const MAX_DEGREES: u32 = 140;
 
-/// The horizontal FOV the setting asks for; `None` for 0 (the game's own).
+/// The setting's value for `auto`: from the screen's shape (EnhancedRS3's 1).
+pub const AUTO: u32 = 1;
+/// The setting's value for `auto-unless-mod`, a new player's: [`AUTO`], but a mod that sets a field of view keeps its own
+/// (`Settings::fov_for` for OpenRVS's, [`on_controller_tick`] for one that is in the controller's class).
+pub const AUTO_UNLESS_MOD: u32 = 2;
+/// `DesiredFOV` and `DefaultFOV` in `R6PlayerController`'s default properties.
+const STOCK_DEGREES: f32 = 90.0;
+/// `UViewport::SizeX`; `SizeY` follows.
+const VIEWPORT_SIZE: u32 = 0xa4;
+/// Controller ticks before a failed lookup of `PlayerController.Player` is tried again.
+const RETRY: u32 = 60;
+
+/// The horizontal FOV on a `w` x `h` screen that shows as much from top to bottom as the game's 90 degrees do at 4:3.
+/// `None` for a size that is none.
+pub fn auto_degrees(w: u32, h: u32) -> Option<f32> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let half = (f64::from(w) / f64::from(h) * 0.75).atan();
+    let degrees = ((2.0 * half).to_degrees() * 100.0).round() / 100.0;
+    Some(degrees.clamp(f64::from(MIN_DEGREES), f64::from(MAX_DEGREES)) as f32)
+}
+
+/// The horizontal FOV the setting asks for; `None` for 0 (the game's own) and for the two of `auto`.
 pub fn target_degrees(fov: u32) -> Option<f32> {
-    (fov != 0).then(|| fov.clamp(MIN_DEGREES, MAX_DEGREES) as f32)
+    (fov != 0 && fov != AUTO && fov != AUTO_UNLESS_MOD).then(|| fov.clamp(MIN_DEGREES, MAX_DEGREES) as f32)
 }
 
 /// The FOV the first-person weapon is drawn at: the view's, scaled by the game's own value over
@@ -57,7 +84,20 @@ pub fn weapon_fov(view: f32, vanilla: f32, target: f32) -> f32 {
 }
 
 struct Fov {
+    /// The FOV to write (0: `auto`, and no screen size is known yet).
     target: f32,
+    /// The target follows the screen's shape.
+    auto: bool,
+    /// A class default that a mod set stays (`auto-unless-mod`).
+    yields: bool,
+    /// The mod's value that the last tick left alone, and whether the log has one.
+    of_mod: Option<f32>,
+    mod_logged: bool,
+    /// Every target written so far, one for each shape of the screen: a class default that holds one is no mod's.
+    written: Vec<f32>,
+    /// Where `PlayerController.Player` sits, and the ticks until a failed lookup is tried again.
+    player_at: Option<u32>,
+    retry: u32,
     /// The class defaults seen before the setting replaced them: (class, value).
     classes: Vec<(u32, f32)>,
     /// The game's own base FOV (the latest class default replaced).
@@ -77,10 +117,14 @@ const LOGGED: u32 = 3;
 /// What the setting did, for `live.json`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stats {
-    /// The horizontal FOV asked for, degrees.
+    /// The horizontal FOV asked for, degrees (0: `auto`, and no screen size is known yet).
     pub target: f32,
+    /// It follows the screen's shape.
+    pub auto: bool,
     /// The game's own value the setting replaced (none until a controller ticked).
     pub vanilla: Option<f32>,
+    /// A mod's own value that `auto-unless-mod` leaves alone.
+    pub of_mod: Option<f32>,
     /// The view FOV at the last controller tick (zoomed values show here).
     pub view: f32,
     /// Times a controller class was patched.
@@ -102,9 +146,17 @@ fn patch_line(n: u32, class: u32, old: f32, target: f32) -> Option<String> {
 
 /// Turns the setting on for this run (`fov` as in `settings.toml`; 0 does nothing).
 pub fn init(m: &mut Machine, fov: u32) {
-    if let Some(target) = target_degrees(fov) {
+    let auto = fov == AUTO || fov == AUTO_UNLESS_MOD;
+    if let Some(target) = target_degrees(fov).or(auto.then_some(0.0)) {
         m.set_ext(Fov {
             target,
+            auto,
+            yields: fov == AUTO_UNLESS_MOD,
+            of_mod: None,
+            mod_logged: false,
+            written: Vec::new(),
+            player_at: None,
+            retry: 0,
             classes: Vec::new(),
             vanilla: None,
             view: 0.0,
@@ -119,7 +171,9 @@ pub fn init(m: &mut Machine, fov: u32) {
 pub fn stats(m: &Machine) -> Option<Stats> {
     m.ext::<Fov>().map(|f| Stats {
         target: f.target,
+        auto: f.auto,
         vanilla: f.vanilla,
+        of_mod: f.of_mod,
         view: f.view,
         patches: f.patches,
         weapon_draws: f.weapon_draws,
@@ -131,12 +185,49 @@ pub fn is_on(m: &Machine) -> bool {
     m.ext::<Fov>().is_some()
 }
 
+/// `auto`: the screen is `w` x `h` now.
+pub fn follow(m: &mut Machine, w: u32, h: u32) {
+    let Some(target) = auto_degrees(w, h) else { return };
+    if let Some(f) = m.ext_mut::<Fov>().filter(|f| f.auto && f.target != target) {
+        f.target = target;
+    }
+}
+
+/// The size of the viewport of controller `this`: none for a controller that has no screen here.
+fn screen_of(m: &mut Machine, this: u32) -> Option<(u32, u32)> {
+    let f = m.ext_mut::<Fov>()?;
+    let at = match f.player_at {
+        Some(at) => at,
+        None if f.retry > 0 => {
+            f.retry -= 1;
+            return None;
+        }
+        None => {
+            f.retry = RETRY;
+            let r = Reflect::new(m)?;
+            let class = m.mem().read_u32(this + OBJ_CLASS).ok()?;
+            let at = r.find_property(m, class, "Player").filter(|p| p.kind == PropKind::Object)?.offset;
+            m.ext_mut::<Fov>()?.player_at = Some(at);
+            at
+        }
+    };
+    let viewport = m.mem().read_u32(this.checked_add(at)?).ok().filter(|&v| v != 0)?;
+    let side = |k: u32| m.mem().read_u32(viewport.checked_add(VIEWPORT_SIZE + k)?).ok().filter(|v| (1..=16384).contains(v));
+    Some((side(0)?, side(4)?))
+}
+
 /// Called every tick of the local player controller `this`. Writes the setting into the class
 /// defaults when they differ from it (a mod's script can write them again), and in that same
 /// tick into the controller's own fields that still hold the old default: a controller born
-/// before the patch. Later ticks only read the view FOV.
+/// before the patch. Later ticks only read the view FOV. With `auto-unless-mod` a default that is neither the
+/// game's nor ours is a mod's, and stays with everything that follows from it.
 pub fn on_controller_tick(m: &mut Machine, this: u32) -> Result<(), ExecError> {
-    let Some(target) = m.ext::<Fov>().map(|f| f.target) else {
+    if m.ext::<Fov>().is_some_and(|f| f.auto)
+        && let Some((w, h)) = screen_of(m, this)
+    {
+        follow(m, w, h);
+    }
+    let Some(target) = m.ext::<Fov>().map(|f| f.target).filter(|&t| t != 0.0) else {
         return Ok(());
     };
     let class = m.mem().read_u32(this + OBJ_CLASS)?;
@@ -148,7 +239,16 @@ pub fn on_controller_tick(m: &mut Machine, this: u32) -> Result<(), ExecError> {
     }
     let desired = m.mem().read_f32(defaults + DESIRED_FOV)?;
     let default = m.mem().read_f32(defaults + DEFAULT_FOV)?;
-    if desired != target || default != target {
+    let f = m.ext_mut::<Fov>().expect("checked above");
+    // Not `*v != target`: ours are in `written`, and a mod's can be the same number by chance.
+    let mods = |v: &f32| *v != STOCK_DEGREES && !f.written.contains(v);
+    let of_mod = [desired, default].into_iter().find(mods).filter(|_| f.yields);
+    f.of_mod = of_mod;
+    if let Some(v) = of_mod.filter(|_| !f.mod_logged) {
+        f.mod_logged = true;
+        eprintln!("[fov] class {class:#x}: a mod's own default FOV {v} stays (fov = auto replaces it)");
+    }
+    if of_mod.is_none() && (desired != target || default != target) {
         // Normally both hold the old default; when only one does, that one is the old value.
         let old = if desired != target { desired } else { default };
         let mem = m.mem_mut();
@@ -161,10 +261,21 @@ pub fn on_controller_tick(m: &mut Machine, this: u32) -> Result<(), ExecError> {
         }
         let f = m.ext_mut::<Fov>().expect("checked above");
         f.patches += 1;
-        f.vanilla = Some(old);
+        // Our own value for another shape of the screen is not the game's.
+        let ours = f.written.contains(&old);
+        if !f.written.contains(&target) {
+            f.written.push(target);
+        }
         match f.classes.iter_mut().find(|(c, _)| *c == class) {
-            Some(e) => e.1 = old,
-            None => f.classes.push((class, old)),
+            _ if ours => {}
+            Some(e) => {
+                e.1 = old;
+                f.vanilla = Some(old);
+            }
+            None => {
+                f.classes.push((class, old));
+                f.vanilla = Some(old);
+            }
         }
         let at = f.logged.iter().position(|(c, _)| *c == class).unwrap_or_else(|| {
             f.logged.push((class, 0));
@@ -222,7 +333,8 @@ fn draw_display_fov(m: &mut Machine) -> Result<HostRet, ExecError> {
     let view = m.mem().read_f32(actor + FOV_ANGLE)?;
     let class = m.mem().read_u32(actor + OBJ_CLASS)?;
     let mut out = view;
-    if let Some(f) = m.ext_mut::<Fov>()
+    // With `auto` the weapon is widened like the view, so it stands as large as at 4:3.
+    if let Some(f) = m.ext_mut::<Fov>().filter(|f| !f.auto)
         && let Some(vanilla) = f.classes.iter().find(|(c, _)| *c == class).map(|e| e.1)
     {
         out = weapon_fov(view, vanilla, f.target);

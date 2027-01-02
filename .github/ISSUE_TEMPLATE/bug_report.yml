@@ -6,6 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Please do **not** attach game files or mod files: we never need them, and we cannot accept them. Screenshots are welcome. We don't help with unofficial copies of the game.
+        If the launcher starts, press "Report a problem" at the bottom of its window (or F1). It makes one zip with the logs, takes your name and folders out of them, and opens this form with your version and system filled in. Drag the zip into the field "Logs". This page is public.
   - type: textarea
     id: what
     attributes:
@@ -24,6 +25,14 @@ body:
         3. ...
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: Open-R63 version
+      description: It stands at the bottom of the launcher's window. With a build of your own, add the commit (`git rev-parse --short HEAD`).
+      placeholder: 0.1.0-pre.2
+    validations:
+      required: true
   - type: dropdown
     id: platform
     attributes:
@@ -39,7 +48,7 @@ body:
     id: platform-details
     attributes:
       label: Platform details
-      description: Distribution, GPU and driver, and the commit you built (`git rev-parse --short HEAD`).
+      description: Distribution or Windows version, processor, graphics card and driver.
   - type: input
     id: game-version
     attributes:
@@ -58,12 +67,14 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Session log and crash report
+      label: Logs
       description: |
-        The player folder is `~/.local/share/rs3` on Linux and `%APPDATA%\rs3` on Windows, or the one you chose in Setup. Each run writes a folder `sessions/<id>/` in it (the newest is linked as `current` on Linux). Attach its `game-log.txt` and, after a crash, `crash.txt` and `crash.png`. For a problem with the launcher, attach `launcher.log` from the player folder.
+        Drag the zip from "Report a problem" here, that is all we need. It is in the folder `reports` of the player folder.
 
-        **Before you attach anything, remove personal paths and names** (your home folder, your user name). Logs can contain them.
-      placeholder: Drag the files here, or paste the relevant lines.
+        If the launcher does not start: the player folder is `~/.local/share/rs3` on Linux and `%APPDATA%\rs3` on Windows, or the one you chose in Setup. Each run writes a folder `sessions/<id>/` in it (the newest is linked as `current` on Linux). Paste the end of its `game-log.txt` (when there is none, of `RavenShield.log` in `overlay/system/`, or in `overlays/<profile>/system/` for a mod profile) and, after a crash, only the parts `== error ==` and `== build ==` of `crash.txt`. Please do not attach `crash.txt` itself: it has pieces of the game's memory in it. For a problem with the launcher, paste the last lines of `launcher.log` from the player folder.
+
+        **Before you paste lines by hand, remove personal paths and names** (your home folder, your user name). Logs can contain them. The game's log of a network game also has the names of other players in it: do not paste that. The zip is cleaned already, but it cannot know every name: look into it.
+      placeholder: Drag the zip here, or paste the relevant lines.
   - type: checkboxes
     id: checks
     attributes:

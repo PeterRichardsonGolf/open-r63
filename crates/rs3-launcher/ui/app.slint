@@ -1,4 +1,4 @@
-import { Area, Dialog, DialogView, Hint, HintRow, Hit, Key, KeyKind, Logic, PadLook, Pair, Row } from "components.slint";
+import { Area, Dialog, DialogRoom, DialogView, Hint, HintRow, Hit, Key, KeyCap, KeyKind, Logic, PadLook, Pair, Row } from "components.slint";
 import { Focus, Help, HomePage, HomeView, Layer, Preview } from "home.slint";
 import { SetupPage, SetupView } from "setup.slint";
 import { ModsPage, ModsView } from "mods.slint";
@@ -8,7 +8,7 @@ import { Column, Mark, SheetRow, SheetView } from "sheet.slint";
 import { EntryView, GridKeyView, TextDialog } from "osk.slint";
 import { Caps, GroundKind, Line, Native, Para, Theme } from "theme.slint";
 
-export { Logic, Native, PadLook, Theme }
+export { DialogRoom, Logic, Native, PadLook, Theme }
 
 export enum Page { setup, home, mods, settings, news }
 
@@ -59,6 +59,10 @@ export component App inherits Window {
     // The program words some things by the layout.
     property <bool> stacked: Theme.stacked;
     changed stacked => { Logic.layout(); }
+    property <bool> dialog-scrolls: Shown.dialog.open && DialogRoom.beyond >= 1px;
+    changed dialog-scrolls => { Logic.layout(); }
+    property <bool> dialog-whole-list: Shown.dialog.open && DialogRoom.whole-list;
+    changed dialog-whole-list => { Logic.layout(); }
 
     /// The window is the one in use: a pad's presses are for it.
     out property <bool> active: keys.has-focus || (Shown.entry.open && Logic.field-active);
@@ -107,6 +111,11 @@ export component App inherits Window {
         } else {
             news.scroll-to(to);
         }
+    }
+    public function copy(text: string) {
+        copied.text = text;
+        copied.select-all();
+        copied.copy();
     }
     /// Nothing under a dialog has the focus.
     property <Focus> page-focus: {
@@ -186,8 +195,9 @@ export component App inherits Window {
             focus-at: Shown.focus.shown && Shown.focus.area == Area.dialog ? Shown.focus.index : -1;
         }
 
+        // Before it, "Report a problem"; in the one column the two are in the middle.
         version := Line {
-            x: Theme.stacked ? (root.width - self.width) / 2 : root.width - Theme.px(40) - self.width;
+            x: Theme.stacked ? (root.width - self.width + report.width + report.gap) / 2 : root.width - Theme.px(40) - self.width;
             y: root.height - (Theme.stacked ? Theme.px(16) : Theme.px(24)) - self.height / 2;
             width: self.preferred-width;
             height: Theme.px(20);
@@ -195,10 +205,41 @@ export component App inherits Window {
             size: 14;
             color: Theme.muted;
         }
+        report := Rectangle {
+            property <length> gap: Theme.px(20);
+            x: version.x - self.gap - self.width;
+            y: version.y + (version.height - self.height) / 2;
+            width: report-row.preferred-width;
+            // The one column has a page's buttons close above.
+            height: Theme.stacked ? version.height : Theme.px(28);
+            accessible-role: AccessibleRole.button;
+            accessible-label: "Report a problem";
+            accessible-action-default => { Logic.click(Area.report, 0); }
+            report-hit := Hit { clicked => { Logic.click(Area.report, 0); } }
+            report-row := HorizontalLayout {
+                spacing: Theme.px(7);
+                if !Theme.stacked: KeyCap {
+                    key: { kind: KeyKind.cap, label: Shown.pad ? (PadLook.shapes ? "Create" : "View") : "F1" };
+                    height: parent.height;
+                }
+                Line {
+                    text: "Report a problem";
+                    size: 14;
+                    color: report-hit.has-hover ? Theme.cyan : Theme.label;
+                }
+            }
+        }
+        copied := TextInput {
+            // Never seen: only a text field can put a text on the clipboard.
+            visible: false;
+            read-only: true;
+            width: 0;
+            height: 0;
+        }
         if !Theme.stacked: HintRow {
             x: Theme.px(40);
             y: root.height - Theme.px(24) - self.height / 2;
-            width: version.x - self.x - Theme.px(24);
+            width: report.x - self.x - Theme.px(24);
             hints: Shown.hints;
         }
     }

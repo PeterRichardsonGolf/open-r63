@@ -66,6 +66,9 @@ fn run(screen: (u32, u32), on: bool, center: bool) -> Run {
     cfg.audio = false;
     cfg.settings.center_optics = center;
     cfg.settings.widescreen_hud = on;
+    // The scaled reticle runs only with the HUD on, two pixels up and left of the stock one: off in every run, so that
+    // whole frames can be compared.
+    cfg.settings.widescreen_reticle = false;
     cfg.max_frames = Some(script.last_frame() + 5);
     cfg.add_script(&script);
     cfg.data_dir = Some(overlay.join("data"));

@@ -26,6 +26,8 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.tag.outputs.commit }}
+      # What the launcher is told at its build: the tag, or nothing. Only a build for a tag updates itself.
+      release: ${{ steps.tag.outputs.release }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -45,7 +47,18 @@ jobs:
           fi
           tools/release/version.sh "$tag"
           commit=$(git rev-parse HEAD)
-          printf '%s\n' "tag=$tag" "commit=$commit" >> "$GITHUB_OUTPUT"
+          release=
+          if [ "$GITHUB_EVENT_NAME" = push ]; then release=$tag; fi
+          printf '%s\n' "tag=$tag" "commit=$commit" "release=$release" >> "$GITHUB_OUTPUT"
+      # Without the project's public keys, the launcher of this release could never update itself.
+      - name: The key for updates
+        run: |
+          if tools/release/check-keys.sh; then exit 0; fi
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "::error::crates/rs3-launch/release-keys.txt needs two usable keys. See docs/releasing.md."
+            exit 1
+          fi
+          echo "::warning::crates/rs3-launch/release-keys.txt does not have two usable keys. A tag would fail here."
 
   linux:
     name: Build for Linux
@@ -86,6 +99,8 @@ jobs:
       - name: Let git read the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build
+        env:
+          OPEN_R63_RELEASE: ${{ needs.version.outputs.release }}
         run: cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled
       - name: Check and pack
         run: tools/release/package.sh linux-x64 "$TAG" target/release dist
@@ -119,6 +134,8 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
           rustup default 1.100.1
       - name: Build
+        env:
+          OPEN_R63_RELEASE: ${{ needs.version.outputs.release }}
         run: >-
           cargo build --release --locked -p rs3-tools -p rs3-launcher --features steam-controller-bundled
           --target x86_64-pc-windows-gnu
@@ -158,6 +175,7 @@ jobs:
     env:
       TAG: ${{ needs.version.outputs.tag }}
       COMMIT: ${{ needs.version.outputs.commit }}
+      RELEASE: ${{ needs.version.outputs.release }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -184,6 +202,13 @@ jobs:
             *) echo "expected ${TAG#v} and commit $COMMIT" >&2; exit 1 ;;
           esac
           ./rs3 setup --help
+          about=$(./open-r63 --version)
+          echo "$about"
+          case $about in
+            "open-r63 ${TAG#v} (${COMMIT:0:7}"*) ;;
+            *) echo "open-r63 has another version" >&2; exit 1 ;;
+          esac
+          if [ -n "$RELEASE" ]; then grep -Eq "^release $TAG, ([2-9]|[1-9][0-9]+) update key" <<<"$about"; fi
       - name: Open the launcher
         run: |
           cd "open-r63-$TAG-linux-x64"
@@ -212,6 +237,7 @@ jobs:
     env:
       TAG: ${{ needs.version.outputs.tag }}
       COMMIT: ${{ needs.version.outputs.commit }}
+      RELEASE: ${{ needs.version.outputs.release }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -230,6 +256,13 @@ jobs:
           if (-not "$version".StartsWith($expected)) { throw "expected $expected" }
           .\rs3.exe setup --help
           if ($LASTEXITCODE -ne 0) { throw "rs3 setup --help failed: $LASTEXITCODE" }
+          # A window program: the shell waits for it and hears it only through a pipe.
+          $about = (.\open-r63.exe --version | Out-String)
+          Write-Output $about
+          if (-not $about.StartsWith("open-r63 $($env:TAG.Substring(1)) (")) { throw "open-r63 has another version" }
+          if ($env:RELEASE -and ($about -notmatch "release $([regex]::Escape($env:TAG)), ([2-9]|[1-9][0-9]+) update key")) {
+            throw "open-r63 cannot update itself"
+          }
       # A launcher that cannot open its window waits with a message box, so its log is what counts.
       - name: Open the launcher
         shell: pwsh
@@ -322,13 +355,35 @@ jobs:
           NOTES: |
             Pre-release for testing. You need your own copy of Rainbow Six 3 Gold, version 1.60. Unpack the archive and read README.txt.
 
+            **You have v0.1.0-pre.1?** It cannot update itself yet, so download this one by hand and unpack all of it into a new folder. Your saves, settings, mods and profiles are in another folder, and this version uses them. From here on the launcher updates itself.
+
+            **New**
+            - **Update now:** on its News page the launcher downloads, checks and installs a new release. The version before is kept, and Go back returns to it.
+            - **Report a problem:** the launcher makes a zip with the logs of a run and opens the bug form. Names, addresses and folders of yours that it knows are taken out, and logs of network games stay out. Nothing is sent by itself: look into the zip before you attach it.
+            - **Menus** are drawn at the size of your screen, with sharp text, and go as fast as your monitor. Settings, Display has the size, the shape and a limit.
+            - **Field of view** can follow the width of your screen (Auto, for new players). A mod pack's own view stays.
+
+            **Fixed**
+            - The game starts faster on Windows, and has fewer slow frames in its first minutes: graphics pipelines are built before you play.
+            - The slow frame ten times a second is gone.
+            - Some community maps stopped the game while they loaded, with "Assertion failed: Size>0".
+            - When the physics of your dead operator failed, you could not take over anybody else.
+            - A shadow on a wall could damage the graphics memory and make the game crash later.
+            - With the Community Edition the main menu stutters for a shorter time at its start.
+
+            **Good to know**
+
+            People cast no shadow in this version, whatever the shadow options say. Leave Shadow detail in the launcher at Original: a finer one only costs speed, and at 2048 x 2048 it can leave light shapes on the screen when you are killed. We found the cause, and the fix comes with the next pre-release.
+
             The Windows build is early. Whole missions were played on one PC: Windows 11, an Intel processor, an NVIDIA graphics card and a DualSense pad. We would like reports from Windows 10, from AMD processors and from other PCs.
 
             On Linux and Windows the game's own code runs directly on your processor where it can. If the game crashes, choose Safe under Settings, Gameplay, Game speed mode in the launcher: that is slower and uses a translator. On Windows, after a run that ended without a report, the next start does so by itself.
 
             The programs are not signed, so Windows or your security software may warn you. Please do not turn your security software off for them. Compare the checksum of your download with `SHA256SUMS` below, and tell us what the software said.
 
-            The game's menus are 4:3 and 640x480. Open-R63 shows the same picture as large as the screen allows, with black bars beside it on a wide screen.
+            If the launcher does not start after an update: start it once more, and it puts the version you had back. If that does not work either, download that version from the releases page, unpack all of it into a new folder, and start `open-r63` there. Keep the folder `open-r63-update` until that one runs, and copy no files from one folder to the other. Saves and settings are in another folder and stay as they are.
+
+            The game's menus are 4:3. With Size of the screen as the resolution they are drawn at that size, with black sides on a wide screen; the Community Edition's fill the screen. Both can be changed under Settings, Display.
 
             Source code: this repository at this tag, commit ${{ needs.version.outputs.commit }}, with the build scripts. `cargo vendor --locked`, run in the source code, downloads the source of the libraries from crates.io. `SOURCES.txt` in each archive also names the exact source of the Rust standard library and of the parts of the C compiler and C library that are linked in.
         run: |

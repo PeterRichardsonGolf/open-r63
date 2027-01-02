@@ -35,7 +35,8 @@ use std::path::{Path, PathBuf};
 use x86_jit::{ExecError, Machine};
 
 pub use handles::HandleTable;
-pub use vfs::{DirEntry, GUEST_ROOT, Origin, Vfs};
+pub use vfs::ask::snapshot as disk_questions;
+pub use vfs::{DirEntry, Found, GUEST_ROOT, Listing, Origin, Vfs};
 
 /// A Win32 error code, as `GetLastError` returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +280,8 @@ type Entry = (&'static str, &'static str, x86_jit::HostFn);
 pub fn install(m: &mut Machine, cfg: ProcessConfig) {
     let vfs = Vfs::with_layers(&cfg.game_dir, &cfg.layers, &cfg.overlay_dir)
         .with_hidden_game(cfg.hidden_game_paths.clone())
-        .with_game_first(cfg.game_first.clone());
+        .with_game_first(cfg.game_first.clone())
+        .keep_trees();
     let env = cfg.env.clone();
     m.set_ext(WinState {
         cfg,

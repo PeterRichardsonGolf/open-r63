@@ -338,9 +338,8 @@ fn set_world(m: &mut Machine, device: u32, world: &[f32; 16]) -> Result<(), Exec
     r.map(|_| ())
 }
 
-/// The work at cone site `i` (0 begin, 1 scene copy, 2 mask and add, 3 join).
-/// Clears the columns beside a confined cone to black (`IDirect3DDevice8::Clear` with two rects).
-fn clear_strips(m: &mut Machine, device: u32, rects: &[[i32; 4]]) -> Result<(), ExecError> {
+/// Clears up to four rects of the picture to black (`IDirect3DDevice8::Clear`).
+pub(crate) fn clear_black(m: &mut Machine, device: u32, rects: &[[i32; 4]]) -> Result<(), ExecError> {
     let (sp, base) = (m.cpu().gpr[4], scratch(m));
     let slot = m.mem().read_u32(m.mem().read_u32(device)? + DEV_CLEAR)?;
     for (i, v) in rects.iter().flatten().enumerate() {
@@ -352,6 +351,7 @@ fn clear_strips(m: &mut Machine, device: u32, rects: &[[i32; 4]]) -> Result<(), 
     r.map(|_| ())
 }
 
+/// The work at cone site `i` (0 begin, 1 scene copy, 2 mask and add, 3 join).
 fn cone_work(m: &mut Machine, i: usize, device: u32) -> Result<(), ExecError> {
     let hook = m.ext::<Hook>().expect("installed with the hook");
     let (in_cone, world, mode) = (hook.in_cone, hook.world, hook.mode);
@@ -377,7 +377,7 @@ fn cone_work(m: &mut Machine, i: usize, device: u32) -> Result<(), ExecError> {
             {
                 let rects = cone_strips(w, h);
                 if !rects.is_empty() {
-                    clear_strips(m, device, &rects)?;
+                    clear_black(m, device, &rects)?;
                     m.ext_mut::<Hook>().expect("installed with the hook").stats.strips += 1;
                 }
             }

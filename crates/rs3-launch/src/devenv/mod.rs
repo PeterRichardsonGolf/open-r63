@@ -3,6 +3,7 @@
 //! F10 overlay. Nothing here may stop the game: a failed write is reported once and skipped.
 
 pub mod casualty;
+pub mod cost;
 pub mod crash;
 pub mod engine_stats;
 pub mod features;
@@ -29,6 +30,7 @@ pub mod rainbow_stuck;
 pub mod team_trace;
 pub mod sampler;
 pub mod script_prof;
+pub mod start_disk;
 pub mod watch;
 pub mod wheel;
 mod paths;
@@ -40,4 +42,4 @@ pub use paths::{
     migrate_legacy,
 };
 pub(crate) use paths::migrate_legacy_while;
-pub use session::{InputRecorder, Session, local_date, local_time, stamp};
+pub use session::{Background, InputRecorder, Session, local_date, local_time, stamp};

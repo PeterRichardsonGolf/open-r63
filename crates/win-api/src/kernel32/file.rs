@@ -4,6 +4,7 @@ use std::fs::OpenOptions;
 
 use x86_jit::{ExecError, HostRet, Machine};
 
+use crate::vfs::ask::{self, Ask};
 use crate::{FileObj, Object, Origin, Win32Error, WinState, read_cstr, read_wstr};
 
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -47,7 +48,7 @@ fn is_hidden_movie(path: &str, all: bool, startup: bool) -> bool {
 
 fn create_file(m: &mut Machine, path: &str) -> Result<HostRet, ExecError> {
     let started = std::time::Instant::now();
-    let r = create_file_inner(m, path);
+    let r = ask::timed(Ask::Open, || create_file_inner(m, path));
     io_stats::add(&io_stats::OPENS, started.elapsed());
     r
 }
@@ -158,8 +159,8 @@ fn open(
     {
         return Err(e);
     }
-    let existing = st.vfs.resolve_read_origin(path);
-    if existing.as_ref().is_some_and(|(p, _)| p.is_dir()) {
+    let existing = st.vfs.find(path);
+    if existing.as_ref().is_some_and(|f| f.is_dir()) {
         return Err(Win32Error::ACCESS_DENIED);
     }
     let existed = existing.is_some();
@@ -167,7 +168,7 @@ fn open(
     opts.read(read);
     let (host, origin) = match disposition {
         OPEN_EXISTING if !write => match existing {
-            Some(e) => e,
+            Some(f) => (f.path, f.origin),
             None => {
                 let e = st.vfs.missing_error(path);
                 if let Some((key, generation)) = probe {
@@ -257,12 +258,13 @@ pub(crate) fn open_stream(
 /// `BOOL CloseHandle(HANDLE)`
 pub(crate) fn close_handle(m: &mut Machine) -> Result<HostRet, ExecError> {
     let h = m.arg(0)?;
-    let closed = m
-        .ext_mut::<WinState>()
-        .expect("win-api installed")
-        .handles
-        .close(h)
-        .is_some();
+    let closed = match m.ext_mut::<WinState>().expect("win-api installed").handles.close(h) {
+        Some(Object::File(f)) => ask::timed(Ask::Close, || {
+            drop(f);
+            true
+        }),
+        other => other.is_some(),
+    };
     if !closed {
         crate::set_last_error(m, Win32Error::INVALID_HANDLE.0)?;
     }

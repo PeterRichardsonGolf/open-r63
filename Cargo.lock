@@ -4367,6 +4367,7 @@ dependencies = [
  "libc",
  "pe-loader",
  "png",
+ "ring",
  "rs3-pad",
  "rs3-plan",
  "rs3-re",
@@ -4383,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "rs3-launcher"
-version = "0.1.0-pre.1"
+version = "0.1.0-pre.2"
 dependencies = [
  "fontique",
  "rfd",
@@ -4427,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "rs3-tools"
-version = "0.1.0-pre.1"
+version = "0.1.0-pre.2"
 dependencies = [
  "assert_cmd",
  "clap",

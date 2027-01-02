@@ -113,6 +113,9 @@ impl Renderer for Rec {
     fn set_target(&mut self, target: Option<(u32, u32)>) {
         self.push(format!("target {target:?}"));
     }
+    fn blur_target(&mut self, dst: (u32, u32), tmp: u32, pairs: u32, falloff: f32) {
+        self.push(format!("blur {dst:?} {tmp} {pairs} {falloff}"));
+    }
     fn caches_geometry(&self) -> bool {
         true
     }
@@ -174,6 +177,7 @@ fn calls_reach_the_inner_renderer_in_order_with_their_data() {
     r.set_target(Some((7, 0)));
     r.clear(3, 0xFF00_00FF, 1.0, 0);
     r.draw(call(4, vec![9, 8, 7, 6]));
+    r.blur_target((7, 0), 8, 3, -0.5);
     r.cache_buffer(5, 64, false);
     r.cache_write(5, 8, &[4, 3, 2, 1]);
     assert_eq!(
@@ -211,6 +215,7 @@ fn calls_reach_the_inner_renderer_in_order_with_their_data() {
         "target Some((7, 0))",
         "clear 3 0xff0000ff 1 0",
         "draw 4 [9, 8, 7, 6] Some([0, 1, 2])",
+        "blur (7, 0) 8 3 -0.5",
         "cache_buffer 5 64 false",
         "cache_write 5 8 [4, 3, 2, 1]",
         "cache_read 5",
@@ -226,6 +231,26 @@ fn calls_reach_the_inner_renderer_in_order_with_their_data() {
         "read_back",
     ];
     assert_eq!(*log.lock().unwrap(), want);
+}
+
+/// The trait's empty defaults are for renderers that have no use for a call. The threaded one has to hand on every
+/// one of them: one that is forgotten does nothing in play, and nothing says so.
+#[test]
+fn every_method_of_a_renderer_is_handed_on() {
+    // The names of the functions between `from` and the brace that closes it.
+    let methods = |text: &str, from: &str| -> Vec<String> {
+        let at = text.find(from).unwrap_or_else(|| panic!("no {from}"));
+        let block = text[at..].lines().skip(1).take_while(|l| *l != "}");
+        let name = |l: &str| Some(l.strip_prefix("    fn ")?.split(['(', '<']).next()?.to_owned());
+        block.filter_map(name).collect()
+    };
+    let all = methods(include_str!("../src/renderer.rs"), "pub trait Renderer {");
+    let here = methods(include_str!("../src/threaded.rs"), "impl Renderer for ThreadedRenderer {");
+    assert!(all.len() > 30 && all.iter().any(|m| m == "blur_target"), "{all:?}");
+    // `attach_window` does what these two are for.
+    let left_out = ["surface_instance", "attach_surface"];
+    let forgotten: Vec<_> = all.iter().filter(|m| !here.contains(m) && !left_out.contains(&m.as_str())).collect();
+    assert!(forgotten.is_empty(), "ThreadedRenderer does not hand on {forgotten:?}");
 }
 
 #[test]

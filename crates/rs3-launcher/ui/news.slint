@@ -10,6 +10,7 @@ export struct NewsView {
     /// The page was just opened: it shows its beginning.
     still: bool,
     help: string,
+    said: string,
 }
 
 export component NewsPage inherits Rectangle {
@@ -43,6 +44,7 @@ export component NewsPage inherits Rectangle {
         shadow: root.shadow;
         focus-on: root.focus-on;
         help: root.view.help;
+        said: root.view.said;
         all := Panels {
             x: 0;
             y: frame.top - Theme.px(8);

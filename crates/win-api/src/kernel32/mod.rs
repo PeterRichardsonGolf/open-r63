@@ -93,6 +93,8 @@ pub(crate) const FUNCTIONS2: &[Entry] = &[
     (K, "SetConsoleCtrlHandler", proc::set_console_ctrl_handler),
     (K, "ExitProcess", proc::exit_process),
     (K, "TerminateProcess", proc::terminate_process),
+    (K, "CreateProcessA", proc::create_process_a),
+    (K, "CreateProcessW", proc::create_process_w),
     (K, "GetSystemInfo", proc::get_system_info),
     (
         K,

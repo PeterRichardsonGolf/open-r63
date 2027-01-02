@@ -90,3 +90,15 @@ fn shadows_are_sized_and_blurred_at_512() {
     assert!(st.blurs > 0, "the extra blur ran");
     assert_eq!(run(128), None, "nothing at the stock size");
 }
+
+/// EnhancedRS3's largest size. The scene's picture is kept beside the one at 512.
+#[test]
+fn shadows_are_sized_and_blurred_at_2048() {
+    if skip() {
+        return;
+    }
+    let st = run(2048).expect("installed at 2048");
+    eprintln!("shadow resolution: {st:?}");
+    assert_eq!(st.size, 2048);
+    assert!(st.materials > 0 && st.blurs > 0, "{st:?}");
+}

@@ -1,8 +1,10 @@
 //! Release check: parse release tags, compare them with the running build and read the list of
-//! published releases. Read only: nothing is downloaded or installed here.
+//! published releases. Read only: nothing is downloaded or installed here (`update` does that).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::update::{LIST, SIGNATURE};
 
 /// The project's home on GitHub (`owner/name`). The one place a rename changes.
 pub const REPO: &str = "PeterRichardsonGolf/open-r63";
@@ -67,6 +69,8 @@ pub struct Release {
     pub notes: String,
     pub url: String,
     pub prerelease: bool,
+    /// It has the signed list that the launcher needs to install it.
+    pub has_list: bool,
 }
 
 fn text(o: &serde_json::Value, key: &str) -> String {
@@ -86,7 +90,13 @@ fn release(o: &serde_json::Value) -> Release {
         notes: text(o, "body"),
         url: text(o, "html_url"),
         prerelease: flag(o, "prerelease"),
+        has_list: [LIST, SIGNATURE].iter().all(|name| has_file(o, name)),
     }
+}
+
+fn has_file(o: &serde_json::Value, name: &str) -> bool {
+    let files = o.get("assets").and_then(|v| v.as_array());
+    files.is_some_and(|all| all.iter().any(|f| text(f, "name") == name))
 }
 
 /// The newest published release that is newer than `current`, from the JSON list GitHub returns.
@@ -164,9 +174,23 @@ impl LastCheck {
     }
 }
 
+/// How a request is encrypted.
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
+    // The ring provider has no post-quantum key exchange; that is fine for public files.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+        .build()
+}
+
 /// One GET of the releases list. Sends only a fixed `User-Agent` and `Accept`; no retries, the
 /// caller sets the timeout. Returns the JSON text, or a short reason.
 pub fn fetch_releases(timeout: Duration) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    if let Some(port) = crate::update::fetch::test_server() {
+        return fetch_releases_from(&format!("http://127.0.0.1:{port}"), timeout, false);
+    }
     fetch_releases_from("https://api.github.com", timeout, true)
 }
 
@@ -174,18 +198,14 @@ pub fn fetch_releases(timeout: Duration) -> Result<String, String> {
 /// without the proxy the environment may name (`env_proxy: false`).
 fn fetch_releases_from(base: &str, timeout: Duration, env_proxy: bool) -> Result<String, String> {
     let url = format!("{base}/repos/{REPO}/releases");
-    // The ring provider has no post-quantum key exchange; that is fine for one public GET.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let tls = ureq::tls::TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
-        .build();
     let mut config = ureq::Agent::config_builder();
     if !env_proxy {
         config = config.proxy(None);
     }
     let agent: ureq::Agent = config
-        .tls_config(tls)
+        .tls_config(tls())
+        // Also where GitHub sends it on to. A server of a test has none.
+        .https_only(base.starts_with("https://"))
         .timeout_global(Some(timeout))
         .build()
         .into();
@@ -207,8 +227,8 @@ mod tests {
     }
 
     const LIST: &str = r#"[
-      {"tag_name":"v0.2.0-pre.1","name":"Pre one","published_at":"2026-12-01T00:00:00Z","body":"n1","html_url":"https://example.invalid/a","prerelease":true,"draft":false},
-      {"tag_name":"v0.1.0","name":"First","published_at":"2026-11-01T00:00:00Z","body":"n0","html_url":"https://example.invalid/b","prerelease":false,"draft":false},
+      {"tag_name":"v0.2.0-pre.1","name":"Pre one","published_at":"2026-12-01T00:00:00Z","body":"n1","html_url":"https://example.invalid/a","prerelease":true,"draft":false,"assets":[{"name":"SHA256SUMS"},{"name":"updates.json"},{"name":"updates.json.sig"}]},
+      {"tag_name":"v0.1.0","name":"First","published_at":"2026-11-01T00:00:00Z","body":"n0","html_url":"https://example.invalid/b","prerelease":false,"draft":false,"assets":[{"name":"updates.json"}]},
       {"tag_name":"v0.3.0","name":"Draft","published_at":null,"body":"","html_url":"x","prerelease":false,"draft":true},
       {"tag_name":"nightly","name":"junk","prerelease":false,"draft":false}
     ]"#;
@@ -229,7 +249,7 @@ mod tests {
     fn prerelease_build_sees_newer_prerelease() {
         let r = newest_for(&v(0, 1, 0, Some(2)), LIST).expect("newer");
         assert_eq!(r.tag, "v0.2.0-pre.1");
-        assert!(r.prerelease);
+        assert!(r.prerelease && r.has_list);
         assert_eq!(r.name, "Pre one");
         assert_eq!(r.notes, "n1");
         assert_eq!(r.url, "https://example.invalid/a");
@@ -243,7 +263,9 @@ mod tests {
 
     #[test]
     fn release_build_ignores_prereleases() {
-        assert_eq!(newest_for(&v(0, 0, 9, None), LIST).unwrap().tag, "v0.1.0");
+        let r = newest_for(&v(0, 0, 9, None), LIST).unwrap();
+        assert_eq!(r.tag, "v0.1.0");
+        assert!(!r.has_list, "a list without its signature is none");
         assert!(newest_for(&v(0, 1, 0, None), LIST).is_none());
     }
 

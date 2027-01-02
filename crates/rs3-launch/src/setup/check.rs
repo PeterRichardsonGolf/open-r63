@@ -171,9 +171,20 @@ fn script_packages(stock: &StockList) -> impl Iterator<Item = &StockEntry> {
     })
 }
 
-/// Checks that `folder` is the 1.60 build 412 game with every stock file present. Language files
-/// (another language ships other ones) and the ini files the game rewrites (it writes them again
-/// when they are missing) are not required.
+/// Whether a stock file is only there to install, update or edit the game. The Steam copy has them;
+/// the same game from a disc or another shop may not, and nothing that Open-R63 runs reads them.
+fn not_for_play(rel: &str) -> bool {
+    let k = lower(rel);
+    !k.contains('/')
+        || ["directx/", "support/", "system/editorres/"].iter().any(|d| k.starts_with(d))
+        || ["edsplash.bmp", "defunrealed.ini", "setup.exe", "unrealed.exe", "upgradelauncher.exe", "copyscript.bat", "rvs_noloop.bat"]
+            .iter()
+            .any(|n| k.strip_prefix("system/") == Some(n))
+}
+
+/// Checks that `folder` is the 1.60 build 412 game with every stock file that playing needs. Language
+/// files (another language ships other ones), the ini files the game rewrites (it writes them again
+/// when they are missing) and what [`not_for_play`] names are not required.
 pub fn check_game(folder: &Path, stock: &StockList) -> Result<(), CheckError> {
     if !folder.is_dir() {
         return Err(CheckError::NotAGameFolder);
@@ -231,7 +242,7 @@ pub fn check_game(folder: &Path, stock: &StockList) -> Result<(), CheckError> {
 
     let missing: Vec<String> = stock
         .iter()
-        .filter(|e| !e.localised && !e.player_written && find(&e.path).is_none())
+        .filter(|e| !e.localised && !e.player_written && !not_for_play(&e.path) && find(&e.path).is_none())
         .map(|e| e.path.clone())
         .collect();
     if missing.is_empty() {
@@ -793,6 +804,38 @@ pub(crate) mod tests {
             check_game(dir.path(), &stock),
             Err(CheckError::Missing(vec!["Maps/Peaks.rsm".into(), "System/Default.ini".into()]))
         );
+    }
+
+    /// A copy from a disc or another shop has no DirectX installer and no Steam install script.
+    #[test]
+    fn files_that_only_install_or_edit_the_game_are_not_required() {
+        let extra = [
+            "DirectX/DSETUP.dll",
+            "Support/Readme.txt",
+            "installscript.vdf",
+            "RavenShield.ico",
+            "System/EditorRes/ModeAdd.bmp",
+            "System/UnrealEd.exe",
+            "System/UpgradeLauncher.exe",
+        ];
+        let needed = ["System/UCC.exe", "System/Editor.dll", "Maps/Setup.exe"];
+        let src = tempfile::tempdir().unwrap();
+        for (p, b) in &stock_files() {
+            write(src.path(), p, b);
+        }
+        for p in extra.iter().chain(&needed) {
+            write(src.path(), p, b"x");
+        }
+        let stock = StockList::parse(&StockList::generate(src.path()).unwrap()).unwrap();
+        for p in extra {
+            fs::remove_file(src.path().join(p)).unwrap();
+        }
+        assert_eq!(check_game(src.path(), &stock), Ok(()));
+        for p in needed {
+            fs::remove_file(src.path().join(p)).unwrap();
+            assert_eq!(check_game(src.path(), &stock), Err(CheckError::Missing(vec![p.into()])), "{p}");
+            write(src.path(), p, b"x");
+        }
     }
 
     #[test]

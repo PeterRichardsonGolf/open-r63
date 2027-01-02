@@ -4,10 +4,10 @@
 //! With a size of its own (`render_size = 1280x720`) it gets that one, and the picture is scaled
 //! into the window.
 //!
-//! The menus and the debriefing keep their own 640x480 (EnhancedRS3 gives them the screen's size
-//! too): they are drawn at a fixed size, so in a larger picture they would stand small in its
-//! middle, and the window scales a 640x480 picture to fit. `docs/re/menu-and-mission-size.md` has
-//! who asks for which.
+//! The menus and the debriefing ask for their own 640x480. With `menu_size` at the screen's they get the
+//! mission's size too, as EnhancedRS3 gives them, and `hudwide`'s menus scale them up in it. Without it they
+//! keep 640x480 and the window scales the picture to fit. `docs/re/menu-and-mission-size.md` has who asks for
+//! which.
 
 use win_api::window::Covers;
 use x86_jit::{ExecError, HostRet, Machine};
@@ -25,6 +25,8 @@ const DRAW_ASKS: u32 = 0xae597;
 /// A new size of the host window counts when it stayed for this many frames: on the way into or out
 /// of fullscreen a window can have others for a moment.
 const STEADY: u32 = 15;
+/// `UViewport::RenDev`.
+const VIEWPORT_REN_DEV: u32 = 0x8c;
 /// What the menus are drawn at.
 const MENU: (u32, u32) = (640, 480);
 
@@ -223,7 +225,10 @@ fn set_res(m: &mut Machine) -> Result<HostRet, ExecError> {
 
 /// The size to render at now for `shows`.
 fn target(m: &Machine, shows: Shows) -> (u32, u32) {
-    if let Shows::Own(size) = shows {
+    // The menus have their own 640x480, unless they are scaled (`menu_size`).
+    if let Shows::Own(size) = shows
+        && !(size == (640, 480) && crate::hudwide::menus_scaled(m))
+    {
         return size;
     }
     let at = m.ext::<Hook>().map_or(RenderAt::Window, |h| h.at);
@@ -234,23 +239,42 @@ fn target(m: &Machine, shows: Shows) -> (u32, u32) {
     )
 }
 
+/// The picture that `viewport` shows now. The game opens the main menu's before the hook is there: with
+/// scaled menus [`follow_window`] takes it from here.
+pub fn already_open(m: &mut Machine, viewport: u32, size: (u32, u32)) -> Result<(), ExecError> {
+    if m.ext::<Hook>().is_none_or(|h| h.viewport != 0) {
+        return Ok(());
+    }
+    let device = m.mem().read_u32(viewport + VIEWPORT_REN_DEV)?;
+    if device != 0 {
+        let h = m.ext_mut::<Hook>().expect("asked above");
+        (h.device, h.viewport) = (device, viewport);
+        (h.stats.asked, h.stats.given) = (size, size);
+    }
+    Ok(())
+}
+
 /// Once a frame: a mission that runs gets the new size when the host window has one (F11,
 /// Alt+Enter, a screen that says its size late), by the same call as the in-game Options.
 pub fn follow_window(m: &mut Machine) -> Result<(), ExecError> {
-    let Some(Stats { shows: Shows::Mission, given, .. }) = stats(m) else {
+    let Some(Stats { shows, given, .. }) = stats(m) else { return Ok(()) };
+    if m.ext::<Hook>().is_none_or(|h| h.viewport == 0) {
         return Ok(());
-    };
+    }
+    if shows != Shows::Mission && !crate::hudwide::menus_scaled(m) {
+        return Ok(());
+    }
     if win_api::window::is_minimized(m) {
         return Ok(());
     }
-    let wanted = target(m, Shows::Mission);
+    let wanted = target(m, shows);
     let h = m.ext_mut::<Hook>().expect("it has stats");
     if !h.follow.step(wanted, given) {
         return Ok(());
     }
     h.stats.followed += 1;
     let (entry, device, viewport) = (h.entry, h.device, h.viewport);
-    eprintln!("[display] the window changed: the mission goes from {}x{} to {}x{}", given.0, given.1, wanted.0, wanted.1);
+    eprintln!("[display] the window changed: the picture goes from {}x{} to {}x{}", given.0, given.1, wanted.0, wanted.1);
     m.call_this(entry, device, &[viewport, wanted.0, wanted.1, 0])?;
     Ok(())
 }

@@ -19,6 +19,8 @@ use crate::hle::detour::{self, Detour};
 use crate::hle::identity;
 use crate::hudfit;
 
+pub mod menus;
+
 /// R6Game.dll: `AR6HUD::execDrawNativeHUD` (thiscall, `ret 8`), the module's size, and the
 /// waypoint draw's two sites: where it resets the canvas stretch per axis by hand, and where it
 /// loads the label's font just before pushing the label's X (in EAX).
@@ -128,6 +130,8 @@ const STOCK_PACKAGES: [&str; 4] = ["R6Weapons", "R6Game", "R6Engine", "R6Menu"];
 const ROSE_CLASS: &str = "R6InteractionRoseDesVents";
 /// Engine's console: its typing state draws the typed line from script (`StrLen`, `DrawText`).
 const CONSOLE_CLASS: &str = "Console";
+/// The base class of every window of the menus.
+const WINDOW_CLASS: &str = "UWindowWindow";
 
 /// The settings the hooks use.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -168,6 +172,9 @@ pub struct Stats {
     pub rose_texts: u64,
     /// Optic and device overlays confined to the 4:3 middle.
     pub overlays: u64,
+    /// Frames with a mission's menu open at the screen's size, and the texts and tiles scaled in them.
+    pub menu_frames: u64,
+    pub menu_draws: u64,
 }
 
 /// `UObject::StaticFindObject` and `UFont`'s class: how the label fit finds the smaller sizes
@@ -257,6 +264,8 @@ struct State {
     exec_draw_tile: Detour,
     exec_str_len: Detour,
     exec_draw_text: Detour,
+    /// The mission's menus at the screen's size; `None`: as large as the game draws them.
+    menus: Option<menus::Menus>,
     stats: Stats,
 }
 
@@ -269,6 +278,8 @@ struct ClassKind {
     rose: bool,
     /// It is the console or a subclass of it (the game's `R6Console`, a mod's console).
     console: bool,
+    /// It is a window of the menus.
+    window: bool,
 }
 
 /// Frames between two looks for a font size that is not loaded yet.
@@ -407,6 +418,9 @@ fn tile(m: &mut Machine, rotated: bool) -> Result<HostRet, ExecError> {
     let caller = m.mem().read_u32(esp)?.wrapping_sub(st(m).engine);
     // CenterOptics draws the overlay tiles from its own stand-in: it says whose tile it is.
     let site = crate::center_optics::drawing_site(m).unwrap_or(caller);
+    if !rotated {
+        menus::loading_tile(m)?;
+    }
     if !rotated && OVERLAY_TILES.contains(&site) {
         let saved = m.cpu().gpr;
         overlay(m, site, original)?;
@@ -1055,13 +1069,18 @@ fn draw_string_worker(m: &mut Machine) -> Result<HostRet, ExecError> {
         *a = m.mem().read_u32(esp + 4 + 4 * i as u32)?;
     }
     let canvas = args[0];
-    let scale = if canvas != 0 && engine_caller(m)? {
+    let [scale, scale_y] = if let Some(menu) = menus::clip_text_scale(m)? {
+        [menu; 2]
+    } else if let Some((loading, x, y)) = menus::loading_text(m, args[2], args[3])? {
+        (args[2], args[3]) = (x, y);
+        loading
+    } else if canvas != 0 && engine_caller(m)? {
         let viewport = m.mem().read_u32(canvas + CANVAS_VIEWPORT)?;
-        engine_scale(m, viewport)?
+        [engine_scale(m, viewport)?; 2]
     } else {
-        1.0
+        [1.0; 2]
     };
-    if scale == 1.0 {
+    if scale == 1.0 && scale_y == 1.0 {
         return Ok(match draw_sharp(m, &args)? {
             Some(width) => {
                 m.cpu_mut().gpr[0] = width as u32;
@@ -1078,8 +1097,9 @@ fn draw_string_worker(m: &mut Machine) -> Result<HostRet, ExecError> {
     for (v, f) in was.iter_mut().zip(FIELDS) {
         *v = f32_at(m, canvas + f)?;
     }
-    let (ux, uy) = (args[2] as i32 as f32 / scale, args[3] as i32 as f32 / scale);
-    let now = [scale, scale, was[2] / scale, was[3] / scale, was[4] / scale + (ux - ux.floor()), was[5] / scale + (uy - uy.floor())];
+    let (ux, uy) = (args[2] as i32 as f32 / scale, args[3] as i32 as f32 / scale_y);
+    let org = [was[4] / scale + (ux - ux.floor()), was[5] / scale_y + (uy - uy.floor())];
+    let now = [scale, scale_y, was[2] / scale, was[3] / scale_y, org[0], org[1]];
     for (v, f) in now.into_iter().zip(FIELDS) {
         put_f32(m, canvas + f, v)?;
     }
@@ -1302,7 +1322,7 @@ fn class_kind(m: &mut Machine, class: u32) -> Result<ClassKind, ExecError> {
     }
     let package = package_of(m, class)?;
     let stock = name_of(m, package)?.is_some_and(|n| STOCK_PACKAGES.contains(&n.as_str()));
-    let (mut rose, mut console) = (false, false);
+    let (mut rose, mut console, mut window) = (false, false, false);
     let mut c = class;
     for _ in 0..32 {
         if c == 0 {
@@ -1311,14 +1331,15 @@ fn class_kind(m: &mut Machine, class: u32) -> Result<ClassKind, ExecError> {
         match name_of(m, c)?.as_deref() {
             Some(ROSE_CLASS) => rose = true,
             Some(CONSOLE_CLASS) => console = true,
+            Some(WINDOW_CLASS) => window = true,
             _ => {}
         }
-        if rose || console {
+        if rose || console || window {
             break;
         }
         c = m.mem().read_u32(c + SUPER_FIELD)?;
     }
-    let kind = ClassKind { stock, rose, console };
+    let kind = ClassKind { stock, rose, console, window };
     st_mut(m).classes.insert(class, kind);
     Ok(kind)
 }
@@ -1455,6 +1476,10 @@ fn use_virtual_size(m: &mut Machine) -> Result<HostRet, ExecError> {
 fn exec_draw_tile(m: &mut Machine) -> Result<HostRet, ExecError> {
     let original = st(m).exec_draw_tile.original;
     let saved = m.cpu().gpr;
+    if let Some(done) = menus::draw_tile(m)? {
+        return Ok(done);
+    }
+    m.cpu_mut().gpr = saved;
     let (canvas, frame, result) = exec_args(m)?;
     let space = if stock_rose(m, frame)? { rose_space(m, canvas)? } else { None };
     let Some((k, off, _)) = space else { return Ok(pass_as_called(m, original, saved)) };
@@ -1492,6 +1517,10 @@ fn exec_str_len(m: &mut Machine) -> Result<HostRet, ExecError> {
 fn exec_draw_text(m: &mut Machine) -> Result<HostRet, ExecError> {
     let original = st(m).exec_draw_text.original;
     let saved = m.cpu().gpr;
+    if let Some(done) = menus::draw_text(m)? {
+        return Ok(done);
+    }
+    m.cpu_mut().gpr = saved;
     let (canvas, frame, result) = exec_args(m)?;
     let space = if stock_rose(m, frame)? { rose_space(m, canvas)? } else { None };
     let Some((k, off, scale)) = space else {
@@ -1620,6 +1649,7 @@ pub fn install_at(
         exec_draw_tile: detour::entry_at(m, engine + EXEC_DRAW_TILE, stub(), "HudWideExecDrawTile", exec_draw_tile)?,
         exec_str_len: detour::entry_at(m, engine + EXEC_STR_LEN, stub(), "HudWideExecStrLen", exec_str_len)?,
         exec_draw_text: detour::entry_at(m, engine + EXEC_DRAW_TEXT, stub(), "HudWideExecDrawText", exec_draw_text)?,
+        menus: None,
         stats: Stats::default(),
     };
     m.set_ext(state);
@@ -1639,13 +1669,14 @@ pub fn stats(m: &Machine) -> Option<Stats> {
 pub fn status_line(m: &Machine) -> String {
     match stats(m) {
         Some(s) => format!(
-            "widescreen hud: on, {} tiles and {} texts moved in {} draws, {} label{} refitted, {} sharp strings",
+            "widescreen hud: on, {} tiles and {} texts moved in {} draws, {} label{} refitted, {} sharp strings, menu x{:.2}",
             s.tiles,
             s.texts,
             s.huds,
             s.refits,
             if s.refits == 1 { "" } else { "s" },
-            s.sharp_draws
+            s.sharp_draws,
+            menus::scale(m)
         ),
         None => "widescreen hud: off".into(),
     }

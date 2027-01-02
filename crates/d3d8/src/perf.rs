@@ -9,6 +9,8 @@ static PIPELINES: AtomicU64 = AtomicU64::new(0);
 static PIPELINE_NS: AtomicU64 = AtomicU64::new(0);
 static PIPELINE_MAX_NS: AtomicU64 = AtomicU64::new(0);
 static PIPELINE_FRAME_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static PIPELINES_AHEAD: AtomicU64 = AtomicU64::new(0);
+static PIPELINES_AHEAD_NS: AtomicU64 = AtomicU64::new(0);
 static TEX_CREATES: AtomicU64 = AtomicU64::new(0);
 static TEX_UPLOADS: AtomicU64 = AtomicU64::new(0);
 static TEX_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -75,6 +77,18 @@ pub(crate) fn pipeline_built(took: Duration) {
     PIPELINE_NS.fetch_add(ns(took), Relaxed);
     PIPELINE_MAX_NS.fetch_max(ns(took), Relaxed);
     PIPELINE_FRAME_MAX_NS.fetch_max(ns(took), Relaxed);
+}
+
+/// Remembered pipelines were built before a draw needed them; not among [`GpuCounters::pipelines`],
+/// which no draw waited for.
+pub(crate) fn pipelines_built_ahead(n: u32, took: Duration) {
+    PIPELINES_AHEAD.fetch_add(n.into(), Relaxed);
+    PIPELINES_AHEAD_NS.fetch_add(ns(took), Relaxed);
+}
+
+/// Pipelines built ahead, and the time from the first frame until they were.
+pub fn built_ahead() -> (u64, Duration) {
+    (PIPELINES_AHEAD.load(Relaxed), Duration::from_nanos(PIPELINES_AHEAD_NS.load(Relaxed)))
 }
 
 pub(crate) fn texture_created(took: Duration) {

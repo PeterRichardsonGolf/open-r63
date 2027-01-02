@@ -11,7 +11,8 @@
 # It fails when TAG is not `v` + the version in crates/rs3-tools/Cargo.toml, when a program needs
 # a library the player may not have, or when a licence text is missing. The Linux programs
 # may need glibc 2.35 at most; RS3_MAX_GLIBC raises that for a trial build on a newer system (do
-# not publish one). Needs objdump, cargo, rustc and python3.
+# not publish one). RS3_REHEARSAL=1 lets the programs of a rehearsal through (docs/releasing.md), which are never
+# published either. Needs objdump, cargo, rustc and python3.
 #
 # The compiler puts parts of its own runtime libraries into the program, so their notices go into
 # the archive. They are read where Debian and Ubuntu keep them. On another system, name the files:
@@ -46,8 +47,8 @@ linux_libraries='ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libdl.so.2 libpthread.
 windows_libraries='advapi32.dll api-ms-win-core-path-l1-1-0.dll api-ms-win-core-synch-l1-2-0.dll
   api-ms-win-core-winrt-error-l1-1-0.dll bcrypt.dll bcryptprimitives.dll cfgmgr32.dll combase.dll
   comctl32.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll imm32.dll kernel32.dll mmdevapi.dll
-  msvcrt.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll setupapi.dll
-  shell32.dll shlwapi.dll uiautomationcore.dll user32.dll userenv.dll uxtheme.dll version.dll
+  msvcrt.dll netapi32.dll ntdll.dll ole32.dll oleaut32.dll opengl32.dll propsys.dll rpcrt4.dll
+  secur32.dll setupapi.dll shell32.dll shlwapi.dll uiautomationcore.dll user32.dll userenv.dll uxtheme.dll version.dll
   winmm.dll ws2_32.dll'
 # Calls that came with a later Windows 10.
 late_calls='IsWow64Process2 VirtualAlloc2 MapViewOfFile3 SetThreadDescription GetThreadDescription
@@ -96,7 +97,14 @@ check() {
   done
   echo "libraries of ${binary##*/}: $(sort -u <<<"$libraries" | tr '\n' ' ')"
 }
-for program in "${programs[@]}"; do check "$build/$program"; done
+for program in "${programs[@]}"; do
+  check "$build/$program"
+  # Only a build with debug assertions knows this name. It can be sent to another server for its updates.
+  if grep -aq OPEN_R63_TEST_SERVER "$build/$program"; then
+    [ "${RS3_REHEARSAL:-}" = 1 ] || die "$build/$program is a rehearsal build (debug assertions are on)"
+    echo "package.sh: warning: $program is a rehearsal build, not for publishing" >&2
+  fi
+done
 if [ "$platform" = linux-x64 ] && [ "$max_glibc" != 2.35 ]; then
   echo "package.sh: warning: the glibc limit is $max_glibc, not 2.35: a trial build, not for publishing" >&2
 fi

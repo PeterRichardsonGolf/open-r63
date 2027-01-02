@@ -66,6 +66,30 @@ fn no_command_without_the_launcher_prints_the_help() {
     assert!(help.contains("Usage: rs3") && help.contains("inspect"), "{help}");
 }
 
+/// An update was cut short, and a file of the old version is gone.
+#[cfg(unix)]
+#[test]
+fn no_game_and_no_setup_with_files_of_two_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = format!(
+        r#"{{"format":1,"from":"{}","to":"99.0.0","phase":"swapping","starts":0,"made":[],
+            "files":[{{"name":"README.txt","replaces":true}},{{"name":"LICENSE","replaces":true}}]}}"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    for args in [&["play"][..], &["setup"]] {
+        let work = dir.path().join("open-r63-update");
+        std::fs::create_dir_all(work.join("new")).unwrap();
+        write(&work, "journal.json", journal.as_bytes());
+        write(dir.path(), "LICENSE", b"new");
+        let data = dir.path().join("data");
+        let out = rs3_in(dir.path()).args(args).env("RS3_DATA_DIR", &data).assert().code(1).get_output().clone();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("README.txt is missing") && said.contains("nothing was started"), "{said}");
+        assert!(work.join("journal.json").exists(), "the next start tries again");
+        assert!(!data.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn no_command_starts_the_launcher_beside_it() {

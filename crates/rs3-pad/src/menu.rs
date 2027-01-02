@@ -25,6 +25,8 @@ pub enum Act {
     Right,
     /// The Menu button: the text is written.
     Done,
+    /// The View button, F1: report a problem.
+    Report,
 
     // The keyboard has these as well.
     /// Straight to this tab.
@@ -94,6 +96,7 @@ fn meaning(b: Btn) -> Option<Act> {
         Btn::LShoulder => Act::PrevTab,
         Btn::RShoulder => Act::NextTab,
         Btn::Start => Act::Done,
+        Btn::Back => Act::Report,
         _ => return DIRECTIONS.iter().find(|d| d.0 == b).map(|d| d.1),
     })
 }
@@ -219,6 +222,7 @@ mod tests {
             (Btn::LShoulder, Act::PrevTab),
             (Btn::RShoulder, Act::NextTab),
             (Btn::Start, Act::Done),
+            (Btn::Back, Act::Report),
             (Btn::DUp, Act::Up),
             (Btn::DDown, Act::Down),
             (Btn::DLeft, Act::Left),
@@ -231,7 +235,7 @@ mod tests {
             assert_eq!(m.update(0.04, &down(&[b])), [act], "again");
         }
         let mut m = fresh();
-        assert_eq!(m.update(0.01, &down(&[Btn::Back, Btn::LStick])), []);
+        assert_eq!(m.update(0.01, &down(&[Btn::RStick, Btn::LStick])), []);
     }
 
     #[test]
